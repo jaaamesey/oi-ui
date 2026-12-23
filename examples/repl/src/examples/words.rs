@@ -4,23 +4,23 @@ oi_ui::launch!(App);
 
 ui! {
     App() =
-        text := "Every size, colour and glyph here follows from this text, and only what changed is worked out again."
+        text := "The quick brown fox jumps over the lazy dog."
         words := text.split_whitespace().count()
         longest := text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0)
 
         <page width=120>
-            <text role=heading style=headline>"Words"</>
+            <text role=heading style=headline>"Word count"</>
             <v bg=surface r=xl shadow=2 pad=5>
-                <textarea value={text} label="Your text" min_h=30 />
+                <textarea value={text} label="Text" min_h=30 />
             </>
             <h gap=3>
-                <Fact name="Words" value="{words}" />
-                <Fact name="Letters" value="{text.len()}" />
-                <Fact name="Longest word" value="{longest}" />
+                <Stat name="Words" value="{words}" />
+                <Stat name="Characters" value="{text.chars().count()}" />
+                <Stat name="Longest word" value="{longest}" />
             </>
         </>
 
-    Fact(name: Str, value: Str) =
+    Stat(name: Str, value: Str) =
         <v w=fill bg=primary_soft ink=on_primary_soft r=lg pad=4 gap=1>
             <text style=caption>{name}</>
             <text style=title>{value}</>

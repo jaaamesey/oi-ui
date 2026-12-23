@@ -7,7 +7,7 @@ export function* unpacked(unpacker, bytes) {
   const at = input(bytes.length);
   new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
   for (let n; (n = next()); ) {
-    if (n < 0) throw new Error("part of the compiler arrived damaged");
+    if (n < 0) throw new Error("the compiler download is corrupted");
     yield new Uint8Array(memory.buffer, output(), n).slice();
   }
 }

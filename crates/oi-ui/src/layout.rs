@@ -287,7 +287,7 @@ impl El {
     fn compute_offer_h(self: &Rc<Self>) -> f32 {
         if !self.definite(Y) { return f32::INFINITY }
         if let Some(column) = self.contradiction() {
-            crate::reactive::warn(alloc::format!("layout contradiction: `space.h` in element #{} is what the rest of column #{} leaves over, which depends on the column's width, which comes from its content. It was treated as unbounded. Giving the column a width settles it.", self.id, column.id));
+            crate::reactive::warn(alloc::format!("circular layout: `space.h` in element #{} depends on the width of column #{}, which depends on its content. Treating the height as unbounded. To fix this, give the column a width.", self.id, column.id));
             return f32::INFINITY
         }
         (self.h() - self.pad_y()).max(0.0)

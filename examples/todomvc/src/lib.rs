@@ -77,17 +77,17 @@ ui! {
         </>
 
     ToggleAll(todos: List<Todo>, left: usize) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         all_done := left == 0
         <IconBtn path={CHECK_ALL} label="Mark all as complete" ink={if all_done { pal.primary } else { pal.on_surface_faint }}
             onClick={|| { let done = !all_done; todos.each(|t| t.done = done) }} />
 
     Row(t: Todo, on_remove: On) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         hovered := false
         editing := false
         draft := ""
-        gone := use_ease(t.done, 220)
+        gone := ease(t.done, 220)
         commit := || {
             if editing {
                 editing = false;

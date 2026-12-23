@@ -24,14 +24,14 @@ ui! {
 
     /// A button. Its label is whatever goes inside.
     Btn(on_click: On = || {}, look: Look = Look::Filled, disabled = false) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         hovered := false
         pressed := false
         ring := false
         face := match look { Look::Filled => pal.primary, Look::Soft => pal.primary_soft, _ => Color::CLEAR }
         ink := match look { Look::Filled => pal.on_primary, Look::Soft => pal.on_primary_soft, Look::Plain => pal.on_surface_dim, Look::Danger => pal.danger }
         // A filled face mixes towards its ink; a clear one takes a faint wash of it.
-        wash := use_ease(if disabled { 0.0 } else if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+        wash := ease(if disabled { 0.0 } else if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
         shown := if face.a == 0.0 { ink.alpha(wash) } else { face.mix(ink, wash) }
 
         <h r=full px=4 py=1 min_h=9 justify=center gap=2 bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
@@ -42,12 +42,12 @@ ui! {
 
     /// A square button holding one icon. `label` is what screen readers say.
     IconBtn(path: Str, label: Str, on_click: On = || {}, size = 10, ink: Color = Color::CLEAR) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         hovered := false
         pressed := false
         ring := false
         color := if ink.a == 0.0 { pal.on_surface_dim } else { ink }
-        wash := use_ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+        wash := ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
 
         <h w={size} h={size} r=full justify=center bg={color.alpha(wash)} role=button label={label}
             onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
@@ -57,12 +57,12 @@ ui! {
 
     /// A round checkbox. Writes through to the signal it's given.
     Check(value: bool, label: Str = "", on_change: On = || {}) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         hovered := false
         pressed := false
         ring := false
-        on := use_ease(value, 180)
-        wash := use_ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+        on := ease(value, 180)
+        wash := ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
         accent := if value { pal.primary } else { pal.on_surface_dim }
 
         <h w=10 h=10 r=full justify=center bg={accent.alpha(wash)} role=checkbox checked={value} label={label}
@@ -80,7 +80,7 @@ ui! {
             for name in names key=name { <Tab name={name} on={name == value} onClick={|| { value = name; on_change() }} /> }
         </>
     Tab(name: Str, on: bool, on_click: On) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         hovered := false
         ring := false
         <h role=radio checked={on} label={name} px=3 h=7 r=full justify=center onClick={on_click} hover={hovered} focusRing={ring}

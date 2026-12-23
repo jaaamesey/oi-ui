@@ -4,7 +4,7 @@ use oi_ui::{headless::Harness, prelude::*};
 fn open(w: f32, h: f32, route: &str) -> Harness {
     Harness::new(Window { w, h, route: route.into(), ..Default::default() }, |window| oi_ui::element::component(repl::App::props().window(window)))
 }
-fn code(h: &Harness) -> Str { h.get("Your code").value.unwrap() }
+fn code(h: &Harness) -> Str { h.get("Code editor").value.unwrap() }
 
 #[test]
 fn links_carry_code_there_and_back() {
@@ -20,7 +20,7 @@ fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
     let mut h = open(1200.0, 800.0, &route);
     assert_eq!(&*code(&h), "hello");
     assert_eq!(h.get("Radio:Shared").checked, Some(true));
-    h.click("Your code"); h.key("Ctrl+End"); h.text("!");
+    h.click("Code editor"); h.key("Ctrl+End"); h.text("!");
     assert_eq!(&*code(&h), "hello!");
     let mut h = open(1200.0, 800.0, &route);
     assert_eq!(&*code(&h), "hello!", "opening the same link again is a reload");
@@ -33,18 +33,18 @@ fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
 #[test]
 fn edits_stay_with_their_tab_until_undone() {
     let mut h = open(1200.0, 800.0, "");
-    h.click("Your code"); h.key("Ctrl+a"); h.text("mine");
+    h.click("Code editor"); h.key("Ctrl+a"); h.text("mine");
     h.click("Motion"); h.click("Counter");
     assert_eq!(&*code(&h), "mine");
-    h.click("Undo all changes");
+    h.click("Reset");
     assert_eq!(&*code(&h), repl::EXAMPLES[0].1);
-    assert!(h.find("Undo all changes").is_none());
+    assert!(h.find("Reset").is_none());
 }
 
 #[test]
 fn sharing_copies_a_link_to_what_is_there() {
     let mut h = open(1200.0, 800.0, "");
-    h.click("Copy a link");
+    h.click("Copy link");
     let link = h.clipboard.clone().unwrap();
     assert_eq!(repl::share::read(link.split_once('#').unwrap().1.into()).as_deref(), Some(repl::EXAMPLES[0].1));
     assert!(h.find("Link copied").is_some());
@@ -55,11 +55,11 @@ fn sharing_copies_a_link_to_what_is_there() {
 fn problems_lead_to_where_they_are() {
     let mut h = open(390.0, 780.0, "");
     h.stage.window.update(|w| w.touch = true);
-    h.tap("Your code"); h.key("Ctrl+a"); h.text("ui! {\n    App() = (\n");
+    h.tap("Code editor"); h.key("Ctrl+a"); h.text("ui! {\n    App() = (\n");
     h.tap("Run");
     assert_eq!(h.get("Radio:Code").checked, Some(true), "back to the code, which is what needs work");
     h.tap("Line 2");
-    assert_eq!(h.get("Your code").selection, (18, 18));
+    assert_eq!(h.get("Code editor").selection, (18, 18));
     h.tap("Button:)");
     assert_eq!(&*code(&h), "ui! {\n    App() = )(\n", "a key on the screen types where the caret is");
 }
@@ -67,22 +67,22 @@ fn problems_lead_to_where_they_are() {
 #[test]
 fn a_phone_has_room_for_one_side_at_a_time() {
     let mut h = open(390.0, 780.0, "");
-    assert!(h.find("Your code").is_some() && h.stage.foreign().is_empty());
+    assert!(h.find("Code editor").is_some() && h.stage.foreign().is_empty());
     h.tap("Radio:Preview");
-    assert!(h.find("Your code").is_none() && h.stage.foreign()[0].name == *"preview");
+    assert!(h.find("Code editor").is_none() && h.stage.foreign()[0].name == *"preview");
     h.resize(1200.0, 780.0);
-    assert!(h.find("Your code").is_some() && !h.stage.foreign().is_empty());
+    assert!(h.find("Code editor").is_some() && !h.stage.foreign().is_empty());
 }
 
 #[test]
 fn saving_tidies_and_runs() {
     let mut h = open(390.0, 780.0, "");
-    h.click("Your code"); h.key("Ctrl+a"); h.text("ui!{\nA()=\n<v   pad = 2>\n\"b\"\n</>\n}"); h.key("ArrowLeft"); h.key("ArrowLeft");
+    h.click("Code editor"); h.key("Ctrl+a"); h.text("ui!{\nA()=\n<v   pad = 2>\n\"b\"\n</>\n}"); h.key("ArrowLeft"); h.key("ArrowLeft");
     let messy = code(&h);
     h.key("Ctrl+s");
     let neat = "ui! {\n    A() =\n        <v pad=2>\n            \"b\"\n        </>\n}\n";
     assert_eq!(&*code(&h), neat);
-    assert_eq!(h.get("Your code").selection.1, neat.len() - 3, "the caret stays by what it was by");
+    assert_eq!(h.get("Code editor").selection.1, neat.len() - 3, "the caret stays by what it was by");
     assert_eq!(h.get("Radio:Code").checked, Some(true), "it stays with the code");
     h.key("Ctrl+z");
     assert_eq!(code(&h), messy, "one step takes it back");
@@ -135,5 +135,5 @@ mod examples {
             )*
         }
     } }
-    all!(counter "Counter" "More", todos "Todos" "Press Run", layout "Layout" "Mon", motion "Motion" "Away", words "Words" "Longest");
+    all!(counter "Counter" "Double", todos "Todos" "Buy milk", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest");
 }

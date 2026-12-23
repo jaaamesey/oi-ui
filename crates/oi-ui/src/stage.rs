@@ -109,7 +109,7 @@ impl Stage {
     }
 
     /// Lets go of whatever is held down, for when the host missed it ending.
-    pub fn release(&mut self) { if let Some(p) = &self.press { let id = p.id; self.event(Event::Cancel { id }, self.now) } }
+    pub fn release(&mut self, now: f64) { if let Some(p) = &self.press { let id = p.id; self.event(Event::Cancel { id }, now) } }
     /// Forgets what's on screen, so the next frame draws all of it.
     pub fn redraw(&mut self) { self.last_size = (0.0, 0.0, 0.0) }
     /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
@@ -127,9 +127,7 @@ impl Stage {
             let now = self.now.max(now);
             self.now = now;
             let clock = clocks();
-            // Time passing changes nothing by itself, unless something moves with it.
-            let still = !clock.now.has_subscribers();
-            if *clock.now.peek() != now { if still { quietly(|| clock.now.set(now)) } else { clock.now.set(now) } }
+            if !catch_up(now) { clock.now.set(now) }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
             if *clock.blink.peek() != lit { quietly(|| clock.blink.set(lit)) }
             if let Some(p) = &mut self.press && !p.scrolling && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0) {
@@ -202,7 +200,7 @@ impl Stage {
             }
             if !self.frame.is_stale() && wanted.is_none() && !effects_waiting() { return }
         }
-        warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
+        warn("effects are changing the UI after every layout (possible infinite loop); drew the current state".into());
     }
 
     /// The selected text, for the clipboard.
@@ -263,6 +261,8 @@ impl Stage {
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
         self.now = self.now.max(now);
+        // What this sets moving starts now, not at the last frame, which may be long ago.
+        catch_up(self.now);
         self.settle(false);
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
@@ -527,3 +527,11 @@ fn is_focusable(e: &Rc<El>) -> bool {
     (e.edit.is_some() || e.style.on_click().is_some()) && val(e.style.focusable(), true) && !val(e.style.disabled(), false)
 }
 fn ancestors(from: Option<Rc<El>>) -> Vec<Rc<El>> { core::iter::successors(from, |e| e.parent.upgrade()).collect() }
+
+/// Sets the clock while nothing moves with it, which by itself changes nothing. `false` if something does move.
+fn catch_up(now: f64) -> bool {
+    let clock = clocks().now;
+    if clock.has_subscribers() { return false }
+    quietly(|| clock.set(now));
+    true
+}

@@ -82,12 +82,13 @@ jobs:
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "repl-${{ hashFiles('Cargo.lock', 'tools/repl-kit/build.py') }}" }
 
-  deploy:
+  # Apart from the deploy, because GitHub can take a moment to list what was just uploaded. Named after the attempt,
+  # because the deploy refuses two of the same name, which running this again would make.
+  site:
     needs: [check, window, web, repl]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    permissions: { pages: write, id-token: write }
-    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    outputs: { name: "site-${{ github.run_attempt }}" }
     steps:
       - uses: actions/download-artifact@v5
         with: { name: github-pages }
@@ -95,10 +96,17 @@ jobs:
         with: { name: repl, path: site/repl }
       - run: tar -xf artifact.tar -C site
       - uses: actions/upload-pages-artifact@v4
-        with: { name: site, path: site }
+        with: { name: "site-${{ github.run_attempt }}", path: site }
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
-        with: { artifact_name: site }
+        with: { artifact_name: "${{ needs.site.outputs.name }}" }
 
   # The rest say how the web build is doing. Timing on a shared machine is no reason to hold up a release.
   speed:

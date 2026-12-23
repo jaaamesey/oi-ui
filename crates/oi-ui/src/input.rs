@@ -187,7 +187,7 @@ impl El {
         let s = self.lines();
         let focused = focused().it().is_some_and(|f| f == self.id);
         let empty = self.style.value().is_none_or(|v| v.it().is_empty());
-        let palette = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it();
+        let palette = crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it();
         let edge = left;
         // One that's been left shows how it starts, unless there's more of it to look at.
         let left = left + self.text_start(&s) - if focused || self.multiline() { self.shift() } else { 0.0 };

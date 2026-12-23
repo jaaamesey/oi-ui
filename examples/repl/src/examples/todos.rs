@@ -4,15 +4,15 @@ oi_ui::launch!(App);
 
 ui! {
     App() =
-        todos := ["Read the code", "Change something", "Press Run"]
+        todos := ["Buy milk", "Walk the dog", "Water the plants"]
         draft := ""
         add := || if !draft.is_empty() { todos.push(draft); draft = "" }
 
         <page width=100>
-            <text role=heading style=headline>"Things to do"</>
+            <text role=heading style=headline>"Todos"</>
             <v bg=surface r=xl shadow=2 clip>
                 <h px=4 py=3 gap=2>
-                    <input value={draft} placeholder="What else?" w=fill py=2 onEnter={add} />
+                    <input value={draft} placeholder="Add a todo" w=fill py=2 onEnter={add} />
                     <btn onClick={add} disabled={draft.is_empty()}>"Add"</>
                 </>
                 for todo in todos {
@@ -24,7 +24,7 @@ ui! {
 
     Todo(name: Str) =
         done := false
-        gone := use_ease(done, 220)
+        gone := ease(done, 220)
 
         <h px=2 py=1 gap=1>
             <check value={done} label={name} />

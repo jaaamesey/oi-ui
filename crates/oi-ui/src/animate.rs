@@ -24,14 +24,14 @@ impl<T: Lerp> Ease for T { type To = T; fn aim(target: Signal<T>) -> Signal<T> {
 impl Ease for bool { type To = f32; fn aim(on: Signal<bool>) -> Signal<f32> { Signal::derive(move || on.get() as u8 as f32) } }
 
 /// Follows `target`, taking `ms` to get there. A change midway carries on from where it is.
-pub fn use_ease<T: Ease>(target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T::To> { ease_from(None, T::aim(target), ms.into()) }
+pub fn ease<T: Ease>(target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T::To> { follow(None, T::aim(target), ms.into()) }
 
-/// Like `use_ease`, but starts at `from`, for things that animate in as they appear.
-pub fn use_enter<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T> {
-    ease_from(Some((*from.into().peek()).clone()), target, ms.into())
+/// Like `ease`, but starts at `from`, for things that animate in as they appear.
+pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T> {
+    follow(Some((*from.into().peek()).clone()), target, ms.into())
 }
 
-fn ease_from<T: Lerp>(from: Option<T>, target: Signal<T>, ms: Signal<Num>) -> Signal<T> {
+fn follow<T: Lerp>(from: Option<T>, target: Signal<T>, ms: Signal<Num>) -> Signal<T> {
     // (from, to, started, latest)
     let state: RefCell<Option<(T, T, f64, T)>> = RefCell::new(None);
     Signal::named("ease", move || {

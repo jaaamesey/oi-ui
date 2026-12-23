@@ -32,8 +32,13 @@ impl Harness {
     /// Advances time a frame at a time, drawing as a real host would.
     pub fn wait(&mut self, ms: f64) {
         let end = self.now + ms;
-        while self.now < end { self.now = (self.now + 1000.0 / 60.0).min(end); self.frame(); }
+        while self.now < end {
+            self.now = (self.now + 1000.0 / 60.0).min(end);
+            self.turn();
+        }
     }
+    /// Hosts draw nothing while nothing changes.
+    fn turn(&mut self) { if self.last.is_none() || self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= self.now) { self.frame() } }
     fn frame(&mut self) {
         self.draw();
         // A list of fonts leads to the fonts.
@@ -47,7 +52,7 @@ impl Harness {
         if let Some(g) = &mut self.gpu { g.draw(&d) }
         self.last = Some(d);
     }
-    pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.clipboard = crate::copied().or(self.clipboard.take()); self.frame() }
+    pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.clipboard = crate::copied().or(self.clipboard.take()); self.turn() }
 
     /// `#12`, an exact label, or part of one. A role narrows it: `Checkbox:milk`.
     pub fn find(&self, query: &str) -> Option<Node> {
@@ -77,7 +82,7 @@ impl Harness {
     fn center(&mut self, query: &str) -> (f32, f32) {
         let id = self.only(query).id;
         if let Some(el) = self.stage.by_id(id) { crate::scroll::reveal(&el) }
-        self.frame();
+        self.turn();
         let r = self.get(&format!("#{id}")).rect;
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert!(self.stage.hit(x, y).contains(&id), "{query:?} (#{id}) can't be pressed: it's off screen or under something else at {x:.0},{y:.0}");

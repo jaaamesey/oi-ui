@@ -22,9 +22,9 @@ ui! {
                 }
             </>
             <h wrap gap=3>
-                <Tile name="PNG, see-through"><img src="pictures/glass.png" alt="A glass ball" h=32 fit=contain /></>
-                <Tile name="SVG, always sharp"><img src="pictures/compass.svg" alt="A compass" h=32 fit=contain /></>
-                <Tile name="JPEG, round"><img src="pictures/dusk.jpg" alt="Dusk again" h=32 w=32 r=full place=center /></>
+                <Tile name="PNG with transparency"><img src="pictures/glass.png" alt="A glass ball" h=32 fit=contain /></>
+                <Tile name="SVG"><img src="pictures/compass.svg" alt="A compass" h=32 fit=contain /></>
+                <Tile name="JPEG, cropped to a circle"><img src="pictures/dusk.jpg" alt="Dusk, cropped" h=32 w=32 r=full place=center /></>
             </>
         </>
 

@@ -97,7 +97,7 @@ pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
         if let Err(why) = start(app).await {
             let p = document().create_element("p").unwrap();
             p.set_attribute("style", "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px").unwrap();
-            p.set_text_content(Some(&format!("This app draws itself with WebGPU, which isn't available here ({why}). It needs a current Chrome, Edge, Firefox or Safari 26.")));
+            p.set_text_content(Some(&format!("This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later.")));
             document().body().unwrap().append_child(&p).unwrap();
         }
     });
@@ -349,7 +349,7 @@ fn listen() {
             if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
             let (id, x, y) = at(&e);
             // The first finger down means none were, whatever we last heard.
-            if e.is_primary() { host(|h| { h.stage.release(); h.touched = h.stage.focused().map(|f| f.id) }); }
+            if e.is_primary() { host(|h| { h.stage.release(now()); h.touched = h.stage.focused().map(|f| f.id) }); }
             send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
         });
         on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
@@ -679,7 +679,7 @@ pub fn oi(command: &str) -> String {
             "see" => crate::debug::semantics(&h.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
             "mirror" => { h.whole = rest != "off"; rest.into() }
-            "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "took the graphics device away; it should come back by itself".into() }
+            "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "destroyed the GPU device; it should recover automatically".into() }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
             "stats" => format!("{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), image::describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
             _ => "tree · see · why #ID.PROP · stats · fonts · mirror off|on · lose".into(),

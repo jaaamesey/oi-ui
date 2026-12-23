@@ -78,7 +78,7 @@ impl El {
         let squircle = val(s.squircle(), false);
         let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle };
         if let Some(depth) = s.shadow().map(|v| v.get().0).filter(|d| *d > 0.0) {
-            let color = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it().shadow;
+            let color = crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow;
             // One tight contact shadow and one wide, soft one.
             for (dy, blur, a) in [(depth * 0.5, depth * 1.5, 0.10), (depth * 2.0, depth * 7.0, 0.10)] {
                 out.push(Item::Box { rect: full().at(0.0, dy), r: self.radius(), color: color.alpha(a), stroke: 0.0, blur, squircle });

@@ -1,13 +1,13 @@
 # TODO: real, non-clanker written readme
 # oi-ui
 
-Own Interface. A Rust UI library that draws everything itself with WebGPU: reactivity, layout and paint are one graph.
+A Rust UI library that renders with WebGPU instead of the DOM. State, layout and painting share one reactive graph.
 
-`no_std`, no DOM layout, no JavaScript framework. An early first cut, built around [TodoMVC](examples/todomvc/src/lib.rs).
+It's `no_std` and at an early stage. Try it in the [browser REPL](https://jaaamesey.github.io/oi-ui/repl/), or see the [TodoMVC example](examples/todomvc/src/lib.rs).
 
 ```rust
 use oi_ui::prelude::*;
-oi_ui::launch!(App); // makes `main`, for a window or a web page
+oi_ui::launch!(App); // defines `main` for native and web
 
 ui! {
     App(window: Window) =
@@ -25,26 +25,27 @@ ui! {
 |---|---|
 | `crates/oi-ui` | the library |
 | `crates/oi-ui-macros` | `ui!` |
-| `examples/todomvc` | the app, its tests, `agent` and `bench` |
-| `examples/gallery` | pictures |
-| `tools` | checks in a real window and a real browser |
-| `bench` | the same app in Solid and React, and the [results](BENCHMARKS.md) |
+| `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
+| `examples/gallery` | image loading |
+| `examples/repl` | the [browser REPL](examples/repl/README.md) |
+| `tools` | native window and browser tests |
+| `bench` | TodoMVC in Solid and React, for [comparison](BENCHMARKS.md) |
 
-In a window, on Linux with Wayland:
+Native (Linux with Wayland):
 
 ```bash
 cargo run -p todomvc
 ```
 
-On the web:
+Web:
 
 ```bash
 ./build-web.sh todomvc
 ```
 
-That needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-opt` is used if present. Serve `dist/todomvc`.
+This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `wasm-opt` if installed. Then serve `dist/todomvc`.
 
-The tests:
+Tests:
 
 ```bash
 cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
@@ -52,21 +53,25 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 ## How it works
 
-**State.** `x := 0` is a signal, `y := x * 2` follows it. Reads track, down to one field of a struct. Plain `Clone + PartialEq` types work, with no derive.
+**State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**Layout.** Each size is its own node, solved when asked for, in an order that can't loop: widths, then heights, then positions. Nothing is measured and laid out again. [A test](examples/todomvc/tests/app.rs) holds the whole app to one evaluation per value per frame.
+**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
-**Container queries.** `space.w` is the room the container offers, siblings included, and can change what's rendered, not only how. It never depends on content, so layout can't loop. One case is a contradiction by nature: `space.h` in a fill, next to text that wraps, in a column whose own width comes from its content. Style alone gives it away, so nothing is tried and undone: the height counts as unbounded and a warning says how to settle it. [Random trees](crates/oi-ui/tests/random.rs) hold layout to one answer from any order and any history. Effects can still chase each other by writing what they read; those are stopped with a warning.
+**Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
-**Tokens** come through context. `bg=surface` reads `Palette`, `r=xl` reads `Radii`, `style=label` reads `Type`, from the nearest `<provide>`. Declare your own `Palette` type and bare names resolve to it, so typos don't compile.
+**Container queries.** `space.w` is the space a container has available, including what siblings use. It can change what's rendered as well as how it's styled. It never depends on content, so it can't cause a layout loop.
+
+`space.h` has one circular case: inside a `fill`, next to wrapping text, in a column whose width comes from its content. The height is then treated as unbounded, and a warning says how to fix it. [Randomised tests](crates/oi-ui/tests/random.rs) check that layout doesn't depend on evaluation order. Effects can still loop by writing to signals they read; those are stopped with a warning.
+
+**Design tokens** come from context. `bg=surface` reads `Palette`, `r=xl` reads `Radii` and `style=label` reads `Type`, from the nearest `<provide>`. If you define your own `Palette`, names resolve to its fields, so typos are compile errors.
 
 **Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work.
 
-**Components** in [`kit.rs`](crates/oi-ui/src/kit.rs) are written with the same `ui!`. Copy one to change it.
+**Components** in [`kit.rs`](crates/oi-ui/src/kit.rs) are written with the same `ui!` macro, so you can copy and modify them.
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
+**Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own:
 
 ```rust,ignore
 oi_ui::launch!(App, fonts: [
@@ -76,9 +81,9 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Pictures** are `<img src="photo.jpg" alt="Dawn" w=fill />`: JPEG, PNG or SVG, from an address or from `include_bytes!`. They keep their shape; in a box of another shape they `fit=cover` it, or `fit=contain`. Each is made at the size it shows at, so a photo takes no more memory than its thumbnail, and an SVG that grows is drawn again, sharp. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. Use `fit=cover` (the default) or `fit=contain` when the box has a different aspect ratio. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
-**Async.** `await` in a declaration starts work, and the parts that use the value appear once it's there:
+**Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 
 ```rust
 use oi_ui::prelude::*;
@@ -96,33 +101,33 @@ ui! {
 }
 ```
 
-All four requests go out together; only what needs an earlier answer waits for it. When `id` changes they're made again, and the old values stay until the new ones are here. Leaving cancels. Any `Future` works, not only `fetch`.
+All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
-**Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, be it fonts, pictures or anything awaited, once: later arrivals never bring it back. On an `<img>` it's for that picture alone. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
+**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It only shows for the first load. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
-**Scrolling** is [iOS's](crates/oi-ui/src/input.rs), under a finger, and in a window under a trackpad too: a list pulled past its end stays there until you let go. On the web a trackpad's movement is the browser's, and lists stop at their edges. Scroll bars are always there for a mouse or trackpad, and only while scrolling for fingers.
+**Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.
 
-**On the web,** accessibility and input go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side, and [costs little](BENCHMARKS.md), so it's always on.
+**Web input and accessibility** use an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens you get the system keyboard, paste menu and selection handles. The mirror covers the visible screen plus one screen either side, and is [cheap enough](BENCHMARKS.md) to leave on.
 
-**In a window,** the desktop's own services do the same: input methods, both clipboards, screen readers (through [AccessKit](https://accesskit.dev)), dark mode, text size and reduced motion, all followed as they change. Undo, a trackpad's glide, and keeping `storage` in `~/.local/share` are ours. Loading happens on other threads.
+**Native input and accessibility** use the desktop's input methods, clipboards and screen readers (through [AccessKit](https://accesskit.dev)). Dark mode, text size and reduced motion follow the system settings. `storage` is saved in `~/.local/share`.
 
-**Long text** goes in a `<textarea>`, which wraps, or with `nowrap` slides sideways. `indent="    "` makes it one for code: Tab, Enter and Backspace keep the lines in step. `inks` colours stretches of it, `marks` underlines them, and `selection` can be read and set. `<code_editor>` puts all that together with numbered lines, in `style=code`.
+**Multi-line text** uses `<textarea>`, which wraps by default and scrolls sideways with `nowrap`. For code, `indent="    "` handles indentation for Tab, Enter and Backspace, `inks` sets syntax colours, `marks` adds underlines, and `selection` can be read and set. `<code_editor>` combines these with line numbers.
 
-**Things that aren't ours,** like an `<iframe>` or a map, go in a place kept for them: `<v foreign="preview" h=fill />` puts the page's element with that id exactly there, with the same corners, for as long as it's shown. In a window, what's inside the tag stands in for it.
+**Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
-**Kept between visits.** `draft := use_storage("draft", "")` is a signal that saves itself. `copy("..")` puts text on the clipboard, `insert("..")` types into whichever field has focus, and `rewrite("..", caret)` replaces all it says. `onSave` is Ctrl+S or Cmd+S.
+**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
-## Seeing what it does
+## Debugging
 
-The `agent` binary runs the app with no window, in well under a second:
+The `agent` binary runs the app headlessly:
 
 ```bash
 cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy milk' 'key Enter' see 'shot a.png' 'why #12.w'
 ```
 
-`oi("see")` and the rest work in the browser console too.
+The same commands work in the browser console, such as `oi("see")`.
 
-`tools/wayland.py` does it in a real window, on a Wayland desktop of its own that needs no screen. It takes two seconds, and everything goes through the desktop: keys, trackpad, clipboard, screen reader.
+`tools/wayland.py` does the same in a real window, on a virtual Wayland desktop. It tests the keyboard, trackpad, clipboard and screen reader support.
 
 ```bash
 tools/wayland.py todomvc 800x700@2 'type Buy milk' 'key Return' see 'shot a.png'
@@ -131,17 +136,16 @@ tools/wayland.py todomvc 800x700@2 'type Buy milk' 'key Return' see 'shot a.png'
 tools/wayland.py check
 ```
 
-## Not there yet
+## Known limitations
 
-- Windows on macOS, Windows, or X11. On Wayland, never tried with a finger, a real trackpad or a real graphics card, nor on GNOME, which leaves the title bar to us.
-- Sideways scrolling outside text fields, scroll snapping, multi-touch, rich text input.
-- Timers, menus and other things that float, and shortcuts for a whole app. Nothing of ours can be drawn over a `foreign` place.
-- [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
-- Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
-- A panic stops the app where it is, with a message only in the console.
-- Scripts we ship no font for, like Tamil, are drawn by the browser a word at a time, so the caret skips over whole words. Thai may break lines inside words.
-- `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
-- `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
-- Hooks must state their return type.
-- WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.
-- Content reaching more than 64px outside its row in a long column can be culled with it. A column with a `fill` or `stroke` of its own isn't culled.
+- Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
+- No sideways scrolling outside text fields, scroll snapping, multi-touch or rich text input.
+- No timers, menus, popovers or app-wide shortcuts. Nothing can be drawn over a `foreign` element.
+- No [reactive SVG](sloproadmap/inline-svg.md).
+- Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
+- A panic stops the app, and the message only appears in the console.
+- In scripts without a bundled font, such as Tamil, the caret moves by whole words on the web. Thai may break lines inside words.
+- No `await` in hooks, `Map`, portals, text effects, list virtualisation, or layers other than `fill` and `stroke`.
+- Hooks must declare their return type.
+- Shaders are compiled at startup, because WebGPU doesn't support precompiled ones.
+- In a long column, content that extends more than 64px outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.

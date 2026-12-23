@@ -5,7 +5,7 @@ use oi_ui::{headless::Harness, prelude::*, stage::Event};
 ui! {
     /// Everything that can be asked of a field.
     Code(value: Str, selection: (usize, usize), on_enter: On) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
         <v scroll h=fill>
             <textarea value={value} selection={selection} label="Code" style=code nowrap indent="    "
                 inks={[(0, pal.danger), (2, pal.primary)]} marks={[(0..2, pal.danger)]} onEnter={on_enter} />

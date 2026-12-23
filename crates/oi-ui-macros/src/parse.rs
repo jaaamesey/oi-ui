@@ -112,7 +112,14 @@ impl Tokens {
         let markup = self.punct("<");
         all.all.extend(self.expression());
         self.at = start;
-        let hook = all.all.iter().any(|t| matches!(t, TokenTree::Ident(i) if i.to_string().starts_with("use_")));
+        fn calls_hook(s: TokenStream) -> bool {
+            let mut named = false;
+            s.into_iter().any(|t| {
+                let after = core::mem::replace(&mut named, matches!(&t, TokenTree::Ident(i) if crate::rewrite::is_hook(&i.to_string())));
+                matches!(t, TokenTree::Group(g) if after && g.delimiter() == Delimiter::Parenthesis || calls_hook(g.stream()))
+            })
+        }
+        let hook = calls_hook(all.all.iter().cloned().collect());
         Some((all, markup || hook))
     }
     /// Takes one expression: up to a line break that neither side continues across.

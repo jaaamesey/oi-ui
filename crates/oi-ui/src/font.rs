@@ -135,7 +135,7 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
             })
         }
     }
-    if failed && !matches!(want, Want::System(_)) { crate::reactive::warn(format!("couldn't get {want:?}, so text that needs it shows as boxes")) }
+    if failed && !matches!(want, Want::System(_)) { crate::reactive::warn(format!("couldn't load font {want:?}; text that needs it will show as boxes")) }
     let version = clocks().fonts;
     let next = *version.peek() + 1;
     version.set(next);

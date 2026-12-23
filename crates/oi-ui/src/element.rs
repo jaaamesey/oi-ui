@@ -205,7 +205,7 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
-    let scope = Scope::current().expect("oi-ui: elements need a component around them");
+    let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = Style(props.0.into_boxed_slice());
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
@@ -226,7 +226,7 @@ impl El {
             let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
             let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k, Vec::new())), None => Content::Live(kids.into()) });
         }
-        self.content.get().expect("oi-ui: content asked what's in its own container while being built")
+        self.content.get().expect("oi-ui: content read its own container while being built")
     }
 }
 

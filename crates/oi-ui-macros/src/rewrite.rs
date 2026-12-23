@@ -321,14 +321,121 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
     Ok(parse_quote_spanned!(span=> ::oi_ui::Str::from(::core::format_args!(#format, #(#args),*))))
 }
 
-pub struct Uses { pub reads: bool, pub calls: bool }
+/// Whether calling this makes something that lasts, and takes signals rather than their values. Macros can't
+/// look a function up, so other people's say so in their names.
+pub fn is_hook(name: &str) -> bool { matches!(name, "ease" | "ease_from" | "storage" | "ctx") || name.starts_with("use_") }
+
+/// The call to a hook, if that's what `e` is.
+fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
+    let Expr::Call(c) = e else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let last = &p.path.segments.last()?.ident;
+    // Ours have plain names, so an app's own `ease(t)` is told apart by what it takes.
+    let ours = p.path.get_ident().is_some_and(|n| scope.get(n).is_none()) && match &*last.to_string() {
+        "ease" | "storage" => c.args.len() == 2,
+        "ease_from" => c.args.len() == 3,
+        "ctx" => c.args.len() == 1 && matches!(&c.args[0], Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase))),
+        _ => false,
+    };
+    if !ours && !last.to_string().starts_with("use_") { return None }
+    if last == "ctx" { let ty = &c.args; return Some(quote_spanned!(last.span()=> ::oi_ui::reactive::ctx::<#ty>())) }
+    let (f, args) = (&c.func, c.args.iter().map(|a| handle(a.clone(), scope)));
+    Some(quote_spanned!(f.span()=> #f(#(#args),*)))
+}
+
+/// Takes the hooks out of an expression, which may run many times, to be called once ahead of it.
+struct Hoist { scope: Scope, /** Names that only exist inside the expression. */ inner: Vec<Ident>, /** Inside a closure or `async`. */ later: bool, hooks: TokenStream, error: Option<syn::Error> }
+impl Hoist {
+    fn within(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
+        let had = self.inner.len();
+        self.inner.extend(names);
+        f(self);
+        self.inner.truncate(had);
+    }
+    fn later(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = core::mem::replace(&mut self.later, true);
+        f(self);
+        self.later = outer;
+    }
+}
+impl VisitMut for Hoist {
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Some(call) = hook(e, &self.scope) {
+            let args = crate::parse::Tokens::new(e.to_token_stream());
+            if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) { self.error = Some(fail(e.span(), &format!("hooks are called once, before the rest of the expression, so this one can't use `{n}`; put it in a component that takes `{n}`"))) }
+            else if self.later { self.error = Some(fail(e.span(), "hooks can't be called in here, because it runs later; give it a name first: `x := ..`")) }
+            thread_local!(static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
+            let n = MADE.with(|m| m.replace(m.get() + 1));
+            let name = Ident::new(&format!("__hook{n}"), e.span());
+            self.hooks.extend(quote!(let #name = #call;));
+            self.scope.add(&name, Kind::Signal);
+            *e = parse_quote!(#name);
+            return;
+        }
+        match e {
+            Expr::Closure(c) => { let names = c.inputs.iter().flat_map(bindings).collect(); self.within(names, |s| s.later(|s| s.visit_expr_mut(&mut c.body))) }
+            Expr::Async(a) => self.later(|s| s.visit_block_mut(&mut a.block)),
+            Expr::If(i) => {
+                self.visit_expr_mut(&mut i.cond);
+                self.within(lets(&i.cond), |s| s.visit_block_mut(&mut i.then_branch));
+                if let Some((_, other)) = &mut i.else_branch { self.visit_expr_mut(other) }
+            }
+            Expr::ForLoop(l) => {
+                self.visit_expr_mut(&mut l.expr);
+                self.within(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body));
+            }
+            Expr::Macro(m) => if let Ok(mut args) = m.mac.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated) {
+                args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                m.mac.tokens = args.into_token_stream();
+            },
+            _ => {
+                match e {
+                    Expr::Call(c) => c.args.iter_mut().for_each(filled),
+                    Expr::MethodCall(m) => m.args.iter_mut().for_each(filled),
+                    Expr::Struct(s) => s.fields.iter_mut().for_each(|f| { f.colon_token = Some(Default::default()); strings(&mut f.expr) }),
+                    _ => {}
+                }
+                visit_mut::visit_expr_mut(self, e)
+            }
+        }
+    }
+    fn visit_arm_mut(&mut self, a: &mut syn::Arm) { self.within(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a)) }
+    fn visit_block_mut(&mut self, b: &mut syn::Block) {
+        self.within(Vec::new(), |s| for stmt in &mut b.stmts {
+            s.visit_stmt_mut(stmt);
+            if let syn::Stmt::Local(l) = stmt { s.inner.extend(bindings(&l.pat)) }
+        })
+    }
+}
+
+pub struct Uses { pub reads: bool, pub calls: bool, /** Hooks it needs, to go ahead of whatever holds it. */ pub hooks: TokenStream }
+impl Uses {
+    /// Puts the hooks ahead of `v`.
+    pub fn before(&self, v: TokenStream) -> TokenStream { let h = &self.hooks; if h.is_empty() { v } else { quote!({ #h #v }) } }
+}
 
 pub fn expression(mut e: Expr, scope: &Scope) -> (Expr, Uses) {
     strings(&mut e);
-    let mut r = Rewriter::new(scope);
+    let mut h = Hoist { scope: scope.clone(), inner: Vec::new(), later: false, hooks: TokenStream::new(), error: None };
+    h.visit_expr_mut(&mut e);
+    let mut r = Rewriter::new(&h.scope);
     r.visit_expr_mut(&mut e);
-    if let Some(err) = r.error { e = Expr::Verbatim(err.to_compile_error()) }
-    (e, Uses { reads: r.reads, calls: r.calls })
+    if let Some(err) = h.error.or(r.error) { e = Expr::Verbatim(err.to_compile_error()) }
+    (e, Uses { reads: r.reads, calls: r.calls, hooks: h.hooks })
+}
+
+/// An expression with nowhere ahead of it for hooks to go.
+pub fn alone(e: Expr, scope: &Scope) -> Expr {
+    let span = e.span();
+    let (e, uses) = expression(e, scope);
+    if uses.hooks.is_empty() { e } else { Expr::Verbatim(fail(span, "hooks can't be called in here; give it a name first: `x := ..`").to_compile_error()) }
+}
+
+/// Something done once, for its own sake.
+pub fn statement(e: Expr, scope: &Scope) -> TokenStream {
+    if let Some(h) = hook(&e, scope) { return h }
+    let (e, uses) = expression(e, scope);
+    uses.before(e.into_token_stream())
 }
 
 /// A hook's result: names stay handles.
@@ -336,7 +443,7 @@ pub fn returned(e: Expr, scope: &Scope) -> TokenStream {
     match e {
         Expr::Tuple(t) => { let parts = t.elems.into_iter().map(|e| returned(e, scope)); quote!((#(#parts),*)) }
         e if name(&e).is_some_and(|n| scope.get(n).is_some()) => e.into_token_stream(),
-        e => expression(e, scope).0.into_token_stream(),
+        e => statement(e, scope),
     }
 }
 
@@ -348,29 +455,20 @@ fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
     let r = Rewriter::new(scope);
     if let Some(s) = r.place(&e) { return s }
     if name(&e).is_some_and(|n| scope.get(n).is_some()) { return e.into_token_stream() }
+    if let Some(h) = hook(&e, scope) { return h }
     if let Expr::Closure(c) = &e {
         let (make, c) = (if c.inputs.is_empty() { quote!(new) } else { quote!(with) }, expression(e.clone(), scope).0);
         return quote!(::oi_ui::element::On::#make(#c));
     }
     let (e, uses) = expression(e, scope);
-    if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else if wrap { quote!(::oi_ui::Signal::new(#e)) } else { e.into_token_stream() }
+    uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else if wrap { quote!(::oi_ui::Signal::new(#e)) } else { e.into_token_stream() })
 }
 
 /// The right side of `:=`.
-pub fn declaration(e: Expr, scope: &Scope) -> syn::Result<TokenStream> {
-    if let Expr::Call(c) = &e && let Expr::Path(p) = &*c.func && let Some(last) = p.path.segments.last() {
-        let hook = last.ident.to_string();
-        if hook == "use_ctx" {
-            let ty = &c.args;
-            return Ok(quote!(::oi_ui::reactive::use_ctx::<#ty>()));
-        }
-        if hook.starts_with("use_") {
-            let (f, args) = (&c.func, c.args.iter().map(|a| handle(a.clone(), scope)));
-            return Ok(quote_spanned!(f.span()=> #f(#(#args),*)));
-        }
-    }
+pub fn declaration(e: Expr, scope: &Scope) -> TokenStream {
+    if let Some(h) = hook(&e, scope) { return h }
     let list = matches!(e, Expr::Array(_));
     let (e, uses) = expression(e, scope);
     let e = if list { quote!(::oi_ui::List::from(#e)) } else { e.into_token_stream() };
-    Ok(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else { quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e)) })
+    uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else { quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e)) })
 }
