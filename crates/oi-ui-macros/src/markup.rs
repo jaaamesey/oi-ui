@@ -56,6 +56,8 @@ fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 &&
 
 const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke", "mask"];
 /// What part of a text can say.
+/// What makes part of a text something to press.
+const PRESS: [&str; 10] = ["on_click", "on_menu", "on_hold", "hover", "press", "focus", "focus_ring", "role", "label", "disabled"];
 const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 7] = ["snapped", "value", "selection", "hover", "press", "focus", "focus_ring"];
@@ -113,6 +115,8 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 let mut parts = Vec::new();
                 // Ones inside it are parts with a style of their own.
                 let (mut spans, mut spanned) = (Vec::new(), false);
+                // Which of those can be pressed, and what then happens.
+                let mut presses: Vec<(usize, TokenStream)> = Vec::new();
                 let plain = |parts: &mut Vec<Part>, spans: &mut Vec<TokenStream>| {
                     if parts.is_empty() { return syn::Result::Ok(()) }
                     let v = value(interpolate(&core::mem::take(parts))?, scope);
@@ -124,12 +128,13 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                         plain(&mut parts, &mut spans)?;
                         spanned = true;
                         t.next(); t.next();
-                        let mut props = TokenStream::new();
+                        let (mut props, mut press) = (TokenStream::new(), TokenStream::new());
                         while !t.punct(">") {
                             let prop = snake(&t.ident().map_err(|_| fail(t.span(), "expected a prop or `>`"))?);
-                            if !SPAN.contains(&prop.to_string().as_str()) { return Err(fail(prop.span(), &format!("part of a text can only have a look of its own: {}", SPAN.join(", ")))) }
+                            let presses = PRESS.contains(&prop.to_string().as_str());
+                            if !presses && !SPAN.contains(&prop.to_string().as_str()) { return Err(fail(prop.span(), &format!("part of a text can only be pressed and have a look of its own: {}, {}", PRESS.join(", "), SPAN.join(", ")))) }
                             let v = builtin_value(t, scope, &prop)?;
-                            props.extend(quote_spanned!(prop.span()=> .#prop(#v)));
+                            if presses { &mut press } else { &mut props }.extend(quote_spanned!(prop.span()=> .#prop(#v)));
                         }
                         t.expect(">")?;
                         let mut inner = Vec::new();
@@ -140,6 +145,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                         }
                         t.expect("</>")?;
                         let v = value(interpolate(&inner)?, scope);
+                        if !press.is_empty() { presses.push((spans.len(), press)) }
                         spans.push(quote!(::oi_ui::element::span(#v, <::oi_ui::element::Props as ::core::default::Default>::default() #props)));
                         continue
                     }
@@ -152,7 +158,12 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                     let v = value(interpolate(&parts)?, scope);
                     props.extend(quote!(.label(#v)));
                 }
-                TokenStream::new()
+                // The others are only there to be read in between.
+                let kids = (0..if presses.is_empty() { 0 } else { spans.len() }).map(|i| {
+                    let press = presses.iter().find(|p| p.0 == i).map(|p| &p.1);
+                    quote!(::oi_ui::element::el(::oi_ui::element::Kind::Part, <::oi_ui::element::Props as ::core::default::Default>::default().part(::oi_ui::element::Val::Is(::core::convert::Into::into(#i))) #press, || ());)
+                });
+                quote!(#(#kids)*)
             } else { close(t, scope, &name)? }
         };
         return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, move || { #kids });));

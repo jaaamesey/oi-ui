@@ -636,7 +636,7 @@ fn create(n: &Node) -> dom::HtmlElement {
     let (tag, role) = match n.role {
         Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
         Role::Switch => ("button", "switch"), Role::Slider => ("button", "slider"), Role::Tab => ("button", "tab"), Role::MenuItem => ("button", "menuitem"),
-        Role::Menu => ("div", "menu"), Role::Dialog => ("div", "dialog"), Role::Tooltip => ("span", "tooltip"), Role::Progress => ("span", "progressbar"), Role::Status => ("div", "status"),
+        Role::Menu => ("div", "menu"), Role::Dialog => ("div", "dialog"), Role::Tooltip => ("span", "tooltip"), Role::Progress => ("span", "progressbar"), Role::Status => ("div", "status"), Role::Link => ("button", "link"),
         Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => ("textarea", ""),
         Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"), Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),

@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -138,6 +138,7 @@ impl El {
     pub fn w(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::w() };
         if self.layer { return self.layer_size(X, &p) }
+        if self.kind == Kind::Part { return self.part_box().w }
         if !self.in_flow() { return p.w() }
         if p.kind != Kind::H && let Some(w) = self.styled(X) { return w }
         self.shared_w()
@@ -146,11 +147,33 @@ impl El {
     pub fn h(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::h() };
         if self.layer { return self.layer_size(Y, &p) }
+        if self.kind == Kind::Part { return self.part_box().h }
         if !self.in_flow() { return p.h() }
         if let Some(h) = self.styled(Y) { return h }
         let own = if p.kind == Kind::V { !self.shares_height() } else { !matches!(self.len(Y), Len::Pct(_)) && !self.stretches(Y, &p) };
         if own { self.nat_h() } else { self.shared_h() }
     }
+    /// Which bytes of the text this is part of are its own.
+    fn part(&self) -> Option<(Rc<El>, Range<usize>)> {
+        let (p, i) = (self.parent.upgrade()?, val(self.style.part(), Num(0.0)).0 as usize);
+        let parts = p.style.spans()?.get();
+        let from = parts[..i].iter().map(|p| p.text.get().len()).sum();
+        Some((p, from..from + parts[i].text.get().len()))
+    }
+    /// What it says, and its colour if it has one.
+    pub(crate) fn said(&self) -> Option<(crate::Str, Option<crate::theme::Color>)> {
+        let p = self.parent.upgrade()?.style.spans()?.get();
+        let p = &p[val(self.style.part(), Num(0.0)).0 as usize];
+        Some((p.text.get(), p.style.color().map(|c| c.get().first())))
+    }
+    /// Where that is in the text, a rectangle for each line it's on. On a curve it's nowhere in particular.
+    pub(crate) fn pieces(&self) -> Vec<Rect> {
+        let Some((p, part)) = self.part() else { return Vec::new() };
+        let ([left, top, ..], lines) = (p.pad(), p.lines());
+        if lines.curved() { return Vec::new() }
+        lines.stretches(part).into_iter().map(|(x, w, base)| Rect::new(left + x, top + base - lines.ascent(), w, lines.line_height())).collect()
+    }
+    fn part_box(&self) -> Rect { self.pieces().into_iter().reduce(Rect::union).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)) }
     /// All of the window, or as big as what's in it if it's next to something.
     fn layer_size(self: &Rc<Self>, a: Axis, by: &Rc<El>) -> f32 {
         let all = if a == X { Live::w() } else { Live::h() };
@@ -272,7 +295,10 @@ impl El {
     pub(crate) fn window(self: &Rc<Self>) -> Option<Rc<El>> {
         let a = self.along();
         let starts = |e: &El| val(e.style.justify(), Align::Start) == Align::Start;
-        if self.kind == Kind::Grid || self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
+        if self.kind == Kind::Grid {
+            // As tall as its rows make it, or it's them that go by how tall it is. Where things are in it is up to its layout.
+            if self.scrolls(X) || !self.definite(X) || !self.scrolls(Y) && self.definite(Y) { return None }
+        } else if self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
         let mut at = self.clone();
         while !at.scrolls(a) {
             if at.layer { return None }
@@ -282,6 +308,19 @@ impl El {
             at = p;
         }
         Some(at)
+    }
+    /// The loop that's all there is in this grid, if only its rows near the view are built, and where all of them go across.
+    fn tiled(self: &Rc<Self>) -> Option<(Rc<Rows>, Rc<Across>)> {
+        fn find(c: &Child) -> Option<Rc<Rows>> { match c { Child::Rows(r) => Some(r.clone()), Child::Slot(s) => s.it().iter().find_map(find), _ => None } }
+        let Content::Live(kids) = self.content() else { return None };
+        if self.kind != Kind::Grid { return None }
+        let list = kids.iter().find_map(find)?;
+        Some((list.clone(), list.across()?))
+    }
+    /// Whether a loop is all there is in here.
+    pub(crate) fn is_only(self: &Rc<Self>, list: &Rows) -> bool {
+        fn only(c: &Child, list: &Rows) -> bool { match c { Child::Rows(r) => core::ptr::eq(&**r, list), Child::Slot(s) => s.it().iter().all(|c| only(c, list)), Child::El(e) => !e.in_flow(), Child::Late => true } }
+        matches!(self.content(), Content::Live(kids) if kids.iter().all(|c| only(c, list)))
     }
     /// How much of what's inside can show at once along `a`, without asking what that is. A scroller that fits its content counts as full.
     pub(crate) fn view(self: &Rc<Self>, a: Axis) -> f32 {
@@ -384,7 +423,7 @@ impl El {
             // A picture gives way before anything spills over, and keeps its shape.
             Kind::Img if narrow => 0.0,
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
-            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }
     /// The picture, asked for if this is the first anyone's heard of it.
@@ -397,12 +436,12 @@ impl El {
     fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0) }
     pub(crate) fn icon_size(&self) -> f32 { val(self.style.size(), Num(5.0)).0 * Window::unit() }
 
-    fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
+    pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
     fn inner_h(self: &Rc<Self>) -> f32 { (self.h() - self.pad_y()).max(0.0) }
 
     fn compute_w(self: &Rc<Self>) -> f32 {
         let p = self.parent.upgrade().unwrap();
-        let cell = (p.kind == Kind::Grid).then(|| { p.children(); p.cells_x()[self.index.get()].size });
+        let cell = (p.kind == Kind::Grid).then(|| if let Some((list, across)) = p.tiled() { list.row(self).map_or(0.0, |i| across.xs[i].size) } else { p.children(); p.cells_x()[self.index.get()].size });
         if let Len::Pct(f) = self.len(X) { return self.limit(X, f * cell.unwrap_or_else(|| p.inner_w())) }
         if p.kind == Kind::H { p.children(); return p.main().sizes[self.index.get()] }
         let full = cell.unwrap_or_else(|| p.inner_w());
@@ -417,13 +456,14 @@ impl El {
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, || self.pad_y() + match self.kind {
             Kind::V => self.total(El::nat_h),
+            Kind::Grid if let Some((list, _)) = self.tiled() => list.down().map_or(0.0, |d| d.end),
             Kind::Grid => ends(&self.arranged(Y, Room::Most, self.inner_w())),
             Kind::H if !self.wraps() => self.flow().iter().map(El::nat_h).fold(0.0, f32::max),
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
-            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }
     /// What children come to along this element, gaps and rows that aren't built included.
@@ -522,7 +562,7 @@ impl El {
     }
 
     /// What places the children of a grid.
-    fn arranger(&self) -> Rc<dyn Arrange> {
+    pub(crate) fn arranger(&self) -> Rc<dyn Arrange> {
         if let Some(l) = self.style.by() { return l.get().0 }
         Rc::new(Grid { cols: val(self.style.cols(), Tracks::from(Len::Fill(1.0))), rows: val(self.style.rows(), Tracks::from(Len::Fit)) })
     }
@@ -534,17 +574,21 @@ impl El {
         let mut placed = self.arranger().place(&Ask { axis, room, width: width / unit, gap: self.gap() / unit, kids: &kids }).into_iter();
         all.iter().map(|k| if k.in_flow() { placed.next().map_or(Tile::default(), |c| Tile { at: c.at * unit, size: (c.size * unit).max(0.0), x: c.x.map(|x| x * unit) }) } else { Tile::default() }).collect()
     }
-    fn compute_cells_x(self: &Rc<Self>) -> Vec<Tile> { let w = self.inner_w(); self.arranged(X, Room::Of(w), w) }
-    fn compute_cells_y(self: &Rc<Self>) -> Vec<Tile> { self.arranged(Y, if self.scrolls(Y) { Room::Most } else { Room::Of(self.inner_h()) }, self.inner_w()) }
+    /// The same, from what a loop has of all its rows.
+    fn picked(self: &Rc<Self>, list: &Rows, of: &[Tile]) -> Vec<Tile> { self.children().0.iter().map(|k| list.row(k).map_or(Tile::default(), |i| of[i])).collect() }
+    fn compute_cells_x(self: &Rc<Self>) -> Vec<Tile> { if let Some((l, across)) = self.tiled() { return self.picked(&l, &across.xs) } let w = self.inner_w(); self.arranged(X, Room::Of(w), w) }
+    fn compute_cells_y(self: &Rc<Self>) -> Vec<Tile> { if let Some((l, _)) = self.tiled() && let Some(d) = l.down() { return self.picked(&l, &d.cells) } self.arranged(Y, if self.scrolls(Y) { Room::Most } else { Room::Of(self.inner_h()) }, self.inner_w()) }
     fn compute_cell_positions(self: &Rc<Self>) -> Placed {
         let ([left, top, ..], xs, ys, kids) = (self.pad(), self.cells_x(), self.cells_y(), self.children().0);
         let within = |k: &Rc<El>, a: Axis, cell: Tile| cell.at + match k.cell_align(a, self) { Align::Center => (cell.size - k.size(a)) / 2.0, Align::End => cell.size - k.size(a), _ => 0.0 };
         let at = kids.iter().enumerate().map(|(i, k)| if k.in_flow() { ((left + within(k, X, Tile { at: ys[i].x.unwrap_or(xs[i].at), ..xs[i] })) as f64, (top + within(k, Y, ys[i])) as f64) } else { (0.0, 0.0) }).collect();
-        Placed { at, end: (top + ends(&ys)) as f64 }
+        let end = self.tiled().and_then(|t| t.0.down()).map_or_else(|| ends(&ys), |d| d.end);
+        Placed { at, end: (top + end) as f64 }
     }
 
     fn compute_positions(self: &Rc<Self>) -> Placed {
         if self.kind == Kind::Grid { return self.compute_cell_positions() }
+        if self.kind == Kind::Text { return Placed { at: self.children().0.iter().map(|k| { let r = k.part_box(); (r.x as f64, r.y as f64) }).collect(), end: 0.0 } }
         let all = self.children();
         let (kids, mut skips) = (&all.0, all.skips().iter().peekable());
         let [left, top, ..] = self.pad();
@@ -650,7 +694,7 @@ impl crate::element::Style {
 }
 
 /// Where the last of some cells ends.
-fn ends(cells: &[Tile]) -> f32 { cells.iter().map(|c| c.at + c.size).fold(0.0, f32::max) }
+pub(crate) fn ends(cells: &[Tile]) -> f32 { cells.iter().map(|c| c.at + c.size).fold(0.0, f32::max) }
 
 /// The level `l` where every `clamp(weight * l, lo, hi)` adds up to `space`. The sum is piecewise
 /// linear in `l`, so walk its corners and interpolate.

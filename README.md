@@ -157,6 +157,13 @@ use oi_ui::prelude::*;
 ui! { Note() = <text wrap=pretty>"Some of it "<text weight=bold color=primary>"stands out"</>"."</> }
 ```
 
+With `onClick` a part is a link, which can break across lines and which Tab and screen readers find:
+
+```rust
+use oi_ui::prelude::*;
+ui! { Terms(open: bool) = <text>"Read the "<text onClick={|| open = true} color=primary underline>"terms and conditions"</>" first."</> }
+```
+
 **Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own:
 
 ```rust,ignore
@@ -219,7 +226,8 @@ ui! {
 - `eager` is for effects that must run for every row. It doesn't make anything faster.
 - `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
 - `onNearEnd` on the scrolling container says when to load more, once each time the list grows.
-- Every row is still built when nothing around the list scrolls, when the list's width comes from its widest row, or when something centres or spreads it by its total height.
+- In a `<grid>` or a layout of your own it works the same if the loop is all there is in it. Give `h=` if you can: without it, tiles of different heights may change column after a jump into the middle of the list.
+- Every row is still built when nothing around the list scrolls, when the list's width comes from its widest row, or when something centres or spreads it by its total height. In a grid, also when a column fits its content, or when a row has a `colSpan` or a `row` of its own.
 
 See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
@@ -256,7 +264,7 @@ tools/wayland.py check
 
 - Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
 - No sticky headers, multi-touch or rich text input.
-- No app-wide shortcuts. Rows in a custom layout are all built, not only those near the screen. Nothing can be drawn over a `foreign` element.
+- No app-wide shortcuts. Nothing can be drawn over a `foreign` element.
 - No [reactive SVG](sloproadmap/inline-svg.md).
 - Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
 - A panic stops the app, and the message only appears in the console.

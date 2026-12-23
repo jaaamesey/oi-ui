@@ -15,36 +15,34 @@ impl<T: Clone> Val<T> {
 /// A length. Bare numbers are units of a quarter rem.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Len { #[default] Fit, U(f32), Pct(f32), Fill(f32), Hairline }
-impl From<i32> for Len { fn from(v: i32) -> Self { Len::U(v as f32) } }
-impl From<usize> for Len { fn from(v: usize) -> Self { Len::U(v as f32) } }
-impl From<f32> for Len { fn from(v: f32) -> Self { Len::U(v) } }
-impl From<f64> for Len { fn from(v: f64) -> Self { Len::U(v as f32) } }
-
 impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
 
 /// A plain number, written as an integer or a float.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub struct Num(pub f32);
 impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.fmt(f) } }
-impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
-impl From<usize> for Num { fn from(v: usize) -> Self { Num(v as f32) } }
-impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
 /// A bare prop: all the way.
 impl From<bool> for Num { fn from(v: bool) -> Self { Num(v as u8 as f32) } }
-impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
-impl PartialEq<i32> for Num { fn eq(&self, o: &i32) -> bool { self.0 == *o as f32 } }
-impl PartialEq<f64> for Num { fn eq(&self, o: &f64) -> bool { self.0 == *o as f32 } }
-impl PartialOrd<i32> for Num { fn partial_cmp(&self, o: &i32) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
-impl PartialOrd<f64> for Num { fn partial_cmp(&self, o: &f64) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
-macro_rules! arithmetic {
-    ($($op:ident $f:ident $sign:tt),*) => { $(
-        impl core::ops::$op<f64> for Num { type Output = Num; fn $f(self, o: f64) -> Num { Num(self.0 $sign o as f32) } }
-        impl core::ops::$op<i32> for Num { type Output = Num; fn $f(self, o: i32) -> Num { Num(self.0 $sign o as f32) } }
-        impl core::ops::$op for Num { type Output = Num; fn $f(self, o: Num) -> Num { Num(self.0 $sign o.0) } }
-        impl core::ops::$op<Num> for f64 { type Output = Num; fn $f(self, o: Num) -> Num { Num(self as f32 $sign o.0) } }
-        impl core::ops::$op<Num> for i32 { type Output = Num; fn $f(self, o: Num) -> Num { Num(self as f32 $sign o.0) } }
+macro_rules! numbers {
+    ($($t:ident)*) => { $(
+        impl From<$t> for Len { fn from(v: $t) -> Self { Len::U(v as f32) } }
+        impl From<$t> for Num { fn from(v: $t) -> Self { Num(v as f32) } }
+        impl PartialEq<$t> for Num { fn eq(&self, o: &$t) -> bool { self.0 == *o as f32 } }
+        impl PartialOrd<$t> for Num { fn partial_cmp(&self, o: &$t) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
     )* };
 }
+/// Which `1 - t` needs. Only the types that a bare number can be, or `(1 - t).max(0)` would leave Rust with several to choose from.
+macro_rules! left { ($($t:ident)*: $ops:tt) => { $(left! { @ $t $ops })* }; (@ $t:ident ($($op:ident $f:ident),*)) => { $(impl core::ops::$op<Num> for $t { type Output = Num; fn $f(self, o: Num) -> Num { Num::from(self).$f(o) } })* } }
+/// One for whatever is a number, rather than one for each. Then Rust knows that `t - 1` is a `Num` before it knows what 1 is, so `(t - 1).max(0)` works.
+macro_rules! arithmetic {
+    ($($op:ident $f:ident $sign:tt $set:ident $g:ident),*) => { $(
+        impl<T: Into<Num>> core::ops::$op<T> for Num { type Output = Num; fn $f(self, o: T) -> Num { Num(self.0 $sign o.into().0) } }
+        impl<T: Into<Num>> core::ops::$set<T> for Num { fn $g(&mut self, o: T) { self.0 = self.0 $sign o.into().0 } }
+    )* };
+}
+numbers! { f32 f64 i32 u32 usize }
+left! { f64 i32: (Add add, Sub sub, Mul mul, Div div, Rem rem) }
+impl core::iter::Sum for Num { fn sum<I: Iterator<Item = Num>>(all: I) -> Num { Num(all.map(|n| n.0).sum()) } }
 impl Num {
     pub fn max(self, o: impl Into<Num>) -> Num { Num(self.0.max(o.into().0)) }
     pub fn min(self, o: impl Into<Num>) -> Num { Num(self.0.min(o.into().0)) }
@@ -53,7 +51,7 @@ impl Num {
 }
 impl From<Num> for f32 { fn from(n: Num) -> f32 { n.0 } }
 impl core::ops::Neg for Num { type Output = Num; fn neg(self) -> Num { Num(-self.0) } }
-arithmetic! { Add add +, Sub sub -, Mul mul *, Div div / }
+arithmetic! { Add add + AddAssign add_assign, Sub sub - SubAssign sub_assign, Mul mul * MulAssign mul_assign, Div div / DivAssign div_assign, Rem rem % RemAssign rem_assign }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Start, Center, End, Stretch, Between }
@@ -67,7 +65,7 @@ impl From<bool> for Scroll { fn from(on: bool) -> Self { if on { Scroll::Along }
 pub enum Edge { Inside, Center, Outside }
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
-pub enum Role { None, Text, Button, Checkbox, Radio, Switch, Slider, TextField, Heading, List, ListItem, Image, Tab, Menu, MenuItem, Dialog, Tooltip, Progress, /** Says itself when it appears or changes. */ Status }
+pub enum Role { None, Text, Button, Checkbox, Radio, Switch, Slider, TextField, Heading, List, ListItem, Image, Tab, Menu, MenuItem, Dialog, Tooltip, Progress, Link, /** Says itself when it appears or changes. */ Status }
 impl Role {
     /// Speaks for everything inside.
     pub(crate) fn is_whole(self) -> bool { !matches!(self, Role::None | Role::TextField | Role::List | Role::ListItem | Role::Menu | Role::Dialog) }
@@ -166,6 +164,7 @@ pub mod kw {
     pub const tab: Role = Role::Tab;
     pub const menu: Role = Role::Menu;
     pub const menuitem: Role = Role::MenuItem;
+    pub const link: Role = Role::Link;
     pub const dialog: Role = Role::Dialog;
     pub const tooltip: Role = Role::Tooltip;
     pub const progress: Role = Role::Progress;
@@ -199,7 +198,7 @@ pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask }
+pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask, /** Lies where part of a text is, so that can be pressed. */ Part }
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -258,6 +257,8 @@ props! { {
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
+    // Which part of the text it's in this is.
+    part: Num,
     // Transitions, see `morph.rs`. How it comes and goes, and how long that takes; and its name, by
     // which it turns into what else has that. Then what a transition of all that's inside goes by, how far along that is if it isn't up to
     // the clock, how named things get from place to place, and whether what isn't shown is kept as it was.

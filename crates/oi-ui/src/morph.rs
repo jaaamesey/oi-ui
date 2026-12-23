@@ -81,6 +81,28 @@ impl Form {
         let m = [f.m[0] + dx * f.far[0], f.m[1] + dx * f.far[1], f.m[2] + dy * f.far[0], f.m[3] + dy * f.far[1]];
         Form { m: m.map(|v| v / k), to: [f.to[0] - from[0] + dx * k, f.to[1] - from[1] + dy * k].map(|v| v / k), far: f.far.map(|v| v / k), ..f }
     }
+    /// The same in pixels that are this much smaller. It moves by whole ones where that's all there is to it, or letters would blur.
+    pub(crate) fn scaled(self, by: f32) -> Self {
+        let still = self.m == STILL.m && self.far == [0.0; 2];
+        Form { to: self.to.map(|v| if still { libm::roundf(v * by) } else { v * by }), far: self.far.map(|v| v / by), ..self }
+    }
+    /// What takes everything back to where it was, unless it's seen from its edge.
+    pub(crate) fn undo(&self) -> Option<Self> {
+        let ([a, b, d, e], [c, f], [g, h]) = (self.m, self.to, self.far);
+        // Of three by three, whose last is 1.
+        let last = a * e - b * d;
+        if last.abs() < 1e-4 { return None }
+        let m = [e - f * h, c * h - b, f * g - d, a - c * g].map(|v| v / last);
+        Some(Form { m, to: [(b * f - c * e) / last, (c * d - a * f) / last], far: [(d * h - e * g) / last, (b * g - a * h) / last], adds: false })
+    }
+    /// This, and then another.
+    pub(crate) fn then(&self, o: &Self) -> Self {
+        let rows = |f: &Self| [[f.m[0], f.m[1], f.to[0]], [f.m[2], f.m[3], f.to[1]], [f.far[0], f.far[1], 1.0]];
+        let (l, r) = (rows(o), rows(self));
+        let at = |i: usize, j: usize| l[i][0] * r[0][j] + l[i][1] * r[1][j] + l[i][2] * r[2][j];
+        let k = at(2, 2);
+        Form { m: [at(0, 0) / k, at(0, 1) / k, at(1, 0) / k, at(1, 1) / k], to: [at(0, 2) / k, at(1, 2) / k], far: [at(2, 0) / k, at(2, 1) / k], adds: false }
+    }
     pub fn bounds(&self, r: Rect) -> Rect {
         let at = |x: f32, y: f32| { let w = (1.0 + self.far[0] * x + self.far[1] * y).max(0.05); ((self.m[0] * x + self.m[1] * y + self.to[0]) / w, (self.m[2] * x + self.m[3] * y + self.to[1]) / w) };
         let all = [at(r.x, r.y), at(r.right(), r.y), at(r.x, r.bottom()), at(r.right(), r.bottom())];
@@ -333,7 +355,7 @@ fn shift(out: &mut Frame, from: usize, by: isize) {
         if let Some(m) = Rc::get_mut(m) { m.at = at }
     }
 }
-const STILL: Form = Form { m: [1.0, 0.0, 0.0, 1.0], to: [0.0; 2], far: [0.0; 2], adds: false };
+pub(crate) const STILL: Form = Form { m: [1.0, 0.0, 0.0, 1.0], to: [0.0; 2], far: [0.0; 2], adds: false };
 fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd { Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: opacity * w.opacity, bounds: all, layer: Some(layer), whole: Some(whole) } }
 
 fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl FnOnce(Walk)) {

@@ -356,7 +356,7 @@ fn node(n: &Node, scale: f32) -> accesskit::Node {
     let mut a = accesskit::Node::new(match n.role {
         Role::Button => accesskit::Role::Button, Role::Checkbox => accesskit::Role::CheckBox, Role::Radio => accesskit::Role::RadioButton,
         Role::Switch => accesskit::Role::Switch, Role::Slider => accesskit::Role::Slider, Role::Tab => accesskit::Role::Tab, Role::Menu => accesskit::Role::Menu, Role::MenuItem => accesskit::Role::MenuItem,
-        Role::Dialog => accesskit::Role::Dialog, Role::Tooltip => accesskit::Role::Tooltip, Role::Progress => accesskit::Role::ProgressIndicator, Role::Status => accesskit::Role::Status,
+        Role::Dialog => accesskit::Role::Dialog, Role::Tooltip => accesskit::Role::Tooltip, Role::Progress => accesskit::Role::ProgressIndicator, Role::Status => accesskit::Role::Status, Role::Link => accesskit::Role::Link,
         Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => accesskit::Role::MultilineTextInput, Role::TextField => accesskit::Role::TextInput, Role::Heading => accesskit::Role::Heading, Role::List => accesskit::Role::List,
         Role::ListItem => accesskit::Role::ListItem, Role::Image => accesskit::Role::Image, Role::Text => accesskit::Role::Label, Role::None => accesskit::Role::GenericContainer,
     });
@@ -372,7 +372,7 @@ fn node(n: &Node, scale: f32) -> accesskit::Node {
     let k = scale as f64;
     a.set_bounds(accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k });
     if n.disabled { a.set_disabled() }
-    else if matches!(n.role, Role::Button | Role::Checkbox | Role::Radio | Role::Switch | Role::Slider | Role::Tab | Role::MenuItem | Role::TextField) {
+    else if matches!(n.role, Role::Button | Role::Checkbox | Role::Radio | Role::Switch | Role::Slider | Role::Tab | Role::MenuItem | Role::Link | Role::TextField) {
         a.add_action(Action::Focus);
         if n.role == Role::TextField { a.add_action(Action::SetValue); a.add_action(Action::SetTextSelection) } else if n.role == Role::Slider { a.add_action(Action::Increment); a.add_action(Action::Decrement) } else { a.add_action(Action::Click) }
     }

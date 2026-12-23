@@ -298,12 +298,14 @@ ui! {
     Lettering() =
         turn := ease_from(0.0, 1.0, turning(20000))
         on := false
+        read := false
         drawn := ease(if on { 1.0 } else { 0.0 }, 300)
         <Group title="Type">
             <text wrap=balance style=headline color={linear(100, ["#3a45ff", "#c0389e", "#ff7a3d"])}>"Headings whose lines come out much the same length"</>
             <text wrap=pretty align=stretch color=on_surface_dim>
                 "Text to read has its breaks chosen "<text weight=bold color=on_surface>"over the whole para\u{ad}graph"</>", so its edge is even and its last line isn't a "
-                <text slant=12>"single"</>" "<text underline color=primary>"word"</>". Long words may hy\u{ad}phen\u{ad}ate."
+                <text slant=12>"single"</>" "<text underline color=primary>"word"</>". Long words may hy\u{ad}phen\u{ad}ate. "
+                <text underline color=primary onClick={|| read = !read}>{if read { "Links are part of it, and this one was pressed" } else { "Links are part of it, wherever their lines break" }}</>"."
             </>
             <text lines=1 color=on_surface_faint>"Too long for one line, so it ends in an ellipsis rather than running off the edge"</>
             <h gap=4 align=center>

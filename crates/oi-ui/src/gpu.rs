@@ -1,6 +1,6 @@
 //! The wgpu renderer: one pipeline, one instanced draw per damaged region, into a texture that keeps
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
-use crate::{Str, image::{self, Data}, paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows}, raster::Path, stage::Drawn, text::{self, Make, Part, Picture, Placed}, theme::{Color, Gradient, Paint, Shape}};
+use crate::{Str, image::{self, Data}, morph::{Form, STILL}, paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows}, raster::Path, stage::Drawn, text::{self, Make, Part, Picture, Placed}, theme::{Color, Gradient, Paint, Shape}};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
@@ -52,6 +52,19 @@ enum Op {
     Mask(u32),
     /// Blurs parts of what's being drawn on, or of the sheet that was just closed.
     Blur(Blurs),
+    /// Puts together, on a sheet of its own, what's behind something that's drawn on another: these quads, of which each is of one, and only in there.
+    Behind(usize, Range<u32>, [u32; 4]),
+}
+/// What's drawn on a sheet of its own for now, which began with the command `at`.
+struct Opened { sheet: usize, at: usize, behind: Option<usize> }
+/// How what began there is posed in the end.
+fn ending(cmds: &[Cmd], at: usize) -> Form {
+    let mut deep = 0;
+    for c in &cmds[at..] {
+        match c.layer { Some(Layer::Open) => deep += 1, Some(_) => deep -= 1, None => {} }
+        if deep == 0 { return if let Some(Layer::Pose(f, _)) = c.layer { f } else { STILL } }
+    }
+    STILL
 }
 /// Blurs that can all be done at once, since nothing's drawn between them that one of them would show. Going from one texture
 /// to another costs a lot more than what's drawn there does, so the first step of each is on the same sheet, then the second, and so on.
@@ -580,21 +593,23 @@ impl Gpu {
         let near = d.grow(1.0);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| { if quads.len() as u32 > *from { ops.push(Op::Quads(*from..quads.len() as u32)) } *from = quads.len() as u32 };
-        let mut open: Vec<Option<usize>> = Vec::new();
+        // Where each begins, and what's behind it if that has been asked for.
+        let mut open: Vec<Option<Opened>> = Vec::new();
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
-        for c in &frame.frame.cmds {
+        for (n, c) in frame.frame.cmds.iter().enumerate() {
             let inside = c.whole.or(c.layer.map(|_| c.bounds)).is_none_or(|w| w.intersect(*d).area() > 0.0);
             match c.layer {
                 Some(Layer::Open) => {
                     last = None;
                     let shows = inside && open.last().is_none_or(|o| o.is_some());
-                    open.push(shows.then(|| { flush(quads, ops, &mut from); let s = self.sheet(width, height); ops.push(Op::Open(s)); s }));
+                    open.push(shows.then(|| { flush(quads, ops, &mut from); let s = self.sheet(width, height); ops.push(Op::Open(s)); Opened { sheet: s, at: n, behind: None } }));
                     continue
                 }
                 Some(Layer::Mask(out)) => {
                     last = None;
-                    if let Some(Some(sheet)) = open.pop() {
+                    if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
+                        if let Some(b) = behind { self.sheets[b].free = true }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         // Wherever the mask has nothing, there's to be nothing.
@@ -607,7 +622,8 @@ impl Gpu {
                 }
                 Some(Layer::Close(blur)) => {
                     last = None;
-                    if let Some(Some(sheet)) = open.pop() {
+                    if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
+                        if let Some(b) = behind { self.sheets[b].free = true }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         let whole = c.whole.unwrap_or(c.bounds);
@@ -636,7 +652,8 @@ impl Gpu {
                 }
                 Some(Layer::Pose(form, blur)) => {
                     last = None;
-                    if let Some(Some(sheet)) = open.pop() {
+                    if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
+                        if let Some(b) = behind { self.sheets[b].free = true }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         // A pixel more, so that its edges are smooth where it's turned.
@@ -649,11 +666,9 @@ impl Gpu {
                             ops.push(Op::Blur(all))
                         }
                         let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
-                        // Moved by whole pixels where that's all there is to it, or letters would blur.
-                        let still = form.m == [1.0, 0.0, 0.0, 1.0] && form.far == [0.0; 2];
-                        let to = form.to.map(|v| if still { snap(v) } else { v * scale });
+                        let form = form.scaled(scale);
                         quads.push(Quad {
-                            color: form.m, shape: [to[0], to[1], form.far[0] / scale, form.far[1] / scale],
+                            color: form.m, shape: [form.to[0], form.to[1], form.far[0], form.far[1]],
                             clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
                             bounds: [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())],
                             extra: [cut(&clip, scale), if form.adds { 3.0 } else { 2.0 }, q.extra[2], 0.0], more: [c.opacity, 0.0, 0.0, 0.0], ..q
@@ -672,8 +687,30 @@ impl Gpu {
                 let joins = last.as_ref().is_some_and(|(i, since)| since.iter().all(|r| r.intersect(whole).area() <= 0.0) && matches!(&ops[*i], Op::Blur(all) if self.has_room(all, room, sigma)));
                 if !joins {
                     flush(quads, ops, &mut from);
+                    let mut on = None;
+                    if !open.is_empty() {
+                        let sheets: Vec<(usize, usize)> = open.iter().flatten().map(|o| (o.sheet, o.at)).collect();
+                        let sheet = open.last().unwrap().as_ref().unwrap().behind.unwrap_or_else(|| self.sheet(width, height));
+                        open.last_mut().unwrap().as_mut().unwrap().behind = Some(sheet);
+                        // Everything as it would be before it's posed, from the closest to the frame itself.
+                        let (all, mut to, mut found) = ([0.0, 0.0, width as f32, height as f32], Some(STILL), Vec::new());
+                        for i in (0..=sheets.len()).rev() {
+                            let Some(f) = to else { break };
+                            let of = if i > 0 { (SHEETS + sheets[i - 1].0 as u32) as f32 } else { 0.0 };
+                            found.push(Quad { rect: all, uv: [0.0, 0.0, 1.0, 1.0], color: f.m, clip: all, shape: [f.to[0], f.to[1], f.far[0], f.far[1]], bounds: all, extra: [0.0, 2.0, of, 0.0], more: [1.0, 0.0, 0.0, 0.0] });
+                            if i > 0 { to = ending(&frame.frame.cmds, sheets[i - 1].1).scaled(scale).undo().map(|u| u.then(&f)) }
+                        }
+                        let first = quads.len() as u32;
+                        quads.extend(found.into_iter().rev());
+                        from = quads.len() as u32;
+                        ops.push(Op::Behind(sheet, first..from, area));
+                        on = Some(sheet);
+                    }
                     last = Some((ops.len(), Vec::new()));
-                    ops.push(Op::Blur(Blurs::default()));
+                    ops.push(Op::Blur(Blurs { from: on, steps: Vec::new() }));
+                } else if let Some(i) = last.as_ref().unwrap().0.checked_sub(1) && let Op::Behind(.., a) = &mut ops[i] {
+                    let (x, y) = (a[0].min(area[0]), a[1].min(area[1]));
+                    *a = [x, y, (a[0] + a[2]).max(area[0] + area[2]) - x, (a[1] + a[3]).max(area[1] + area[3]) - y];
                 }
                 let Op::Blur(all) = &mut ops[last.as_ref().unwrap().0] else { unreachable!() };
                 let r = rect.at(c.x, c.y);
@@ -692,7 +729,7 @@ impl Gpu {
         let target = self.target.as_ref().unwrap();
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
-        let whole = ops.iter().any(|o| matches!(o, Op::Blur(b) if b.from.is_none())).then(|| self.binding(&view));
+        let whole = ops.iter().any(|o| matches!(o, Op::Behind(..)) || matches!(o, Op::Blur(b) if b.from.is_none())).then(|| self.binding(&view));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let begin = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool, pipeline: &wgpu::RenderPipeline| {
             let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
@@ -727,6 +764,16 @@ impl Gpu {
                         p.draw(0..4, at..at + s.quads.len() as u32);
                         at += s.quads.len() as u32;
                         of = &self.sheets[s.sheet].bind;
+                    }
+                }
+                Op::Behind(sheet, of, area) => {
+                    drop(pass.take());
+                    let mut p = begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pose.as_ref().unwrap()[0]);
+                    p.set_scissor_rect(area[0], area[1], area[2], area[3]);
+                    for i in of.clone() {
+                        let id = quads[i as usize].extra[2] as u32;
+                        p.set_bind_group(0, if id >= SHEETS { &self.sheets[(id - SHEETS) as usize].bind } else { whole.as_ref().unwrap() }, &[]);
+                        p.draw(0..4, i..i + 1);
                     }
                 }
                 Op::Quads(range) => {

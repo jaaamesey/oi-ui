@@ -135,6 +135,9 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
     let Some(s) = &el.scroll else { return false };
     if SCROLLING.with(Cell::get) == el.id { return false }
     let mut changed = false;
+    // Giving in builds rows, which can hold loops of their own that want to be in here.
+    let odd: Vec<_> = s.lists.borrow().iter().filter_map(Weak::upgrade).filter(|l| l.is_odd()).collect();
+    for l in odd { l.give_in(); changed = true }
     for a in BOTH {
         let at = raw(el, a);
         if at == 0.0 { continue }
@@ -144,8 +147,7 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
             let Some((row, past)) = pinned(el, a, &l) else { return l.at(to, el).is_some() };
             let Some(top) = l.top(row, el) else { return true };
             // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
-            let next = || if row + 1 < l.len() { l.top(row + 1, el) } else { None };
-            top > to + 0.01 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || next().is_some_and(|n| n < to - 0.01)
+            top > to + 0.01 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.01, el)
         });
         if at != to || lost() { go(el, a, to); changed = true }
     }

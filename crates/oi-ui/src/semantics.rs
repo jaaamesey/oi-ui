@@ -12,6 +12,7 @@ pub struct Field { pub size: f32, pub weight: f32, pub tracking: f32, pub font: 
 fn role(el: &El) -> Role {
     match el.style.role() {
         Some(r) => r.get(),
+        None if el.kind == Kind::Part => if el.style.on_click().is_some() { Role::Link } else { Role::Text },
         None if el.kind == Kind::Text => Role::Text,
         None if el.kind == Kind::Input => Role::TextField,
         // One with nothing said about it is decoration.
@@ -55,6 +56,7 @@ fn collect(stage: &Stage, view: Option<Rect>) -> Vec<Node> {
 fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
     let label = match el.style.label() {
         Some(l) => l.get(),
+        None if el.kind == Kind::Part => el.said().map(|s| s.0).unwrap_or_default(),
         None if role == Role::TextField => val(el.style.placeholder(), "".into()),
         None if matches!(role, Role::List | Role::ListItem | Role::Menu | Role::Dialog) => "".into(),
         None => { let mut s = String::new(); text_in(el, &mut s); s.into() }
@@ -75,7 +77,10 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &m
     let at = (at.0 + by.0, at.1 + by.1);
     let role = role(el);
     if val(el.style.opacity(), Num(1.0)).0 <= 0.0 && role == Role::None { return }
-    if role != Role::None {
+    // A text with links in it is read bit by bit. A heading is one thing, and then what's in it.
+    let parts = el.kind == Kind::Text && !el.children().0.is_empty();
+    if parts && role != Role::Text { out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h()))) }
+    else if role != Role::None && !parts {
         out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h())));
         if role.is_whole() { return }
     }
@@ -86,6 +91,7 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &m
     let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &placed.at, (v.x as f64 - left, v.y as f64 - top), (v.right() as f64 - left, v.bottom() as f64 - top)));
     for i in range {
         let (k, (x, y)) = (&kids[i], placed.at[i]);
+        if parts && role != Role::Text && k.style.on_click().is_none() { continue }
         if k.in_flow() { visit(stage, k, (left + x, top + y), view, out) }
     }
 }

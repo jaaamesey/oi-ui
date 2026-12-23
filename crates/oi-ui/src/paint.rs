@@ -267,6 +267,11 @@ impl El {
                 let mut end = 0;
                 if let Some(parts) = s.spans() { for p in parts.get().iter() { let from = end; end += p.text.get().len(); lined(&p.style, from..end, p.style.color().map_or(color, |c| c.get().first())) } }
             }
+            // Nothing else could be drawn around it, so it shows by itself that the keyboard is on it.
+            Kind::Part => if s.focus_ring().is_none() && s.on_click().is_some() && *crate::animate::clocks().ringed.it() == self.id {
+                let (at, ink) = (self.offset(), self.said().and_then(|s| s.1).unwrap_or_else(|| self.parent.upgrade().map_or(self.ink(), |p| val(p.style.color(), p.ink().into()).first())));
+                for r in self.pieces() { out.push(Item::Box { rect: r.at(-at.0 as f32, -at.1 as f32).grow(px(Len::U(0.5))), r: px(Len::U(1.0)), color: ink, stroke: px(Len::U(0.5)), blur: 0.0, smooth: 0.0 }) }
+            },
             Kind::Input => self.paint_input(&mut out, left, top, color()),
             Kind::Icon => out.push(Item::Icon {
                 path: val(s.path(), "".into()), x: left, y: top, size: self.icon_size(), stroke: val(s.stroke(), Num(0.0)).0, color: paint(),
@@ -320,8 +325,8 @@ pub struct Cmd {
 /// How far something blurred spreads. Past this it can't be seen.
 pub(crate) const REACH: f32 = 3.0;
 impl Cmd {
-    /// All it has to do with, if it's one end of something drawn apart.
-    pub(crate) fn reach(&self) -> Rect { if self.layer.is_some() { self.whole.unwrap_or(self.bounds) } else { self.bounds } }
+    /// All it has to do with: where it's drawn, and what it blurs or is part of.
+    pub(crate) fn reach(&self) -> Rect { self.whole.map_or(self.bounds, |w| w.union(self.bounds)) }
     fn same(&self, o: &Cmd) -> bool {
         Rc::ptr_eq(&self.items, &o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && (self.layer, self.whole) == (o.layer, o.whole)
     }
@@ -424,6 +429,12 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let s = &el.style;
     w.inert |= val(s.inert(), false);
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
+    if el.kind == Kind::Part {
+        // It has a place for each line it's on, rather than one around all of them.
+        let at = el.offset();
+        if !w.inert && el.style.on_click().is_some() { for r in el.pieces() { w.out.hits.push(Hit { el: el.clone(), rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32), clip: w.clip.rect }) } }
+        return
+    }
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
