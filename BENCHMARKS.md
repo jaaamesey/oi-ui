@@ -11,9 +11,10 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ## In short
 
 - **It downloads about 1 MB gzipped, against 11 KB (Solid) and 71 KB (React).** 150 of that is fonts; most of the rest is text shaping and font parsing.
-- Toggling takes the least work at either size. Typing, adding and deleting are close between all three, and at 100 todos the DOM apps are a little ahead.
-- **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here.
-- **It starts slower**: about 2× their CPU. The adapter request alone took 150 ms here, in software.
+- Toggling takes the least work at either size. At 1000 todos deleting and filtering do too, and typing and adding are close.
+- **At 100 todos typing and deleting take about 1.5 to 2× the DOM apps' CPU**, a few milliseconds more.
+- **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here, and frames also arrived 2 to 4× later, on a software GPU.
+- **It starts slower**: about 2× their CPU, and 2 to 3× as long until something shows. The adapter request alone took 150 ms here, in software.
 - Memory, page and GPU process together: 3 to 5% less than theirs at 1000 todos, 12% more at 100.
 - The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui builds and lays out every row too, but only paints and describes those near the screen.
 
@@ -74,15 +75,15 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ```
 1000 todos
                           ms  computations   allocations
-start                 46.783         16641        212080
-type a letter          0.083             3            64
-move the mouse         0.005             0             6
-toggle one             2.086           113          3194
-scroll one frame       0.177            15           136
-resize                 5.350          5124         14691
-toggle all             4.861          2671          9995
-filter                 1.760            13          2479
-memory               25161.2 KiB, 25.2 a row
+start                 45.285         16668        178568
+type a letter          0.158             5            75
+move the mouse         0.006             0             6
+toggle one             2.535           113          3194
+scroll one frame       0.212            15           149
+resize                 9.645          5152         14795
+toggle all             7.026          2671          9773
+filter                 3.526            13          2481
+memory               22146.5 KiB, 22.1 a row
 ```
 
 Typing, hovering and scrolling cost the same with 100 todos as with 1000.

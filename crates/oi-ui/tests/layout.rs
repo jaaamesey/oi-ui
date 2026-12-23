@@ -159,13 +159,14 @@ ui! {
 
 #[test]
 fn far_corners_redraw_as_separate_small_regions() {
-    let mut set = None;
-    let mut h = Harness::new(Window::default(), |_| {
+    let set = std::rc::Rc::new(std::cell::Cell::new(None));
+    let put = set.clone();
+    let mut h = Harness::new(Window::default(), move |_| {
         let (a, b) = (Signal::new(1), Signal::new(1));
-        set = Some((a, b));
+        put.set(Some((a, b)));
         oi_ui::element::component(Clocks::props().a(a).b(b));
     });
-    let (a, b) = set.unwrap();
+    let (a, b) = set.get().unwrap();
     a.set(2);
     b.set(2);
     h.wait(17.0);
@@ -223,4 +224,49 @@ fn a_wrapping_row_shares_its_lines_and_its_tiles_can_ask_how_wide_they_are() {
     let b = boxes(&h);
     let tops: Vec<_> = [1, 3, 5, 6].iter().map(|i| [b[*i][0], b[*i][2]]).collect();
     assert_eq!(tops, [[0.0, 180.0], [188.0, 180.0], [0.0, 240.0], [248.0, 152.0]].map(|[x, w]: [f32; 2]| [x, w]), "{b:?}");
+}
+
+ui! {
+    /// Asking for room from an effect, while the interface is still being put together.
+    Logged = <h w=fill><v w=fill><Logger /></><v w=100 /></>
+    Logger =
+        seen := 0.0
+        effect(|| seen = space.w.0)
+        <text>"room {seen}"</>
+
+    /// The wrong way round: whether there's room depends on what's shown, which depends on that.
+    Dithering =
+        compact := false
+        <h w=fill h=5><v w=fill><Meter compact={compact} /></><text nowrap>{if compact { "x" } else { "a long label that takes up a great deal of room in the row" }}</></>
+    Meter(compact: bool) =
+        effect(|| compact = space.w < 120)
+        <text nowrap>"m"</>
+
+    /// Nothing here bends, so what's left of the height is plain.
+    Panel = <h h=fill align=start><v h=fill><icon path="M0 0 L1 1" size=5 /><text nowrap>"A few words"</><v h=fill><Body /></></></>
+    Body = <text nowrap>{if space.h > 100 { "tall" } else { "short" }}</>
+
+    Page = <v scroll h=fill><Screenful /></>
+    Screenful = <v min_h={space.h}><text>"page"</></>
+}
+
+#[test]
+fn an_effect_can_ask_for_room_from_the_start() {
+    assert!(show(800.0, 600.0, mount!(Logged)).find("room 100").is_some());
+}
+
+#[test]
+fn effects_that_set_each_other_off_are_stopped_with_a_warning() {
+    let mut h = show(800.0, 600.0, mount!(Dithering));
+    assert!(warnings().iter().any(|w| w.contains("setting each other off") || w.contains("keep setting")), "{:?}", warnings());
+    let before = boxes(&h);
+    h.wait(200.0);
+    assert_eq!(boxes(&h), before, "and the picture holds still");
+}
+
+#[test]
+fn room_is_known_wherever_nothing_bends_and_inside_a_scroller() {
+    assert!(show(800.0, 600.0, mount!(Panel)).find("tall").is_some() && warnings().is_empty(), "{:?}", warnings());
+    let h = show(800.0, 600.0, mount!(Page));
+    assert_eq!(boxes(&h)[1][3], 600.0);
 }

@@ -350,13 +350,25 @@ pub(crate) fn invalidate_layout() {
 
 pub(crate) fn live_nodes() -> usize { rt(|r| r.nodes.len - r.free.len()) }
 
+/// Whether effects are queued, for when it's safe to run them.
+pub(crate) fn effects_waiting() -> bool { rt(|r| !r.effects.is_empty()) }
+
 fn flush() {
     if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) { return }
-    let mut budget = 100_000;
+    let (mut ran, mut runs) = (0, alloc::collections::BTreeMap::new());
     while let Some(e) = rt(|r| r.effects.pop_front()) {
+        ran += 1;
+        // Counting each one costs, so it only starts once something looks off.
+        if ran > 1000 {
+            let n: &mut u32 = runs.entry(e).or_default();
+            *n += 1;
+            if *n > 100 {
+                rt(|r| if let Some(n) = r.try_node(e) { n.state = State::Clean });
+                warn("effects keep setting each other off, so they were stopped and everything keeps its latest value. One of them writes something that changes what it read.".into());
+                continue
+            }
+        }
         if rt(|r| r.try_node(e).is_some()) { refresh(e) }
-        budget -= 1;
-        assert!(budget > 0, "oi-ui: effects keep triggering each other");
     }
     rt(|r| r.flushing = false);
 }

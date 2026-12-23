@@ -50,6 +50,7 @@ fn reopen() {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
+local!(static PAGE: Cell<(i32, i32)> = Cell::new((0, 0)));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
 struct Quiet;
@@ -79,7 +80,7 @@ pub fn run(app: impl FnOnce(Signal<Window>) + 'static) {
     });
 }
 
-async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
+async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String> {
     let make = |tag: &str, style: &str| {
         let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
         e.set_attribute("style", style).unwrap();
@@ -93,7 +94,7 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
-    let stage = Stage::new(measure(Window { w: 0.0, ..Default::default() }), app);
+    let stage = Stage::new(measure(Window::default()), app);
     HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
     listen();
     frame(now());
@@ -112,8 +113,10 @@ fn measure(old: Window) -> Window {
     let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
     // The visual viewport shrinks when an on-screen keyboard opens; the page doesn't.
     let (vw, vh) = w.visual_viewport().map_or((number(w.inner_width()), number(w.inner_height())), |v| (v.width() * v.scale(), v.height() * v.scale()));
-    // Zooming in changes what's seen of the page, not its size.
-    let (vw, vh) = if zoomed() && old.w > 0.0 { (old.w, old.h) } else { (vw as f32, vh as f32) };
+    // Zooming in changes what's seen of the page, not its size, unless the page itself was resized.
+    let page = document().document_element().map_or((0, 0), |e| (e.client_width(), e.client_height()));
+    let same = PAGE.with(|p| p.replace(page)) == page;
+    let (vw, vh) = match zoomed() { false => (vw as f32, vh as f32), _ if same => (old.w, old.h), _ => (page.0 as f32, page.1 as f32) };
     let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
     let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
     let hash = w.location().hash().unwrap_or_default();
@@ -144,6 +147,8 @@ fn listen() {
     on(&canvas, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
         let _ = c.set_pointer_capture(e.pointer_id());
         let (id, x, y) = at(&e);
+        // The first finger down means none were, whatever we last heard.
+        if e.is_primary() { host(|h| h.stage.release()); }
         send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
     });
     on(&canvas, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
@@ -160,7 +165,7 @@ fn listen() {
     on(&canvas, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
     on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
-    for name in ["mousedown", "touchend"] { on(&canvas, name, |e: dom::Event| e.prevent_default()) }
+    for name in ["mousedown", "touchend"] { on(&canvas, name, |e: dom::Event| if e.cancelable() { e.prevent_default() }) }
     on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };

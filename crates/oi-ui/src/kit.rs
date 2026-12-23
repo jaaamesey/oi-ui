@@ -20,7 +20,7 @@ ui! {
         wash := use_ease(if disabled { 0.0 } else if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
         shown := if face.a == 0.0 { ink.alpha(wash) } else { face.mix(ink, wash) }
 
-        <h r=full px=4 h=9 justify=center gap=2 bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
+        <h r=full px=4 py=1 min_h=9 justify=center gap=2 bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
             role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
             {children}
             <FocusRing on={ring} />

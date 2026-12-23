@@ -19,6 +19,8 @@ impl From<i32> for Len { fn from(v: i32) -> Self { Len::U(v as f32) } }
 impl From<f32> for Len { fn from(v: f32) -> Self { Len::U(v) } }
 impl From<f64> for Len { fn from(v: f64) -> Self { Len::U(v as f32) } }
 
+impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
+
 /// A plain number, written as an integer or a float.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub struct Num(pub f32);
@@ -132,6 +134,9 @@ pub struct El {
     pub style: Style,
     pub parent: Weak<El>,
     pub(crate) content: OnceCell<Content>,
+    /// Builds what's inside, the first time anyone asks. By then everything around it is in place, so
+    /// it can ask for its room straight away.
+    build: Cell<Option<Box<dyn FnOnce()>>>,
     /// Position among the parent's elements, kept current by `El::children`.
     pub index: Cell<usize>,
     pub(crate) scope: Scope,
@@ -154,27 +159,35 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
     CURSOR.with(|k| { let mut k = k.borrow_mut(); k.parent = saved.0; core::mem::replace(&mut k.out, saved.1) })
 }
 
-pub(crate) fn make(kind: Kind, props: Props, parent: Weak<El>, kids: impl FnOnce()) -> Rc<El> {
+pub(crate) fn make(kind: Kind, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
     let edit = (kind == Kind::Input).then(crate::input::Edit::new);
     let style = Style(props.0.into_boxed_slice());
     let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll,
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll,
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
         effect(move || if focus.get() { crate::input::request_focus(&el) });
     }
-    let kids = collect(Rc::downgrade(&el), kids);
-    let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), Child::Slot(_) => None }).collect::<Option<Vec<_>>>();
-    let _ = el.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
     el
 }
 
+impl El {
+    pub(crate) fn content(self: &Rc<Self>) -> &Content {
+        if let Some(build) = self.build.take() {
+            let kids = collect(Rc::downgrade(self), || self.scope.run(build));
+            let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), Child::Slot(_) => None }).collect::<Option<Vec<_>>>();
+            let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
+        }
+        self.content.get().expect("oi-ui: content asked what's in its own container while being built")
+    }
+}
+
 /// Adds an element where the current component is building.
-pub fn el(kind: Kind, props: Props, kids: impl FnOnce()) {
+pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
     let parent = CURSOR.with(|k| k.borrow().parent.clone());
     push(Child::El(make(kind, props, parent, kids)));
 }

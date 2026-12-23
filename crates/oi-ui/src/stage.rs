@@ -43,7 +43,7 @@ pub struct Stage {
 pub struct Drawn { pub frame: Rc<paint::Frame>, pub damage: Vec<Rect>, pub window: Window }
 
 impl Stage {
-    pub fn new(window: Window, app: impl FnOnce(Signal<Window>)) -> Self {
+    pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
         let scope = Scope::new();
         scope.run(|| {
             let window = Signal::new(window);
@@ -54,7 +54,7 @@ impl Stage {
                 provide(Signal::new(Palette::default()));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
-                make(Kind::V, Props::default(), Weak::new(), || app(window))
+                make(Kind::V, Props::default(), Weak::new(), move || app(window))
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
@@ -72,6 +72,8 @@ impl Stage {
         clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
     }
 
+    /// Lets go of whatever is held down, for when the host missed it ending.
+    pub fn release(&mut self) { if let Some(p) = &self.press { let id = p.id; self.event(Event::Cancel { id }, self.now) } }
     /// Forgets what's on screen, so the next frame draws all of it.
     pub fn redraw(&mut self) { self.last_size = (0.0, 0.0, 0.0) }
     /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
@@ -95,10 +97,15 @@ impl Stage {
             if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
         });
         self.settle(false);
+        let size = { let w = self.window.peek(); (w.w, w.h, w.scale) };
+        if size != self.last_size && let Some(f) = &self.focus {
+            // A keyboard may have opened over it.
+            input::reveal(f);
+            self.settle(false);
+        }
         collect_garbage();
         let frame = self.frame.peek();
         let window = (*self.window.peek()).clone();
-        let size = (window.w, window.h, window.scale);
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
         let damage = if size == self.last_size { if Rc::ptr_eq(&self.shown, &frame) { return None } else { paint::damage(&self.shown.cmds, &frame.cmds, screen) } } else { alloc::vec![screen] };
         self.last_size = size;
@@ -122,7 +129,7 @@ impl Stage {
                 if !acting && self.window.peek().touch { write(el.style.focus(), false); continue }
                 self.set_focus(Some(el.clone()), true)
             }
-            if !self.frame.is_stale() && wanted.is_none() { return }
+            if !self.frame.is_stale() && wanted.is_none() && !effects_waiting() { return }
         }
         warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
     }
@@ -171,8 +178,10 @@ impl Stage {
         self.now = self.now.max(now);
         self.settle(false);
         let scope = self.scope;
+        let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
         batch(|| scope.run(|| self.handle(e)));
         self.settle(true);
+        if typed && let Some(f) = self.focus.as_ref().filter(|f| f.edit.is_some()) { input::reveal(f); self.settle(true) }
     }
 
     fn handle(&mut self, e: Event) {

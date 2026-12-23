@@ -12,7 +12,8 @@
 //! comes from above: a size that depends on content is skipped in favour of the parent's own offer.
 //!   space.w: a fixed, filled or percentage width, else whatever the parent offers.
 //!   space.h: the same, or unbounded where nothing above settles it.
-//! One case is a contradiction by nature: filling the height left in a column by content that wraps,
+//! Elements build what's inside them only when it's first needed, so asking for room always finds the
+//! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
 use crate::{element::*, reactive::{Id, Value, property}, text::{Shaped, shape}, window::{Live, Window}};
@@ -100,7 +101,7 @@ impl El {
 
     /// Child elements, with branches and loops flattened out.
     pub fn children(self: &Rc<Self>) -> Kids {
-        match self.content.get() { Some(Content::Fixed(k)) => k.clone(), Some(_) => (*self.live_children()).clone(), None => Kids::new(Vec::new()) }
+        match self.content() { Content::Fixed(k) => k.clone(), Content::Live(_) => (*self.live_children()).clone() }
     }
     /// Narrowest width that doesn't cut content.
     pub fn min_w(self: &Rc<Self>) -> f32 { self.styled(X).unwrap_or_else(|| self.min_w_of_content()) }
@@ -140,7 +141,7 @@ impl El {
             match c { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| flatten(c, out)) }
         }
         let mut out = Vec::new();
-        if let Some(Content::Live(kids)) = self.content.get() { kids.iter().for_each(|c| flatten(c, &mut out)) }
+        if let Content::Live(kids) = self.content() { kids.iter().for_each(|c| flatten(c, &mut out)) }
         Kids::new(out)
     }
 
@@ -159,10 +160,13 @@ impl El {
     fn pad_y(&self) -> f32 { let p = self.pad(); p[1] + p[3] }
     fn gap(&self) -> f32 { px(val(self.style.gap(), Len::U(0.0))) }
     fn gaps(&self, n: usize) -> f32 { self.gap() * n.saturating_sub(1) as f32 }
-    fn len(&self, a: Axis) -> Len { val(if a == X { self.style.w() } else { self.style.h() }, Len::Fit) }
+    fn len(&self, a: Axis) -> Len {
+        // Unbounded room, passed on as a size, says nothing.
+        match val(if a == X { self.style.w() } else { self.style.h() }, Len::Fit) { Len::U(u) if !u.is_finite() => Len::Fit, l => l }
+    }
     fn limits(&self, a: Axis) -> (f32, f32) {
         let (min, max) = if a == X { (self.style.min_w(), self.style.max_w()) } else { (self.style.min_h(), self.style.max_h()) };
-        (min.map_or(0.0, |v| px(v.get())), max.map_or(f32::INFINITY, |v| px(v.get())))
+        (min.map(|v| px(v.get())).filter(|v| v.is_finite()).unwrap_or(0.0), max.map_or(f32::INFINITY, |v| px(v.get())))
     }
     fn limit(&self, a: Axis, v: f32) -> f32 { let (min, max) = self.limits(a); v.min(max).max(min) }
     fn natural(&self, a: Axis, content: impl FnOnce() -> f32) -> f32 {
@@ -201,19 +205,27 @@ impl El {
         (outer - self.pad_x()).max(0.0)
     }
     fn compute_offer_h(self: &Rc<Self>) -> f32 {
-        if self.scrolls() || !self.definite(Y) { return f32::INFINITY }
+        if !self.definite(Y) { return f32::INFINITY }
         if let Some(column) = self.contradiction() {
             crate::reactive::warn(alloc::format!("layout contradiction: `space.h` in element #{} is what the rest of column #{} leaves over, which depends on the column's width, which comes from its content. It was treated as unbounded. Giving the column a width settles it.", self.id, column.id));
             return f32::INFINITY
         }
         (self.h() - self.pad_y()).max(0.0)
     }
+    /// Whether the height wanted depends on the width given.
+    fn bends(self: &Rc<Self>) -> bool {
+        match self.kind {
+            Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
+            Kind::V | Kind::H => self.wraps() || self.flow().iter().any(|k| k.styled(Y).is_none() && k.bends()),
+            _ => false,
+        }
+    }
     /// The column, if any, whose content decides both its width and what's left of its height for this.
     fn contradiction(self: &Rc<Self>) -> Option<Rc<El>> {
         let p = self.parent.upgrade()?;
         match self.len(Y) {
             Len::U(_) | Len::Hairline => None,
-            Len::Fill(_) if p.kind == Kind::V && !p.definite(X) && p.flow().iter().any(|k| k.len(Y) == Len::Fit) => Some(p),
+            Len::Fill(_) if p.kind == Kind::V && !p.definite(X) && p.flow().iter().any(|k| k.len(Y) == Len::Fit && k.bends()) => Some(p),
             _ => p.contradiction(),
         }
     }
@@ -396,7 +408,7 @@ impl El {
     fn compute_lines(self: &Rc<Self>) -> Shaped {
         let s = self.shaped();
         // The width came from this text unless a parent decided it; one line stays one line either way.
-        if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.max <= self.inner_w() { (*s).clone() } else { s.broken(self.inner_w()) }
+        if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { (*s).clone() } else { s.broken(self.inner_w()) }
     }
 }
 

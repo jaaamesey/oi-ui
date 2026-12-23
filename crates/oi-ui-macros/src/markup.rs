@@ -106,7 +106,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 TokenStream::new()
             } else { close(t, scope, &name)? }
         };
-        return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, || { #kids });));
+        return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, move || { #kids });));
     }
 
     // Lowercase tags beyond the primitives are the default component set.

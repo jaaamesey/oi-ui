@@ -43,7 +43,7 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Layout.** Each size is its own node, solved when asked for, in an order that can't loop: widths, then heights, then positions. Nothing is measured and laid out again. [A test](examples/todomvc/tests/app.rs) holds the whole app to one evaluation per value per frame.
 
-**Container queries.** `space.w` is the room the container offers, siblings included, and can change what's rendered, not only how. It never depends on content, so asking can't loop. One case is a contradiction by nature: `space.h` in a fill, in a column whose own width comes from its content. Style alone gives it away, so nothing is tried and undone: the height counts as unbounded and a warning says how to settle it. [Random trees](crates/oi-ui/tests/random.rs) hold layout to one answer from any order and any history.
+**Container queries.** `space.w` is the room the container offers, siblings included, and can change what's rendered, not only how. It never depends on content, so layout can't loop. One case is a contradiction by nature: `space.h` in a fill, next to text that wraps, in a column whose own width comes from its content. Style alone gives it away, so nothing is tried and undone: the height counts as unbounded and a warning says how to settle it. [Random trees](crates/oi-ui/tests/random.rs) hold layout to one answer from any order and any history. Effects can still chase each other by writing what they read; those are stopped with a warning.
 
 **Tokens** come through context. `bg=surface` reads `Palette`, `r=xl` reads `Radii`, `style=label` reads `Type`, from the nearest `<provide>`. Declare your own `Palette` type and bare names resolve to it, so typos don't compile.
 
@@ -70,6 +70,9 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 - Not yet run on an iPhone.
 - Touch text editing: no long-press menu, loupe or selection handles.
 - Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
+- Images.
+- Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
+- A panic stops the app where it is, with a message only in the console.
 - Emoji and scripts beyond Latin, Greek and Cyrillic: no fonts for them, so they show as boxes.
 - Async and suspense, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.

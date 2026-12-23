@@ -75,3 +75,22 @@ fn nothing_is_solved_twice_in_a_frame() {
     for _ in 0..20 { h.wait(16.0); let r = watch_repeats(); assert!(r.0 <= 1, "{r:?}") }
     assert!(warnings().is_empty(), "{:?}", warnings());
 }
+
+#[test]
+fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
+    let mut h = open(390.0, &(0..9).map(|i| format!("-todo {i}")).collect::<Vec<_>>().join("\n"));
+    h.stage.window.update(|w| w.touch = true);
+    for _ in 0..2 { h.tap("Text:todo 8"); }
+    let edit = h.get("Edit todo");
+    assert!(edit.focused);
+    h.resize(390.0, 400.0);
+    let r = h.get("Edit todo").rect;
+    assert!(r.y >= 0.0 && r.bottom() <= 400.0, "{r:?}");
+    h.text("!");
+    h.key("Enter");
+    assert!(rows(&h).contains(&"todo 8!".to_string()));
+}
+
+#[test]
+#[should_panic(expected = "could be any of these")]
+fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }

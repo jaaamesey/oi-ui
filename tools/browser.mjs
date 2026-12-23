@@ -94,6 +94,11 @@ try {
   for (const t of ["Water the plants", "Book the ferry to Gotland for the whole family, and ask about the dog"]) { await phone.page.keyboard.type(t); await phone.page.keyboard.press("Enter") }
   await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
   assert.match(await phone.see(), /"1 left"/);
+  const text = phone.page.getByText("Water the plants", { exact: true });
+  await tap(text); await tap(text);
+  const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
+  assert(await editor.evaluate((e) => e === document.activeElement), "a double tap opens a focused editor");
+  await phone.page.keyboard.press("Escape");
   await shot(phone.page, "web-phone");
   // Pinching in enlarges the picture and nothing else: same layout, still usable, and back out again.
   const cdp = await phone.page.context().newCDPSession(phone.page);

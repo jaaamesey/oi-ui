@@ -87,7 +87,7 @@ ui! {
             } else {
                 <ToggleAll todos left />
             }
-            <input value={draft} placeholder="What needs to be done?" style=title weight=regular w=fill h=12 py=2.5
+            <input value={draft} placeholder="What needs to be done?" style=title weight=regular w=fill py=2.5
                 focus={focused} onEnter={add} />
         </>
 
@@ -113,7 +113,7 @@ ui! {
         <h role=listitem px=3 py=2 gap=2 bg={if hovered { pal.surface_low } else { pal.surface }} hover={hovered}>
             <Check value={t.done} label={t.title} />
             if editing {
-                <input value={draft} label="Edit todo" w=fill h=10 py=2 px=3 r=md bg=surface border=0.5 border_color=primary
+                <input value={draft} label="Edit todo" w=fill py=2 px=3 r=md bg=surface border=0.5 border_color=primary
                     focus={editing} onEnter={commit} onBlur={commit} onEscape={|| editing = false} />
             } else {
                 <v w=fill py=2 onDoubleClick={|| { draft = t.title; editing = true }}>

@@ -13,7 +13,7 @@ fn gpu() -> Gpu {
 }
 
 impl Harness {
-    pub fn new(window: Window, app: impl FnOnce(Signal<Window>)) -> Self {
+    pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
         let mut h = Harness { stage: Stage::new(window, app), now: 1000.0, gpu: None, last: None };
         h.wait(400.0);
         h
@@ -41,13 +41,25 @@ impl Harness {
     }
     #[track_caller]
     pub fn get(&self, query: &str) -> Node { self.find(query).unwrap_or_else(|| panic!("nothing called {query:?} in:\n{}", debug::semantics(&self.stage))) }
+    /// Like `get`, but won't guess between several.
+    #[track_caller]
+    fn only(&self, query: &str) -> Node {
+        let first = self.get(query);
+        let (role, name) = query.split_once(':').unwrap_or(("", query));
+        let exact = *first.label == *name;
+        let also = semantics::semantics(&self.stage).into_iter().filter(|n| (role.is_empty() || format!("{:?}", n.role).eq_ignore_ascii_case(role)) && if exact { *n.label == *name } else { n.label.to_lowercase().contains(&name.to_lowercase()) });
+        let names: Vec<_> = also.map(|n| format!("  #{} {:?}:{}", n.id, n.role, n.label)).collect();
+        assert!(query.starts_with('#') || names.len() < 2, "{query:?} could be any of these; add its role or use its id:\n{}", names.join("\n"));
+        first
+    }
+
     /// Where to press something, once it's been scrolled into view.
     #[track_caller]
     fn center(&mut self, query: &str) -> (f32, f32) {
-        let id = self.get(query).id;
+        let id = self.only(query).id;
         if let Some(el) = self.stage.by_id(id) { crate::input::reveal(&el) }
         self.frame();
-        let r = self.get(query).rect;
+        let r = self.get(&format!("#{id}")).rect;
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert!(self.stage.hit(x, y).contains(&id), "{query:?} (#{id}) can't be pressed: it's off screen or under something else at {x:.0},{y:.0}");
         (x, y)
@@ -157,7 +169,7 @@ NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
 ";
 
 /// Command-line entry: each argument is a command, run in order. `390x844@3` first sets the window.
-pub fn cli(app: impl FnOnce(Signal<Window>)) {
+pub fn cli(app: impl FnOnce(Signal<Window>) + 'static) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let (mut window, mut warned) = (Window::default(), 0);
     if let Some((size, scale)) = args.first().and_then(|a| a.split_once('@')).map(|(a, b)| (a.to_string(), b.to_string())) && let Some((w, h)) = size.split_once('x') {
