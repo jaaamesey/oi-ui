@@ -158,8 +158,8 @@ impl Harness {
             "type" => self.text(rest),
             "key" => self.key(rest),
             "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
-            "pad" => self.send(Event::Pad { x: n[0], y: n[1], dy: n[2], coasting: false }),
-            "padup" => self.send(Event::PadUp { glide: true }),
+            "pad" => self.send(Event::Pad { x: n[0], y: n[1], dy: n[2] }),
+            "padup" => self.send(Event::PadUp),
             "swipe" => self.swipe(n[0], n[1], n[2]),
             "down" | "move" | "up" => {
                 let (id, x, y, touch) = (1, n[0], n[1], self.stage.window.peek().touch);

@@ -13,10 +13,12 @@ pub enum Event {
     Leave,
     /// A wheel with notches, which stops at the edges.
     Wheel { x: f32, y: f32, dy: f32 },
-    /// Fingers moving on a trackpad. `coasting` when they've left it and the system carries on for them.
-    Pad { x: f32, y: f32, dy: f32, coasting: bool },
-    /// They've left it. `glide` if carrying on is left to us.
-    PadUp { glide: bool },
+    /// Fingers moving on a trackpad, which is the same as on glass. Any glide the system adds is the host's to drop.
+    Pad { x: f32, y: f32, dy: f32 },
+    /// They've left it.
+    PadUp,
+    /// They've come to rest on it, which stops what's gliding.
+    PadDown,
     Key { key: Str, shift: bool, word: bool },
     Text(Str),
     /// What an input method has so far, with the caret in it. It replaces what it had before.
@@ -44,8 +46,6 @@ pub struct Stage {
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
-    /// The list has bounced, so whatever is left of the trackpad's coasting goes nowhere.
-    spent: bool,
     mouse: (f32, f32),
     clicked: Option<(f64, u32)>,
     /// The host puts real text fields under the finger, and they place the caret.
@@ -74,7 +74,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, hovered: Vec::new(), press: None, fling: None, spent: false, mouse: (0.0, 0.0), clicked: None, native_fields: false, blink_from: 0.0,
+                focus: None, hovered: Vec::new(), press: None, fling: None, mouse: (0.0, 0.0), clicked: None, native_fields: false, blink_from: 0.0,
             }
         })
     }
@@ -221,7 +221,7 @@ impl Stage {
         if let Event::Down { x, y, touch, .. } | Event::Move { x, y, touch, .. } = e {
             if self.window.peek().touch != touch { self.window.update(|w| w.touch = touch) }
             // Nobody moves the pointer while scrolling. Browsers do send moves to where it already is.
-            if !touch && core::mem::replace(&mut self.mouse, (x, y)) != (x, y) { self.lift_pad(false) }
+            if !touch && core::mem::replace(&mut self.mouse, (x, y)) != (x, y) { self.lift_pad() }
         }
         match e {
             Event::Down { id, x, y, touch, shift } => {
@@ -311,15 +311,12 @@ impl Stage {
             },
             Event::Leave => self.hover(Vec::new()),
             Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
-            Event::Pad { x, y, dy, coasting } => {
-                if self.press.is_some() || coasting && self.spent { return }
-                // It's bouncing already.
-                self.spent = coasting && self.fling.as_ref().is_some_and(|f| f.pad && !f.held);
-                if self.spent { return }
-                if !self.fling.as_ref().is_some_and(|f| f.held) { self.fling = self.path_at(x, y).first().and_then(|e| input::under(e, dy)).map(Fling::grab_pad) }
-                if let Some(f) = &mut self.fling { if coasting { self.spent = f.coast(dy, self.now) } else { f.drag(dy, self.now) } }
-            }
-            Event::PadUp { glide } => self.lift_pad(glide),
+            Event::Pad { x, y, dy } => if self.press.is_none() {
+                if !self.fling.as_ref().is_some_and(|f| f.held) { self.fling = self.path_at(x, y).first().and_then(|e| input::under(e, dy)).map(Fling::grab) }
+                if let Some(f) = &mut self.fling { f.drag(dy, self.now) }
+            },
+            Event::PadUp => self.lift_pad(),
+            Event::PadDown => if self.press.is_none() && let Some(f) = &mut self.fling { f.catch() },
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
             Event::Compose { text, at } => if let Some(f) = &self.focus { f.compose(&text, at); self.blink_from = self.now },
@@ -334,9 +331,7 @@ impl Stage {
         }
     }
 
-    fn lift_pad(&mut self, glide: bool) {
-        if self.press.is_none() && let Some(f) = self.fling.as_mut().filter(|f| f.pad && f.held) { f.release(self.now); if !glide { f.stop() } }
-    }
+    fn lift_pad(&mut self) { if self.press.is_none() && let Some(f) = self.fling.as_mut().filter(|f| f.held) { f.release(self.now) } }
 
     fn key(&mut self, key: &str, shift: bool, word: bool) {
         self.blink_from = self.now;

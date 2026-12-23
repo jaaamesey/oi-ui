@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Font, Signal, Str, coasting::Coasting, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use crate::{Font, Signal, Str, coasting::{Coasting, Over}, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -377,14 +377,22 @@ fn listen() {
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
         let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
         if smooth(&e) {
-            let coasting = host(|h| h.coasting.moved(e.time_stamp(), dy)).unwrap_or_default();
-            if dy != 0.0 { send(Event::Pad { x, y, dy, coasting }) }
+            // Gliding is ours to do, as after a finger.
+            if host(|h| h.coasting.moved(e.time_stamp(), dy, tells_when_lifted())) == Some(true) { send(Event::PadUp) }
+            else if dy != 0.0 { send(Event::Pad { x, y, dy }) }
             if !tells_when_over() || zoomed() { lift_later() }
         } else { send(Event::Wheel { x, y, dy }) }
         // Zoomed in, whatever the interface has no use for moves the view.
         if zoomed() && writes() != before && e.delta_y().abs() > e.delta_x().abs() { e.prevent_default() }
     });
-    on(&pad, "scrollend", |_: dom::Event| if ready_pad() { host(|h| h.coasting.over()); send(Event::PadUp { glide: false }) });
+    on(&pad, "scrollend", |_: dom::Event| {
+        let told = tells_when_lifted();
+        let Some(over) = host(|h| h.coasting.over(told)) else { return };
+        if over == Over::Caught { send(Event::PadDown) }
+        send(Event::PadUp);
+        // Moving the pad ends in one of these too, so not while a glide may be starting: that would seem over.
+        if !told || over != Over::Lifted { ready_pad() }
+    });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
         // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
@@ -425,20 +433,20 @@ fn set_pad() {
     if pad.style().get_property_value("overflow").as_deref() != Ok(to) { pad.style().set_property("overflow", to).unwrap() }
     ready_pad();
 }
-/// Puts the pad back in the middle, with room to scroll either way. False if it was there already.
-fn ready_pad() -> bool {
+/// Puts the pad back in the middle once it runs low on room to scroll either way.
+fn ready_pad() {
     const MIDDLE: i32 = 1_000_000;
-    let Some(pad) = host(|h| h.pad.clone()) else { return false };
-    let moved = pad.style().get_property_value("overflow").as_deref() == Ok("scroll") && pad.scroll_top() != MIDDLE;
-    if moved { pad.set_scroll_top(MIDDLE) }
-    moved
+    let Some(pad) = host(|h| h.pad.clone()) else { return };
+    if pad.style().get_property_value("overflow").as_deref() == Ok("scroll") && (pad.scroll_top() - MIDDLE).abs() > MIDDLE / 2 { pad.set_scroll_top(MIDDLE) }
 }
 /// Whether the browser has `scrollend`. Safari does since 26.2.
 fn tells_when_over() -> bool { js_sys::Reflect::has(&window(), &"onscrollend".into()).unwrap_or(false) }
+/// Whether that comes as soon as the fingers leave, as in Safari. Elsewhere the glide comes first.
+fn tells_when_lifted() -> bool { WEBKIT.with(|w| *w) && tells_when_over() && !zoomed() }
 /// Takes the fingers to have left once they've been still for a moment.
 fn lift_later() {
     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| {
-        if now() - host(|h| h.wheeled).unwrap_or(0.0) > 140.0 { send(Event::PadUp { glide: false }) }
+        if now() - host(|h| h.wheeled).unwrap_or(0.0) > 140.0 { send(Event::PadUp) }
     }).unchecked_ref(), 150);
 }
 
@@ -451,6 +459,7 @@ fn smooth(e: &dom::WheelEvent) -> bool {
     smooth
 }
 local!(static ZOOMED: Cell<bool> = Cell::new(false));
+local!(static WEBKIT: bool = js_sys::Reflect::has(&window(), &"GestureEvent".into()).unwrap_or(false));
 local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
 
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }

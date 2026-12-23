@@ -175,52 +175,65 @@ fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
 #[should_panic(expected = "could be any of these")]
 fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }
 
-/// Fingers on a trackpad stretch the list past its edges and hold it there. Letting go brings it back, as
-/// fast as macOS does. A mouse wheel stops at the edges.
+/// A trackpad is a finger: the same movement puts the list in the same places, all the way through.
 #[test]
-fn a_trackpad_stretches_past_the_edges() {
+fn a_trackpad_moves_the_list_as_a_finger_does() {
+    use oi_ui::{headless::Harness, stage::Event::*};
+    let list = (0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n");
+    let (x, y) = (200.0, 300.0);
+    // Where the list starts, how far each 16ms takes it, how long the fingers rest, and how far it has to stretch.
+    let run = |pad: bool, from: f32, moves: &[f32], rest: usize| {
+        let mut h = open(400.0, &list);
+        let top = |h: &Harness| h.get("todos").rect.y;
+        let home = top(&h);
+        h.send(Wheel { x, y, dy: from });
+        let (mut at, mut path) = (y, vec![]);
+        if !pad { h.send(Down { id: 1, x, y, touch: true, shift: false }) }
+        for by in moves {
+            h.wait(16.0);
+            at += by;
+            h.send(if pad { Pad { x, y, dy: -by } } else { Move { id: 1, x, y: at, touch: true } });
+            path.push(top(&h) - home);
+        }
+        for _ in 0..rest { h.wait(16.0); path.push(top(&h) - home) }
+        h.send(if pad { PadUp } else { Up { id: 1, x, y: at, touch: true } });
+        for _ in 0..90 { h.wait(16.0); path.push(top(&h) - home) }
+        path
+    };
+    for (what, from, moves, rest, stretch) in [("pull and hold", 0.0, vec![20.0; 10], 125, 80.0), ("pull and release", 0.0, vec![20.0; 10], 0, 80.0), ("flick into the edge", 400.0, vec![30.0; 8], 0, 20.0)] {
+        let (finger, pad) = (run(false, from, &moves, rest), run(true, from, &moves, rest));
+        assert_eq!(finger, pad, "{what}");
+        let most = pad.iter().copied().fold(0.0, f32::max);
+        assert!(most > stretch, "{what}: {most}");
+        assert_eq!(pad.last(), Some(&0.0), "{what}: it's back");
+        if rest > 0 { let held = &pad[moves.len() - 1..moves.len() + rest]; assert!(held.iter().all(|p| *p == held[0]), "{what}: {held:?}") }
+    }
+}
+
+/// Turning round while stretched scrolls again, fingers coming to rest stop a glide, and a mouse wheel stops at the edges.
+#[test]
+fn a_trackpad_turns_round_and_stops() {
     use oi_ui::{headless::Harness, stage::Event::*};
     let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
     let top = |h: &Harness| h.get("todos").rect.y;
     let rest = top(&h);
     let (x, y) = (200.0, 300.0);
-    let push = |h: &mut Harness, dy: f32, coasting: bool| { h.wait(16.0); h.send(Pad { x, y, dy, coasting }) };
+    let push = |h: &mut Harness, dy: f32| { h.wait(16.0); h.send(Pad { x, y, dy }) };
     for _ in 0..5 { h.wait(16.0); h.send(Wheel { x, y, dy: -20.0 }) }
     assert_eq!(top(&h), rest);
-
-    for _ in 0..10 { push(&mut h, -20.0, false) }
-    let held = top(&h) - rest;
-    assert!((70.0..110.0).contains(&held), "like a finger on glass: {held}");
-    h.wait(2000.0);
-    assert_eq!(top(&h) - rest, held, "it stays for as long as the fingers do");
-    h.send(PadUp { glide: false });
-    h.wait(96.0);
-    let left = (top(&h) - rest) / held;
-    assert!((0.25..0.38).contains(&left), "macOS has e^(-12.5 * 0.096) = 0.30 left, not {left}");
-    h.wait(500.0);
-    assert_eq!(top(&h), rest);
-
-    // Coasting into the edge bounces once, and what's left of it changes nothing.
-    h.send(Wheel { x, y, dy: 200.0 });
-    let (mut most, mut back) = (0.0f32, 0);
-    for i in 0..60 { push(&mut h, -60.0 * 0.95f32.powi(i), true); most = most.max(top(&h) - rest); if back == 0 && most > 0.0 && top(&h) == rest { back = i } }
-    assert!((5.0..60.0).contains(&most), "a bit: {most}");
-    assert!((10..45).contains(&back) && top(&h) == rest, "back after {back}");
-
-    // Turning round mid-stretch scrolls again.
-    for _ in 0..4 { push(&mut h, -20.0, false) }
+    for _ in 0..4 { push(&mut h, -20.0) }
     assert!(top(&h) > rest);
-    for _ in 0..12 { push(&mut h, 20.0, false) }
+    for _ in 0..12 { push(&mut h, 20.0) }
     assert!(top(&h) < rest - 60.0);
-    h.send(PadUp { glide: false });
-    let last = |h: &Harness| h.get("300 left").rect.y;
-    h.send(Wheel { x, y, dy: 1e6 });
-    let end = last(&h);
-    for _ in 0..10 { push(&mut h, 20.0, false) }
-    assert!(last(&h) < end - 10.0);
-    h.send(PadUp { glide: false });
-    h.wait(700.0);
-    assert_eq!(last(&h), end);
+    h.send(PadUp);
+    let left = top(&h);
+    h.wait(100.0);
+    assert!(top(&h) < left - 60.0, "it glides on");
+    h.send(PadDown);
+    h.send(PadUp);
+    let caught = top(&h);
+    h.wait(300.0);
+    assert_eq!(top(&h), caught);
 }
 
 /// Scroll bars are there whenever a mouse or trackpad is, and only while scrolling when it's fingers.

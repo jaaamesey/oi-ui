@@ -163,8 +163,8 @@ impl ApplicationHandler<Note> for Host {
                 MouseScrollDelta::LineDelta(_, dy) => self.send(Event::Wheel { x, y, dy: dy * -100.0 }),
                 MouseScrollDelta::PixelDelta(d) => {
                     let dy = -d.to_logical::<f32>(scale as f64).y;
-                    if dy != 0.0 { self.send(Event::Pad { x, y, dy, coasting: false }) }
-                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) { self.send(Event::PadUp { glide: true }) }
+                    if dy != 0.0 { self.send(Event::Pad { x, y, dy }) }
+                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) { self.send(Event::PadUp) }
                 }
             },
             WindowEvent::Touch(t) => {

@@ -14,8 +14,8 @@ const { browser, close } = await launch();
 const seen = new Set();
 
 // The page's mirror catches up once things stop moving, so this waits for it.
-async function until(check, what) {
-  for (let i = 0; i < 40; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
+async function until(check, what, tries = 40) {
+  for (let i = 0; i < tries; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
   assert.fail(what);
 }
 const count = (l, n) => until(async () => (await l.count()) === n, `expected ${n} of ${l}`);
@@ -113,8 +113,12 @@ try {
     return [pulled, held];
   });
   assert(stretched[0] > home + 40 && stretched[0] === stretched[1], `pulled from ${home} to ${stretched[0]}, then ${stretched[1]}`);
-  await until(async () => (await title()) === home, "it springs back");
-  assert(await page.evaluate(() => document.querySelector("#oi-pad").scrollTop) === 1000000, "the pad is ready for more");
+  // Drawing in software, a frame here takes longer than the app will jump in one, so this runs slow.
+  await until(async () => (await title()) === home, "it springs back", 200);
+  // Moving the pad back ends in a `scrollend` of its own, so that waits until there's little room left.
+  assert(await page.evaluate(() => document.querySelector("#oi-pad").scrollTop) < 1000000, "the pad stays where it was left");
+  await page.evaluate(() => { document.querySelector("#oi-pad").scrollTop = 1000 });
+  await until(() => page.evaluate(() => document.querySelector("#oi-pad").scrollTop === 1000000), "the pad is ready for more");
   await page.setViewportSize({ width: 1000, height: 720 });
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());

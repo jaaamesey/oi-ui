@@ -213,8 +213,8 @@ pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> bool {
 }
 /// Takes hold of a scroll bar, or lets go.
 pub(crate) fn grab_bar(el: &Rc<El>, on: bool) { shown(el); clocks().grabbed.set((el.id, *clocks().now.peek(), on)) }
-/// Finger scrolling with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
-pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, /** Whether this is a trackpad's, which bounces as macOS has it. */ pub pad: bool, raw: f32, velocity: f32, last: f64, /** How far the content goes for each pixel of the finger, which is more than one by the scroll bar. */ ratio: f32, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
+/// Finger scrolling, on glass or a trackpad, with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
+pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64, /** How far the content goes for each pixel of the finger, which is more than one by the scroll bar. */ ratio: f32, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
 const TRAIL_MS: f64 = 80.0;
@@ -222,18 +222,12 @@ const TRAIL_MS: f64 = 80.0;
 fn band(over: f32, view: f32) -> f32 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
 fn unband(shown: f32, view: f32) -> f32 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
 
-/// How macOS brings a stretched list back: `(stretch + speed * KICK * t) * exp(-PULL * t)`, from Apple's
-/// `ScrollElasticityController` (stiffness 20, period 1.6, amplitude 0.31), in milliseconds.
-const PAD_PULL: f32 = 20.0 / 1.6 / 1000.0;
-const PAD_KICK: f32 = 0.31;
-
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
-        let mut f = Fling { el, held: true, pad: false, raw: 0.0, velocity: 0.0, last: 0.0, ratio: 1.0, trail: Vec::new() };
+        let mut f = Fling { el, held: true, raw: 0.0, velocity: 0.0, last: 0.0, ratio: 1.0, trail: Vec::new() };
         f.catch();
         f
     }
-    pub fn grab_pad(el: Rc<El>) -> Self { let mut f = Self::grab(el); f.pad = true; f }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
         SCROLLING.with(|s| s.set(self.el.id));
@@ -263,19 +257,6 @@ impl Fling {
         self.held = false;
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());
-        if self.pad && self.raw != self.raw.clamp(0.0, scroll_max(&self.el)) { self.velocity *= PAD_KICK }
-    }
-    /// Goes no further, except back from past an edge.
-    pub fn stop(&mut self) { self.velocity = 0.0 }
-    /// Goes along with a trackpad's own glide. True when that runs into an edge, where this lets go to bounce.
-    pub fn coast(&mut self, by: f32, now: f64) -> bool {
-        let max = scroll_max(&self.el);
-        let inside = self.raw == self.raw.clamp(0.0, max);
-        self.drag(by, now);
-        if self.raw == self.raw.clamp(0.0, max) { return false }
-        if inside { self.raw = self.raw.clamp(0.0, max); self.show(self.raw) }
-        self.release(now);
-        true
     }
     /// Moves one frame on. False once it has settled.
     pub fn step(&mut self, now: f64) -> bool {
@@ -283,13 +264,7 @@ impl Fling {
         let (dt, max) = (((now - self.last) as f32).clamp(0.0, 64.0), scroll_max(&self.el));
         self.last = now;
         let edge = self.raw.clamp(0.0, max);
-        let moving = if self.raw != edge && self.pad {
-            let decay = libm::expf(-PAD_PULL * dt);
-            let (x, next) = (self.raw - edge, (self.raw - edge + self.velocity * dt) * decay);
-            self.velocity *= decay;
-            self.raw = if next.abs() < 0.5 && self.velocity.abs() < 0.05 || next * x < 0.0 { edge } else { edge + next };
-            self.raw != edge
-        } else if self.raw != edge {
+        let moving = if self.raw != edge {
             const STIFF: f32 = 0.012;
             let (x, decay) = (self.raw - edge, libm::expf(-STIFF * dt));
             let c = self.velocity + STIFF * x;
@@ -302,9 +277,7 @@ impl Fling {
             let decay = libm::powf(0.998, dt);
             self.raw += self.velocity * (decay - 1.0) / libm::logf(0.998);
             self.velocity *= decay;
-            let over = self.raw - self.raw.clamp(0.0, max);
-            if self.pad && over != 0.0 { self.raw += over * (PAD_KICK - 1.0); self.velocity *= PAD_KICK }
-            over != 0.0 || self.velocity.abs() > 0.02
+            self.raw != self.raw.clamp(0.0, max) || self.velocity.abs() > 0.02
         };
         self.show(self.raw);
         if !moving { SCROLLING.with(|s| s.set(0)) }
