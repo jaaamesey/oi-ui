@@ -33,6 +33,8 @@ pub fn semantics(stage: &Stage) -> String {
         let _ = write!(out, "#{} {:?} {:?} at {:.0},{:.0} {:.0}x{:.0}", n.id, n.role, &*n.label, n.rect.x, n.rect.y, n.rect.w, n.rect.h);
         if let Some(v) = n.value { let _ = write!(out, " value={v:?} selection={:?}", n.selection); }
         if let Some(c) = n.checked { let _ = write!(out, " checked={c}"); }
+        if let Some(e) = n.expanded { let _ = write!(out, " expanded={e}"); }
+        if let Some(r) = n.range { let _ = write!(out, " {} of {}..{}", r.at, r.from, r.to); }
         if n.focused { out.push_str(" focused") }
         if n.disabled { out.push_str(" disabled") }
         out.push('\n');

@@ -405,7 +405,9 @@ fn listen() {
         // The browser would break the line itself, but not indent it.
         let taken = long && (key == "Enter" || key == "Tab" && !(e.ctrl_key() || e.alt_key() || e.meta_key()) && host(|h| h.stage.focused().is_some_and(|f| f.style.indent().is_some())) == Some(true));
         if taken { e.prevent_default() }
-        let ours = taken || if field.is_some() { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown") };
+        let ours = taken || if field.is_some() { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown") };
+        // Tab, Enter and Space go by the element that has focus on the page.
+        let ours = ours || !matches!(&*key, "Tab" | "Enter" | " ") && host(|h| h.stage.wants_keys()) == Some(true) && (field.is_none() || key.starts_with("Arrow") && !matches!(&*key, "ArrowLeft" | "ArrowRight"));
         if ours && (taken || !e.meta_key()) { send(Event::Key { key: key.into(), shift: e.shift_key(), word: e.ctrl_key() || e.alt_key() || e.meta_key() }) }
     });
     on(&mirror, "input", |_: dom::Event| read_field());
@@ -626,6 +628,8 @@ impl Host {
 fn create(n: &Node) -> dom::HtmlElement {
     let (tag, role) = match n.role {
         Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
+        Role::Switch => ("button", "switch"), Role::Slider => ("button", "slider"), Role::Tab => ("button", "tab"), Role::MenuItem => ("button", "menuitem"),
+        Role::Menu => ("div", "menu"), Role::Dialog => ("div", "dialog"), Role::Tooltip => ("span", "tooltip"), Role::Progress => ("span", "progressbar"), Role::Status => ("div", "status"),
         Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => ("textarea", ""),
         Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"), Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),
@@ -653,7 +657,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     }
     if old.is_none_or(|o| o.label != n.label) {
         match n.role {
-            Role::Text | Role::Heading => e.set_text_content(Some(&n.label)),
+            Role::Text | Role::Heading | Role::Tooltip | Role::Status => e.set_text_content(Some(&n.label)),
             _ if !n.label.is_empty() => e.set_attribute("aria-label", &n.label).unwrap(),
             _ => {}
         }
@@ -669,7 +673,11 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         for (k, v) in all { e.style().set_property(k, &v).unwrap() }
         e.set_scroll_left(libm::roundf(f.shift / k) as i32);
     }
-    if let Some(c) = n.checked.filter(|_| old.is_none_or(|o| o.checked != n.checked)) { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
+    let said = |on: Option<bool>, was: fn(&Node) -> Option<bool>, name: &str| if let Some(v) = on.filter(|_| old.is_none_or(|o| was(o) != on)) { e.set_attribute(name, if v { "true" } else { "false" }).unwrap() };
+    said(n.checked, |o| o.checked, if n.role == Role::Tab { "aria-selected" } else { "aria-checked" });
+    said(n.expanded, |o| o.expanded, "aria-expanded");
+    if let Some(r) = n.range.filter(|_| old.is_none_or(|o| o.range != n.range)) { for (k, v) in [("aria-valuemin", r.from), ("aria-valuemax", r.to), ("aria-valuenow", r.at)] { e.set_attribute(k, &format!("{v}")).unwrap() } }
+    if n.stop != old.is_none_or(|o| o.stop) { if n.stop { let _ = e.remove_attribute("tabindex"); } else if e.tag_name() == "BUTTON" { e.set_attribute("tabindex", "-1").unwrap() } }
     if n.disabled != old.is_some_and(|o| o.disabled) { if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); } }
     if let (Some(v), Some(i)) = (&n.value, input_of(e)) { put(i, v) }
 }

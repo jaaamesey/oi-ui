@@ -285,6 +285,7 @@ impl Host {
         match (r.action, r.data) {
             (Action::Click, _) => self.send(Event::Activate(id)),
             (Action::Focus, _) => self.send(Event::Focus(id)),
+            (by @ (Action::Increment | Action::Decrement), _) => { self.send(Event::Focus(id)); self.send(Event::Key { key: if by == Action::Increment { "ArrowUp" } else { "ArrowDown" }.into(), shift: false, word: false }) }
             (Action::SetValue, Some(ActionData::Value(v))) => { self.send(Event::Focus(id)); self.send(Event::Edit { value: (&*v).into(), anchor: v.len(), focus: v.len() }) }
             (Action::SetTextSelection, Some(ActionData::SetTextSelection(s))) => {
                 self.send(Event::Focus(id));
@@ -353,20 +354,26 @@ fn run_of(field: u32) -> NodeId { NodeId(1 << 32 | field as u64) }
 fn node(n: &Node, scale: f32) -> accesskit::Node {
     let mut a = accesskit::Node::new(match n.role {
         Role::Button => accesskit::Role::Button, Role::Checkbox => accesskit::Role::CheckBox, Role::Radio => accesskit::Role::RadioButton,
+        Role::Switch => accesskit::Role::Switch, Role::Slider => accesskit::Role::Slider, Role::Tab => accesskit::Role::Tab, Role::Menu => accesskit::Role::Menu, Role::MenuItem => accesskit::Role::MenuItem,
+        Role::Dialog => accesskit::Role::Dialog, Role::Tooltip => accesskit::Role::Tooltip, Role::Progress => accesskit::Role::ProgressIndicator, Role::Status => accesskit::Role::Status,
         Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => accesskit::Role::MultilineTextInput, Role::TextField => accesskit::Role::TextInput, Role::Heading => accesskit::Role::Heading, Role::List => accesskit::Role::List,
         Role::ListItem => accesskit::Role::ListItem, Role::Image => accesskit::Role::Image, Role::Text => accesskit::Role::Label, Role::None => accesskit::Role::GenericContainer,
     });
     // What a label says is its value.
     if n.role == Role::Text { a.set_value(&*n.label) } else { a.set_label(&*n.label) }
     if let Some(v) = &n.value { a.set_value(&**v) }
-    if let Some(on) = n.checked { a.set_toggled(if on { Toggled::True } else { Toggled::False }) }
+    if let Some(r) = n.range { a.set_numeric_value(r.at as f64); a.set_min_numeric_value(r.from as f64); a.set_max_numeric_value(r.to as f64) }
+    if let Some(e) = n.expanded { a.set_expanded(e) }
+    if n.role == Role::Status { a.set_live(accesskit::Live::Polite) }
+    if let Some(on) = n.checked.filter(|_| n.role == Role::Tab) { a.set_selected(on) }
+    else if let Some(on) = n.checked { a.set_toggled(if on { Toggled::True } else { Toggled::False }) }
     let r = n.rect;
     let k = scale as f64;
     a.set_bounds(accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k });
     if n.disabled { a.set_disabled() }
-    else if matches!(n.role, Role::Button | Role::Checkbox | Role::Radio | Role::TextField) {
+    else if matches!(n.role, Role::Button | Role::Checkbox | Role::Radio | Role::Switch | Role::Slider | Role::Tab | Role::MenuItem | Role::TextField) {
         a.add_action(Action::Focus);
-        if n.role == Role::TextField { a.add_action(Action::SetValue); a.add_action(Action::SetTextSelection) } else { a.add_action(Action::Click) }
+        if n.role == Role::TextField { a.add_action(Action::SetValue); a.add_action(Action::SetTextSelection) } else if n.role == Role::Slider { a.add_action(Action::Increment); a.add_action(Action::Decrement) } else { a.add_action(Action::Click) }
     }
     a
 }

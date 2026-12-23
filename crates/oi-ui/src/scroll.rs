@@ -30,7 +30,7 @@ struct Pin { list: Weak<Rows>, row: Cell<usize>, past: Cell<f64> }
 local!(static SCROLLING: Cell<u32> = Cell::new(0));
 
 /// The nearest scroller that goes along `a`, starting at an element itself.
-pub(crate) fn around(el: &Weak<El>, a: Axis) -> Option<Rc<El>> { core::iter::successors(el.upgrade(), |e| e.parent.upgrade()).find(|e| e.scrolls(a)) }
+pub(crate) fn around(el: &Weak<El>, a: Axis) -> Option<Rc<El>> { core::iter::successors(el.upgrade(), El::around).find(|e| e.scrolls(a)) }
 pub(crate) fn enlist(el: &Rc<El>, list: &Rc<Rows>) {
     let mut all = el.scroll.as_ref().unwrap().lists.borrow_mut();
     if all.iter().any(|l| core::ptr::eq(l.as_ptr(), Rc::as_ptr(list))) { return }
@@ -389,7 +389,7 @@ fn can(e: &Rc<El>, a: Axis, by: f64) -> bool { let (at, max) = (offset(e, a), ma
 pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) {
     let main = mostly(by);
     untrack(|| {
-        let Some(e) = core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()).find(|e| can(e, main, by[main as usize])) else { return };
+        let Some(e) = core::iter::successors(Some(el.clone()), El::around).find(|e| can(e, main, by[main as usize])) else { return };
         move_both(&e, BOTH.map(|a| can(&e, a, by[a as usize]).then(|| offset(&e, a) + by[a as usize])))
     })
 }
@@ -397,7 +397,7 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) {
 pub(crate) fn under(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
     let a = mostly(by);
     untrack(|| {
-        let all = || core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()).filter(|e| max(e, a) > 0.0);
+        let all = || core::iter::successors(Some(el.clone()), El::around).filter(|e| max(e, a) > 0.0);
         all().find(|e| can(e, a, by[a as usize])).or_else(|| all().next())
     })
 }
@@ -415,7 +415,7 @@ pub(crate) fn reveal(el: &Rc<El>) {
         if el.multiline() { let top = (c.y - c.h).max(0.0); part[1] = (top as f64, ((c.y + c.h * 2.0).min(el.h()) - top) as f64) }
     }
     let mut at = el.clone();
-    while let Some(p) = at.parent.upgrade() {
+    while let Some(p) = at.around() {
         let by = at.offset();
         for (i, a) in BOTH.into_iter().enumerate() {
             let (from, size) = &mut part[i];

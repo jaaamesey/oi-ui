@@ -3,7 +3,7 @@
 //! Tokens are plain context values. A bare word in a prop resolves by the prop's kind: colours look in
 //! `Palette`, radii in `Radii`, text styles in `Type`, using whichever type with that name is in scope.
 //! So an app replaces a set by defining its own `Palette`, and the compiler checks every use of it.
-use crate::element::{Len, Num};
+use crate::{animate::{Motion, spring}, element::{Len, Num}};
 use alloc::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -144,6 +144,12 @@ tokens!(/// Corner radii.
 impl Default for Radii {
     fn default() -> Self { let u = Len::U; Radii { none: u(0.0), sm: u(2.0), md: u(3.0), lg: u(4.0), xl: u(7.0), full: u(999.0) } }
 }
+
+/// Ways to move, by what for. Something small that answers a finger is `quick`; what comes and goes, or changes size, is
+/// `smooth`; and `lively` goes a little past, for what should be noticed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Motions { pub quick: Motion, pub smooth: Motion, pub lively: Motion }
+impl Default for Motions { fn default() -> Self { Motions { quick: spring(260, 0), smooth: spring(420, 0), lively: spring(420, 0.35) } } }
 
 /// Size, line height and tracking in units, so 4 is 1rem. `mono` is for code: every letter as wide as the next.
 #[derive(Clone, Copy, PartialEq, Debug)]

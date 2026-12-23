@@ -53,7 +53,7 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
 }
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
-const TAGS: [&str; 11] = ["v", "h", "grid", "layout", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
+const TAGS: [&str; 12] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 6] = ["value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.

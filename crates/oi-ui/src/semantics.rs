@@ -1,10 +1,10 @@
 //! What the interface means, derived from the same tree that gets drawn. Always on: hosts mirror it to
 //! assistive tech, and agents use it to find things by name.
-use crate::{Str, element::*, layout::{Axis::*, val}, paint::Rect, scroll::offset, stage::Stage};
+use crate::{Str, element::*, stage::is_focusable, layout::{Axis::*, val}, paint::Rect, scroll::offset, stage::Stage};
 use alloc::{rc::Rc, string::String, vec::Vec};
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize), pub field: Option<Field> }
+pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub expanded: Option<bool>, pub range: Option<Range>, /** Whether Tab stops here. */ pub stop: bool, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize), pub field: Option<Field> }
 /// How a text field's text is set, in logical pixels, so a native one can lie exactly over it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Field { pub size: f32, pub weight: f32, pub tracking: f32, pub mono: bool, /** Of a line. */ pub height: f32, pub pad: [f32; 4], pub multiline: bool, pub wraps: bool, /** Whether it's for code, which nobody should correct. */ pub code: bool, /** How far it has moved left. */ pub shift: f32 }
@@ -25,7 +25,7 @@ fn text_in(el: &Rc<El>, out: &mut String) {
         if !out.is_empty() { out.push(' ') }
         out.push_str(&val(el.style.label(), "".into()));
     }
-    el.shown().0.iter().for_each(|c| text_in(c, out))
+    el.shown().0.iter().filter(|c| !c.layer).for_each(|c| text_in(c, out))
 }
 
 /// Everything that's built, on screen or not.
@@ -42,7 +42,13 @@ pub fn nearby(stage: &Stage) -> Vec<Node> {
 
 fn collect(stage: &Stage, view: Option<Rect>) -> Vec<Node> {
     let mut out = Vec::new();
-    crate::reactive::untrack(|| visit(stage, stage.root(), (0.0, 0.0), view, &mut out));
+    crate::reactive::untrack(|| {
+        // While something has to be dealt with first, there's nothing behind it.
+        let (layers, top) = (stage.layers(), stage.trap());
+        let from = top.and_then(|t| layers.iter().position(|l| Rc::ptr_eq(l, t)));
+        if from.is_none() { visit(stage, stage.root(), (0.0, 0.0), view, &mut out) }
+        for l in &layers[from.unwrap_or(0)..] { let r = stage.locate(l); visit(stage, l, (r.x as f64, r.y as f64), view, &mut out) }
+    });
     out
 }
 
@@ -50,11 +56,11 @@ fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
     let label = match el.style.label() {
         Some(l) => l.get(),
         None if role == Role::TextField => val(el.style.placeholder(), "".into()),
-        None if matches!(role, Role::List | Role::ListItem) => "".into(),
+        None if matches!(role, Role::List | Role::ListItem | Role::Menu | Role::Dialog) => "".into(),
         None => { let mut s = String::new(); text_in(el, &mut s); s.into() }
     };
     Node {
-        id: el.id, role, label, value: el.style.value().map(|v| v.get()), checked: el.style.checked().map(Val::get),
+        id: el.id, role, label, value: el.style.value().map(|v| v.get()), checked: el.style.checked().map(Val::get), expanded: el.style.expanded().map(Val::get), range: el.style.range().map(Val::get), stop: is_focusable(el) && stage.is_stop(el),
         disabled: val(el.style.disabled(), false), focused: stage.focused().is_some_and(|f| f.id == el.id), rect,
         selection: el.edit.as_ref().map_or((0, 0), |e| *e.at.peek()),
         field: el.edit.as_ref().map(|_| {
@@ -69,8 +75,7 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &m
     if val(el.style.opacity(), Num(1.0)).0 <= 0.0 && role == Role::None { return }
     if role != Role::None {
         out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h())));
-        // These speak for everything inside them.
-        if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading | Role::Image) { return }
+        if role.is_whole() { return }
     }
     if let Some(c) = el.cover() { return visit(stage, &c, at, view, out) }
     // Where this element's own corner would be if what's in it hadn't moved.

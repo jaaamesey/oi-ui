@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -137,6 +137,7 @@ impl El {
     /// Final width.
     pub fn w(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::w() };
+        if self.layer { return self.layer_size(X, &p) }
         if !self.in_flow() { return p.w() }
         if p.kind != Kind::H && let Some(w) = self.styled(X) { return w }
         self.shared_w()
@@ -144,10 +145,39 @@ impl El {
     /// Final height.
     pub fn h(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::h() };
+        if self.layer { return self.layer_size(Y, &p) }
         if !self.in_flow() { return p.h() }
         if let Some(h) = self.styled(Y) { return h }
         let own = if p.kind == Kind::V { !self.shares_height() } else { !matches!(self.len(Y), Len::Pct(_)) && !self.stretches(Y, &p) };
         if own { self.nat_h() } else { self.shared_h() }
+    }
+    /// All of the window, or as big as what's in it if it's next to something.
+    fn layer_size(self: &Rc<Self>, a: Axis, by: &Rc<El>) -> f32 {
+        let all = if a == X { Live::w() } else { Live::h() };
+        if self.style.at().is_none() { return all }
+        let beside = matches!(self.style.at().map(Val::get), Some(Side::Before | Side::After));
+        let least = if val(self.style.align(), Align::Start) == Align::Stretch && beside == (a == Y) { by.size(a) } else { 0.0 };
+        self.limit(a, self.styled(a).unwrap_or_else(|| if a == X { self.max_w() } else { self.nat_h() }).max(least)).min(all - 2.0 * self.margin(a))
+    }
+    fn margin(&self, a: Axis) -> f32 { let s = Window::signal().peek().safe; 2.0 * Window::unit() + if a == X { s[0].max(s[2]) } else { s[1].max(s[3]) } }
+    /// Where a layer goes, next to `by`. Only what's drawn asks, so nothing's size can depend on it.
+    pub(crate) fn beside(self: &Rc<Self>, by: Rect) -> (f64, f64) {
+        let Some(side) = self.style.at().map(Val::get) else { return (0.0, 0.0) };
+        let away = px(val(self.style.away(), Len::U(1.0)));
+        let main = if matches!(side, Side::Before | Side::After) { X } else { Y };
+        let part = |r: Rect, a: Axis| if a == X { (r.x, r.w) } else { (r.y, r.h) };
+        let along = |a: Axis| {
+            let ((at, long), size, margin) = (part(by, a), self.size(a), self.margin(a));
+            let last = (if a == X { Live::w() } else { Live::h() }) - margin - size;
+            let to = if a == main {
+                let (first, second) = (at - away - size, at + long + away);
+                let (want, other) = if matches!(side, Side::Above | Side::Before) { (first, second) } else { (second, first) };
+                let fits = |v: f32| v >= margin && v <= last;
+                if fits(want) || !fits(other) { want } else { other }
+            } else { match val(self.style.align(), Align::Start) { Align::Center => at + (long - size) / 2.0, Align::End => at + long - size, _ => at } };
+            to.min(last).max(margin) as f64
+        };
+        (along(X), along(Y))
     }
     /// Only heights that share space need their siblings.
     fn shares_height(&self) -> bool { matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y) }
@@ -202,7 +232,7 @@ impl El {
     }
 
     /// Strokes and fills follow their container's shape and take no part in layout.
-    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) && !self.covers }
+    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) && !self.covers && !self.layer }
     fn flow(self: &Rc<Self>) -> Vec<Rc<El>> { self.children().0.iter().filter(|c| c.in_flow()).cloned().collect() }
 
     /// Left, top, right, bottom.
@@ -243,6 +273,7 @@ impl El {
         if self.kind == Kind::Grid || self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
         let mut at = self.clone();
         while !at.scrolls(a) {
+            if at.layer { return None }
             let p = at.parent.upgrade()?;
             let settled = !at.covers && !p.wraps() && p.kind != Kind::Grid && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
             if !settled { return None }
@@ -273,6 +304,7 @@ impl El {
     /// Whether this size comes from above rather than from content. Decided by style alone.
     fn definite(&self, a: Axis) -> bool {
         let Some(p) = self.parent.upgrade() else { return true };
+        if self.layer { return self.style.at().is_none() || self.styled(a).is_some() }
         if self.covers { return p.definite(a) }
         let main = (p.kind == Kind::H) == (a == X);
         match self.len(a) {
@@ -289,6 +321,7 @@ impl El {
     fn compute_offer_w(self: &Rc<Self>) -> f32 {
         let outer = match self.parent.upgrade() {
             Some(_) if let Some(w) = self.styled(X) => w,
+            Some(_) if self.layer => self.limit(X, Live::w() - if self.style.at().is_some() { 2.0 * self.margin(X) } else { 0.0 }),
             Some(p) if !self.definite(X) => self.limit(X, p.offer_w()),
             _ => self.w(),
         };
@@ -316,7 +349,7 @@ impl El {
     }
     /// The column, if any, whose content decides both its width and what's left of its height for this.
     fn contradiction(self: &Rc<Self>) -> Option<Rc<El>> {
-        let p = self.parent.upgrade()?;
+        let p = self.parent.upgrade().filter(|_| !self.layer)?;
         match self.len(Y) {
             Len::U(_) | Len::Hairline => None,
             Len::Fill(_) if p.kind == Kind::V && !p.definite(X) && p.flow().iter().any(|k| k.len(Y) == Len::Fit && k.bends()) => Some(p),
@@ -346,7 +379,7 @@ impl El {
             // A picture gives way before anything spills over, and keeps its shape.
             Kind::Img if narrow => 0.0,
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
-            Kind::Fill | Kind::Stroke => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer => 0.0,
         })
     }
     /// The picture, asked for if this is the first anyone's heard of it.
@@ -385,7 +418,7 @@ impl El {
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
-            Kind::Fill | Kind::Stroke => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer => 0.0,
         })
     }
     /// What children come to along this element, gaps and rows that aren't built included.

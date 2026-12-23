@@ -53,6 +53,9 @@ pub fn over(ms: impl Into<Num>, curve: impl Fn(f32) -> f32 + 'static) -> Motion 
     Motion::new(move |now| (now < ms).then(|| curve(now / ms)))
 }
 
+/// Is there straight away, as for what's under a finger: `ease(x, if held { at_once() } else { spring(300, 0) })`.
+pub fn at_once() -> Motion { Motion(Rc::new(|_| None), Some((2, 0.0, 0.0))) }
+
 /// A spring that takes about `ms` to arrive. `bounce` is how much it overshoots: 0 for not at all, up to 1.
 pub fn spring(ms: impl Into<Num>, bounce: impl Into<Num>) -> Motion {
     let (ms, bounce) = (ms.into().0, bounce.into().0.clamp(0.0, 0.95));

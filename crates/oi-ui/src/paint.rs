@@ -181,21 +181,30 @@ impl Cmd {
 pub struct Hit { pub el: Rc<El>, pub rect: Rect, pub clip: Rect }
 
 #[derive(Default)]
-pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit> }
+pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit>, /** What lies over the rest, lowest first. */ pub layers: Vec<Rc<El>> }
 
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
 const SLACK: f64 = 64.0;
 
-struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ spread: f32, out: &'a mut Frame }
+struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ spread: f32, /** Whether pointers go through it. */ inert: bool, /** Those found so far, and where each goes. */ layers: &'a mut Vec<(Rc<El>, (f64, f64))>, out: &'a mut Frame }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 /// `last` is how much the frame before had, as this one will have much the same.
 pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
-    let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1) };
+    let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1), layers: Vec::new() };
+    let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
-    visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, spread: 0.0, out: &mut out });
+    let clip = Clip { rect, shape: rect, r: 0.0 };
+    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, layers: &mut layers, out: &mut out });
+    // Each can have more in it.
+    let mut i = 0;
+    while let Some((el, (x, y))) = layers.get(i).cloned() {
+        out.layers.push(el.clone());
+        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, layers: &mut layers, out: &mut out });
+        i += 1;
+    }
     out
 }
 
@@ -217,7 +226,7 @@ fn blurred(el: &Rc<El>, w: Walk, blur: f32) {
     let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     // What's just outside the clip still shows once it has spread.
-    inside(el, Walk { clip: Clip { rect: wide, shape: wide, r: 0.0 }, opacity: 1.0, spread: w.spread + reach, x: w.x, y: w.y, out: w.out }, rect);
+    inside(el, Walk { clip: Clip { rect: wide, shape: wide, r: 0.0 }, opacity: 1.0, spread: w.spread + reach, inert: w.inert, x: w.x, y: w.y, layers: w.layers, out: w.out }, rect);
     let Some(all) = w.out.cmds[from..].iter().map(|c| c.bounds).reduce(Rect::union) else { return };
     let bounds = all.intersect(w.clip.rect);
     if bounds.area() <= 0.0 { w.out.cmds.truncate(from); return }
@@ -229,8 +238,9 @@ crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
 
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let s = &el.style;
+    w.inert |= val(s.inert(), false);
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
-    if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
+    if (el.in_flow() || el.layer) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
     let kids = el.children().0;
     if kids.is_empty() { return }
@@ -245,7 +255,8 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let (from, to) = ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy));
     for i in near(el, &kids, &placed.at, from, to) {
         let (x, y) = placed.at[i];
-        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, spread: w.spread, out: w.out });
+        if kids[i].layer { w.layers.push((kids[i].clone(), kids[i].beside(rect))); continue }
+        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, spread: w.spread, inert: w.inert, layers: w.layers, out: w.out });
     }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }

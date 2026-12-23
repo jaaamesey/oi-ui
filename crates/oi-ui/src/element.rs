@@ -52,9 +52,49 @@ impl From<bool> for Scroll { fn from(on: bool) -> Self { if on { Scroll::Along }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Edge { Inside, Center, Outside }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Role { None, Text, Button, Checkbox, Radio, TextField, Heading, List, ListItem, Image }
+#[non_exhaustive]
+pub enum Role { None, Text, Button, Checkbox, Radio, Switch, Slider, TextField, Heading, List, ListItem, Image, Tab, Menu, MenuItem, Dialog, Tooltip, Progress, /** Says itself when it appears or changes. */ Status }
+impl Role {
+    /// Speaks for everything inside.
+    pub(crate) fn is_whole(self) -> bool { !matches!(self, Role::None | Role::TextField | Role::List | Role::ListItem | Role::Menu | Role::Dialog) }
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cursor { Default, Pointer, Text }
+
+/// Which side of its container a `<layer>` opens on. It goes to the other if there's no room.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side { Above, Below, Before, After }
+
+/// How far along something is: `range={(value, 0, 100)}`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Range { pub at: f32, pub from: f32, pub to: f32 }
+impl<A: Into<Num>, B: Into<Num>, C: Into<Num>> From<(A, B, C)> for Range { fn from((at, from, to): (A, B, C)) -> Self { Range { at: at.into().0, from: from.into().0, to: to.into().0 } } }
+
+/// A pointer dragging an element, in units. A mouse says so as soon as it's down. A finger waits until it's clear that
+/// it isn't scrolling, or until it lifts.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct Drag {
+    /// Where it is in the element, and how big that is.
+    pub x: Num, pub y: Num, pub w: Num, pub h: Num,
+    /// How far it has come since it started moving, and how far it'd go in a second.
+    pub dx: Num, pub dy: Num, pub vx: Num, pub vy: Num,
+    /// Whether it has moved at all. If not, it may be a click.
+    pub moved: bool,
+    /// Whether this is the last of it.
+    pub done: bool,
+}
+
+/// A key someone pressed, by its DOM name. It goes to what has focus and then to what's around that, until one takes it.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Key { pub key: Str, pub shift: bool, /** Ctrl, Alt or Cmd. */ pub word: bool, taken: Rc<Cell<bool>> }
+impl Key {
+    pub(crate) fn new(key: &str, shift: bool, word: bool) -> Self { Key { key: key.into(), shift, word, taken: Rc::default() } }
+    /// Keeps it from doing what it otherwise would.
+    pub fn take(&self) { self.taken.set(true) }
+    pub(crate) fn taken(&self) -> bool { self.taken.get() }
+}
 
 /// Bare words in props: `w=fill`, `align=center`.
 #[allow(non_upper_case_globals)]
@@ -84,6 +124,21 @@ pub mod kw {
     pub const heading: Role = Role::Heading;
     pub const list: Role = Role::List;
     pub const listitem: Role = Role::ListItem;
+    pub const switch: Role = Role::Switch;
+    pub const slider: Role = Role::Slider;
+    pub const tab: Role = Role::Tab;
+    pub const menu: Role = Role::Menu;
+    pub const menuitem: Role = Role::MenuItem;
+    pub const dialog: Role = Role::Dialog;
+    pub const tooltip: Role = Role::Tooltip;
+    pub const progress: Role = Role::Progress;
+    pub const status: Role = Role::Status;
+    pub const above: Side = Side::Above;
+    pub const below: Side = Side::Below;
+    pub const before: Side = Side::Before;
+    pub const after: Side = Side::After;
+    pub const x: Axis = Axis::X;
+    pub const y: Axis = Axis::Y;
     /// Nothing a screen reader should mention.
     pub const decoration: Role = Role::None;
     pub const filled: Look = Look::Filled;
@@ -111,7 +166,7 @@ pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Grid, Text, Input, Icon, Img, Fill, Stroke }
+pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke }
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -148,11 +203,18 @@ props! { {
     from: Num, sweep: Num,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
-    waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
+    waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
+    // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
+    at: Side, away: Len, inert: bool,
+    // Arrow keys go from one thing to the next in here, and Tab goes past all of them. Which way `on_drag` goes, if only one.
+    arrows: bool, axis: Axis,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
     // A scroller has less than a screen left, at first and whenever there's more in it than the last time.
     on_near_end: On,
+    on_drag: On<Drag>, on_key: On<Key>,
+    // On a layer: a press outside of it, or Escape. While there's one that has this, focus stays inside.
+    on_dismiss: On,
     // Interaction state, bound to a signal rather than reported through events.
     hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
@@ -193,6 +255,8 @@ pub struct El {
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
+    /// Whether it's a `<layer>`.
+    pub(crate) layer: bool,
     /// Where it's scrolled to, if it can be.
     pub(crate) scroll: Option<Box<Scroller>>,
 }
@@ -220,8 +284,9 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let style = { let bits = props.0.iter().fold(0, |b, p| b | p.bit()); Style(props.0.into_boxed_slice(), bits) };
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
+    let (kind, layer) = if kind == Kind::Layer { (Kind::V, true) } else { (kind, false) };
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers, layer,
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -242,6 +307,10 @@ impl El {
 }
 
 impl El {
+    /// What it's in, as far as pointers, keys and scrolling go. A layer isn't in anything.
+    pub(crate) fn around(self: &Rc<Self>) -> Option<Rc<El>> { self.parent.upgrade().filter(|_| !self.layer) }
+    /// The layer it's on, if it's on one.
+    pub(crate) fn top(self: &Rc<Self>) -> Option<Rc<El>> { core::iter::successors(Some(self.clone()), El::around).find(|e| e.layer) }
     /// The fallback, while it's what shows.
     pub(crate) fn cover(self: &Rc<Self>) -> Option<Rc<El>> {
         let f = self.style.fallback()?;
