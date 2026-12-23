@@ -122,40 +122,77 @@ pub(crate) fn scroll_offset(el: &Rc<El>) -> f32 {
 pub(crate) fn scroll_max(el: &Rc<El>) -> f32 { (el.content_h() - el.h()).max(0.0) }
 
 const BAR_MS: f64 = 900.0;
+/// Top and length of the scroll bar's thumb, and how far the content moves for each pixel it does.
+fn thumb(el: &Rc<El>, at: f32) -> Option<(f32, f32, f32)> {
+    let (h, max) = (el.h(), scroll_max(el));
+    let size = (h * h / (h + max)).max(28.0);
+    (max > 0.0 && h > size).then(|| ((h - size) * (at / max).clamp(0.0, 1.0), size, max / (h - size)))
+}
 pub(crate) fn scroll_bar(el: &Rc<El>, at: f32) -> Option<Item> {
     el.scroll?;
     let (id, since) = *clocks().scrolled.it();
-    if id != el.id { return None }
-    let left = BAR_MS - (*clocks().now.peek() - since);
-    let max = scroll_max(el);
-    if left <= 0.0 || max <= 0.0 { return None }
-    clocks().now.it();
-    let (w, h) = (el.w(), el.h());
-    let size = (h * h / (h + max)).max(28.0);
-    let y = (h - size) * (at / max).clamp(0.0, 1.0);
-    let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * 0.7);
-    Some(Item::Box { rect: Rect::new(w - 7.0, y + 3.0, 4.0, size - 6.0), r: 2.0, color, stroke: 0.0, blur: 0.0, squircle: false })
+    let (held, from, on) = *clocks().grabbed.it();
+    let now = || *clocks().now.peek();
+    // Thickens in hand.
+    let t = if held == el.id { ((now() - from) as f32 / 120.0).min(1.0) } else { 1.0 };
+    let (held, thick) = if held == el.id { (on, if on { t } else { 1.0 - t }) } else { (false, 0.0) };
+    if id != el.id && !held { return None }
+    let left = if held { BAR_MS } else { BAR_MS - (now() - since) };
+    if left <= 0.0 { return None }
+    let (y, size, _) = thumb(el, at)?;
+    if !held || t < 1.0 { clocks().now.it(); }
+    let w = 4.0 + 4.0 * thick;
+    let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
+    Some(Item::Box { rect: Rect::new(el.w() - 3.0 - w, y + 3.0, w, size - 6.0), r: w / 2.0, color, stroke: 0.0, blur: 0.0, squircle: false })
+}
+/// Whether a point in the element's own coordinates is on its scroll bar, while that shows.
+pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> bool {
+    let (id, since) = *clocks().scrolled.peek();
+    if el.scroll.is_none() || id != el.id || *clocks().now.peek() - since >= BAR_MS { return false }
+    let (reach, slack) = if touch { (28.0, 12.0) } else { (12.0, 0.0) };
+    x >= el.w() - reach && thumb(el, scroll_offset(el)).is_some_and(|(top, size, _)| y >= top - slack && y <= top + size + slack)
+}
+/// Takes hold of a scroll bar, or lets go.
+pub(crate) fn grab_bar(el: &Rc<El>, on: bool) { shown(el); clocks().grabbed.set((el.id, *clocks().now.peek(), on)) }
+pub(crate) fn drag_bar(el: &Rc<El>, by: f32) {
+    let (Some(s), Some((_, _, ratio))) = (el.scroll, thumb(el, 0.0)) else { return };
+    s.set((*s.peek() + by * ratio).clamp(0.0, scroll_max(el)))
 }
 
 /// Finger scrolling with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
-pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64 }
+pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
+
+/// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
+const TRAIL_MS: f64 = 80.0;
+/// How far past an edge the content shows when pulled `over` beyond it, and back.
+fn band(over: f32, view: f32) -> f32 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
+fn unband(shown: f32, view: f32) -> f32 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
 
 impl Fling {
-    pub fn grab(el: Rc<El>, now: f64) -> Self {
-        SCROLLING.with(|s| s.set(el.id));
-        Fling { raw: el.scroll.map_or(0.0, |s| *s.peek()), el, held: true, velocity: 0.0, last: now }
+    pub fn grab(el: Rc<El>) -> Self {
+        let mut f = Fling { el, held: true, raw: 0.0, velocity: 0.0, last: 0.0, trail: Vec::new() };
+        f.catch();
+        f
+    }
+    /// Stops dead, exactly where the content is on screen, past an edge or not.
+    pub fn catch(&mut self) {
+        SCROLLING.with(|s| s.set(self.el.id));
+        (self.held, self.velocity) = (true, 0.0);
+        self.trail.clear();
+        let (at, max, view) = (self.el.scroll.map_or(0.0, |s| *s.peek()), scroll_max(&self.el), self.el.h());
+        self.raw = if at < 0.0 { -unband(-at, view) } else if at > max { max + unband(at - max, view) } else { at };
     }
     pub fn drag(&mut self, by: f32, now: f64) {
-        let dt = ((now - self.last) as f32).max(1.0);
-        self.velocity = self.velocity * 0.6 + by / dt * 0.4;
-        self.last = now;
         self.raw += by;
+        let pulled = self.trail.last().map_or(0.0, |t| t.1) + by;
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        self.trail.push((now, pulled));
         let (max, view) = (scroll_max(&self.el), self.el.h());
-        let band = |over: f32| (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view;
-        self.show(if self.raw < 0.0 { -band(-self.raw) } else if self.raw > max { max + band(self.raw - max) } else { self.raw });
+        self.show(if self.raw < 0.0 { -band(-self.raw, view) } else if self.raw > max { max + band(self.raw - max, view) } else { self.raw });
     }
     pub fn release(&mut self, now: f64) {
-        if now - self.last > 60.0 { self.velocity = 0.0 }
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        self.velocity = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1 - a.1) / (now - a.0) as f32, _ => 0.0 };
         self.held = false;
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());

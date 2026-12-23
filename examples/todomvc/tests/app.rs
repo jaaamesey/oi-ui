@@ -64,6 +64,73 @@ fn a_row_scrolled_away_keeps_its_place_and_state() {
     assert_eq!(h.get("Checkbox:1").checked, Some(true));
 }
 
+/// A finger landing on a moving list holds it exactly there, however unsteady the finger, and presses nothing.
+#[test]
+fn a_finger_stops_a_moving_list_dead() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
+    // Once in the middle, and once while bouncing off the top edge.
+    for (by, ms) in [(-400.0, 200.0), (500.0, 60.0)] {
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
+        h.swipe(200.0, 300.0, by);
+        h.wait(ms);
+        let at = top(&h);
+        h.send(Down { id: 1, x: 40.0, y: 300.0, touch: true, shift: false });
+        assert_eq!(top(&h), at, "landing moved it");
+        for (dy, ms) in [(3.0, 1.0), (6.0, 1.0), (4.0, 120.0)] { h.now += ms; h.send(Move { id: 1, x: 40.0, y: 300.0 + dy, touch: true }) }
+        h.wait(200.0);
+        assert_eq!(top(&h), at, "it crept while held");
+        if by < 0.0 {
+            h.send(Up { id: 1, x: 40.0, y: 304.0, touch: true });
+            h.wait(500.0);
+            assert_eq!(top(&h), at, "letting go moved it");
+            assert!(h.get("300 left").rect.y > 0.0, "the tap ticked something");
+        } else {
+            assert!(at > 48.0, "it wasn't past the edge: {at}");
+            h.send(Up { id: 1, x: 40.0, y: 304.0, touch: true });
+            h.wait(2000.0);
+            assert_eq!(top(&h), 48.0, "it should settle at the edge");
+        }
+    }
+    // One uneven event mustn't throw the list.
+    let at = top(&h);
+    h.send(Down { id: 1, x: 40.0, y: 300.0, touch: true, shift: false });
+    h.now += 1.0;
+    h.send(Move { id: 1, x: 40.0, y: 290.0, touch: true });
+    h.send(Up { id: 1, x: 40.0, y: 290.0, touch: true });
+    h.wait(1000.0);
+    assert!((top(&h) - at).abs() <= 10.0, "thrown from {at} to {}", top(&h));
+}
+
+/// The scroll bar can be dragged while it shows: straight away with a mouse, after a moment's rest with a finger.
+#[test]
+fn the_scroll_bar_can_be_dragged() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
+    let height = h.stage.window.peek().h;
+    for (touch, rest) in [(false, 0.0), (true, 200.0)] {
+        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+        let at = top(&h);
+        h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
+        h.wait(rest);
+        assert_eq!(top(&h), at);
+        h.send(Move { id: 1, x: 300.0, y: 12.0 + height / 2.0, touch });
+        assert!(top(&h) < -5000.0, "halfway down the bar is halfway down the list, not {}", top(&h));
+        h.wait(2000.0);
+        h.send(Move { id: 1, x: 300.0, y: 5000.0, touch });
+        assert!(h.get("300 left").rect.y < height, "the end of the bar is the end of the list");
+        h.send(Up { id: 1, x: 300.0, y: 5000.0, touch });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
+    }
+    // A finger that moves straight away scrolls the usual way.
+    h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+    let at = top(&h);
+    h.swipe(394.0, 60.0, -50.0);
+    assert!(top(&h) < at && top(&h) > at - 200.0);
+}
+
 /// The promise the layout rests on, held to a whole app: whatever happens, no value is worked out twice for one frame.
 #[test]
 fn nothing_is_solved_twice_in_a_frame() {

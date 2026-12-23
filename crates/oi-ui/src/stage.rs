@@ -20,7 +20,9 @@ pub enum Event {
     Focus(u32), Activate(u32), Blur,
 }
 
-struct Press { id: i32, touch: bool, y: f32, last_y: f32, target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool }
+struct Press { id: i32, touch: bool, y: f32, last_y: f32, target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, bar: Option<Bar> }
+/// A press on a scroll bar. A mouse takes hold at once; a finger has to rest on it first, or it's scrolling as usual.
+struct Bar { el: Rc<El>, since: f64, held: bool }
 
 pub struct Stage {
     scope: Scope,
@@ -51,7 +53,7 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)) });
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)) });
             let root = Scope::new().run(|| {
                 provide(Signal::new(Palette::default()));
                 provide(Signal::new(Radii::default()));
@@ -96,6 +98,13 @@ impl Stage {
             if *clock.now.peek() != now { clock.now.set(now) }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
             if *clock.blink.peek() != lit { clock.blink.set(lit) }
+            if let Some(p) = &mut self.press && !p.scrolling && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0) {
+                b.held = true;
+                p.target = None;
+                for e in &p.path { write(e.style.press(), false) }
+                self.fling = None;
+                input::grab_bar(&b.el, true);
+            }
             if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
         });
         self.settle(false);
@@ -190,8 +199,22 @@ impl Stage {
         match e {
             Event::Down { id, x, y, touch, shift } => {
                 if self.press.is_some() { return }
-                self.fling = None;
                 let path = self.path_at(x, y);
+                let bar = path.iter().find(|e| self.rect_of(e).is_some_and(|r| input::on_bar(e, x - r.x, y - r.y, touch))).cloned();
+                if let Some(el) = &bar && !touch {
+                    input::grab_bar(el, true);
+                    let bar = Some(Bar { el: el.clone(), since: self.now, held: true });
+                    self.press = Some(Press { id, touch, y, last_y: y, target: None, path, selecting: false, scrolling: false, bar });
+                    return
+                }
+                let bar = bar.map(|el| Bar { el, since: self.now, held: false });
+                // A finger landing on a moving list stops it, and means nothing else.
+                if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| Rc::ptr_eq(e, &f.el))) {
+                    f.catch();
+                    self.press = Some(Press { id, touch, y, last_y: y, target: None, path, selecting: false, scrolling: false, bar });
+                    return
+                }
+                self.fling = None;
                 self.hover(if touch { Vec::new() } else { path.clone() });
                 let target = path.iter().find(|e| is_target(e)).cloned();
                 for e in &path { write(e.style.press(), true) }
@@ -207,19 +230,21 @@ impl Stage {
                         selecting = !twice;
                     }
                 }
-                self.press = Some(Press { id, touch, y, last_y: y, target, path, selecting });
+                self.press = Some(Press { id, touch, y, last_y: y, target, path, selecting, scrolling: false, bar });
             }
             Event::Move { id, x, y, touch } => {
                 if !touch { let path = self.path_at(x, y); self.hover(path) }
                 let now = self.now;
                 let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
-                if p.touch && self.fling.is_none() && (y - p.y).abs() > 8.0 && let Some(el) = p.path.iter().find(|e| e.scroll.is_some() && input::scroll_max(e) > 0.0) {
+                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { input::drag_bar(&b.el, y - p.last_y); p.last_y = y; return }
+                if p.touch && !p.scrolling && (y - p.y).abs() > 8.0 && let Some(el) = p.path.iter().find(|e| e.scroll.is_some() && input::scroll_max(e) > 0.0) {
                     // The finger is scrolling, so it's no longer pressing anything.
-                    self.fling = Some(Fling::grab(el.clone(), now));
+                    if self.fling.is_none() { self.fling = Some(Fling::grab(el.clone())) }
+                    p.scrolling = true;
                     p.target = None;
                     for e in &p.path { write(e.style.press(), false) }
                 }
-                if let Some(f) = &mut self.fling && p.touch { f.drag(p.last_y - y, now) }
+                if let Some(f) = &mut self.fling && p.scrolling { f.drag(p.last_y - y, now) }
                 p.last_y = y;
                 if p.selecting && let Some(t) = p.target.clone() {
                     let (at, edit) = (self.caret_at(&t, x), t.edit.as_ref().unwrap());
@@ -229,6 +254,7 @@ impl Stage {
             Event::Up { id, x, y, touch } => {
                 let Some(p) = self.press.take_if(|p| p.id == id) else { return };
                 for e in &p.path { write(e.style.press(), false) }
+                if let Some(b) = p.bar.filter(|b| b.held) { return input::grab_bar(&b.el, false) }
                 if let Some(f) = &mut self.fling { f.release(self.now); return }
                 let path = self.path_at(x, y);
                 if touch {
@@ -247,6 +273,7 @@ impl Stage {
             }
             Event::Cancel { id } => if let Some(p) = self.press.take_if(|p| p.id == id) {
                 for e in &p.path { write(e.style.press(), false) }
+                if let Some(b) = p.bar.filter(|b| b.held) { input::grab_bar(&b.el, false) }
                 if let Some(f) = &mut self.fling { f.release(self.now) }
             },
             Event::Leave => self.hover(Vec::new()),

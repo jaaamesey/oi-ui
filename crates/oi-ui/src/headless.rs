@@ -129,7 +129,7 @@ impl Harness {
     pub fn command(&mut self, line: &str) -> String {
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
-        let takes = match verb { "wheel" | "swipe" => 3, "size" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
+        let takes = match verb { "wheel" | "swipe" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
         assert!(n.len() >= takes, "`{verb}` takes {takes} numbers. {HELP}");
         match verb {
             "click" => self.click(rest),
@@ -140,6 +140,10 @@ impl Harness {
             "key" => self.key(rest),
             "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
             "swipe" => self.swipe(n[0], n[1], n[2]),
+            "down" | "move" | "up" => {
+                let (id, x, y, touch) = (1, n[0], n[1], self.stage.window.peek().touch);
+                self.send(match verb { "down" => Event::Down { id, x, y, touch, shift: false }, "move" => Event::Move { id, x, y, touch }, _ => Event::Up { id, x, y, touch } })
+            }
             "wait" => self.wait(n[0] as f64),
             "size" => self.resize(n[0], n[1]),
             "dark" => self.stage.window.update(|w| w.dark = rest != "off"),
@@ -162,7 +166,7 @@ impl Harness {
 }
 
 const HELP: &str = "\
-click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · swipe X Y DY · wait MS
+click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · swipe X Y DY · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 shot FILE.png · tree · see · why #ID.PROP · damage · stats
 NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
