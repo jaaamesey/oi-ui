@@ -67,8 +67,8 @@ ui! {
     Card(look: Frame = Frame::Raised, pad: f32 = ctx(Sizes).card, gap: f32 = ctx(Sizes).card_gap) =
         pal := ctx(Palette)
         <v r=xl squircle pad={pad} gap={gap} bg={match look { Frame::Flat => pal.surface_high, Frame::Outline => Color::CLEAR, _ => pal.surface }} shadow={if look == Frame::Raised { 1.0 } else { 0.0 }}>
-            {children}
             if look != Frame::Flat { <stroke color=edge w={ctx(Sizes).line} /> }
+            {children}
         </>
 
     /// A word or number about something.
