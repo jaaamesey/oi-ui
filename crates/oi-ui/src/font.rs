@@ -35,6 +35,10 @@ static WORLD: &[Font] = &[
     Font::Lazy { from: "fonts/cyrillic.ttf.gz", covers: "400-45f,490-491,4b0-4b1,2116" },
     Font::Lazy { from: "fonts/cyrillic-ext.ttf.gz", covers: "460-52f,1c80-1c8a,20b4,2de0-2dff,a640-a69f,fe2e-fe2f" },
     Font::Lazy { from: "fonts/arabic.ttf.gz", covers: "600-6ff,750-77f,870-88e,890-891,897-8e1,8e3-8ff,200c-200e,2e41,fb50-fdff,fe70-fe74,fe76-fefc" },
+    Font::Lazy { from: "fonts/hebrew.ttf.gz", covers: "590-5ff,fb1d-fb4f" },
+    Font::Lazy { from: "fonts/devanagari.ttf.gz", covers: "900-97f,1cd0-1cf4,1cf7-1cf9,20f0,a830-a839,a8e0-a8ff,11b00-11b0a" },
+    Font::Lazy { from: "fonts/thai.ttf.gz", covers: "e01-e5b" },
+    Font::Lazy { from: "fonts/korean/index.gz", covers: "3131-318e,3200-321e,3260-327f,ac00-d7a3" },
     Font::Lazy { from: "fonts/japanese/index.gz", covers: "2460-24ff,2e80-312f,3190-9fff,f900-faff,fe30-fe4f,ff00-ffef,1f200-1f2ff,20000-2ffff" },
 ];
 

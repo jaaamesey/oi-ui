@@ -66,7 +66,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Japanese and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
+**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
 
 ```rust,ignore
 oi_ui::launch!(App, fonts: [
@@ -132,7 +132,7 @@ tools/wayland.py check
 - [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.
-- Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words.
+- Scripts we ship no font for, like Tamil, are drawn by the browser a word at a time, so the caret skips over whole words. Thai may break lines inside words.
 - `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.

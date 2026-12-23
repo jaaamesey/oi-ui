@@ -97,6 +97,20 @@ fn arabic_reads_from_the_right() {
     assert!(s.x_of(at('1')) < s.x_of(at('3')));
 }
 
+/// Drawn with our own fonts, so the caret goes letter by letter rather than over whole words.
+#[test]
+fn every_script_we_ship_is_set_by_us() {
+    // How many places the caret can be, before each letter with whatever sits on it.
+    for (text, stops) in [("שלום", 5), ("ภาษาไทย", 8), ("ที่นี่", 3), ("नमस्ते", 5), ("한국어", 4), ("ㄱㄴ", 3), ("韓國", 3)] {
+        let s = shaped(text);
+        assert!(glyphs(&s).iter().all(|g| g.font != SYSTEM && g.id != 0), "{text}");
+        let (mut at, mut seen) = (0, 1);
+        while at < s.end() { at = s.step(at, true, false); seen += 1 }
+        assert_eq!(seen, stops, "{text}");
+    }
+    assert!(shaped("שלום").rtl());
+}
+
 #[test]
 fn words() {
     let t = "Buy milk, 牛乳とパン";

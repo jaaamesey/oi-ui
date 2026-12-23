@@ -141,8 +141,9 @@ try {
   assert(fetched.includes("shaper.wasm") && fetched.includes("arabic.ttf.gz"), `${fetched}`);
   await add("नमस्ते दुनिया 한국어 ภาษาไทย שלום ✓");
   await until(() => world.page.evaluate(() => !window.oi("fonts").includes("loading")), "every font arrives");
+  for (const f of ["hebrew", "thai", "devanagari"]) assert(fetched.includes(`${f}.ttf.gz`), `${f}: ${fetched}`);
   await shot(world.page, "web-scripts");
-  console.log("fetched", fetched.length, "files for Japanese and Arabic");
+  console.log("fetched", fetched.length, "files for six scripts");
 
   const phone = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, colorScheme: "dark" });
   const tap = async (l) => phone.page.touchscreen.tap(...(await phone.centre(l)));
