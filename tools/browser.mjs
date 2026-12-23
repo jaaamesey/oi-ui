@@ -1,0 +1,88 @@
+// Serves a built example and drives it in headless Chromium with software WebGPU.
+// Checks what headless Rust can't: real text input, focus, the accessibility mirror and the canvas itself.
+// Usage: node tools/browser.mjs [outdir] [url]
+import { mkdir } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { launch, serve } from "./serve.mjs";
+
+const out = process.argv[2] ?? "shots";
+await mkdir(out, { recursive: true });
+const server = await serve("dist/todomvc");
+const url = process.argv[3] ?? server.url;
+const { browser, close } = await launch();
+const seen = new Set();
+
+// A canvas can be blank while everything around it works, so every picture must differ from the last.
+async function shot(page, name) {
+  await page.waitForTimeout(350);
+  const png = await page.screenshot({ path: `${out}/${name}.png` });
+  const key = png.toString("base64");
+  assert(!seen.has(key), `${name} looks the same as an earlier picture`);
+  assert(await page.evaluate(async (src) => {
+    const i = new Image(); i.src = "data:image/png;base64," + src; await i.decode();
+    const x = new OffscreenCanvas(i.width, i.height).getContext("2d"); x.drawImage(i, 0, 0);
+    return new Set(new Uint32Array(x.getImageData(0, 0, i.width, i.height).data.buffer)).size > 20;
+  }, key), `${name} is blank`);
+  seen.add(key);
+}
+
+async function open(options) {
+  const page = await (await browser.newContext(options)).newPage();
+  page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
+  page.on("pageerror", (e) => console.log("[pageerror]", e.message));
+  await page.goto(url);
+  await page.waitForFunction(() => window.oi?.("see").includes("TextField"), null, { timeout: 20000 });
+  const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
+  return { page, centre, see: () => page.evaluate(() => window.oi("see")) };
+}
+
+try {
+  const { page, centre, see } = await open({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 2 });
+  const field = page.getByRole("textbox", { name: "What needs to be done?" });
+  const click = async (l) => page.mouse.click(...(await centre(l)));
+  await shot(page, "web-empty");
+  assert(await field.evaluate((e) => e === document.activeElement), "the new-todo field starts focused");
+  for (const t of ["Buy milk", "Walk the dog", "Ring Åsa — café at 3 🎉"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
+  assert.equal(await page.getByRole("checkbox").count(), 3);
+  assert.equal(await field.inputValue(), "");
+
+  await click(page.getByRole("checkbox", { name: "Buy milk" }));
+  assert.equal(await page.getByRole("checkbox", { name: "Buy milk" }).getAttribute("aria-checked"), "true");
+  assert.match(await see(), /2 items left/);
+  await shot(page, "web-list");
+
+  await page.mouse.dblclick(...(await centre(page.getByText("Walk the dog", { exact: true }))));
+  const edit = page.getByRole("textbox", { name: "Edit todo" });
+  assert(await edit.evaluate((e) => e === document.activeElement), "double-click opens a focused editor");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Walk both dogs");
+  await shot(page, "web-edit");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.getByText("Walk both dogs", { exact: true }).count(), 1);
+
+  await click(page.getByRole("button", { name: "Completed", exact: true }));
+  assert.equal(await page.evaluate(() => location.hash), "#/completed");
+  assert.equal(await page.getByRole("checkbox").count(), 1);
+  await page.goBack();
+  assert.equal(await page.getByRole("checkbox").count(), 3);
+
+  await page.keyboard.press("Tab");
+  await shot(page, "web-focus");
+  // Assistive tech clicks the mirror directly.
+  await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
+  assert.equal(await page.getByRole("checkbox").count(), 2);
+  await page.reload();
+  await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
+
+  const phone = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, colorScheme: "dark" });
+  const tap = async (l) => phone.page.touchscreen.tap(...(await phone.centre(l)));
+  await tap(phone.page.getByRole("textbox"));
+  for (const t of ["Water the plants", "Book the ferry to Gotland for the whole family, and ask about the dog"]) { await phone.page.keyboard.type(t); await phone.page.keyboard.press("Enter") }
+  await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
+  assert.match(await phone.see(), /"1 left"/);
+  await shot(phone.page, "web-phone");
+  console.log("ok", await phone.page.evaluate(() => window.oi("stats")));
+} finally {
+  await close();
+  server.close();
+}

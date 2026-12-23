@@ -1,0 +1,66 @@
+//! The default components, written with the same `ui!` apps use. Copy one to change it.
+use crate::prelude::*;
+
+/// How loud a button is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look { Filled, Soft, Plain, Danger }
+
+const CHECK: &str = "M5 12.5 L10 17.5 L19 7.5";
+
+ui! {
+    /// A button. Its label is whatever goes inside.
+    Btn(on_click: On = || {}, look: Look = Look::Filled, disabled = false) =
+        pal := use_ctx(Palette)
+        hovered := false
+        pressed := false
+        ring := false
+        face := match look { Look::Filled => pal.primary, Look::Soft => pal.primary_soft, _ => Color::CLEAR }
+        ink := match look { Look::Filled => pal.on_primary, Look::Soft => pal.on_primary_soft, Look::Plain => pal.on_surface_dim, Look::Danger => pal.danger }
+        // A filled face mixes towards its ink; a clear one takes a faint wash of it.
+        wash := use_ease(if disabled { 0.0 } else if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+        shown := if face.a == 0.0 { ink.alpha(wash) } else { face.mix(ink, wash) }
+
+        <h r=full px=4 h=9 justify=center gap=2 bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
+            role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            {children}
+            <FocusRing on={ring} />
+        </>
+
+    /// A square button holding one icon. `label` is what screen readers say.
+    IconBtn(path: Str, label: Str, on_click: On = || {}, size = 10, ink: Color = Color::CLEAR) =
+        pal := use_ctx(Palette)
+        hovered := false
+        pressed := false
+        ring := false
+        color := if ink.a == 0.0 { pal.on_surface_dim } else { ink }
+        wash := use_ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+
+        <h w={size} h={size} r=full justify=center bg={color.alpha(wash)} role=button label={label}
+            onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            <icon path={path} stroke=2 color={color} />
+            <FocusRing on={ring} />
+        </>
+
+    /// A round checkbox. Writes through to the signal it's given.
+    Check(value: bool, label: Str = "", on_change: On = || {}) =
+        pal := use_ctx(Palette)
+        hovered := false
+        pressed := false
+        ring := false
+        on := use_ease(if value { 1.0 } else { 0.0 }, 180)
+        wash := use_ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
+        accent := if value { pal.primary } else { pal.on_surface_dim }
+
+        <h w=10 h=10 r=full justify=center bg={accent.alpha(wash)} role=checkbox checked={value} label={label}
+            onClick={|| { value = !value; on_change() }} hover={hovered} press={pressed} focusRing={ring}>
+            <h w=6 h=6 r=full justify=center bg={pal.primary.alpha(on)}>
+                <icon path={CHECK} size=4 stroke=3 color={pal.on_primary.alpha(on)} dy={(1.0 - on) * 0.75} />
+                <stroke w=0.5 color={pal.edge_strong.mix(pal.primary, on)} />
+            </>
+            <FocusRing on={ring} />
+        </>
+
+    /// Shows which control the keyboard is on. Takes its container's shape.
+    FocusRing(on: bool) =
+        if on { <stroke w=0.5 align=outside color=primary /> }
+}

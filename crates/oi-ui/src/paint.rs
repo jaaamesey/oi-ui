@@ -1,0 +1,204 @@
+//! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
+//! compares it with the last one and redraws only the regions that differ.
+use crate::{Str, element::*, layout::{property, px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::Live};
+use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Rect { x, y, w, h } }
+    pub fn grow(self, by: f32) -> Self { Rect::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by) }
+    pub fn at(self, x: f32, y: f32) -> Self { Rect::new(self.x + x, self.y + y, self.w, self.h) }
+    pub fn right(self) -> f32 { self.x + self.w }
+    pub fn bottom(self) -> f32 { self.y + self.h }
+    pub fn intersect(self, o: Rect) -> Self {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        Rect::new(x, y, (self.right().min(o.right()) - x).max(0.0), (self.bottom().min(o.bottom()) - y).max(0.0))
+    }
+    pub fn union(self, o: Rect) -> Self {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
+    pub fn area(self) -> f32 { self.w * self.h }
+    pub fn contains(self, x: f32, y: f32) -> bool { x >= self.x && y >= self.y && x < self.right() && y < self.bottom() }
+}
+
+/// What the renderer draws. Coordinates are logical and local to the element.
+#[derive(Clone, PartialEq)]
+pub enum Item {
+    /// `stroke` 0 fills; `blur` softens the edge for shadows; `squircle` uses continuous corners.
+    Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, squircle: bool },
+    Text { text: Shaped, x: f32, y: f32, color: Color },
+    Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
+}
+
+impl Item {
+    fn bounds(&self) -> Rect {
+        match self {
+            Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
+            // Glyphs may overhang their advance box.
+            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.layout.width(), text.height).grow(4.0),
+            Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
+        }
+    }
+}
+
+impl El {
+    property!(paint: Rc<Vec<Item>> = compute_paint);
+
+    /// Text colour set by the nearest container that chose one.
+    fn ink(&self) -> Color {
+        if let Some(c) = &self.style.ink { return c.get() }
+        self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
+    }
+    pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(&self.style.r, Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
+
+    fn compute_paint(self: Rc<Self>) -> Rc<Vec<Item>> {
+        let s = &self.style;
+        let mut out = Vec::new();
+        let full = || Rect::new(0.0, 0.0, self.w(), self.h());
+        let squircle = val(&s.squircle, false);
+        let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle };
+        if let Some(depth) = s.shadow.as_ref().map(|v| v.get().0).filter(|d| *d > 0.0) {
+            let color = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it().shadow;
+            // One tight contact shadow and one wide, soft one.
+            for (dy, blur, a) in [(depth * 0.5, depth * 1.5, 0.10), (depth * 2.0, depth * 7.0, 0.10)] {
+                out.push(Item::Box { rect: full().at(0.0, dy), r: self.radius(), color: color.alpha(a), stroke: 0.0, blur, squircle });
+            }
+        }
+        if let Some(c) = &s.bg { out.push(fill(full(), self.radius(), c.get())) }
+        if let Some(b) = &s.border {
+            let color = val(&s.border_color, self.ink().alpha(0.2));
+            out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, squircle });
+        }
+        let [left, top, ..] = self.pad();
+        let color = || val(&s.color, self.ink());
+        match self.kind {
+            Kind::Text => {
+                let lines = self.lines();
+                let color = color();
+                out.push(Item::Text { text: lines.clone(), x: left, y: top, color });
+                let strike = val(&s.strike, Num(0.0)).0;
+                if strike > 0.0 {
+                    // The line crosses each line of text in turn as `strike` goes from 0 to 1.
+                    let mut left_to_draw = strike * lines.layout.lines().map(|l| l.metrics().advance).sum::<f32>();
+                    for l in lines.layout.lines() {
+                        let m = l.metrics();
+                        let w = left_to_draw.min(m.advance).max(0.0);
+                        out.push(fill(Rect::new(left, top + m.baseline - m.line_height * 0.21, w, 1.5), 0.0, color));
+                        left_to_draw -= m.advance;
+                    }
+                }
+            }
+            Kind::Input => self.paint_input(&mut out, left, top, color()),
+            Kind::Icon => out.push(Item::Icon {
+                path: val(&s.path, "".into()), x: left, y: top, size: self.icon_size(), stroke: val(&s.stroke, Num(0.0)).0, color: color(),
+            }),
+            // A layer borrows its container's shape.
+            Kind::Fill | Kind::Stroke => if let Some(p) = self.parent.upgrade() {
+                let w = if self.kind == Kind::Fill { 0.0 } else { px(val(&s.w, Len::Hairline)) };
+                let out_by = match val(&s.edge, Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
+                let r = p.radius();
+                let r = if r > 0.0 { r + out_by } else { 0.0 };
+                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, squircle: val(&p.style.squircle, false) });
+            },
+            _ => {}
+        }
+        Rc::new(out)
+    }
+}
+
+/// The clip in force: a rectangle, plus one rounded shape inside it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Clip { pub rect: Rect, pub shape: Rect, pub r: f32 }
+
+#[derive(Clone)]
+pub struct Cmd { pub id: u32, pub items: Rc<Vec<Item>>, pub x: f32, pub y: f32, pub clip: Clip, pub opacity: f32, pub bounds: Rect }
+impl Cmd {
+    fn same(&self, o: &Cmd) -> bool {
+        Rc::ptr_eq(&self.items, &o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip
+    }
+}
+
+pub struct Hit { pub el: Rc<El>, pub rect: Rect, pub clip: Rect }
+
+#[derive(Default)]
+pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit> }
+
+struct Walk<'a> { x: f32, y: f32, clip: Clip, opacity: f32, out: &'a mut Frame }
+
+/// Everything visible, in paint order: parents before children, earlier siblings first.
+pub fn walk(root: &Rc<El>) -> Frame {
+    let mut out = Frame::default();
+    let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
+    visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, out: &mut out });
+    out
+}
+
+fn visit(el: &Rc<El>, mut w: Walk) {
+    let s = &el.style;
+    w.x += s.dx.as_ref().map_or(0.0, |v| px(v.get()));
+    w.y += s.dy.as_ref().map_or(0.0, |v| px(v.get()));
+    w.opacity *= val(&s.opacity, Num(1.0)).0;
+    if w.opacity <= 0.0 { return }
+    let rect = Rect::new(w.x, w.y, el.w(), el.h());
+    push(&mut w, el.id, el.paint());
+    if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
+    let kids = el.children().0;
+    if kids.is_empty() { return }
+    let mut clip = w.clip;
+    let mut dy = 0.0;
+    if el.scroll.is_some() || val(&s.clip, false) {
+        clip = Clip { rect: clip.rect.intersect(rect), shape: rect, r: el.radius() };
+        dy = crate::input::scroll_offset(el);
+    }
+    let at = el.positions();
+    for (k, (x, y)) in kids.iter().zip(at) {
+        // Rows scrolled out of view cost nothing more, not even paint. Shadows get some slack.
+        if el.scroll.is_some() && (w.y + y - dy > clip.rect.bottom() + 64.0 || w.y + y - dy + k.h() < clip.rect.y - 64.0) { continue }
+        visit(k, Walk { x: w.x + x, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
+    }
+    if let Some(bar) = crate::input::scroll_bar(el, dy) { push(&mut w, el.id | 1 << 31, Rc::new(alloc::vec![bar])) }
+}
+
+fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
+    let Some(bounds) = items.iter().map(Item::bounds).reduce(Rect::union) else { return };
+    let bounds = bounds.at(w.x, w.y).intersect(w.clip.rect);
+    if bounds.area() > 0.0 { w.out.cmds.push(Cmd { id, items, x: w.x, y: w.y, clip: w.clip, opacity: w.opacity, bounds }) }
+}
+
+/// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.
+pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
+    const MAX_RECTS: usize = 8;
+    let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
+    let mut dirty: Vec<Rect> = Vec::new();
+    let mut seen = 0;
+    let mut last = 0;
+    for c in new {
+        match before.get(&c.id) {
+            Some((i, o)) => {
+                seen += 1;
+                // Swapped paint order can change any overlap.
+                if *i < last { return alloc::vec![screen] }
+                last = *i;
+                if !o.same(c) { dirty.push(o.bounds); dirty.push(c.bounds) }
+            }
+            None => dirty.push(c.bounds),
+        }
+    }
+    if seen < old.len() {
+        let now: alloc::collections::BTreeSet<u32> = new.iter().map(|c| c.id).collect();
+        dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
+    }
+    let mut merged: Vec<Rect> = Vec::new();
+    for mut d in dirty {
+        // Join what overlaps or nearly touches; keep far corners apart.
+        while let Some(i) = merged.iter().position(|m| m.grow(8.0).intersect(d).area() > 0.0) { d = d.union(merged.swap_remove(i)) }
+        merged.push(d);
+    }
+    let area: f32 = merged.iter().map(|r| r.area()).sum();
+    if merged.len() > MAX_RECTS || area > screen.area() * 0.5 { alloc::vec![screen] } else { merged }
+}
+
+/// Used by the frame node, so painting is pulled through the same graph as everything else.
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Frame> { Signal::memo("frame", move |_| Some(walk(&root))) }

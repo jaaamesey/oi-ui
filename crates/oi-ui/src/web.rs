@@ -1,0 +1,351 @@
+//! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
+//! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
+//! input methods, dictation, autocorrect and the clipboard all work natively.
+use crate::{Signal, Str, element::{Cursor, Role}, gpu::{Backend, Gpu}, semantics::{self, Node}, stage::{Event, Stage}, window::Window};
+use alloc::{collections::BTreeMap, format, string::{String, ToString}};
+use core::cell::{Cell, RefCell};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use web_sys as dom;
+
+struct Host {
+    stage: Stage,
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    canvas: dom::HtmlCanvasElement,
+    mirror: dom::HtmlElement,
+    nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
+    cursor: Cursor,
+}
+
+local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
+local!(static SCHEDULED: Cell<bool> = Cell::new(false));
+// Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
+local!(static SYNCING: Cell<bool> = Cell::new(false));
+
+fn window() -> dom::Window { dom::window().unwrap() }
+fn document() -> dom::Document { window().document().unwrap() }
+fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> { HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f))) }
+fn now() -> f64 { window().performance().map_or(0.0, |p| p.now()) }
+
+pub(crate) fn warn(message: &str) { dom::console::warn_1(&format!("oi-ui: {message}").into()) }
+
+fn store() -> Option<dom::Storage> { window().local_storage().ok().flatten() }
+pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::into) }
+pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
+
+/// Runs an app over the whole page. `launch!` calls this.
+pub fn run(app: impl FnOnce(Signal<Window>) + 'static) {
+    wasm_bindgen_futures::spawn_local(async {
+        if let Err(why) = start(app).await {
+            let p = document().create_element("p").unwrap();
+            p.set_attribute("style", "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px").unwrap();
+            p.set_text_content(Some(&format!("This app draws itself with WebGPU, which isn't available here ({why}). It needs a current Chrome, Edge, Firefox or Safari 26.")));
+            document().body().unwrap().append_child(&p).unwrap();
+        }
+    });
+}
+
+async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
+    let make = |tag: &str, style: &str| {
+        let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
+        e.set_attribute("style", style).unwrap();
+        e
+    };
+    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:none;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
+    canvas.set_attribute("aria-hidden", "true").unwrap();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(|e| e.to_string())?;
+    let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.map_err(|_| "no graphics adapter".to_string())?;
+    let (device, queue) = adapter.request_device(&Default::default()).await.map_err(|e| e.to_string())?;
+    let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("no compatible canvas format")?;
+    config.format = config.format.remove_srgb_suffix();
+    config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let body = document().body().unwrap();
+    body.append_child(&canvas).unwrap();
+    let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
+    body.append_child(&mirror).unwrap();
+
+    let stage = Stage::new(measure(Window::default()), app);
+    let gpu = Gpu::new(device, queue, config.format);
+    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, gpu, surface, config, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default }));
+    listen();
+    frame(now());
+    Ok(())
+}
+
+fn media(query: &str) -> Option<dom::MediaQueryList> { window().match_media(query).ok().flatten() }
+
+/// Reads everything the page knows about its surroundings.
+fn measure(old: Window) -> Window {
+    let w = window();
+    let matches = |q| media(q).is_some_and(|m| m.matches());
+    let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
+    // The visual viewport shrinks when an on-screen keyboard opens; the page doesn't.
+    let (vw, vh) = w.visual_viewport().map_or((number(w.inner_width()), number(w.inner_height())), |v| (v.width() * v.scale(), v.height() * v.scale()));
+    let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
+    let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
+    let hash = w.location().hash().unwrap_or_default();
+    Window {
+        w: vw as f32, h: vh as f32, scale: w.device_pixel_ratio() as f32,
+        text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
+        safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
+        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch: matches("(pointer: coarse)"),
+        route: hash.trim_start_matches('#').into(),
+        ..old
+    }
+}
+
+fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) + 'static) {
+    let c = Closure::<dyn Fn(JsValue)>::new(move |e: JsValue| f(e.unchecked_into()));
+    let options = dom::AddEventListenerOptions::new();
+    options.set_passive(false);
+    target.add_event_listener_with_callback_and_add_event_listener_options(name, c.as_ref().unchecked_ref(), &options).unwrap();
+    // The host lives as long as the page.
+    c.forget();
+}
+
+fn listen() {
+    let Some((canvas, mirror)) = host(|h| (h.canvas.clone(), h.mirror.clone())) else { return };
+    let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
+    let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
+    let c = canvas.clone();
+    on(&canvas, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
+        let _ = c.set_pointer_capture(e.pointer_id());
+        let (id, x, y) = at(&e);
+        send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
+    });
+    on(&canvas, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
+    on(&canvas, "pointerup", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Up { id, x, y, touch: touch(&e) }) });
+    on(&canvas, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
+    on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
+    // Focus is ours to move, and there are no compatibility mouse events or zoom gestures to want.
+    for name in ["mousedown", "touchstart", "touchend"] { on(&canvas, name, |e: dom::Event| e.prevent_default()) }
+    on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
+        e.prevent_default();
+        let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
+        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit })
+    });
+
+    on(&document(), "keydown", |e: dom::KeyboardEvent| {
+        // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
+        if e.is_composing() || e.key_code() == 229 { return }
+        let field = e.target().is_some_and(|t| t.dyn_ref::<dom::HtmlInputElement>().is_some());
+        let key = e.key();
+        let ours = if field { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown") };
+        if ours && !e.meta_key() { send(Event::Key { key: key.into(), shift: e.shift_key(), word: e.ctrl_key() || e.alt_key() }) }
+    });
+    on(&mirror, "input", |_: dom::Event| read_field());
+    on(&document(), "selectionchange", |_: dom::Event| read_field());
+    on(&mirror, "click", |e: dom::Event| if let Some(id) = id_of(e.target()) { send(Event::Activate(id)) });
+    on(&mirror, "focusin", |e: dom::Event| if !SYNCING.with(Cell::get) && let Some(id) = id_of(e.target()) { send(Event::Focus(id)) });
+    on(&mirror, "focusout", |e: dom::FocusEvent| if !SYNCING.with(Cell::get) && e.related_target().is_none() && document().has_focus().unwrap_or(true) { send(Event::Blur) });
+
+    let resized = |_: dom::Event| {
+        host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
+        // Draw now, so the canvas never shows a stretched old frame.
+        frame(now());
+    };
+    on(&window(), "resize", resized);
+    on(&window(), "hashchange", resized);
+    if let Some(v) = window().visual_viewport() {
+        on(&v, "resize", resized);
+        // Browsers scroll to reveal a focused input; the canvas already shows it.
+        on(&v, "scroll", |_: dom::Event| window().scroll_to_with_x_and_y(0.0, 0.0));
+    }
+    for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
+}
+
+fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
+
+/// Text positions: the DOM counts UTF-16 units, we count bytes.
+fn to_bytes(s: &str, units: u32) -> usize {
+    let mut n = 0;
+    s.char_indices().find(|(_, c)| { let here = n >= units; n += c.len_utf16() as u32; here }).map_or(s.len(), |(i, _)| i)
+}
+fn to_units(s: &str, bytes: usize) -> u32 { s[..s.floor_char_boundary(bytes)].encode_utf16().count() as u32 }
+
+fn active() -> Option<dom::HtmlInputElement> { document().active_element()?.dyn_into().ok() }
+
+/// Passes the focused input's text and selection on, if either moved.
+fn read_field() {
+    if SYNCING.with(Cell::get) { return }
+    let Some(input) = active() else { return };
+    let value = input.value();
+    let (a, b) = (input.selection_start().ok().flatten().unwrap_or(0), input.selection_end().ok().flatten().unwrap_or(0));
+    let (a, b) = (to_bytes(&value, a), to_bytes(&value, b));
+    let backward = input.selection_direction().ok().flatten().is_some_and(|d| d == "backward");
+    let (anchor, focus) = if backward { (b, a) } else { (a, b) };
+    let known = host(|h| h.stage.focused().is_some_and(|f| {
+        let edit = f.edit.as_ref();
+        f.style.on.value.is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| (*e.anchor.peek(), *e.focus.peek()) == (anchor, focus))
+    }));
+    if known == Some(false) { send(Event::Edit { value: value.into(), anchor, focus }) }
+}
+
+fn send(e: Event) {
+    host(|h| {
+        h.stage.event(e, now());
+        // Straight away, not next frame: phones only open a keyboard from inside the tap that asked.
+        h.sync();
+        if h.stage.is_dirty() { schedule() }
+    });
+}
+
+fn schedule() {
+    if SCHEDULED.with(|s| s.replace(true)) { return }
+    window().request_animation_frame(Closure::once_into_js(|t: f64| { SCHEDULED.with(|s| s.set(false)); frame(t) }).unchecked_ref()).unwrap();
+}
+
+fn frame(t: f64) {
+    host(|h| {
+        h.draw(t);
+        if h.stage.is_dirty() { return schedule() }
+        // Idle, apart from a blinking caret.
+        if let Some(at) = h.stage.next_wake() {
+            let wait = (at - t).max(10.0) as i32;
+            let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| { if host(|h| h.stage.next_wake().is_some()) == Some(true) { schedule() } }).unchecked_ref(), wait);
+        }
+    });
+}
+
+impl Host {
+    fn draw(&mut self, t: f64) {
+        let Some(drawn) = self.stage.draw(t) else { return };
+        self.gpu.draw(&drawn);
+        let target = self.gpu.target.as_ref().unwrap();
+        let (w, h) = (target.width(), target.height());
+        if (self.config.width, self.config.height) != (w, h) {
+            (self.config.width, self.config.height) = (w, h);
+            self.canvas.set_width(w);
+            self.canvas.set_height(h);
+            let style = self.canvas.style();
+            style.set_property("width", &format!("{}px", w as f32 / drawn.window.scale)).unwrap();
+            style.set_property("height", &format!("{}px", h as f32 / drawn.window.scale)).unwrap();
+            self.surface.configure(self.gpu.device(), &self.config);
+        }
+        use wgpu::CurrentSurfaceTexture::*;
+        let texture = match self.surface.get_current_texture() {
+            Success(t) | Suboptimal(t) => t,
+            _ => { self.surface.configure(self.gpu.device(), &self.config); return schedule() }
+        };
+        let mut e = self.gpu.device().create_command_encoder(&Default::default());
+        e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
+        self.gpu.queue().submit([e.finish()]);
+        self.gpu.queue().present(texture);
+        self.sync();
+    }
+
+    /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
+    fn sync(&mut self) {
+        SYNCING.with(|s| s.set(true));
+        self.sync_mirror();
+        self.sync_focus();
+        SYNCING.with(|s| s.set(false));
+        let cursor = self.stage.cursor();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            let name = match cursor { Cursor::Default => "default", Cursor::Pointer => "pointer", Cursor::Text => "text" };
+            self.canvas.style().set_property("cursor", name).unwrap();
+        }
+        let (route, location) = (self.stage.window.peek().route.clone(), window().location());
+        if location.hash().unwrap_or_default().trim_start_matches('#') != &*route { let _ = location.set_hash(&route); }
+    }
+
+    fn sync_mirror(&mut self) {
+        let now = semantics::semantics(&self.stage);
+        let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
+        self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
+        let mut at = self.mirror.first_child();
+        for n in now {
+            let (e, old) = self.nodes.entry(n.id).or_insert_with(|| (create(&n), None));
+            // Only elements out of order move, so the focused one stays focused.
+            if at.as_ref() == Some(e.as_ref()) { at = e.next_sibling() } else { self.mirror.insert_before(e, at.as_ref()).unwrap(); }
+            if old.as_ref() != Some(&n) { describe(e, &n, old.as_ref()); *old = Some(n) }
+        }
+    }
+
+    fn sync_focus(&self) {
+        let Some(f) = self.stage.focused() else {
+            if let Some(a) = document().active_element().filter(|a| a.has_attribute("data-oi")) { let _ = a.unchecked_ref::<dom::HtmlElement>().blur(); }
+            return
+        };
+        let Some((e, _)) = self.nodes.get(&f.id) else { return };
+        if document().active_element().as_ref() != Some(e.as_ref()) {
+            let o = dom::FocusOptions::new();
+            o.set_prevent_scroll(true);
+            let _ = e.focus_with_options(&o);
+        }
+        let (Some(input), Some(edit)) = (e.dyn_ref::<dom::HtmlInputElement>(), &f.edit) else { return };
+        let value = f.style.on.value.map(|v| (*v.peek()).clone()).unwrap_or_default();
+        if input.value() != *value { input.set_value(&value) }
+        let (a, b) = (to_units(&value, *edit.anchor.peek()), to_units(&value, *edit.focus.peek()));
+        let want = (Some(a.min(b)), Some(a.max(b)));
+        if (input.selection_start().ok().flatten(), input.selection_end().ok().flatten()) != want {
+            let _ = input.set_selection_range_with_direction(a.min(b), a.max(b), if b < a { "backward" } else { "forward" });
+        }
+    }
+}
+
+fn create(n: &Node) -> dom::HtmlElement {
+    let (tag, role) = match n.role {
+        Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
+        Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"),
+        Role::Text | Role::None => ("span", ""),
+    };
+    let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
+    // 16px stops phones zooming in on focus.
+    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;overflow:hidden;white-space:nowrap;pointer-events:none").unwrap();
+    e.set_attribute("data-oi", &n.id.to_string()).unwrap();
+    if !role.is_empty() { e.set_attribute("role", role).unwrap() }
+    if n.role == Role::TextField { for (k, v) in [("type", "text"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() } }
+    e
+}
+
+fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
+    if old.is_none_or(|o| o.rect != n.rect) {
+        let s = e.style();
+        for (k, v) in [("left", n.rect.x), ("top", n.rect.y), ("width", n.rect.w), ("height", n.rect.h)] { s.set_property(k, &format!("{v}px")).unwrap() }
+    }
+    if old.is_none_or(|o| o.label != n.label) {
+        match n.role {
+            Role::Text | Role::Heading => e.set_text_content(Some(&n.label)),
+            _ if !n.label.is_empty() => e.set_attribute("aria-label", &n.label).unwrap(),
+            _ => {}
+        }
+    }
+    if let Some(c) = n.checked { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
+    if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); }
+    if let (Some(v), Some(i)) = (&n.value, e.dyn_ref::<dom::HtmlInputElement>()) && i.value() != **v { i.set_value(v) }
+}
+
+/// The same text views the headless tools print, for agents driving a real browser: `oi("tree")`.
+#[wasm_bindgen]
+pub fn oi(command: &str) -> String {
+    host(|h| {
+        let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+        match verb {
+            "tree" => crate::debug::tree(&h.stage),
+            "see" => crate::debug::semantics(&h.stage),
+            "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
+            "stats" => format!("{}, last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), h.gpu.stats, core::arch::wasm32::memory_size(0) * 64),
+            _ => "tree · see · why #ID.PROP · stats".into(),
+        }
+    }).unwrap_or_default()
+}
+
+#[cfg(target_os = "none")]
+mod runtime {
+    use alloc::string::String;
+    use core::fmt::Write;
+    #[global_allocator]
+    static ALLOCATOR: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+
+    #[panic_handler]
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        let mut s = String::new();
+        let _ = write!(s, "{info}");
+        web_sys::console::error_1(&s.into());
+        core::arch::wasm32::unreachable()
+    }
+}

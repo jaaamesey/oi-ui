@@ -1,0 +1,209 @@
+//! Layout, and the claims made for it: right answers, one evaluation each, the same from any direction.
+#![cfg(feature = "headless")]
+use oi_ui::{headless::Harness, stage::Stage, prelude::*, reactive::{computed, warnings}};
+
+fn show(w: f32, h: f32, ui: impl Fn() + 'static) -> Harness {
+    Harness::new(Window { w, h, ..Default::default() }, move |_| ui())
+}
+/// x, y, w, h of every descendant that's a box, relative to the window.
+fn boxes(h: &Harness) -> Vec<[f32; 4]> {
+    h.stage.elements().iter().skip(1).map(|e| { let r = h.stage.locate(e); [r.x, r.y, r.w, r.h] }).collect()
+}
+
+ui! {
+    Rows =
+        <v w=100 h=50 pad=2 gap=1>
+            <v h=10 />
+            <h h=fill gap=2>
+                <v w=20 h=fill />
+                <v w=fill h=50% />
+                <v w={Len::Fill(2.0)} h=5 />
+            </>
+        </>
+
+    /// The case that starts arguments: a fill inside something that fits its content.
+    Pill =
+        <h align=start>
+            <v pad=2><text w=fill>"Hello"</></>
+        </>
+
+    Clamped = <h w=100><v w=fill max_w=10 h=1 /><v w=fill min_w=60 h=1 /><v w=fill h=1 /></>
+    Squeezed = <h w=60 gap=0><v w=20 h=1 /><text>"one two three four five six seven eight nine ten"</></>
+    Wrapped = <h wrap w=50 gap=1><v w=20 h=4 /><v w=20 h=6 /><v w=20 h=5 /></>
+}
+
+macro_rules! mount { ($c:ident) => { || oi_ui::element::component($c::props()) }; }
+
+#[test]
+fn space_is_shared_by_weight_after_padding_and_gaps() {
+    let h = show(800.0, 600.0, mount!(Rows));
+    assert_eq!(boxes(&h), [
+        [0.0, 0.0, 400.0, 200.0], [8.0, 8.0, 384.0, 40.0], [8.0, 52.0, 384.0, 140.0],
+        [8.0, 52.0, 80.0, 140.0], [96.0, 87.0, 96.0, 70.0], [200.0, 112.0, 192.0, 20.0],
+    ]);
+}
+
+#[test]
+fn a_fill_inside_a_fit_resolves_without_a_loop() {
+    let h = show(800.0, 600.0, mount!(Pill));
+    let b = boxes(&h);
+    assert_eq!(b[1][2], b[2][2] + 16.0, "the pill hugs its text, and the text fills the pill");
+    assert!(b[2][2] > 30.0 && b[2][2] < 60.0);
+    assert!(warnings().is_empty());
+}
+
+#[test]
+fn limits_give_their_slack_to_the_rest() {
+    let b = boxes(&show(800.0, 600.0, mount!(Clamped)));
+    assert_eq!([b[1][2], b[2][2], b[3][2]], [40.0, 240.0, 120.0]);
+}
+
+#[test]
+fn text_shrinks_and_wraps_and_the_row_grows_to_hold_it() {
+    let b = boxes(&show(800.0, 600.0, mount!(Squeezed)));
+    assert_eq!([b[1][2], b[2][2]], [80.0, 160.0]);
+    assert!(b[2][3] >= 48.0 && b[0][3] == b[2][3], "{b:?}");
+}
+
+#[test]
+fn a_wrapping_row_starts_new_lines() {
+    let b = boxes(&show(800.0, 600.0, mount!(Wrapped)));
+    assert_eq!(b[0], [0.0, 0.0, 200.0, 48.0]);
+    assert_eq!([b[1][1], b[2][1], b[3][0], b[3][1]], [4.0, 0.0, 0.0, 28.0]);
+}
+
+ui! {
+    /// Content that depends on room, in a tree whose sizes depend on content.
+    Responsive =
+        wide := space.w > 100
+        <v align=start>
+            <h>
+                <text>{if wide { "A long and roomy label" } else { "Short" }}</>
+                <text>"!"</>
+            </>
+        </>
+
+    /// A really is contradictory: A's text sets the column's width, which wraps B, whose height is what's
+    /// left for A's box, which picks A's text.
+    Paradox =
+        <h align=start h=fill>
+            <v h=fill>
+                <v h=fill><A /></>
+                <text>"some words that wrap when the column is narrow and take more height"</>
+            </>
+        </>
+    A =
+        tall := space.h > 100
+        <text nowrap>{if tall { "narrow" } else { "a very very very very very wide line of text that widens the column" }}</>
+}
+
+#[test]
+fn content_can_depend_on_room_and_is_right_in_the_same_frame() {
+    let mut h = show(800.0, 600.0, mount!(Responsive));
+    assert!(h.find("roomy").is_some());
+    for (w, label) in [(300.0, "Short"), (401.0, "roomy"), (400.0, "Short"), (900.0, "roomy")] {
+        h.resize(w, 600.0); // exactly one frame
+        assert!(h.find(label).is_some(), "at {w}");
+    }
+    assert!(warnings().is_empty());
+}
+
+#[test]
+fn a_real_contradiction_warns_and_settles_the_same_way_from_anywhere() {
+    let answer = |h: &Harness| boxes(h);
+    let first = answer(&show(800.0, 500.0, mount!(Paradox)));
+    assert_eq!(warnings().len(), 1, "{:?}", warnings());
+    assert!(warnings()[0].contains("space.h"));
+    // Arriving by resizing, and asking different questions first, changes nothing.
+    let mut h = show(300.0, 200.0, mount!(Paradox));
+    for (w, tall) in [(500.0, 900.0), (900.0, 300.0), (800.0, 500.0)] { h.resize(w, tall) }
+    assert_eq!(answer(&h), first);
+    let mut h = show(800.0, 100.0, mount!(Paradox));
+    h.stage.window.update(|w| w.h = 500.0);
+    for e in h.stage.elements().iter().rev() { oi_ui::reactive::untrack(|| (e.nat_h(), e.max_w())); }
+    h.wait(20.0);
+    assert_eq!(answer(&h), first);
+}
+
+ui! {
+    Many(window: Window) =
+        rows := (0..200).map(|i| i).collect::<Vec<i32>>()
+        <v>
+            for r in rows { <h px=2 py=1><text>"row {r}"</></> }
+            <text>{if window.dark { "dark" } else { "light" }}</>
+        </>
+}
+
+#[test]
+fn a_change_reaches_only_what_depends_on_it() {
+    let mut h = Harness::new(Window { w: 400.0, h: 5000.0, ..Default::default() }, |w| oi_ui::element::component(Many::props().window(w)));
+    let before = computed();
+    h.stage.window.update(|w| w.dark = true);
+    h.wait(17.0);
+    let one = computed() - before;
+    assert!(one < 25, "one text changed among 200 rows, but {one} computations ran");
+    assert_eq!(h.last.as_ref().unwrap().damage.len(), 1);
+    let before = computed();
+    h.wait(200.0);
+    assert_eq!(computed(), before, "nothing runs while nothing changes");
+}
+
+ui! {
+    Clocks(a: i32, b: i32) =
+        <v h=fill justify=between>
+            <text>"{a}"</>
+            <text place=end>"{b}"</>
+        </>
+}
+
+#[test]
+fn far_corners_redraw_as_separate_small_regions() {
+    let mut set = None;
+    let mut h = Harness::new(Window::default(), |_| {
+        let (a, b) = (Signal::new(1), Signal::new(1));
+        set = Some((a, b));
+        oi_ui::element::component(Clocks::props().a(a).b(b));
+    });
+    let (a, b) = set.unwrap();
+    a.set(2);
+    b.set(2);
+    h.wait(17.0);
+    let damage = &h.last.as_ref().unwrap().damage;
+    assert_eq!(damage.len(), 2);
+    assert!(damage.iter().all(|d| d.area() < 2000.0), "{damage:?}");
+}
+
+#[test]
+fn every_property_is_solved_once_per_frame() {
+    use oi_ui::reactive::watch_repeats;
+    watch_repeats();
+    for app in [mount!(Rows), mount!(Pill), mount!(Clamped), mount!(Squeezed), mount!(Wrapped), mount!(Responsive)] {
+        let mut h = show(800.0, 600.0, app);
+        for w in [300.0, 401.0, 400.0, 900.0] {
+            watch_repeats();
+            h.resize(w, 300.0);
+            let (most, name) = watch_repeats();
+            assert!(most <= 1, "`{name}` ran {most} times in one frame at {w}");
+        }
+    }
+}
+
+ui! {
+    Field =
+        text := ""
+        focused := true
+        <v w=100 h=20><input value={text} focus={focused} w=fill h=10 /></>
+}
+
+/// Events settle the graph themselves, so the stage has to remember that the picture is still old.
+#[test]
+fn typing_asks_for_a_frame_and_the_caret_blinks() {
+    let mut s = Stage::new(Window::default(), |_| mount!(Field)());
+    assert!(s.draw(0.0).is_some());
+    assert!(!s.is_dirty());
+    s.event(oi_ui::stage::Event::Text("a".into()), 1.0);
+    assert!(s.is_dirty());
+    assert!(s.draw(2.0).is_some() && s.draw(3.0).is_none());
+    assert!(s.draw(600.0).is_some(), "the caret goes out");
+    assert!(s.draw(1100.0).is_some(), "and comes back");
+}

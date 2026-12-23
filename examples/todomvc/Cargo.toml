@@ -1,0 +1,21 @@
+[package]
+name = "todomvc"
+description = "TodoMVC, built with oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "agent"
+path = "src/agent.rs"
+required-features = ["headless"]
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true

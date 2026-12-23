@@ -1,0 +1,148 @@
+//! Runs an app with no window, for tests and for agents: act on things by name, read text, take pictures.
+use crate::{Signal, Str, debug, gpu::{Backend, Gpu}, semantics::{self, Node}, stage::{Drawn, Event, Stage}, window::Window};
+use alloc::{format, string::{String, ToString}, vec::Vec};
+use std::path::Path;
+
+pub struct Harness { pub stage: Stage, pub now: f64, gpu: Option<Gpu>, pub last: Option<Drawn> }
+
+fn gpu() -> Gpu {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("no GPU; on Linux install mesa-vulkan-drivers for a software one");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("no GPU device");
+    Gpu::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)
+}
+
+impl Harness {
+    pub fn new(window: Window, app: impl FnOnce(Signal<Window>)) -> Self {
+        let mut h = Harness { stage: Stage::new(window, app), now: 1000.0, gpu: None, last: None };
+        h.wait(400.0);
+        h
+    }
+    /// Advances time a frame at a time, drawing as a real host would.
+    pub fn wait(&mut self, ms: f64) {
+        let end = self.now + ms;
+        while self.now < end { self.now = (self.now + 1000.0 / 60.0).min(end); self.frame(); }
+    }
+    fn frame(&mut self) {
+        let Some(d) = self.stage.draw(self.now) else { return };
+        if let Some(g) = &mut self.gpu { g.draw(&d) }
+        self.last = Some(d);
+    }
+    pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.frame() }
+
+    /// `#12`, an exact label, or part of one. A role narrows it: `Checkbox:milk`.
+    pub fn find(&self, query: &str) -> Option<Node> {
+        let all = semantics::semantics(&self.stage);
+        if let Some(id) = query.strip_prefix('#').and_then(|i| i.parse().ok()) { return all.into_iter().find(|n| n.id == id) }
+        let (role, name) = query.split_once(':').unwrap_or(("", query));
+        let of_role: Vec<_> = all.into_iter().filter(|n| role.is_empty() || format!("{:?}", n.role).eq_ignore_ascii_case(role)).collect();
+        let hit = of_role.iter().find(|n| *n.label == *name).or_else(|| of_role.iter().find(|n| n.label.to_lowercase().contains(&name.to_lowercase())));
+        hit.cloned()
+    }
+    #[track_caller]
+    pub fn get(&self, query: &str) -> Node { self.find(query).unwrap_or_else(|| panic!("nothing called {query:?} in:\n{}", debug::semantics(&self.stage))) }
+    #[track_caller]
+    fn center(&self, query: &str) -> (f32, f32) { let r = self.get(query).rect; (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+
+    #[track_caller]
+    pub fn click(&mut self, query: &str) { let (x, y) = self.center(query); self.click_at(x, y) }
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        self.send(Event::Move { id: 0, x, y, touch: false });
+        self.send(Event::Down { id: 0, x, y, touch: false, shift: false });
+        self.send(Event::Up { id: 0, x, y, touch: false });
+    }
+    #[track_caller]
+    pub fn double_click(&mut self, query: &str) { let (x, y) = self.center(query); self.click_at(x, y); self.click_at(x, y) }
+    #[track_caller]
+    pub fn tap(&mut self, query: &str) {
+        let (x, y) = self.center(query);
+        self.send(Event::Down { id: 1, x, y, touch: true, shift: false });
+        self.send(Event::Up { id: 1, x, y, touch: true });
+    }
+    #[track_caller]
+    pub fn hover(&mut self, query: &str) { let (x, y) = self.center(query); self.send(Event::Move { id: 0, x, y, touch: false }) }
+    /// Drags a finger vertically over about 100ms, then lets go.
+    pub fn swipe(&mut self, x: f32, y: f32, by: f32) {
+        self.send(Event::Down { id: 1, x, y, touch: true, shift: false });
+        for i in 1..=6 { self.wait(16.0); self.send(Event::Move { id: 1, x, y: y + by * i as f32 / 6.0, touch: true }) }
+        self.send(Event::Up { id: 1, x, y: y + by, touch: true });
+    }
+    pub fn text(&mut self, t: &str) { self.send(Event::Text(t.into())) }
+    /// A key by its DOM name. `Shift+` and `Ctrl+` prefixes work.
+    pub fn key(&mut self, k: &str) {
+        let (shift, word) = (k.contains("Shift+"), k.contains("Ctrl+"));
+        self.send(Event::Key { key: Str::from(k.rsplit('+').next().unwrap()), shift, word })
+    }
+    pub fn resize(&mut self, w: f32, h: f32) { self.stage.window.update(|v| (v.w, v.h) = (w, h)); self.frame() }
+
+    /// The current frame as RGBA. The first call starts the GPU, so tests that never look don't pay for it.
+    pub fn pixels(&mut self) -> (u32, u32, Vec<u8>) {
+        if self.gpu.is_none() {
+            let mut g = gpu();
+            let last = self.last.as_ref().expect("nothing drawn yet");
+            let all = alloc::vec![crate::paint::Rect::new(0.0, 0.0, last.window.w, last.window.h)];
+            g.draw(&Drawn { frame: last.frame.clone(), damage: all, window: last.window.clone() });
+            self.gpu = Some(g);
+        }
+        let g = self.gpu.as_ref().unwrap();
+        let target = g.target.as_ref().unwrap();
+        let (w, h) = (target.width(), target.height());
+        let stride = (w * 4).next_multiple_of(256);
+        let buffer = g.device().create_buffer(&wgpu::BufferDescriptor { label: None, size: (stride * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut e = g.device().create_command_encoder(&Default::default());
+        e.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } }, target.size());
+        g.queue().submit([e.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        g.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
+        (w, h, data.chunks(stride as usize).flat_map(|row| row[..(w * 4) as usize].to_vec()).collect())
+    }
+    pub fn shot(&mut self, path: impl AsRef<Path>) {
+        let (w, h, data) = self.pixels();
+        let mut e = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+        e.set_color(png::ColorType::Rgba);
+        e.write_header().unwrap().write_image_data(&data).unwrap();
+    }
+
+    /// Runs one command and returns what it has to say. `help` lists them.
+    pub fn command(&mut self, line: &str) -> String {
+        let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
+        match verb {
+            "click" => self.click(rest),
+            "double" => self.double_click(rest),
+            "tap" => self.tap(rest),
+            "hover" => self.hover(rest),
+            "type" => self.text(rest),
+            "key" => self.key(rest),
+            "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
+            "swipe" => self.swipe(n[0], n[1], n[2]),
+            "wait" => self.wait(n[0] as f64),
+            "size" => self.resize(n[0], n[1]),
+            "dark" => self.stage.window.update(|w| w.dark = rest != "off"),
+            "route" => self.stage.window.update(|w| w.route = rest.into()),
+            "shot" => { self.wait(300.0); self.shot(rest); return format!("wrote {rest}\n") }
+            "tree" => return debug::tree(&self.stage),
+            "see" => return debug::semantics(&self.stage),
+            "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); return debug::why(&self.stage, id.parse().unwrap_or(0), prop) }
+            "damage" => return format!("{:.0?}\n", self.last.as_ref().map(|d| &d.damage)),
+            "stats" => return format!("{}\n", self.stage.describe()),
+            _ => return "click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · swipe X Y DY · wait MS · size WxH · dark [off] · route R\nshot FILE.png · tree · see · why #ID.PROP · damage · stats\nNAME is a label, part of one, #id, or Role:label\n".to_string(),
+        }
+        self.frame();
+        String::new()
+    }
+}
+
+/// Command-line entry: each argument is a command, run in order. `390x844@3` first sets the window.
+pub fn cli(app: impl FnOnce(Signal<Window>)) {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut window = Window::default();
+    if let Some((size, scale)) = args.first().and_then(|a| a.split_once('@')).map(|(a, b)| (a.to_string(), b.to_string())) && let Some((w, h)) = size.split_once('x') {
+        (window.w, window.h, window.scale) = (w.parse().unwrap(), h.parse().unwrap(), scale.parse().unwrap());
+        args.remove(0);
+    }
+    if args.is_empty() { args.push("help".into()) }
+    let mut h = Harness::new(window, app);
+    for a in args { std::print!("{}", h.command(&a)) }
+}

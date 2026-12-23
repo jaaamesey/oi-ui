@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/jaaamesey/oi-ui"
+
+[workspace.dependencies]
+oi-ui = { path = "crates/oi-ui" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Dependencies stay fast in debug, so tests and screenshots are quick.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

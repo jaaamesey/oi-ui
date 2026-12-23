@@ -1,0 +1,268 @@
+//! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
+use crate::{Str, layout::Props, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
+use alloc::{collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+/// A prop: fixed, or read from the graph whenever its element needs it.
+#[derive(Clone)]
+pub enum Val<T: 'static> { Is(T), Of(Rc<dyn Fn() -> T>) }
+
+impl<T: Clone> Val<T> {
+    pub fn of(f: impl Fn() -> T + 'static) -> Self { Val::Of(Rc::new(f)) }
+    pub fn get(&self) -> T { match self { Val::Is(v) => v.clone(), Val::Of(f) => f() } }
+}
+
+/// A length. Bare numbers are units of a quarter rem.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Len { #[default] Fit, U(f32), Pct(f32), Fill(f32), Hairline }
+impl From<i32> for Len { fn from(v: i32) -> Self { Len::U(v as f32) } }
+impl From<f32> for Len { fn from(v: f32) -> Self { Len::U(v) } }
+impl From<f64> for Len { fn from(v: f64) -> Self { Len::U(v as f32) } }
+
+/// A plain number, written as an integer or a float.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub struct Num(pub f32);
+impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
+impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
+impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
+impl PartialEq<i32> for Num { fn eq(&self, o: &i32) -> bool { self.0 == *o as f32 } }
+impl PartialEq<f64> for Num { fn eq(&self, o: &f64) -> bool { self.0 == *o as f32 } }
+impl PartialOrd<i32> for Num { fn partial_cmp(&self, o: &i32) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
+impl PartialOrd<f64> for Num { fn partial_cmp(&self, o: &f64) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align { Start, Center, End, Stretch, Between }
+/// Which side of the edge a stroke sits on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Edge { Inside, Center, Outside }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Role { None, Text, Button, Checkbox, Radio, TextField, Heading, List, ListItem }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cursor { Default, Pointer, Text }
+
+/// Bare words in props: `w=fill`, `align=center`.
+#[allow(non_upper_case_globals)]
+pub mod kw {
+    use super::*;
+    pub const fit: Len = Len::Fit;
+    pub const fill: Len = Len::Fill(1.0);
+    pub const hairline: Len = Len::Hairline;
+    pub const start: Align = Align::Start;
+    pub const center: Align = Align::Center;
+    pub const end: Align = Align::End;
+    pub const stretch: Align = Align::Stretch;
+    pub const between: Align = Align::Between;
+    pub const inside: Edge = Edge::Inside;
+    pub const middle: Edge = Edge::Center;
+    pub const outside: Edge = Edge::Outside;
+    pub const regular: Num = Num(400.0);
+    pub const medium: Num = Num(500.0);
+    pub const bold: Num = Num(700.0);
+    pub const button: Role = Role::Button;
+    pub const checkbox: Role = Role::Checkbox;
+    pub const radio: Role = Role::Radio;
+    pub const heading: Role = Role::Heading;
+    pub const list: Role = Role::List;
+    pub const listitem: Role = Role::ListItem;
+}
+
+/// A callback prop. Copy, like everything else a component touches.
+pub struct On<T: 'static = ()>(Signal<Rc<dyn Fn(T)>>);
+impl<T> Clone for On<T> { fn clone(&self) -> Self { *self } }
+impl<T> Copy for On<T> {}
+impl<T> On<T> {
+    pub fn with(f: impl Fn(T) + 'static) -> Self { On(Signal::new(Rc::new(f))) }
+    pub fn call_with(self, v: T) { let f = self.0.peek(); batch(|| untrack(|| f(v))) }
+}
+impl On {
+    pub fn new(f: impl Fn() + 'static) -> Self { Self::with(move |()| f()) }
+    pub fn call(self) { self.call_with(()) }
+}
+
+/// A piece of interface that hasn't been placed yet: children, slots, hook results.
+#[derive(Clone, Copy)]
+pub struct Ui(Signal<Rc<dyn Fn()>>);
+impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind { V, H, Text, Input, Icon, Fill, Stroke }
+
+macro_rules! props {
+    ($($name:ident: $t:ty),* $(,)?) => {
+        #[derive(Default)]
+        pub struct Style { $(pub $name: Option<Val<$t>>),*, pub on: Handlers }
+        impl Style { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.$name = Some(v); self })* }
+    };
+}
+props! {
+    w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
+    gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
+    align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
+    bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
+    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
+    edge: Edge, path: Str, stroke: Num, placeholder: Str,
+    role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
+}
+
+macro_rules! handlers {
+    ($($name:ident: $t:ty),* $(,)?) => {
+        #[derive(Default)]
+        pub struct Handlers { $(pub $name: Option<$t>),* }
+        impl Style { $(pub fn $name(mut self, v: $t) -> Self { self.on.$name = Some(v); self })* }
+    };
+}
+handlers! {
+    on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
+    // Interaction state, bound to a signal rather than reported through events.
+    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>,
+}
+
+pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>) }
+impl Clone for Child {
+    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s) } }
+}
+
+pub struct El {
+    pub kind: Kind,
+    pub id: u32,
+    pub style: Style,
+    pub parent: Weak<El>,
+    pub kids: RefCell<Vec<Child>>,
+    /// Position among the parent's elements, kept current by `El::children`.
+    pub index: Cell<usize>,
+    pub(crate) scope: Scope,
+    pub(crate) props: Props,
+    pub(crate) edit: Option<crate::input::Edit>,
+    /// Scroll offset, as a signal like any other.
+    pub scroll: Option<Signal<f32>>,
+}
+
+/// Where new elements go while a component builds.
+#[derive(Default)]
+struct Cursor_ { parent: Weak<El>, out: Vec<Child>, next: u32 }
+local!(static CURSOR: RefCell<Cursor_> = RefCell::new(Cursor_::default()));
+
+fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
+
+pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
+    let saved = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.parent, parent), core::mem::take(&mut k.out)) });
+    untrack(f);
+    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.parent = saved.0; core::mem::replace(&mut k.out, saved.1) })
+}
+
+pub(crate) fn make(kind: Kind, style: Style, parent: Weak<El>, kids: impl FnOnce()) -> Rc<El> {
+    let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
+    let scope = Scope::current().expect("oi-ui: elements need a component around them");
+    let edit = (kind == Kind::Input).then(crate::input::Edit::new);
+    let scroll = style.scroll.is_some().then(|| Signal::new(0.0));
+    let el = Rc::new(El {
+        kind, id, style, parent, kids: RefCell::default(), index: Cell::new(0), scope, props: Props::default(), edit, scroll,
+    });
+    if let Some(focus) = el.style.on.focus {
+        let el = Rc::downgrade(&el);
+        effect(move || if focus.get() { crate::input::request_focus(&el) });
+    }
+    let kids = collect(Rc::downgrade(&el), kids);
+    *el.kids.borrow_mut() = kids;
+    el
+}
+
+/// Adds an element where the current component is building.
+pub fn el(kind: Kind, style: Style, kids: impl FnOnce()) {
+    let parent = CURSOR.with(|k| k.borrow().parent.clone());
+    push(Child::El(make(kind, style, parent, kids)));
+}
+
+pub trait Component { fn build(self); }
+pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
+
+pub fn text(f: Val<Str>, style: Style) { el(Kind::Text, style.label(f), || ()) }
+
+/// Anything that can stand in braces between tags.
+pub trait IntoChild { fn place(self); }
+impl IntoChild for Ui { fn place(self) { (self.0.peek())() } }
+impl IntoChild for Option<Ui> { fn place(self) { if let Some(u) = self { u.place() } } }
+impl<T: core::fmt::Display> IntoChild for Signal<T> { fn place(self) { text(Val::of(move || format_args!("{}", self.it()).into()), Style::default()) } }
+
+/// Runs `kids` with `T` provided to everything inside.
+pub fn provide_to<T: 'static>(value: Signal<T>, kids: impl FnOnce()) { Scope::new().run(|| { provide(value); kids() }) }
+
+/// `if` and `match`: rebuilt only when `key` picks a different arm.
+pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
+    let (home, parent) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()));
+    let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
+    push(Child::Slot(Signal::memo("branch", move |_| {
+        let k = key();
+        if shown.get().is_some_and(|s| s.0 == k) { return None }
+        if let Some((_, old)) = shown.take() { old.dispose() }
+        let scope = home.run(Scope::new);
+        shown.set(Some((k, scope)));
+        Some(Rc::new(collect(parent.clone(), || scope.run(|| build(k)))))
+    })))
+}
+
+/// A pattern's binding inside a `match` or `if let` arm. It holds its last value while the arm is on its way out.
+pub fn bind<T: PartialEq + Clone + 'static>(f: impl Fn() -> Option<T> + 'static) -> Signal<T> {
+    Signal::memo("binding", move |prev: Option<&T>| {
+        let new = f().or_else(|| prev.cloned());
+        if new.as_ref() == prev { None } else { new }
+    })
+}
+
+struct Kept<T: 'static> { scope: Scope, kids: Vec<Child>, item: Signal<T>, owned: bool }
+
+/// `for`: rows are kept by key, so they move instead of being rebuilt.
+pub fn each<S: Each, K: Ord + Clone + 'static>(list: impl Fn() -> S + 'static, key: impl Fn(Signal<S::Item>, usize) -> K + 'static, build: impl Fn(Signal<S::Item>) + 'static)
+where S::Item: Clone + PartialEq {
+    let (home, parent) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()));
+    let kept: RefCell<BTreeMap<K, Kept<S::Item>>> = RefCell::default();
+    push(Child::Slot(Signal::memo("each", move |_| {
+        let mut old = kept.take();
+        let mut new = BTreeMap::new();
+        let mut out = Vec::new();
+        for (i, row) in list().rows().into_iter().enumerate() {
+            let (scope, item, owned) = match row {
+                Row::Item(s) => (None, s, false),
+                Row::Value(v) => { let s = home.run(Scope::new); (Some(s), s.run(|| Signal::new(v)), true) }
+            };
+            let k = key(item, i);
+            if new.contains_key(&k) { warn("two rows of a `for` share a key, so only the first is shown".into()); continue }
+            let row = match old.remove(&k) {
+                Some(r) if r.owned && owned => {
+                    let v = item.peek();
+                    if *r.item.peek() != *v { r.item.set((*v).clone()) }
+                    if let Some(s) = scope { s.dispose() }
+                    r
+                }
+                Some(r) if !owned && r.item == item => r,
+                stale => {
+                    if let Some(r) = stale { r.scope.dispose() }
+                    let scope = scope.unwrap_or_else(|| home.run(Scope::new));
+                    let kids = collect(parent.clone(), || scope.run(|| build(item)));
+                    Kept { scope, kids, item, owned }
+                }
+            };
+            out.extend(row.kids.iter().cloned());
+            new.insert(k, row);
+        }
+        old.into_values().for_each(|r| r.scope.dispose());
+        kept.replace(new);
+        Some(Rc::new(out))
+    })))
+}
+
+/// The space the parent offers here. Never the component's own size, so asking can't feed back into itself.
+#[derive(Clone, Copy)]
+pub struct Space { w: Signal<f32>, h: Signal<f32> }
+impl Space {
+    pub fn w(self) -> Num { Num(self.w.get()) }
+    pub fn h(self) -> Num { Num(self.h.get()) }
+}
+pub fn space() -> Space {
+    let at = CURSOR.with(|k| k.borrow().parent.clone());
+    let ask = |name, f: fn(&Rc<El>) -> f32| {
+        let at = at.clone();
+        Signal::query(name, f32::INFINITY, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))
+    };
+    Space { w: ask("space.w", |p| p.offer_w()), h: ask("space.h", |p| p.offer_h()) }
+}

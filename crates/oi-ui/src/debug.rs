@@ -1,0 +1,43 @@
+//! Text views of a running interface, written for agents: short, greppable, stable ids.
+use crate::{element::*, layout::val, reactive, stage::Stage};
+use alloc::{format, rc::Rc, string::String};
+use core::fmt::Write;
+
+/// The element tree: id, kind, absolute position, size, and what it says.
+pub fn tree(stage: &Stage) -> String {
+    fn go(stage: &Stage, el: &Rc<El>, depth: usize, out: &mut String) {
+        let r = stage.locate(el);
+        let _ = write!(out, "{:depth$}#{} {:?} {:.0},{:.0} {:.0}x{:.0}", "", el.id, el.kind, r.x, r.y, r.w, r.h, depth = depth * 2);
+        if let Some(l) = &el.style.label { let _ = write!(out, " {:?}", l.get()); }
+        if let Some(v) = el.style.on.value { let _ = write!(out, " value={:?}", v.get()); }
+        if val(&el.style.opacity, Num(1.0)).0 < 1.0 { out.push_str(" faded") }
+        out.push('\n');
+        el.children().0.iter().for_each(|c| go(stage, c, depth + 1, out));
+    }
+    let mut out = String::new();
+    reactive::untrack(|| go(stage, stage.root(), 0, &mut out));
+    out
+}
+
+/// What can be read or acted on, one line each.
+pub fn semantics(stage: &Stage) -> String {
+    let mut out = String::new();
+    for n in crate::semantics::semantics(stage) {
+        let _ = write!(out, "#{} {:?} {:?} at {:.0},{:.0} {:.0}x{:.0}", n.id, n.role, &*n.label, n.rect.x, n.rect.y, n.rect.w, n.rect.h);
+        if let Some(v) = n.value { let _ = write!(out, " value={v:?} selection={:?}", n.selection); }
+        if let Some(c) = n.checked { let _ = write!(out, " checked={c}"); }
+        if n.focused { out.push_str(" focused") }
+        if n.disabled { out.push_str(" disabled") }
+        out.push('\n');
+    }
+    out
+}
+
+/// Where a layout property's value came from: the nodes it read, and theirs.
+pub fn why(stage: &Stage, id: u32, prop: &str) -> String {
+    let Some(el) = stage.by_id(id) else { return format!("no element #{id}\n") };
+    match el.property_id(prop) {
+        Some(p) => reactive::explain(p, 4),
+        None => format!("#{id} has no evaluated property `{prop}`; try w, h, min_w, max_w, nat_h, offer_w, offer_h, main\n"),
+    }
+}

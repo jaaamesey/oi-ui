@@ -1,0 +1,292 @@
+//! Turns plain reads and writes of signals into tracked ones.
+use crate::parse::fail;
+use proc_macro2::{Ident, TokenStream};
+use quote::{ToTokens, quote, quote_spanned};
+use std::collections::HashMap;
+use syn::{Expr, ExprLit, Lit, LitStr, Member, Pat, Type, parse_quote, parse_quote_spanned, spanned::Spanned, visit_mut::{self, VisitMut}};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind { Signal, Callback, Ui, Space }
+impl Kind {
+    pub fn of(ty: &Type) -> Self {
+        let Type::Path(p) = ty else { return Kind::Signal };
+        match p.path.segments.last().map(|s| s.ident.to_string()).as_deref() { Some("On") => Kind::Callback, Some("Ui") => Kind::Ui, _ => Kind::Signal }
+    }
+}
+
+/// Names in scope that stand for something reactive.
+#[derive(Clone, Default)]
+pub struct Scope(HashMap<String, Kind>);
+impl Scope {
+    pub fn add(&mut self, name: &Ident, kind: Kind) { self.0.insert(name.to_string(), kind); }
+    pub fn forget(&mut self, names: &[Ident]) { for n in names { self.0.remove(&n.to_string()); } }
+    pub fn get(&self, name: &Ident) -> Option<Kind> { self.0.get(&name.to_string()).copied() }
+}
+
+struct Rewriter { scope: Scope, reads: bool, calls: bool, error: Option<syn::Error> }
+
+/// The names a pattern introduces.
+pub fn bindings(pat: &Pat) -> Vec<Ident> {
+    struct Find(Vec<Ident>);
+    impl VisitMut for Find {
+        fn visit_pat_ident_mut(&mut self, p: &mut syn::PatIdent) {
+            // A bare capitalized name is a constant or variant, not a binding.
+            if !p.ident.to_string().starts_with(char::is_uppercase) { self.0.push(p.ident.clone()) }
+            visit_mut::visit_pat_ident_mut(self, p)
+        }
+    }
+    let mut f = Find(Vec::new());
+    f.visit_pat_mut(&mut pat.clone());
+    f.0
+}
+
+fn name(e: &Expr) -> Option<&Ident> { if let Expr::Path(p) = e { p.path.get_ident() } else { None } }
+
+impl Rewriter {
+    fn new(scope: &Scope) -> Self { Rewriter { scope: scope.clone(), reads: false, calls: false, error: None } }
+
+    /// The signal behind `x` or `x.a.b`, if `x` is one.
+    fn place(&self, e: &Expr) -> Option<TokenStream> {
+        let mut path = Vec::new();
+        let mut at = e;
+        loop {
+            match at {
+                Expr::Field(f) => { path.push(&f.member); at = &f.base }
+                Expr::Paren(p) => at = &p.expr,
+                _ => break,
+            }
+        }
+        let root = name(at)?;
+        if self.scope.get(root)? != Kind::Signal { return None }
+        if path.is_empty() { return Some(quote!(#root)) }
+        path.reverse();
+        let key = path.iter().map(|m| match m { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }).collect::<Vec<_>>().join(".");
+        let span = e.span();
+        Some(quote_spanned!(span=> #root.at(#key, |v| &v #(.#path)*, |v| &mut v #(.#path)*)))
+    }
+    fn shadowed(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
+        let saved = self.scope.clone();
+        for n in names { self.scope.0.remove(&n.to_string()); }
+        f(self);
+        self.scope = saved;
+    }
+}
+
+impl VisitMut for Rewriter {
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Some(s) = self.place(e) {
+            self.reads = true;
+            let span = e.span();
+            *e = parse_quote_spanned!(span=> #s.get());
+            return;
+        }
+        match e {
+            Expr::Field(f) if name(&f.base).is_some_and(|n| self.scope.get(n) == Some(Kind::Space)) => {
+                self.reads = true;
+                let (base, member) = (&f.base, &f.member);
+                *e = parse_quote!(#base.#member());
+            }
+            Expr::Assign(a) => {
+                strings(&mut a.right);
+                self.visit_expr_mut(&mut a.right);
+                let right = &a.right;
+                match self.place(&a.left) {
+                    Some(s) => *e = parse_quote_spanned!(a.left.span()=> { let __v = #right; #s.set(__v) }),
+                    None => self.visit_expr_mut(&mut a.left),
+                }
+            }
+            Expr::Binary(b) if is_assign(&b.op) => {
+                self.visit_expr_mut(&mut b.right);
+                let (op, right) = (&b.op, &b.right);
+                match self.place(&b.left) {
+                    Some(s) => *e = parse_quote_spanned!(b.left.span()=> { let __r = #right; #s.update(|__v| *__v #op __r) }),
+                    None => self.visit_expr_mut(&mut b.left),
+                }
+            }
+            Expr::MethodCall(m) => {
+                self.calls = true;
+                m.args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                match self.place(&m.receiver) {
+                    Some(s) => {
+                        self.reads = true;
+                        let direct = m.method == "peek" || m.method == "update";
+                        m.receiver = Box::new(if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) });
+                    }
+                    None => self.visit_expr_mut(&mut m.receiver),
+                }
+            }
+            Expr::Call(c) => {
+                self.calls = true;
+                c.args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                match name(&c.func).filter(|n| self.scope.get(n) == Some(Kind::Callback)) {
+                    Some(f) => {
+                        let args = &c.args;
+                        *e = if args.is_empty() { parse_quote!(#f.call()) } else { parse_quote!(#f.call_with(#args)) };
+                    }
+                    None => self.visit_expr_mut(&mut c.func),
+                }
+            }
+            Expr::Closure(c) => {
+                // Handles are Copy, so capturing by value is always right.
+                c.capture = Some(Default::default());
+                let names = c.inputs.iter().flat_map(bindings).collect();
+                let outer = (self.reads, self.calls);
+                self.shadowed(names, |s| s.visit_expr_mut(&mut c.body));
+                self.calls = outer.1;
+            }
+            Expr::If(i) => {
+                let names = lets(&i.cond);
+                self.visit_expr_mut(&mut i.cond);
+                self.shadowed(names, |s| s.visit_block_mut(&mut i.then_branch));
+                if let Some((_, other)) = &mut i.else_branch { self.visit_expr_mut(other) }
+            }
+            Expr::ForLoop(l) => {
+                self.visit_expr_mut(&mut l.expr);
+                self.shadowed(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body));
+            }
+            Expr::Struct(s) => {
+                for f in &mut s.fields { f.colon_token = Some(Default::default()); strings(&mut f.expr) }
+                visit_mut::visit_expr_struct_mut(self, s)
+            }
+            Expr::Macro(m) => {
+                self.calls = true;
+                let inside = m.mac.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated);
+                if let Ok(mut args) = inside {
+                    args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                    m.mac.tokens = args.into_token_stream();
+                }
+            }
+            Expr::Await(a) => self.error = Some(fail(a.span(), "async values aren't built yet")),
+            _ => visit_mut::visit_expr_mut(self, e),
+        }
+    }
+    fn visit_arm_mut(&mut self, a: &mut syn::Arm) { self.shadowed(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a)) }
+    fn visit_block_mut(&mut self, b: &mut syn::Block) {
+        self.shadowed(Vec::new(), |s| for stmt in &mut b.stmts {
+            s.visit_stmt_mut(stmt);
+            if let syn::Stmt::Local(l) = stmt { for n in bindings(&l.pat) { s.scope.0.remove(&n.to_string()); } }
+        })
+    }
+}
+
+fn lets(cond: &Expr) -> Vec<Ident> {
+    match cond { Expr::Let(l) => bindings(&l.pat), Expr::Binary(b) => { let mut v = lets(&b.left); v.extend(lets(&b.right)); v } _ => Vec::new() }
+}
+fn is_assign(op: &syn::BinOp) -> bool {
+    use syn::BinOp::*;
+    matches!(op, AddAssign(_) | SubAssign(_) | MulAssign(_) | DivAssign(_) | RemAssign(_) | BitXorAssign(_) | BitAndAssign(_) | BitOrAssign(_) | ShlAssign(_) | ShrAssign(_))
+}
+
+/// String literals in value position become `Str`, with `{}` filled in.
+fn strings(e: &mut Expr) {
+    match e {
+        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => if let Ok(t) = interpolate(&[Part::Text(s.clone())]) { *e = t },
+        Expr::If(i) => {
+            if let Some(syn::Stmt::Expr(e, None)) = i.then_branch.stmts.last_mut() { strings(e) }
+            if let Some((_, e)) = &mut i.else_branch { strings(e) }
+        }
+        Expr::Block(b) => if let Some(syn::Stmt::Expr(e, None)) = b.block.stmts.last_mut() { strings(e) },
+        Expr::Match(m) => m.arms.iter_mut().for_each(|a| strings(&mut a.body)),
+        Expr::Paren(p) => strings(&mut p.expr),
+        Expr::Array(a) => a.elems.iter_mut().for_each(strings),
+        Expr::Tuple(t) => t.elems.iter_mut().for_each(strings),
+        _ => {}
+    }
+}
+
+pub enum Part { Text(LitStr), Expr(Expr) }
+
+/// Joins text and `{expressions}` into one `Str` expression, before signals are rewritten.
+pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
+    let (mut format, mut args) = (String::new(), Vec::new());
+    let mut span = None;
+    for p in parts {
+        match p {
+            Part::Expr(e) => { let mut e = e.clone(); strings(&mut e); format.push_str("{}"); args.push(e) }
+            Part::Text(lit) => {
+                span.get_or_insert(lit.span());
+                let text = lit.value();
+                let mut chars = text.chars().peekable();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '{' if chars.next_if_eq(&'{').is_some() => format.push_str("{{"),
+                        '}' => { chars.next_if_eq(&'}'); format.push_str("}}") }
+                        '{' => {
+                            let (mut depth, mut code) = (1, String::new());
+                            for c in chars.by_ref() {
+                                depth += match c { '{' => 1, '}' => -1, _ => 0 };
+                                if depth == 0 { break }
+                                code.push(c);
+                            }
+                            if depth != 0 { return Err(fail(lit.span(), "this `{` is never closed; write `{{` for a plain brace")) }
+                            format.push_str("{}");
+                            args.push(LitStr::new(&code, lit.span()).parse()?);
+                        }
+                        c => format.push(c),
+                    }
+                }
+            }
+        }
+    }
+    let span = span.unwrap_or_else(proc_macro2::Span::call_site);
+    if args.is_empty() {
+        let text = LitStr::new(&format.replace("{{", "{").replace("}}", "}"), span);
+        return Ok(parse_quote_spanned!(span=> ::oi_ui::Str::from(#text)));
+    }
+    let format = LitStr::new(&format, span);
+    Ok(parse_quote_spanned!(span=> ::oi_ui::Str::from(::core::format_args!(#format, #(#args),*))))
+}
+
+pub struct Uses { pub reads: bool, pub calls: bool }
+
+pub fn expression(mut e: Expr, scope: &Scope) -> (Expr, Uses) {
+    strings(&mut e);
+    let mut r = Rewriter::new(scope);
+    r.visit_expr_mut(&mut e);
+    if let Some(err) = r.error { e = Expr::Verbatim(err.to_compile_error()) }
+    (e, Uses { reads: r.reads, calls: r.calls })
+}
+
+/// A hook's result: names stay handles.
+pub fn returned(e: Expr, scope: &Scope) -> TokenStream {
+    match e {
+        Expr::Tuple(t) => { let parts = t.elems.into_iter().map(|e| returned(e, scope)); quote!((#(#parts),*)) }
+        e if name(&e).is_some_and(|n| scope.get(n).is_some()) => e.into_token_stream(),
+        e => expression(e, scope).0.into_token_stream(),
+    }
+}
+
+/// Something to hand to a component or hook: an existing signal by reference, or a derived one.
+pub fn handle(e: Expr, scope: &Scope) -> TokenStream { pass(e, scope, false) }
+/// Like `handle`, but fixed values are wrapped in a signal too.
+pub fn signal(e: Expr, scope: &Scope) -> TokenStream { pass(e, scope, true) }
+fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
+    let r = Rewriter::new(scope);
+    if let Some(s) = r.place(&e) { return s }
+    if name(&e).is_some_and(|n| scope.get(n).is_some()) { return e.into_token_stream() }
+    if let Expr::Closure(c) = &e {
+        let (make, c) = (if c.inputs.is_empty() { quote!(new) } else { quote!(with) }, expression(e.clone(), scope).0);
+        return quote!(::oi_ui::element::On::#make(#c));
+    }
+    let (e, uses) = expression(e, scope);
+    if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else if wrap { quote!(::oi_ui::Signal::new(#e)) } else { e.into_token_stream() }
+}
+
+/// The right side of `:=`.
+pub fn declaration(e: Expr, scope: &Scope) -> syn::Result<TokenStream> {
+    if let Expr::Call(c) = &e && let Expr::Path(p) = &*c.func && let Some(last) = p.path.segments.last() {
+        let hook = last.ident.to_string();
+        if hook == "use_ctx" {
+            let ty = &c.args;
+            return Ok(quote!(::oi_ui::reactive::use_ctx::<#ty>()));
+        }
+        if hook.starts_with("use_") {
+            let (f, args) = (&c.func, c.args.iter().map(|a| handle(a.clone(), scope)));
+            return Ok(quote_spanned!(f.span()=> #f(#(#args),*)));
+        }
+    }
+    let list = matches!(e, Expr::Array(_));
+    let (e, uses) = expression(e, scope);
+    let e = if list { quote!(::oi_ui::List::from(#e)) } else { e.into_token_stream() };
+    Ok(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else { quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e)) })
+}

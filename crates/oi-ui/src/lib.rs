@@ -1,0 +1,99 @@
+//! oi-ui: Own Interface. Reactivity, layout and rendering as one graph.
+#![no_std]
+extern crate alloc;
+#[cfg(not(target_family = "wasm"))]
+extern crate std;
+// Lets `ui!` work inside this crate too, where the default components are written with it.
+extern crate self as oi_ui;
+
+/// Per-thread state with `std`, plain statics on single-threaded wasm. Anything else needs `std`.
+#[cfg(not(target_family = "wasm"))]
+macro_rules! local {
+    (static $n:ident: $t:ty = $e:expr) => { std::thread_local!(static $n: $t = $e;); };
+}
+#[cfg(target_family = "wasm")]
+macro_rules! local {
+    (static $n:ident: $t:ty = $e:expr) => { static $n: $crate::Local<$t> = $crate::Local::new(|| $e); };
+}
+
+#[cfg(target_family = "wasm")]
+struct Local<T> { cell: core::cell::OnceCell<T>, init: fn() -> T }
+// SAFETY: wasm without atomics has one thread, checked below.
+#[cfg(target_family = "wasm")]
+unsafe impl<T> Sync for Local<T> {}
+#[cfg(all(target_family = "wasm", target_feature = "atomics"))]
+compile_error!("oi-ui's runtime is single-threaded; build without wasm atomics");
+#[cfg(target_family = "wasm")]
+impl<T> Local<T> {
+    const fn new(init: fn() -> T) -> Self { Local { cell: core::cell::OnceCell::new(), init } }
+    fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R { f(self.cell.get_or_init(self.init)) }
+}
+
+pub mod animate;
+pub mod debug;
+pub mod element;
+pub mod gpu;
+mod input;
+pub mod kit;
+mod layout;
+pub mod list;
+pub mod paint;
+pub mod reactive;
+pub mod semantics;
+pub mod stage;
+mod str;
+mod text;
+pub mod theme;
+pub mod window;
+
+#[cfg(feature = "headless")]
+pub mod headless;
+#[cfg(target_family = "wasm")]
+pub mod web;
+
+pub use list::List;
+pub use oi_ui_macros::ui;
+pub use reactive::Signal;
+pub use str::Str;
+pub use theme::Color;
+
+/// Everything an app needs in scope.
+pub mod prelude {
+    pub use crate::{Color, List, Signal, Str, ui, storage};
+    pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, kit::*, reactive::{batch, effect, on_cleanup, untrack}};
+    pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
+}
+
+#[doc(hidden)]
+pub use element::component as __component;
+
+/// Makes this crate a runnable web app whose root is `$app`, which takes `window: Window`.
+#[macro_export]
+macro_rules! launch {
+    ($app:ident) => {
+        #[cfg(target_family = "wasm")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn oi_main() { $crate::web::run(|window| $crate::__component($app::props().window(window))) }
+    };
+}
+
+fn log(message: &str) {
+    #[cfg(target_family = "wasm")]
+    web::warn(message);
+    #[cfg(not(target_family = "wasm"))]
+    std::eprintln!("oi-ui: {message}");
+}
+
+/// Small values that outlive the app. The browser's local storage on the web; memory elsewhere.
+pub mod storage {
+    #[cfg(not(target_family = "wasm"))]
+    use crate::Str;
+    #[cfg(not(target_family = "wasm"))]
+    local!(static STORE: core::cell::RefCell<alloc::collections::BTreeMap<Str, Str>> = Default::default());
+    #[cfg(not(target_family = "wasm"))]
+    pub fn load(key: &str) -> Option<Str> { STORE.with(|s| s.borrow().get(&Str::from(key)).cloned()) }
+    #[cfg(not(target_family = "wasm"))]
+    pub fn save(key: &str, value: &str) { STORE.with(|s| { s.borrow_mut().insert(key.into(), value.into()); }) }
+    #[cfg(target_family = "wasm")]
+    pub use crate::web::{load, save};
+}

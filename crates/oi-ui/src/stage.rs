@@ -1,0 +1,313 @@
+//! Runs an app: input in, frames out. Hosts are thin adapters around this.
+use crate::{Signal, Str, animate::{self, Clocks, clocks}, element::*, input::{self, Fling}, layout::val, paint::{self, Rect}, reactive::*, theme::{Palette, Radii, Type}, window::Window};
+use alloc::{collections::BTreeSet, format, rc::{Rc, Weak}, string::String, vec::Vec};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// `id` tells fingers apart; `touch` pointers scroll and don't hover.
+    Down { id: i32, x: f32, y: f32, touch: bool, shift: bool },
+    Move { id: i32, x: f32, y: f32, touch: bool },
+    Up { id: i32, x: f32, y: f32, touch: bool },
+    Cancel { id: i32 },
+    /// The mouse left the window.
+    Leave,
+    Wheel { x: f32, y: f32, dy: f32 },
+    Key { key: Str, shift: bool, word: bool },
+    Text(Str),
+    /// A native text input changed the focused field: new value and selection.
+    Edit { value: Str, anchor: usize, focus: usize },
+    /// Assistive tech, or the host's own focus handling, acting on an element by id.
+    Focus(u32), Activate(u32), Blur,
+}
+
+struct Press { id: i32, touch: bool, y: f32, last_y: f32, target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool }
+
+pub struct Stage {
+    scope: Scope,
+    pub window: Signal<Window>,
+    root: Rc<El>,
+    frame: Signal<paint::Frame>,
+    /// What the host last put on screen.
+    shown: Rc<paint::Frame>,
+    last_size: (f32, f32, f32),
+    now: f64,
+    focus: Option<Rc<El>>,
+    hovered: Vec<Rc<El>>,
+    press: Option<Press>,
+    fling: Option<Fling>,
+    clicked: Option<(f64, u32)>,
+    blink_from: f64,
+}
+
+/// What a renderer needs for one frame.
+pub struct Drawn { pub frame: Rc<paint::Frame>, pub damage: Vec<Rect>, pub window: Window }
+
+impl Stage {
+    pub fn new(window: Window, app: impl FnOnce(Signal<Window>)) -> Self {
+        let scope = Scope::new();
+        scope.run(|| {
+            let window = Signal::new(window);
+            Window::install(window);
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None) });
+            let root = Scope::new().run(|| {
+                provide(Signal::new(Palette::default()));
+                provide(Signal::new(Radii::default()));
+                provide(Signal::new(Type::default()));
+                make(Kind::V, Style::default(), Weak::new(), || app(window))
+            });
+            Stage {
+                scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
+                focus: None, hovered: Vec::new(), press: None, fling: None, clicked: None, blink_from: 0.0,
+            }
+        })
+    }
+    pub fn root(&self) -> &Rc<El> { &self.root }
+    pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
+
+    /// Whether anything on screen could differ from the last frame.
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
+    /// When to draw next if nothing else happens: the caret's blink.
+    pub fn next_wake(&self) -> Option<f64> {
+        clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
+    }
+
+    /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
+    pub fn draw(&mut self, now: f64) -> Option<Drawn> {
+        self.scope.run(|| {
+            let now = self.now.max(now);
+            self.now = now;
+            let clock = clocks();
+            if *clock.now.peek() != now { clock.now.set(now) }
+            let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
+            if *clock.blink.peek() != lit { clock.blink.set(lit) }
+            if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
+        });
+        self.settle();
+        collect_garbage();
+        let frame = self.frame.peek();
+        let window = (*self.window.peek()).clone();
+        let size = (window.w, window.h, window.scale);
+        let screen = Rect::new(0.0, 0.0, window.w, window.h);
+        let damage = if size == self.last_size { if Rc::ptr_eq(&self.shown, &frame) { return None } else { paint::damage(&self.shown.cmds, &frame.cmds, screen) } } else { alloc::vec![screen] };
+        self.last_size = size;
+        self.shown = frame.clone();
+        (!damage.is_empty()).then(|| Drawn { frame, damage, window })
+    }
+
+    /// Brings the graph up to date. Effects may write state, so this repeats until nothing is stale;
+    /// that all happens before anything is shown.
+    pub fn settle(&mut self) {
+        for _ in 0..16 {
+            batch(|| ());
+            self.frame.peek();
+            self.forget_removed();
+            let wanted = input::take_request();
+            if let Some(el) = &wanted && !self.is_focused(el) { self.set_focus(Some(el.clone()), true) }
+            if !self.frame.is_stale() && wanted.is_none() { return }
+        }
+        warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
+    }
+
+    fn is_focused(&self, el: &Rc<El>) -> bool { self.focus.as_ref().is_some_and(|f| Rc::ptr_eq(f, el)) }
+
+    /// Elements that left the interface lose focus, hover and press.
+    fn forget_removed(&mut self) {
+        let alive = |e: &Rc<El>| e.scope.is_live();
+        if self.focus.as_ref().is_some_and(|f| !alive(f)) { self.focus = None; input::focused().set(None) }
+        self.hovered.retain(alive);
+        if self.press.as_ref().is_some_and(|p| !p.path.iter().all(alive)) { self.press = None }
+        if self.fling.as_ref().is_some_and(|f| !alive(&f.el)) { self.fling = None }
+    }
+
+    pub fn set_focus(&mut self, el: Option<Rc<El>>, ring: bool) {
+        if el.as_ref().map(|e| e.id) == self.focus.as_ref().map(|e| e.id) { return }
+        let old = core::mem::replace(&mut self.focus, el.clone());
+        batch(|| {
+            input::focused().set(el.as_ref().map(|e| e.id));
+            if let Some(old) = old {
+                if let Some(f) = old.style.on.on_blur { f.call() }
+                write(old.style.on.focus_ring, false);
+                write(old.style.on.focus, false);
+            }
+            if let Some(el) = &el {
+                write(el.style.on.focus, true);
+                write(el.style.on.focus_ring, ring);
+                if ring && let Some(edit) = &el.edit { edit.select(el.text_value().len(), el.text_value().len()) }
+            }
+        });
+        self.blink_from = self.now;
+        if let Some(el) = &el { input::reveal(el) }
+    }
+
+    /// The element under a point, then its ancestors.
+    fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
+        let frame = self.frame.peek();
+        let hit = frame.hits.iter().rev().find(|h| h.rect.contains(x, y) && h.clip.contains(x, y));
+        ancestors(hit.map(|h| h.el.clone()))
+    }
+    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits.iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect) }
+
+    /// `now` is on the same clock as `draw`.
+    pub fn event(&mut self, e: Event, now: f64) {
+        self.now = self.now.max(now);
+        self.settle();
+        let scope = self.scope;
+        batch(|| scope.run(|| self.handle(e)));
+        self.settle();
+    }
+
+    fn handle(&mut self, e: Event) {
+        match e {
+            Event::Down { id, x, y, touch, shift } => {
+                if self.press.is_some() { return }
+                self.fling = None;
+                let path = self.path_at(x, y);
+                self.hover(if touch { Vec::new() } else { path.clone() });
+                let target = path.iter().find(|e| is_target(e)).cloned();
+                for e in &path { write(e.style.on.press, true) }
+                let mut selecting = false;
+                if !touch {
+                    self.focus_target(&path);
+                    if let Some(t) = target.as_ref().filter(|t| t.edit.is_some()) {
+                        let at = self.caret_at(t, x);
+                        let edit = t.edit.as_ref().unwrap();
+                        let twice = self.clicked.is_some_and(|c| c.1 == t.id && self.now - c.0 < 400.0);
+                        if twice { let w = t.word_at(x - self.rect_of(t).map_or(0.0, |r| r.x)); edit.select(w.start, w.end) }
+                        else { edit.select(if shift { *edit.anchor.peek() } else { at }, at) }
+                        selecting = !twice;
+                    }
+                }
+                self.press = Some(Press { id, touch, y, last_y: y, target, path, selecting });
+            }
+            Event::Move { id, x, y, touch } => {
+                if !touch { let path = self.path_at(x, y); self.hover(path) }
+                let now = self.now;
+                let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
+                if p.touch && self.fling.is_none() && (y - p.y).abs() > 8.0 && let Some(el) = p.path.iter().find(|e| e.scroll.is_some() && input::scroll_max(e) > 0.0) {
+                    // The finger is scrolling, so it's no longer pressing anything.
+                    self.fling = Some(Fling::grab(el.clone(), now));
+                    p.target = None;
+                    for e in &p.path { write(e.style.on.press, false) }
+                }
+                if let Some(f) = &mut self.fling && p.touch { f.drag(p.last_y - y, now) }
+                p.last_y = y;
+                if p.selecting && let Some(t) = p.target.clone() {
+                    let (at, edit) = (self.caret_at(&t, x), t.edit.as_ref().unwrap());
+                    edit.select(*edit.anchor.peek(), at)
+                }
+            }
+            Event::Up { id, x, y, touch } => {
+                let Some(p) = self.press.take_if(|p| p.id == id) else { return };
+                for e in &p.path { write(e.style.on.press, false) }
+                if let Some(f) = &mut self.fling { f.release(self.now); return }
+                let path = self.path_at(x, y);
+                if touch {
+                    self.focus_target(&path);
+                    if let Some(t) = path.iter().find(|e| is_target(e)).filter(|t| t.edit.is_some()) {
+                        let at = self.caret_at(t, x);
+                        t.edit.as_ref().unwrap().select(at, at)
+                    }
+                }
+                let Some(target) = p.target.filter(|t| path.iter().any(|e| Rc::ptr_eq(e, t))) else { return };
+                if val(&target.style.disabled, false) { return }
+                let twice = self.clicked.take().is_some_and(|c| c.1 == target.id && self.now - c.0 < 400.0);
+                if let Some(f) = target.style.on.on_click { f.call() }
+                if !twice { self.clicked = Some((self.now, target.id)) }
+                else if let Some(f) = path.iter().find_map(|e| e.style.on.on_double_click) { f.call() }
+            }
+            Event::Cancel { id } => if let Some(p) = self.press.take_if(|p| p.id == id) {
+                for e in &p.path { write(e.style.on.press, false) }
+                if let Some(f) = &mut self.fling { f.release(self.now) }
+            },
+            Event::Leave => self.hover(Vec::new()),
+            Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
+            Event::Key { key, shift, word } => self.key(&key, shift, word),
+            Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
+            Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.on.value, &f.edit) {
+                if *v.peek() != value { v.set(value) }
+                edit.select(anchor, focus);
+                self.blink_from = self.now;
+            },
+            Event::Focus(id) => if let Some(el) = self.by_id(id) { self.set_focus(Some(el), true) },
+            Event::Activate(id) => if let Some(f) = self.by_id(id).filter(|e| !val(&e.style.disabled, false)).and_then(|e| e.style.on.on_click) { f.call() },
+            Event::Blur => self.set_focus(None, false),
+        }
+    }
+
+    fn key(&mut self, key: &str, shift: bool, word: bool) {
+        self.blink_from = self.now;
+        if key == "Tab" {
+            let all = self.focusables();
+            if all.is_empty() { return }
+            let at = self.focus.as_ref().and_then(|f| all.iter().position(|e| Rc::ptr_eq(e, f)));
+            let next = match (at, shift) { (None, false) => 0, (None, true) => all.len() - 1, (Some(i), false) => (i + 1) % all.len(), (Some(i), true) => (i + all.len() - 1) % all.len() };
+            return self.set_focus(Some(all[next].clone()), true);
+        }
+        let Some(f) = self.focus.clone() else {
+            let by = match key { "ArrowDown" => 40.0, "ArrowUp" => -40.0, "PageDown" | " " => self.window.peek().h * 0.9, "PageUp" => self.window.peek().h * -0.9, _ => return };
+            let first = self.frame.peek().hits.iter().find(|h| h.el.scroll.is_some()).map(|h| h.el.clone());
+            if let Some(e) = first { input::scroll_by(&e, by); }
+            return
+        };
+        if f.edit_key(key, shift, word) { return }
+        let on = &f.style.on;
+        match key {
+            "Enter" if on.on_enter.is_some() => on.on_enter.unwrap().call(),
+            "Escape" if on.on_escape.is_some() => on.on_escape.unwrap().call(),
+            "Escape" => self.set_focus(None, false),
+            "Enter" | " " if f.edit.is_none() => if let Some(c) = on.on_click { c.call() },
+            _ => {}
+        }
+    }
+
+    /// Focuses the nearest focusable thing on the path, or nothing.
+    fn focus_target(&mut self, path: &[Rc<El>]) {
+        let el = path.iter().find(|e| is_focusable(e)).cloned();
+        self.set_focus(el, false)
+    }
+    fn caret_at(&self, el: &Rc<El>, x: f32) -> usize { el.offset_at(x - self.rect_of(el).map_or(0.0, |r| r.x)) }
+
+    fn hover(&mut self, path: Vec<Rc<El>>) {
+        let now: BTreeSet<u32> = path.iter().map(|e| e.id).collect();
+        for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) { write(e.style.on.hover, false) }
+        for e in &path { write(e.style.on.hover, true) }
+        self.hovered = path;
+    }
+    pub fn cursor(&self) -> Cursor {
+        self.hovered.iter().find_map(|e| match &e.style.cursor {
+            Some(c) => Some(c.get()),
+            None if e.edit.is_some() => Some(Cursor::Text),
+            None => e.style.on.on_click.map(|_| Cursor::Pointer),
+        }).unwrap_or(Cursor::Default)
+    }
+
+    /// Every element, parents first.
+    pub fn elements(&self) -> Vec<Rc<El>> {
+        fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { out.push(e.clone()); e.children().0.iter().for_each(|c| go(c, out)) }
+        let mut out = Vec::new();
+        go(&self.root, &mut out);
+        out
+    }
+    pub fn by_id(&self, id: u32) -> Option<Rc<El>> { self.elements().into_iter().find(|e| e.id == id) }
+    fn focusables(&self) -> Vec<Rc<El>> { self.elements().into_iter().filter(is_focusable).collect() }
+
+    /// Absolute position of an element, on screen or not.
+    pub fn locate(&self, el: &Rc<El>) -> Rect {
+        let (mut r, mut at) = (Rect::new(0.0, 0.0, el.w(), el.h()), el.clone());
+        while let Some(p) = at.parent.upgrade() {
+            p.children();
+            let (x, y) = p.positions()[at.index.get()];
+            r = r.at(x, y - input::scroll_offset(&p));
+            at = p;
+        }
+        r
+    }
+    pub fn describe(&self) -> String { format!("{} live nodes, {} computations", live_nodes(), computed()) }
+}
+
+fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s && *s.peek() != v { s.set(v) } }
+fn is_target(e: &Rc<El>) -> bool { e.style.on.on_click.is_some() || e.style.on.on_double_click.is_some() || e.edit.is_some() }
+fn is_focusable(e: &Rc<El>) -> bool {
+    (e.edit.is_some() || e.style.on.on_click.is_some()) && val(&e.style.focusable, true) && !val(&e.style.disabled, false)
+}
+fn ancestors(from: Option<Rc<El>>) -> Vec<Rc<El>> { core::iter::successors(from, |e| e.parent.upgrade()).collect() }
