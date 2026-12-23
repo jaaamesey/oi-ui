@@ -39,6 +39,7 @@ pub mod font;
 #[cfg(not(oi_outline))]
 pub mod gpu;
 pub mod image;
+pub mod grid;
 mod indent;
 mod input;
 pub mod kit;
@@ -78,7 +79,7 @@ pub use theme::Color;
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
-    pub use crate::{animate::{Motion, ease, ease_from, over, spring}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
+    pub use crate::{animate::{Motion, ease, ease_from, over, spring}, element::{Align, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at}, window::Window};
 }
 

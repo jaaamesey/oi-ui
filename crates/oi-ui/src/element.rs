@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, Paint, TextStyle}, window::Window};
+use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -111,7 +111,7 @@ pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Text, Input, Icon, Img, Fill, Stroke }
+pub enum Kind { V, H, Grid, Text, Input, Icon, Img, Fill, Stroke }
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -139,6 +139,8 @@ props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
     align: Align, justify: Align, place: Align, wrap: bool, scroll: Scroll, clip: bool,
+    // A grid's tracks, or a layout of its own, and where in it a child goes.
+    cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
     bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
     // Blurs what's inside, and what's behind.
     blur: Len, backdrop_blur: Len,

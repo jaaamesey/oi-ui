@@ -67,7 +67,7 @@ impl El {
     /// What this element draws itself, if anything.
     fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
         let s = &self.style;
-        let draws = !matches!(self.kind, Kind::V | Kind::H) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some();
+        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some();
         draws.then(|| self.painted())
     }
 
@@ -254,7 +254,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
 /// The children of a column or row that reach into the part between two corners, with some slack for shadows.
 /// A frame reads nothing about the others, so a long list costs what's on screen.
 pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], from: (f64, f64), to: (f64, f64)) -> Range<usize> {
-    if kids.len() < 8 || el.wraps() || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
+    if kids.len() < 8 || el.wraps() || el.kind == Kind::Grid || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
     let a = el.along();
     let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
     first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first)

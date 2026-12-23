@@ -1,7 +1,7 @@
 //! Layout's promises, held to on random trees whose sizes and content depend on each other in every way
 //! `space` allows: nothing is solved twice, nothing loops, and one tree has one answer, whatever was
 //! asked first and whatever size it had before.
-use oi_ui::{Signal, element::*, reactive::{Scope, untrack, watch_repeats}, stage::Stage, theme::Color, window::Window};
+use oi_ui::{Signal, element::*, grid::at_least, reactive::{Scope, untrack, watch_repeats}, stage::Stage, theme::Color, window::Window};
 use std::rc::Rc;
 
 struct Random(u64);
@@ -17,9 +17,17 @@ fn node(r: &mut Random, depth: u32) -> Node {
     let leaf = depth == 0 || r.one_in(5);
     let mut len = || match r.below(8) { 0..=2 => None, 3 => Some(Len::U(20.0)), 4 => Some(Len::Pct(0.5)), 5 | 6 => Some(Len::Fill(1.0)), _ => Some(Len::U(45.0)) };
     let len = [len(), len()];
-    let kind = if leaf { Kind::Text } else if r.one_in(3) { Kind::V } else { Kind::H };
+    let kind = if leaf { Kind::Text } else { match r.below(5) { 0 | 1 => Kind::V, 2 | 3 => Kind::H, _ => Kind::Grid } };
     let count = if leaf { 0 } else { 1 + r.below(3) };
     Node { kind, len, flags: core::array::from_fn(|_| r.one_in(4)), asks: r.below(8), kids: (0..count).map(|_| node(r, depth - 1)).collect() }
+}
+
+/// A grid's tracks, and where one of its children goes in them.
+fn tracks(p: Props, n: &Node, i: u64) -> Props {
+    let one = |i: u64| match i % 6 { 0 | 1 => Len::Fit, 2 => Len::Fill(1.0), 3 => Len::Fill(2.0), 4 => Len::U(12.0), _ => Len::Pct(0.3) };
+    let several = |i: u64| if i % 5 == 0 { at_least(15) } else { (0..1 + i % 3).map(|k| one(i / 2 + k * 5)).collect::<Vec<_>>().into() };
+    let p = if n.kind == Kind::Grid { p.cols(Val::Is(several(i))).rows(Val::Is(several(i / 3))) } else { p };
+    match i % 9 { 0 => p.col_span(Val::Is(Num(2.0))), 1 => p.row_span(Val::Is(Num(2.0))), 2 => p.col(Val::Is(Num(1.0))), 3 => p.row(Val::Is(Num(1.0))), 4 => p.col(Val::Is(Num(0.0))).row(Val::Is(Num(0.0))), _ => p }
 }
 
 fn show(n: &Node, depth: usize) {
@@ -41,6 +49,7 @@ fn build(n: &Node) {
     if min { p = p.min_w(Val::Is(Len::U(10.0))) }
     if wrap && n.kind == Kind::H { p = p.wrap(Val::Is(true)) }
     if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(if wrap && n.kind == Kind::V { Scroll::Both } else { Scroll::Along })) }
+    let p = tracks(p, n, n.asks * 5 + n.kids.len() as u64 * 3 + gap as u64);
     let (around, asks) = (space(), n.asks);
     if n.kind == Kind::Text {
         let words = Val::of(move || match asks {
@@ -127,6 +136,7 @@ fn live(n: &Node, k: &Rc<Vec<Signal<u64>>>, at: usize) {
     if moves { let own = knob(2); p = p.dx(Val::of(move || Len::U((own() % 5) as f32))) }
     if wrap && n.kind == Kind::H { let own = knob(2); p = p.wrap(Val::of(move || own() % 2 == 0)) }
     if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(Scroll::Along)) }
+    let p = tracks(p, n, n.asks * 5 + n.kids.len() as u64 * 3 + gap as u64);
     let own = knob(3);
     if n.kind == Kind::Text {
         return el(Kind::Text, p.label(Val::of(move || match own() % 4 { 0 => "word", 1 => "some long words that can wrap here", 2 if around.w() > 40 => "it depends on the room", _ => "one two three" }.into())), || ())

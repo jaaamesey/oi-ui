@@ -255,7 +255,7 @@ fn filled(e: &mut Expr) {
     }
 }
 
-/// Bare words at the ends of an `if` or `match`: `look={if on { soft } else { plain }}`.
+/// Bare words at the ends of an `if` or `match`, and in tuples: `look={if on { soft } else { plain }}`, `cols={(fill, fit)}`.
 pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
     let last = |b: &mut syn::Block, scope: &Scope| if let [syn::Stmt::Expr(e, None)] = &mut b.stmts[..] { ends(e, scope, word) };
     fn ends(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
@@ -271,6 +271,7 @@ pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
             match i.else_branch.as_mut().map(|e| &mut *e.1) { Some(Expr::Block(b)) => last(&mut b.block, scope), Some(e) => words(e, scope, word), None => {} }
         }
         Expr::Match(m) => m.arms.iter_mut().for_each(|a| ends(&mut a.body, &without(bindings(&a.pat)), word)),
+        Expr::Tuple(t) => t.elems.iter_mut().for_each(|e| ends(e, scope, word)),
         _ => {}
     }
 }

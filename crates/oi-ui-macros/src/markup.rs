@@ -53,7 +53,7 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
 }
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
-const TAGS: [&str; 9] = ["v", "h", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
+const TAGS: [&str; 11] = ["v", "h", "grid", "layout", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 6] = ["value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
@@ -98,7 +98,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     if builtin {
         if let Some(at) = near_end && !scrolls { return Err(fail(at, "`onNearEnd` goes on what scrolls, next to `scroll`")) }
         if tag == "textarea" { props.extend(quote!(.multiline(::oi_ui::element::Val::Is(true)))) }
-        let kind = format_ident!("{}", { let mut c = if tag == "textarea" { "input".into() } else { tag.clone() }; c[..1].make_ascii_uppercase(); c }, span = name.span());
+        let kind = format_ident!("{}", { let mut c = if tag == "textarea" { "input".into() } else if tag == "layout" { "grid".into() } else { tag.clone() }; c[..1].make_ascii_uppercase(); c }, span = name.span());
         let kids = if t.eat("/>") { TokenStream::new() } else {
             t.expect(">")?;
             if tag == "text" {

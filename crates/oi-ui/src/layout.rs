@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
+use crate::{element::*, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -108,6 +108,9 @@ impl El {
     property!(pub offer_h -> f32 = offer_h compute_offer_h);
     property!(main -> Rc<Main> = main compute_main);
     property!(line_heights -> Rc<Vec<f32>> = rows compute_line_heights);
+    // A grid has cells instead of a line. It's never both, so they share a place.
+    property!(cells_x -> Rc<Vec<Tile>> = main compute_cells_x);
+    property!(cells_y -> Rc<Vec<Tile>> = rows compute_cells_y);
     property!(/// Where each child goes, relative to this element.
         pub positions -> Rc<Placed> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
@@ -237,11 +240,11 @@ impl El {
     pub(crate) fn window(self: &Rc<Self>) -> Option<Rc<El>> {
         let a = self.along();
         let starts = |e: &El| val(e.style.justify(), Align::Start) == Align::Start;
-        if self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
+        if self.kind == Kind::Grid || self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
         let mut at = self.clone();
         while !at.scrolls(a) {
             let p = at.parent.upgrade()?;
-            let settled = !at.covers && !p.wraps() && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
+            let settled = !at.covers && !p.wraps() && p.kind != Kind::Grid && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
             if !settled { return None }
             at = p;
         }
@@ -258,8 +261,13 @@ impl El {
         let own = self.style.place().map(Val::get);
         own.unwrap_or_else(|| val(parent.style.align(), if parent.kind == Kind::H { Align::Center } else { Align::Stretch }))
     }
+    /// How it sits in its cell of a grid, which fills it unless something says otherwise.
+    fn cell_align(&self, a: Axis, grid: &El) -> Align {
+        let own = self.style.place().map(Val::get);
+        own.unwrap_or_else(|| val(if a == X { grid.style.justify() } else { grid.style.align() }, Align::Stretch))
+    }
     fn stretches(&self, a: Axis, parent: &El) -> bool {
-        match self.len(a) { Len::Fill(_) => true, Len::Fit => self.cross_align(parent) == Align::Stretch, _ => false }
+        match self.len(a) { Len::Fill(_) => true, Len::Fit => (if parent.kind == Kind::Grid { self.cell_align(a, parent) } else { self.cross_align(parent) }) == Align::Stretch, _ => false }
     }
 
     /// Whether this size comes from above rather than from content. Decided by style alone.
@@ -269,6 +277,8 @@ impl El {
         let main = (p.kind == Kind::H) == (a == X);
         match self.len(a) {
             Len::U(_) | Len::Hairline => true,
+            // A cell can be, whatever the grid is. Which row it's in may depend on how wide the grid is.
+            l if p.kind == Kind::Grid => (l != Len::Fit || self.stretches(a, &p)) && p.arranger().settled(a, p.definite(a) && !p.scrolls(a)) && (a == X || p.definite(X)),
             Len::Fill(_) | Len::Fit if p.scrolls(a) => false,
             // Lines are as tall as what's on them.
             _ if a == Y && p.wraps() => false,
@@ -298,6 +308,8 @@ impl El {
             Kind::Input => self.wraps_text(),
             Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
             Kind::Img => true,
+            // Which row something is in can depend on how many columns fit.
+            Kind::Grid => true,
             Kind::V | Kind::H => self.wraps() || self.flow().iter().any(|k| k.styled(Y).is_none() && k.bends()),
             _ => false,
         }
@@ -316,6 +328,8 @@ impl El {
     fn compute_max_w(self: &Rc<Self>) -> f32 { self.content_width(false) }
     fn content_width(self: &Rc<Self>, narrow: bool) -> f32 {
         self.natural(X, || self.pad_x() + match self.kind {
+            Kind::Grid if narrow && self.scrolls(X) => 0.0,
+            Kind::Grid => ends(&self.arranged(X, if narrow { Room::Least } else { Room::Most }, 0.0)),
             Kind::V | Kind::H => {
                 // What scrolls can always be narrower.
                 if narrow && self.scrolls(X) { return 0.0 }
@@ -350,9 +364,10 @@ impl El {
 
     fn compute_w(self: &Rc<Self>) -> f32 {
         let p = self.parent.upgrade().unwrap();
-        if let Len::Pct(f) = self.len(X) { return self.limit(X, f * p.inner_w()) }
+        let cell = (p.kind == Kind::Grid).then(|| { p.children(); p.cells_x()[self.index.get()].size });
+        if let Len::Pct(f) = self.len(X) { return self.limit(X, f * cell.unwrap_or_else(|| p.inner_w())) }
         if p.kind == Kind::H { p.children(); return p.main().sizes[self.index.get()] }
-        let full = p.inner_w();
+        let full = cell.unwrap_or_else(|| p.inner_w());
         // Sideways there's room for whatever can't bend.
         let full = if p.scrolls(X) && self.stretches(X, &p) { full.max(self.min_w()) } else { full };
         self.limit(X, match self.len(X) {
@@ -364,6 +379,7 @@ impl El {
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, || self.pad_y() + match self.kind {
             Kind::V => self.total(El::nat_h),
+            Kind::Grid => ends(&self.arranged(Y, Room::Most, self.inner_w())),
             Kind::H if !self.wraps() => self.flow().iter().map(El::nat_h).fold(0.0, f32::max),
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
@@ -402,7 +418,7 @@ impl El {
             p.children();
             return p.main().sizes[self.index.get()]
         }
-        let full = || if p.wraps() { p.line_heights()[p.main().line[self.index.get()]] } else if p.scrolls(Y) { p.inner_h().max(self.nat_h()) } else { p.inner_h() };
+        let full = || if p.kind == Kind::Grid { p.children(); p.cells_y()[self.index.get()].size } else if p.wraps() { p.line_heights()[p.main().line[self.index.get()]] } else if p.scrolls(Y) { p.inner_h().max(self.nat_h()) } else { p.inner_h() };
         match self.len(Y) {
             Len::Pct(f) => self.limit(Y, f * full()),
             Len::Fill(_) | Len::Fit if self.stretches(Y, &p) => self.limit(Y, full()),
@@ -467,7 +483,30 @@ impl El {
         out
     }
 
+    /// What places the children of a grid.
+    fn arranger(&self) -> Rc<dyn Arrange> {
+        if let Some(l) = self.style.by() { return l.get().0 }
+        Rc::new(Grid { cols: val(self.style.cols(), Tracks::from(Len::Fill(1.0))), rows: val(self.style.rows(), Tracks::from(Len::Fit)) })
+    }
+    /// A cell for each child, in pixels. Those out of the flow have an empty one.
+    fn arranged(self: &Rc<Self>, axis: Axis, room: Room, width: f32) -> Vec<Tile> {
+        let (all, unit) = (self.children().0, Window::unit());
+        let kids: Vec<_> = all.iter().filter(|k| k.in_flow()).map(|k| Kid::new(k, axis)).collect();
+        let room = if let Room::Of(v) = room { Room::Of(v / unit) } else { room };
+        let mut placed = self.arranger().place(&Ask { axis, room, width: width / unit, gap: self.gap() / unit, kids: &kids }).into_iter();
+        all.iter().map(|k| if k.in_flow() { placed.next().map_or(Tile::default(), |c| Tile { at: c.at * unit, size: (c.size * unit).max(0.0) }) } else { Tile::default() }).collect()
+    }
+    fn compute_cells_x(self: &Rc<Self>) -> Vec<Tile> { let w = self.inner_w(); self.arranged(X, Room::Of(w), w) }
+    fn compute_cells_y(self: &Rc<Self>) -> Vec<Tile> { self.arranged(Y, if self.scrolls(Y) { Room::Most } else { Room::Of(self.inner_h()) }, self.inner_w()) }
+    fn compute_cell_positions(self: &Rc<Self>) -> Placed {
+        let ([left, top, ..], xs, ys, kids) = (self.pad(), self.cells_x(), self.cells_y(), self.children().0);
+        let within = |k: &Rc<El>, a: Axis, cell: Tile| cell.at + match k.cell_align(a, self) { Align::Center => (cell.size - k.size(a)) / 2.0, Align::End => cell.size - k.size(a), _ => 0.0 };
+        let at = kids.iter().enumerate().map(|(i, k)| if k.in_flow() { ((left + within(k, X, xs[i])) as f64, (top + within(k, Y, ys[i])) as f64) } else { (0.0, 0.0) }).collect();
+        Placed { at, end: (top + ends(&ys)) as f64 }
+    }
+
     fn compute_positions(self: &Rc<Self>) -> Placed {
+        if self.kind == Kind::Grid { return self.compute_cell_positions() }
         let all = self.children();
         let (kids, mut skips) = (&all.0, all.skips().iter().peekable());
         let [left, top, ..] = self.pad();
@@ -536,6 +575,9 @@ impl El {
         if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { if s.rtl() && self.kind == Kind::Text { s.broken(self.inner_w().max(s.max)) } else { (*s).clone() } } else { s.broken(self.inner_w()) }
     }
 }
+
+/// Where the last of some cells ends.
+fn ends(cells: &[Tile]) -> f32 { cells.iter().map(|c| c.at + c.size).fold(0.0, f32::max) }
 
 /// The level `l` where every `clamp(weight * l, lo, hi)` adds up to `space`. The sum is piecewise
 /// linear in `l`, so walk its corners and interpolate.
