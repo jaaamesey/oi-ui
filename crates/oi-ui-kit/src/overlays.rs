@@ -13,17 +13,21 @@ struct Tips(i32);
 /// After pointing at something for a moment, it comes up. Moving off is quicker.
 fn lingering() -> Motion { Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) / 150.0).max(0.0))) }
 
+// How things come, and go again once they're gone.
+fn fades(t: Num) -> Pose { Pose::new().fade(t) }
+fn grows(t: Num) -> Pose { Pose::new().fade(t).scale(0.94 + 0.06 * t).shift(0, 4 - 4 * t) }
+fn drops(t: Num) -> Pose { Pose::new().fade(t).scale(0.94 + 0.06 * t).origin(0.5, 0).shift(0, t - 1) }
+fn rises(t: Num) -> Pose { Pose::new().fade(t).shift(0, 8 - 8 * t) }
+
 ui! {
     /// A question in the middle of the window, that has to be answered first.
     Dialog(open: bool, title: Str = "", width = 100) =
         motion := ctx(Motions)
-        shown := ease(open, motion.smooth)
-        t := shown.clamp(0.0, 1.0)
         made := ctx(Material)
         pal := ctx(Palette)
-        if open || shown > 0.0 {
-            <layer align=center justify=center pad=4 inert={!open} bg={pal.scrim.alpha(t)} ink=on_surface onDismiss={|| open = false}>
-                <v role=dialog squircle glass={made.depth * t} label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl backdropBlur={made.blur * 3.0} bg={pal.surface.alpha(made.tint * 1.25)} shadow=4 opacity={t} dy={(1.0 - shown) * 6.0}>
+        if open {
+            <layer align=center justify=center pad=4 bg={pal.scrim} ink=on_surface motion={motion.smooth} enter={fades} leave={fades} onDismiss={|| open = false}>
+                <v motion={motion.smooth} enter={grows} leave={grows} role=dialog squircle glass={made.depth} label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl backdropBlur={made.blur * 3.0} bg={pal.surface.alpha(made.tint * 1.25)} shadow=4>
                     if !title.is_empty() { <text role=heading style=title>{title}</> }
                     {children}
                 </>
@@ -33,13 +37,12 @@ ui! {
     /// Goes inside what opens it, and next to that on the screen. `wide` makes it as wide, at least.
     Menu(open: bool, label: Str = "", wide = false) =
         motion := ctx(Motions)
-        shown := ease(open, motion.quick)
         made := ctx(Material)
         // Its items close it through this.
         opened := Opened(open)
         effect(|| if !opened.0 { open = false })
-        if open || shown > 0.0 {
-            <layer at=below align={if wide { stretch } else { start }} min_w=36 inert={!open} opacity={shown.clamp(0.0, 1.0)} dy={(shown - 1.0) * 2.0} r=lg squircle glass={made.depth * shown} backdropBlur={made.blur} bg={ctx(Palette).surface.alpha(made.tint)} ink=on_surface shadow=3 onDismiss={|| open = false}>
+        if open {
+            <layer at=below align={if wide { stretch } else { start }} min_w=36 motion={motion.quick} enter={drops} leave={drops} r=lg squircle glass={made.depth} backdropBlur={made.blur} bg={ctx(Palette).surface.alpha(made.tint)} ink=on_surface shadow=3 onDismiss={|| open = false}>
                 <v scroll w=fill pad=1.5 role=menu label={label} arrows><provide {opened}>{children}</></>
             </>
         }
@@ -99,7 +102,6 @@ ui! {
     /// Says something for a while without getting in the way. What's inside goes next to it, such as a button to undo.
     Toast(open: bool, text: Str, ms = 4000) =
         motion := ctx(Motions)
-        shown := ease(open, motion.lively)
         safe := ctx(Window).insets()
         // The last time it opened, so that opening again starts the wait over.
         time := 0
@@ -108,9 +110,9 @@ ui! {
             time = now;
             after(ms, || if *time.peek() == now { open = false })
         })
-        if open || shown > 0.0 {
+        if open {
             <layer align=center justify=end pad=4 pb={6.0 + safe[3]}>
-                <h max_w=140 min_h=12 px=4.5 py=2 gap=3 r=md bg=inverse ink=on_inverse shadow=3 opacity={shown.clamp(0.0, 1.0)} dy={(1.0 - shown) * 8.0}>
+                <h max_w=140 min_h=12 px=4.5 py=2 gap=3 r=md bg=inverse ink=on_inverse shadow=3 motion={motion.lively} enter={rises} leave={rises}>
                     <text role=status style=label>{text}</>
                     {children}
                 </>

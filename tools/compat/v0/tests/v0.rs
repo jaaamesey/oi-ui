@@ -17,6 +17,7 @@ ui! {
             <pick options={["One", "Two"]} value={pick} />
             <shelf><v h=4 role=listitem label="a" /><v h=4 role=listitem label="b" /></>
             <wall />
+            <turns open={open} />
         </>
         <pop open={open}><text>"Boo"</></>
 }
@@ -38,7 +39,7 @@ fn it_all_still_works() {
     h.wait(300.0);
     assert!(h.find("Dialog:Pop").is_some());
     h.wait(600.0);
-    assert!(h.find("Dialog:Pop").is_none());
+    assert!(h.find("Dialog:Pop").is_none() && h.find("small").is_some());
     h.click("Button:One"); h.click("Two");
     assert!(h.find("Button:Two").is_some() && h.find("One").is_none());
     assert_eq!((size(&h, "a").0, size(&h, "b").0), (184.0, 92.0));

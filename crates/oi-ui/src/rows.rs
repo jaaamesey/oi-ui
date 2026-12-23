@@ -25,7 +25,7 @@
 //! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget { <v label="{i}" /> }</> }
 //! ```
 use crate::{animate::clocks, element::*, layout::{Axis, Skip, px}, list::{Each, Row}, reactive::*, scroll};
-use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
+use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, OnceCell, RefCell}, cmp::Ordering, ops::Range};
 
 /// Which row this is when it has no `key`: a list's own item, wherever it moves, or a plain value by its place.
@@ -106,7 +106,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         if self.set.is_some() && set.is_none() { warn(alloc::format!("a `for` in a {} sets how {} its rows are, but it's {} they go one after another", if axis == Axis::X { "row" } else { "column" }, if axis == Axis::X { "tall" } else { "wide" }, if axis == Axis::X { "sideways" } else { "down" })) }
         let list = Rc::new(Rows { scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0) });
         let items = Box::new(Loop { source: self, build, seen: Rc::new(Items { rows: Vec::new(), keys: Vec::new() }) });
-        let own = RefCell::new(Own { list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None });
+        let own = RefCell::new(Own { list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None, solved: false, middle: 0..0, stayed: BTreeSet::new() });
         let built = Signal::memo("rows", move |was| own.borrow_mut().solve(was));
         let _ = list.built.set(built);
         if let Some(to) = reveal {
@@ -313,6 +313,8 @@ fn sorted(mut all: Vec<usize>, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<
 struct Own {
     list: Rc<Rows>, home: Scope, place: Place, items: Box<dyn Ask>, /** How many rows there are. */ n: usize,
     kept: BTreeMap<usize, Kept>, /** Whether that's other rows than last time. */ moved: bool, forget: Box<dyn Fn() -> bool>, /** As it was last time. */ known: Option<Rc<Known>>,
+    /// Whether there have been rows before. Those in the middle weren't there until now, but for some that stayed.
+    solved: bool, middle: Range<usize>, stayed: BTreeSet<usize>,
 }
 
 impl Own {
@@ -320,7 +322,10 @@ impl Own {
         if !self.kept.contains_key(&i) {
             // Only looked for among a screenful or so, or it would be most of the work.
             if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) { warn("two rows of a `for` share a key, so either may end up with the other's state".into()) }
-            self.kept.insert(i, self.items.make(i, &self.home, self.place.clone()));
+            let row = self.items.make(i, &self.home, self.place.clone());
+            // One that only scrolls into view isn't something that arrives.
+            if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) { for c in &row.kids { if let Child::El(e) = c { e.quiet.set(true) } } }
+            self.kept.insert(i, row);
             self.moved = true;
         }
     }
@@ -351,6 +356,7 @@ impl Own {
                 next.map_or((0, 0.0), |(j, to)| (to, if j == i { 0.0 } else { before(j) - before(i) }))
             })
         }
+        (self.middle, self.stayed) = (head..new - tail, to.values().copied().collect());
         self.known = self.list.known.map(Signal::it);
         if self.list.known.is_none() {
             let sizes = &mut *self.list.sizes.borrow_mut();
@@ -367,6 +373,8 @@ impl Own {
     }
 
     fn solve(&mut self, was: Option<&Built>) -> Option<Built> {
+        self.solved = was.is_some();
+        (self.middle, self.stayed) = (0..0, BTreeSet::new());
         if let Some(moves) = self.items.next() { self.follow(moves) }
         let n = self.n;
         let home = self.list.home.upgrade()?;

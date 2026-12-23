@@ -132,6 +132,8 @@ struct Runtime {
     warnings: Vec<String>,
     /// Removed list items, kept until the interface has let go of them.
     garbage: Vec<Id>,
+    /// What some that are gone last were, for as long as something that outlived them asks.
+    recalled: Known,
     computed: u64,
     writes: u64,
     /// Above zero while an effect runs for the first time. What it writes then, it would write again.
@@ -227,7 +229,7 @@ impl Runtime {
 /// Subscribes the running computation to `id` and brings it up to date.
 #[track_caller]
 fn read(id: Id) -> Value {
-    let ready = rt(|r| { let n = r.node(id); if n.state != State::Clean || n.running { return None } let v = n.value.clone(); r.track(id); v });
+    let ready = rt(|r| { if !r.recalled.is_empty() && r.try_node(id).is_none() && let Some((_, v)) = r.recalled.iter().find(|k| k.0 == id) { return Some(v.clone()) } let n = r.node(id); if n.state != State::Clean || n.running { return None } let v = n.value.clone(); r.track(id); v });
     if let Some(v) = ready { return v }
     refresh(id);
     rt(|r| { r.track(id); r.node(id).value.clone().expect("oi-ui: signal depends on itself") })
@@ -448,6 +450,24 @@ pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     let saved = rt(|r| r.observer.take());
     let out = f();
     rt(|r| r.observer = saved);
+    out
+}
+
+/// What some signals were.
+pub(crate) type Known = Vec<(Id, Value)>;
+/// Everything `f` reads, and what that is now.
+pub(crate) fn known(f: impl Fn() + 'static) -> Known {
+    let scope = Scope::new();
+    let s = scope.run(|| { let s = Signal::memo("known", move |_| { f(); Some(()) }); s.peek(); s.id });
+    let known = rt(|r| { let ids = r.node(s).sources.clone(); ids.iter().filter_map(|i| Some((*i, r.try_node(*i)?.value.clone()?))).collect() });
+    scope.dispose();
+    known
+}
+/// Runs `f`, for which what has gone since is still what it was.
+pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
+    let before = rt(|r| core::mem::replace(&mut r.recalled, known.clone()));
+    let out = f();
+    rt(|r| r.recalled = before);
     out
 }
 

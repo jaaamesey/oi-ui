@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use oi_ui::{grid::{Arrange, Ask, Axis, Cell, Room}, prelude::*};
 
 /// Tags in lowercase look in whatever's called `kit`.
-pub mod kit { pub use crate::{Knob, Pill, Pop, Pick, Shelf, Wall}; }
+pub mod kit { pub use crate::{Knob, Pill, Pop, Pick, Shelf, Turns, Wall}; }
 
 /// Its own words, and its own tokens.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -84,6 +84,13 @@ ui! {
                     <v role=menu arrows>for o in options key=o { <h role=menuitem h=8 onClick={|| { value = o; open = false }}><text>{o}</></> }</>
                 </>
             }
+        </>
+
+    /// Goes away for real, and still fades. What's named turns into what else is.
+    Turns(open: bool, t = 1.0) =
+        <v on={open} t={t} keep motion={spring(300, 0)} flight={arc} enter={|t| Pose::new().fade(t)} leave={|t| Pose::new().fade(t).slide(1 - t, 0)}>
+            if open { <v shared="it" h=20 r=md role=listitem label="large" pose={Pose::new().scale(0.5)} /> }
+            else { <v shared="it" w=10 h=10 role=listitem label="small" /> }
         </>
 
     Shelf() = <layout by={Halves} gap=0 role=list label="shelf">{children}</>

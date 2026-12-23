@@ -1,6 +1,7 @@
 //! Every component of the kit, as it's used.
 #![no_std]
 extern crate alloc;
+use alloc::{vec, vec::Vec};
 use oi_ui_kit::prelude::*;
 oi_ui::launch!(App);
 
@@ -8,6 +9,14 @@ const PLUS: &str = "M12 5 V19 M5 12 H19";
 const STAR: &str = "M12 3 L14.7 8.8 L21 9.6 L16.4 14 L17.6 20.3 L12 17.2 L6.4 20.3 L7.6 14 L3 9.6 L9.3 8.8 Z";
 const PIN: &str = "M12 21 C7 15.5 5 12.5 5 9.5 A7 7 0 0 1 19 9.5 C19 12.5 17 15.5 12 21 Z M12 7 V12";
 const HEART: &str = "M12 20 C4 14.5 3 11 3 8.5 A4.6 4.6 0 0 1 12 7 A4.6 4.6 0 0 1 21 8.5 C21 11 20 14.5 12 20 Z";
+
+const CROSS: &str = "M7 7 L17 17 M17 7 L7 17";
+struct Place { name: &'static str, from: u32, to: u32 }
+impl Place { fn paint(&self) -> Paint { linear(160, [Color::rgb(self.from), Color::rgb(self.to)]) } }
+const VIEWS: [Place; 4] = [
+    Place { name: "Sintra", from: 0x2b7a5a, to: 0xbfe3a1 }, Place { name: "Cabo da Roca", from: 0x1f5fbf, to: 0xffb27a },
+    Place { name: "Arrábida", from: 0x0f8f9f, to: 0xf3e3a1 }, Place { name: "Óbidos", from: 0x8a4fbf, to: 0xffc0cb },
+];
 
 ui! {
     App(window: Window) =
@@ -34,6 +43,9 @@ ui! {
                 <Showing />
                 <Months />
                 <Sliding />
+                <Zooming />
+                <Coming />
+                <Paging />
                 <Rows />
                 <Liquid />
                 <Masks />
@@ -166,12 +178,9 @@ ui! {
     Sliding() =
         open := false
         note := "Right click or hold this"
-        views := [("Sintra", 0x2b7a5a, 0xbfe3a1), ("Cabo da Roca", 0x1f5fbf, 0xffb27a), ("Arrábida", 0x0f8f9f, 0xf3e3a1), ("Óbidos", 0x8a4fbf, 0xffc0cb)]
         <Group title="Moving about">
             <carousel of=4 show=1.15 label="Places">
-                for (name, a, b) in views {
-                    <slide><v h=36 r=xl squircle justify=end pad=4 bg={linear(160, [Color::rgb(a), Color::rgb(b)])} ink="#ffffff"><text style=title>{name}</></></>
-                }
+                for i in 0..4 { <slide><v h=36 r=xl squircle justify=end pad=4 bg={VIEWS[i].paint()} ink="#ffffff"><text style=title>{VIEWS[i].name}</></></> }
             </>
             <context menu={<menuItem onClick={|| note = "Copied"}>"Copy"</><menuItem onClick={|| note = "Shared"}>"Share"</><divider /><menuItem danger onClick={|| note = "Gone"}>"Delete"</>}>
                 <v h=16 r=lg squircle justify=center align=center bg=surface_high><text style=label color=on_surface_dim>{note}</></>
@@ -181,6 +190,79 @@ ui! {
                 for i in 0..30 { <entry title={["Sintra", "Cascais", "Sesimbra", "Tomar", "Évora"][i % 5]} detail="{12 + i * 7} km"><badge text="{i + 1}" look=plain /></> }
             </>
         </>
+
+    /// One thing turns into another that has its name, and can be thrown back where it came from.
+    Zooming() =
+        picked: Option<usize> := None
+        // While it's dragged, and once it's let go: how far it has shrunk, and where the finger has it.
+        to := (1.0, 0.0, 0.0)
+        held := false
+        go := if held { at_once() } else { spring(380, 0.1) }
+        t: f32 := ease(to.0, go)
+        x: f32 := ease(to.1, go)
+        y: f32 := ease(to.2, go)
+        was: Option<usize> := None
+        effect(|| if !held && to.0 == 0.0 && t <= 0.001 { picked = was; to = (1.0, 0.0, 0.0) })
+        <Group title="Up close">
+            <v h=68 on={picked} t={t} keep motion={spring(420, 0.15)} flight={|a, b, t| a.to(b, t).shift(x, y)}
+                onDrag={|d| {
+                    if !held && d.moved && !d.done && picked.is_some() { was = picked; held = true; picked = None }
+                    if held {
+                        let far = (d.dx.0 * d.dx.0 + d.dy.0 * d.dy.0) / (d.h.0 * d.h.0);
+                        let away = d.done && (far > 0.1 || d.vy.0.abs() + d.vx.0.abs() > 120.0);
+                        to = if !d.done { ((far * 1.5).min(0.7), d.dx.0, d.dy.0) } else { (if away { 1.0 } else { 0.0 }, 0.0, 0.0) };
+                        held = !d.done
+                    }
+                }}>
+                match picked {
+                    None => <grid h=fill cols=2 rows=1 gap=2>
+                        for i in 0..4 { <View i={i} onClick={|| picked = Some(i)} /> }
+                    </>
+                    Some(i) => <v h=fill shared="view{i}" r=lg squircle clip bg=surface_high onClick={|| picked = None} role=button label="Back">
+                        <v h=fill justify=end pad=5 bg={VIEWS[i].paint()} ink="#ffffff"><text shared="name{i}" style=display>{VIEWS[i].name}</></>
+                        <v pad=5><text color=on_surface_dim>"Press it to go back, or drag it away. Whatever has the same name in both places moves from the one to the other."</></>
+                    </>
+                }
+            </>
+        </>
+    View(i: usize, on_click: On) =
+        <v h=fill shared="view{i}" r=lg squircle clip justify=end pad=4 bg={VIEWS[i].paint()} ink="#ffffff" role=button label={VIEWS[i].name} onClick={on_click}><text shared="name{i}" style=title>{VIEWS[i].name}</></>
+
+    /// Rows that move out of the way, and ones that fade although they're gone.
+    Coming() =
+        rows: Vec<usize> := vec![0, 1, 2, 3]
+        next := 4
+        <Group title="Coming and going">
+            <v h=52 clip gap=2 on={rows} motion={spring(380, 0.2)}>
+                for i in rows key=i {
+                    <h shared="row{i}" h=11 gap=3 px=4 r=md squircle bg=surface_high enter={|t| Pose::new().fade(t).scale(0.8 + 0.2 * t)} leave={|t| Pose::new().fade(t).slide(t - 1, 0).blur(2 - 2 * t)}>
+                        <v w=3 h=3 r=full bg={VIEWS[i % 4].paint()} /><text w=fill>"Number {i + 1}"</>
+                        <iconBtn path={CROSS} size=8 label="Remove {i + 1}" onClick={|| rows = rows.iter().copied().filter(|r| *r != i).collect()} />
+                    </>
+                }
+            </>
+            <h gap=2>
+                <btn look=soft onClick={|| { rows = [&[next][..], &rows[..]].concat().into_iter().take(4).collect(); next = next + 1 }}>"Add"</>
+                <btn look=soft onClick={|| rows = rows.iter().rev().copied().collect()}>"Turn round"</>
+            </>
+        </>
+
+    /// Pages that a finger pulls back from the left edge.
+    Paging() =
+        deep := 0
+        picked := 0
+        <card pad=0><v h=64 r=xl squircle clip><pages at={deep}>
+            match deep {
+                0 => <v h=fill bg=surface pad=4 gap=1><text role=heading style=title>"Places"</>
+                    for i in 0..4 { <entry title={VIEWS[i].name} onClick={|| { picked = i; deep = 1 }} /> }
+                </>
+                _ => <v h=fill pad=5 justify=end bg={VIEWS[picked].paint()} ink="#ffffff">
+                    <text style=display w=fill>{VIEWS[picked].name}</>
+                    <text style=label>"Drag from the left edge to go back."</>
+                    <btn look=soft onClick={|| deep = 0}>"Back"</>
+                </>
+            }
+        </></></>
 
     /// Drops that part and join.
     Liquid() =

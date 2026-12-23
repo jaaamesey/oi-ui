@@ -115,6 +115,33 @@ Blurs can vary: `backdropBlur={fade(180, 4, 0)}` goes from 4 to none, top to bot
 
 **Layers.** `<layer>` draws over everything: the whole window, or next to what it's in with `at=below`. `onDismiss` makes it keep the focus until Escape or a press outside.
 
+**Coming and going.** `enter` and `leave` say how something looks when it's `t` of the way here. It's a function, so anything goes: `Pose` fades, moves, scales, turns, tilts and blurs. What leaves is already gone, state and all. Only the last picture of it is still drawn, so there's no need to keep it around until it's out of sight.
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Note(open: bool) =
+        if open { <v enter={|t| Pose::new().fade(t).scale(0.9 + 0.1 * t)} leave={|t| Pose::new().fade(t).slide(t - 1, 0)}><text>"Saved"</></> }
+}
+```
+
+**Tree transitions** are like the web's view transitions, but for any part of the tree, and any number at once. Whenever what `on` says is another, `<v on={page}>` goes from how it looked to how it looks. Whatever has the same `shared` name before and after turns from the one into the other, and the rest fades, or does what the `enter` and `leave` of that `<v>` say. Everything can be pressed all along, and a change midway carries on from there.
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Photos(open: bool) =
+        <v on={open} motion={spring(420, 0.15)} flight={arc}>
+            if open { <img shared="dawn" src="dawn.jpg" alt="Dawn" w=fill onClick={|| open = false} /> }
+            else { <img shared="dawn" src="dawn.jpg" alt="Dawn" w=20 r=md onClick={|| open = true} /> }
+        </>
+}
+```
+
+`motion` is how it moves, and `flight={|from, to, t| ..}` which way named things take. With `t={some_signal}` it isn't up to the clock but to whatever sets that, such as a finger, for as long as it likes and in either direction. It's over once that's 1. Setting `on` back before then calls it off. `keep` holds on to the arms of an `if` or `match` in it that aren't shown, so that going back finds them as they were. The kit's `<pages at={deep}>` is made of these, and so goes back with a swipe.
+
+`pose={..}` shows anything turned, scaled or tilted, without a transition. Layout doesn't notice, as with CSS transforms.
+
 **Gestures and keys.** `onDrag={|d| ..}` says how far and how fast, and with `axis=x` leaves scrolling the other way alone. `onKey={|k| ..}` gets keys while focused. `arrows` on a container lets the arrow keys go through what's in it.
 
 `onHold` is a long press, and `onMenu={|spot| ..}` a right click, a long press or the menu key. `onPull={|p| ..}` gets a finger's movement before anything inside scrolls, and `p.take(..)` keeps some of it, which is how a sheet and the list in it share one motion. `snap=start` makes a scroller come to rest at its children, and `snapped={at}` says which, or goes to it.

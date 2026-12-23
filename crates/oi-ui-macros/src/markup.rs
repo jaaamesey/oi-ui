@@ -220,6 +220,11 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         if p.starts_with("on_") { return Ok(rewrite::prop(syn::parse2(g.rest())?, scope, &quote!(::oi_ui::element::Props), hash(&p))) }
         if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
         let mut e = syn::parse2(g.rest())?;
+        // So that it's known what these are given.
+        if let "enter" | "leave" | "flight" = p.as_str() {
+            if let syn::Expr::Closure(_) = &e { let f = if p == "flight" { quote!(flight) } else { quote!(way) }; e = syn::parse_quote!(::oi_ui::morph::#f(#e)) }
+            return Ok(value(e, scope))
+        }
         let Some(tokens) = tokens else {
             rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
             return Ok(value(e, scope))

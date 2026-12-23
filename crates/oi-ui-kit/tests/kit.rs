@@ -372,3 +372,21 @@ fn a_knob_goes_round_and_stops_at_its_ends() {
     h.key("Tab"); h.key("ArrowRight");
     assert_eq!(*v.peek(), 2.0);
 }
+
+ui! {
+    Deep(at: usize) = <v w=fill h=80><pages at={at}>if at == 0 { <Counter /> } else { <v h=fill><text>"Page {at}"</></> }</></>
+    Counter() =
+        n := 0
+        <btn onClick={|| n = n + 1}>"Pressed {n}"</>
+}
+#[test]
+fn a_page_is_swiped_back_or_left_where_it_is() {
+    let (mut h, at) = app!(0usize, Deep.at);
+    h.click("Pressed 0");
+    at.set(1); h.wait(900.0);
+    assert!(h.find("Page 1").is_some());
+    let mut swipe = |x: f32, dx: f32| { drag(&mut h, (x, 200.0), dx, true); h.wait(900.0); let v = *at.peek(); (v, h.find("Pressed 1").is_some()) };
+    assert_eq!(swipe(150.0, 200.0), (1, false), "only from the edge");
+    assert_eq!(swipe(10.0, 60.0), (1, false), "not far enough");
+    assert_eq!(swipe(10.0, 300.0), (0, true), "and it's as it was left");
+}

@@ -117,6 +117,42 @@ fn cut(o: Out) -> f32 {
     return vec4f(select(a, 1.0 - a, o.color.x > 0.0));
 }
 
+// A picture that goes somewhere else. `color` turns and scales it, `shape` is where that ends up and how much further away it gets,
+// and `more` how much of it there is.
+struct Posed {
+    @builtin(position) pos: vec4f,
+    @location(0) at: vec2f,
+    @location(1) @interpolate(flat) clip: vec4f,
+    @location(2) @interpolate(flat) bounds: vec4f,
+    @location(3) @interpolate(flat) extra: vec4f,
+    @location(4) @interpolate(flat) uv: vec4f,
+    @location(5) @interpolate(flat) much: f32,
+}
+@vertex fn vs_pose(@builtin(vertex_index) i: u32, q: Quad) -> Posed {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let p = q.rect.xy + corner * q.rect.zw;
+    let w = max(1.0 + dot(q.shape.zw, p), 0.05);
+    let to = vec2f(dot(q.color.xy, p), dot(q.color.zw, p)) + q.shape.xy;
+    var o: Posed;
+    o.pos = vec4f(to.x / screen.x * 2.0 - w, w - to.y / screen.y * 2.0, 0.0, w);
+    o.at = q.uv.xy + corner * q.uv.zw;
+    o.clip = q.clip; o.bounds = q.bounds; o.extra = q.extra; o.uv = q.uv; o.much = q.more.x;
+    return o;
+}
+@fragment fn fs_pose(o: Posed) -> @location(0) vec4f {
+    // Four samples for each pixel, as it may be of several.
+    let a = dpdx(o.at) * 0.25;
+    let b = dpdy(o.at) * 0.25;
+    let p = o.pos.xy;
+    if (p.x < o.bounds.x || p.y < o.bounds.y || p.x > o.bounds.z || p.y > o.bounds.w) { discard; }
+    var sum: vec4f;
+    if (all(abs(a + b) * vec2f(textureDimensions(colors)) < vec2f(0.2501))) { sum = textureSampleLevel(colors, smooth_, o.at, 0.0); }
+    else { sum = 0.25 * (textureSampleLevel(colors, smooth_, o.at + a + b, 0.0) + textureSampleLevel(colors, smooth_, o.at + a - b, 0.0) + textureSampleLevel(colors, smooth_, o.at - a + b, 0.0) + textureSampleLevel(colors, smooth_, o.at - a - b, 0.0)); }
+    var cut_ = 1.0;
+    if (o.extra.x != 0.0) { cut_ = clamp(0.5 - rounded(p, o.clip, floor(o.extra.x) / 16.0, 2.0 + 2.0 * fract(o.extra.x)), 0.0, 1.0); }
+    return sum * cut_ * o.much;
+}
+
 // Blurring, a step at a time. `rect` is what's drawn, `uv` where in the picture before that starts and how many of its pixels go
 // in each, `bounds` the part of it that counts, `shape` the size of what's drawn on, and `extra` which way and how far to spread.
 @vertex fn vs_step(@builtin(vertex_index) i: u32, q: Quad) -> Out {

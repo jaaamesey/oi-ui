@@ -17,7 +17,44 @@ fn landing(at: f32, speed: f32, stops: &[f32]) -> usize {
     (0..stops.len()).min_by(|a, b| (stops[*a] - to).abs().total_cmp(&(stops[*b] - to).abs())).unwrap_or(0)
 }
 
+// A page that comes from the side, and the one it covers, which goes a third as far and darkens.
+fn aside(t: Num) -> Pose { Pose::new().slide(1 - t, 0).over() }
+fn under(t: Num) -> Pose { Pose::new().slide((t - 1) * 0.3, 0).fade(0.7 + 0.3 * t) }
+
 ui! {
+    /// Pages one on top of the other, of which `at` is how many the one that shows is on: `<pages at={deep}>match deep { .. }</>`.
+    /// Set it to go further in or back. A finger from the left edge goes back too, as far as it's dragged, and those below are kept as they were.
+    Pages(at: usize) =
+        motion := ctx(Motions)
+        deeper := true
+        last := *at.peek()
+        effect(|| if at != *last.peek() { deeper = at > *last.peek(); last = at })
+        held := false
+        // Where it's to go, and how: 1 is there. Nothing but a finger ever takes it below that.
+        to: f32 := 1.0
+        go := motion.smooth
+        t := ease(to, if held { at_once() } else { go })
+        // Let go of too early, it goes back to how it was, and only then is it that again.
+        effect(|| if !held && to == 0.0 && t <= 0.001 { at = at + 1; go = at_once(); to = 1.0 })
+        <v w=fill h=fill clip on={at} t={t} keep motion={motion.smooth} axis=x
+            enter={|t| if deeper { aside(t) } else { under(t) }} leave={|t| if deeper { under(t).fade(1) } else { aside(t) }}
+            onDrag={|d| {
+                if !held && d.moved && !d.done && at > 0 && d.x > d.down.0 && d.down.0 < 6 { held = true; to = 0.0; at = at - 1 }
+                if held {
+                    let by = (d.dx / d.w).clamp(0, 0.999).0;
+                    to = by;
+                    if d.done {
+                        let speed = d.vx.0 / d.w.0;
+                        let on = by + speed * 0.2 > 0.5;
+                        go = thrown(360, if on { speed / (1.0 - by) } else { -speed / by.max(0.05) });
+                        to = if on { 1.0 } else { 0.0 };
+                        held = false
+                    }
+                }
+            }}>
+            {children}
+        </>
+
     /// Comes up from the bottom, or in from the side where there's room. It stops at each of `stops`, which are parts of the
     /// window's height, and is dragged between them by anything in it. What's inside scrolls once the sheet has gone as far as it goes.
     Sheet(open: bool, title: Str = "", stops: Vec<f32> = alloc::vec![0.5, 0.94], width: Num = 95) =

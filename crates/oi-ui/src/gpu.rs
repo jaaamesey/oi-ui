@@ -19,8 +19,10 @@ fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     ([x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0], [sin / long.max(1.0), -cos / long.max(1.0)])
 }
 impl Quad {
+    /// Whether it's a picture that goes where a pose says.
+    fn poses(&self) -> bool { self.extra[1] >= 2.0 }
     /// Whether it's drawn by glass.wgsl.
-fn is_glass(&self) -> bool { if self.extra[2] >= SHEETS as f32 { self.shape[1] > 0.0 } else { self.shape[3] > 0.0 && self.more[3] < 0.0 } }
+fn is_glass(&self) -> bool { if self.poses() { false } else if self.extra[2] >= SHEETS as f32 { self.shape[1] > 0.0 } else { self.shape[3] > 0.0 && self.more[3] < 0.0 } }
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
@@ -75,7 +77,7 @@ fn cut(c: &Clip, scale: f32) -> f32 {
 }
 /// What only glass needs.
 struct Lens { pipeline: wgpu::RenderPipeline, drops: wgpu::Buffer, bind: wgpu::BindGroup }
-struct Sheet { texture: wgpu::Texture, view: wgpu::TextureView, bind: wgpu::BindGroup, used: bool }
+struct Sheet { texture: wgpu::Texture, view: wgpu::TextureView, bind: wgpu::BindGroup, used: bool, /** Whether what comes next can draw over it. */ free: bool }
 
 pub struct Gpu {
     device: wgpu::Device,
@@ -86,6 +88,8 @@ pub struct Gpu {
     lens: Option<Lens>,
     /// Only there once something is masked.
     mask: Option<wgpu::RenderPipeline>,
+    /// Only there once something is posed: over what's there, and adding up with it.
+    pose: Option<[wgpu::RenderPipeline; 2]>,
     /// This frame's shapes that run together, three to each.
     drops: Vec<[f32; 4]>,
     layout: wgpu::BindGroupLayout,
@@ -129,7 +133,7 @@ impl Gpu {
         let ramps = Self::texture(&device, (STEPS, RAMPS), wgpu::TextureFormat::Rgba8Unorm);
         let bind = Self::bind(&device, &layout, &screen, &atlas, &colors.create_view(&Default::default()), &sampler, &ramps);
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, step, lens: None, mask: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
+        Gpu { device, queue, pipeline, step, lens: None, mask: None, pose: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
@@ -194,10 +198,10 @@ impl Gpu {
     fn binding(&self, colors: &wgpu::TextureView) -> wgpu::BindGroup { Self::bind(&self.device, &self.layout, &self.screen, &self.atlas, colors, &self.sampler, &self.ramps) }
     /// A texture to draw on during this frame, by number. They're kept for the next one.
     fn sheet(&mut self, w: u32, h: u32) -> usize {
-        if let Some(i) = self.sheets.iter().position(|s| !s.used && (s.texture.width(), s.texture.height()) == (w, h)) { self.sheets[i].used = true; return i }
+        if let Some(i) = self.sheets.iter().position(|s| (!s.used || s.free) && (s.texture.width(), s.texture.height()) == (w, h)) { (self.sheets[i].used, self.sheets[i].free) = (true, false); return i }
         let texture = Self::texture(&self.device, (w, h), self.format);
         let view = texture.create_view(&Default::default());
-        self.sheets.push(Sheet { bind: self.binding(&view), texture, view, used: true });
+        self.sheets.push(Sheet { bind: self.binding(&view), texture, view, used: true, free: false });
         self.sheets.len() - 1
     }
     /// The row a gradient's colours are in. `None` if there are too many.
@@ -526,7 +530,7 @@ impl Backend for Gpu {
         for retry in [false, true] {
             quads.clear();
             ops.clear();
-            for s in &mut self.sheets { s.used = false }
+            for s in &mut self.sheets { (s.used, s.free) = (false, false) }
             self.drops.clear();
             let fits = frame.damage.iter().all(|d| self.region(frame, d, scale, (width, height), &mut quads, &mut ops));
             if fits || retry { break }
@@ -543,6 +547,12 @@ impl Backend for Gpu {
             let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
             let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
             self.mask = Some(Self::pipeline(&self.device, &shader, &[Some(&self.layout)], "vs", "fs_mask", self.format, Some(wgpu::BlendState { color: keep, alpha: keep })))
+        }
+        if self.pose.is_none() && quads.iter().any(Quad::poses) {
+            let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+            let both = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+            let make = |blend| Self::pipeline(&self.device, &shader, &[Some(&self.layout)], "vs_pose", "fs_pose", self.format, Some(blend));
+            self.pose = Some([make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), make(wgpu::BlendState { color: both, alpha: both })])
         }
         // Whatever this frame had no use for.
         while self.sheets.last().is_some_and(|s| !s.used) { self.sheets.pop(); }
@@ -620,6 +630,35 @@ impl Gpu {
                             (q.extra[0], q.color[3]) = (cut(&clip, scale), c.opacity);
                             quads.push(q);
                         }
+                        self.sheets[sheet].free = true;
+                    }
+                    continue
+                }
+                Some(Layer::Pose(form, blur)) => {
+                    last = None;
+                    if let Some(Some(sheet)) = open.pop() {
+                        flush(quads, ops, &mut from);
+                        ops.push(Op::Close);
+                        // A pixel more, so that its edges are smooth where it's turned.
+                        let Some(area) = pixels(c.bounds.grow(1.0 / scale)) else { continue };
+                        let a = area.map(|v| v as f32);
+                        let mut q = Quad { rect: a, uv: [a[0] / width as f32, a[1] / height as f32, a[2] / width as f32, a[3] / height as f32], color: [1.0; 4], clip: a, shape: [0.0; 4], bounds: a, extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] };
+                        if blur > 0.0 {
+                            let mut all = Blurs { from: Some(sheet), steps: Vec::new() };
+                            q = self.blur(&mut all, area, (blur * scale).max(0.4));
+                            ops.push(Op::Blur(all))
+                        }
+                        let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
+                        // Moved by whole pixels where that's all there is to it, or letters would blur.
+                        let still = form.m == [1.0, 0.0, 0.0, 1.0] && form.far == [0.0; 2];
+                        let to = form.to.map(|v| if still { snap(v) } else { v * scale });
+                        quads.push(Quad {
+                            color: form.m, shape: [to[0], to[1], form.far[0] / scale, form.far[1] / scale],
+                            clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
+                            bounds: [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())],
+                            extra: [cut(&clip, scale), if form.adds { 3.0 } else { 2.0 }, q.extra[2], 0.0], more: [c.opacity, 0.0, 0.0, 0.0], ..q
+                        });
+                        self.sheets[sheet].free = true;
                     }
                     continue
                 }
@@ -698,12 +737,12 @@ impl Gpu {
                     });
                     // One draw, unless there are pictures to change textures for.
                     let mut from = range.start;
-                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2] && a.is_glass() == b.is_glass()) {
+                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2] && a.is_glass() == b.is_glass() && (a.extra[1] == b.extra[1] || !a.poses() && !b.poses())) {
                         let id = run[0].extra[2] as u32;
                         let bind = if id >= SHEETS { &self.sheets[(id - SHEETS) as usize].bind } else { self.pictures.get(&id).unwrap_or(&self.bind) };
                         match &self.lens {
                             Some(l) if run[0].is_glass() => { p.set_pipeline(&l.pipeline); p.set_bind_group(1, &l.bind, &[]) }
-                            _ => p.set_pipeline(&self.pipeline),
+                            _ => p.set_pipeline(match &self.pose { Some(p) if run[0].poses() => &p[(run[0].extra[1] > 2.0) as usize], _ => &self.pipeline }),
                         }
                         p.set_bind_group(0, bind, &[]);
                         p.draw(0..4, from..from + run.len() as u32);

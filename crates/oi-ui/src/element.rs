@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
+use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -41,6 +41,8 @@ macro_rules! arithmetic {
         impl core::ops::$op<f64> for Num { type Output = Num; fn $f(self, o: f64) -> Num { Num(self.0 $sign o as f32) } }
         impl core::ops::$op<i32> for Num { type Output = Num; fn $f(self, o: i32) -> Num { Num(self.0 $sign o as f32) } }
         impl core::ops::$op for Num { type Output = Num; fn $f(self, o: Num) -> Num { Num(self.0 $sign o.0) } }
+        impl core::ops::$op<Num> for f64 { type Output = Num; fn $f(self, o: Num) -> Num { Num(self as f32 $sign o.0) } }
+        impl core::ops::$op<Num> for i32 { type Output = Num; fn $f(self, o: Num) -> Num { Num(self as f32 $sign o.0) } }
     )* };
 }
 impl Num {
@@ -95,6 +97,8 @@ pub struct Drag {
     pub moved: bool,
     /// Whether this is the last of it.
     pub done: bool,
+    /// Where in the element it went down.
+    pub down: (Num, Num),
 }
 
 /// A finger pulling at what's inside an element, before anything in there scrolls. Whatever part of it isn't taken goes on to that.
@@ -198,19 +202,20 @@ impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f)
 pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask }
 
 macro_rules! props {
-    ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
+    ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
         /// One prop that was set.
         #[allow(non_camel_case_types)]
-        pub enum Prop { $($name(Val<$t>),)* $($handler($h)),* }
+        pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h)),* }
         /// One bit for each prop.
         #[allow(non_camel_case_types)]
-        enum Bit { $($name,)* $($handler),* }
-        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
+        enum Bit { $($name,)* $($large,)* $($handler),* }
+        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
         $(impl Takes<{ hash(stringify!($handler)) }, $h> for Props { type Prop = $h; })*
         /// Collects props while an element is written.
-        impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
+        impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $large(mut self, v: Val<$l>) -> Self { self.0.push(Prop::$large(Box::new(v))); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
         impl Style {
             $(pub fn $name(&self) -> Option<&Val<$t>> { if self.1 & 1 << Bit::$name as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
+            $(pub fn $large(&self) -> Option<&Val<$l>> { if self.1 & 1 << Bit::$large as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$large(v) => Some(&**v), _ => None }) })*
             $(pub fn $handler(&self) -> Option<$h> { if self.1 & 1 << Bit::$handler as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
         }
     };
@@ -244,7 +249,7 @@ props! { {
     out: bool,
     // How far round a stroke starts and how much of the way it goes, in turns.
     from: Num, sweep: Num,
-    color: Paint, style: TextStyle, size: Num, weight: Num, strike: Num, underline: Num, nowrap: bool,
+    color: Paint, size: Num, weight: Num, strike: Num, underline: Num, nowrap: bool,
     // The rest of a text's style, each like the `TextStyle` field of its name.
     leading: Num, tracking: Num, font: Str, width: Num, slant: Num, features: Str,
     // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
@@ -253,8 +258,15 @@ props! { {
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
+    // Transitions, see `morph.rs`. How it comes and goes, and how long that takes; and its name, by
+    // which it turns into what else has that. Then what a transition of all that's inside goes by, how far along that is if it isn't up to
+    // the clock, how named things get from place to place, and whether what isn't shown is kept as it was.
+    enter: Way, leave: Way, motion: Motion, shared: Str, on: Is, t: Num, flight: Flight, keep: bool,
     // Arrow keys go from one thing to the next in here, and Tab goes past all of them. Which way `on_drag` goes, if only one.
     arrows: bool, axis: Axis,
+} {
+    // Those that would make all of them larger: a text's style, and how something's shown compared to how it is.
+    style: TextStyle, pose: Pose,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
     // A scroller has less than a screen left, at first and whenever there's more in it than the last time.
@@ -312,6 +324,8 @@ pub struct El {
     pub(crate) mask: bool, pub(crate) masked: Cell<bool>,
     /// Where it's scrolled to, if it can be.
     pub(crate) scroll: Option<Box<Scroller>>,
+    /// What's going on with it, whether it has been seen, whether that was by coming into view, and whether it's put away.
+    pub(crate) acts: RefCell<Option<Box<Acts>>>, pub(crate) met: Cell<bool>, pub(crate) quiet: Cell<bool>, pub(crate) away: Cell<bool>,
 }
 
 /// Where new elements go while a component builds.
@@ -341,7 +355,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false),
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -431,14 +445,30 @@ pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) { Scope::new().run
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
     let (home, at) = (Scope::current().unwrap(), place());
     let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
-    push(Child::Slot(Signal::memo("branch", move |_| {
+    // Those that aren't shown, where they're kept.
+    struct Arm { key: usize, scope: Scope, kids: Rc<Vec<Child>> }
+    let kept: RefCell<Vec<Arm>> = RefCell::default();
+    push(Child::Slot(Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
         let k = key();
         if shown.get().is_some_and(|s| s.0 == k) { return None }
-        if let Some((_, old)) = shown.take() { old.dispose() }
+        if let Some((of, old)) = shown.take() {
+            if let Some(was) = was && at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get()))) {
+                put(was, true);
+                kept.borrow_mut().push(Arm { key: of, scope: old, kids: was.clone() })
+            } else { old.dispose() }
+        }
+        let again = { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) };
+        if let Some(Arm { scope, kids, .. }) = again { put(&kids, false); shown.set(Some((k, scope))); return Some(kids) }
         let scope = home.run(Scope::new);
         shown.set(Some((k, scope)));
         Some(Rc::new(collect(at.clone(), || scope.run(|| build(k)))))
     })))
+}
+/// Puts things away, or gets them back out.
+fn put(kids: &[Child], away: bool) {
+    let mut els = Vec::new();
+    untrack(|| kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new())));
+    for e in els { e.away.set(away); e.met.set(false) }
 }
 
 /// The rest of a component, once what it awaits is there.

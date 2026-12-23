@@ -198,6 +198,7 @@ impl Harness {
             "route" => self.stage.window.update(|w| w.route = rest.into()),
             "network" => { self.slow = rest == "off"; self.frame() }
             "shot" => { self.wait(300.0); self.shot(rest); return format!("wrote {rest}\n") }
+            "still" => { self.shot(rest); return format!("wrote {rest}\n") }
             "tree" => return debug::tree(&self.stage),
             "see" => return debug::semantics(&self.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); return debug::why(&self.stage, id.parse().unwrap_or(0), prop) }
@@ -215,7 +216,7 @@ const HELP: &str = "\
 click|double|tap|hover|menu|hold NAME · type TEXT · key KEY · wheel|pad|swipe X Y DY [DX] · padup · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
-shot FILE.png · tree · see · why #ID.PROP · damage · stats
+shot FILE.png, or still FILE.png while things move · tree · see · why #ID.PROP · damage · stats
 NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
 Only rows of a list near the view exist, so scroll to find others. `tree` says how many there aren't.
 ";

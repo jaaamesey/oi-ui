@@ -35,7 +35,7 @@ struct Press { id: i32, touch: bool, x: f32, y: f32, last: (f32, f32), target: O
 /// An element that wants to know of a finger before what's in it scrolls, and how far that has come lately.
 struct Pulling { el: Rc<El>, on: On<Pull>, axis: Axis, trail: Vec<(f64, f32)> }
 /// An element being dragged, or that may be. `from` is where it started to move.
-struct Dragging { el: Rc<El>, on: On<Drag>, axis: Option<Axis>, moved: bool, from: (f32, f32), /** Where the pointer was lately, and when. */ trail: Vec<(f64, f32, f32)> }
+struct Dragging { el: Rc<El>, on: On<Drag>, axis: Option<Axis>, moved: bool, from: (f32, f32), /** Where it went down. */ down: (f32, f32), /** Where the pointer was lately, and when. */ trail: Vec<(f64, f32, f32)> }
 impl Dragging {
     fn note(&mut self, now: f64, x: f32, y: f32) { self.trail.retain(|t| now - t.0 < 80.0); self.trail.push((now, x, y)) }
 }
@@ -93,7 +93,7 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
+            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), turns: Signal::new(0), tags: Default::default(), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
             crate::image::forget();
             crate::task::forget();
             let root = Scope::new().run(|| {
@@ -169,6 +169,7 @@ impl Stage {
         self.settle(false);
         self.follow(false, false);
         self.tidy();
+        self.turn();
         let size = { let w = self.window.peek(); (w.w, w.h, w.scale) };
         if size != self.last_size && let Some(f) = &self.focus {
             // A keyboard may have opened over it.
@@ -200,6 +201,16 @@ impl Stage {
             for h in &frame.hits { if let Some(f) = h.el.style.on_near_end() && scroll::near_end(&h.el) { self.scope.run(|| f.call()); again = true } }
             if !again { return }
             self.settle(false);
+        }
+    }
+
+    /// Sets transitions going for what has changed since the last frame, which is then drawn as it is when they've only begun.
+    fn turn(&mut self) {
+        let frame = self.frame.peek();
+        if Rc::ptr_eq(&frame, &self.shown) { return }
+        if untrack(|| crate::morph::compare(&self.shown, &frame)) {
+            quietly(|| clocks().turns.set(*clocks().turns.peek() + 1));
+            self.settle(false)
         }
     }
 
@@ -287,10 +298,19 @@ impl Stage {
 
     /// Elements that left the interface lose focus, hover and press.
     fn forget_removed(&mut self) {
-        let alive = |e: &Rc<El>| e.scope.is_live();
+        let alive = |e: &Rc<El>| e.is_here();
         if self.focus.as_ref().is_some_and(|f| !alive(f)) { self.focus = None; input::focused().set(None) }
         self.hovered.retain(alive);
-        if self.press.as_ref().is_some_and(|p| !p.path.iter().all(alive)) { self.press = None }
+        // What's around it still has the finger, and may be what took it away.
+        if let Some(p) = &mut self.press && !p.path.iter().all(alive) {
+            for e in p.path.extract_if(.., |e| !alive(e)) { if e.scope.is_live() { write(e.style.press(), false) } }
+            p.target = p.target.take().filter(alive);
+            p.drag = p.drag.take().filter(|d| alive(&d.el));
+            p.pull = p.pull.take().filter(|d| alive(&d.el));
+            p.bar = p.bar.take().filter(|b| alive(&b.el));
+            p.slide = p.slide.take().filter(|s| alive(&s.0));
+            if p.path.is_empty() { self.press = None }
+        }
         if self.fling.as_ref().is_some_and(|f| !alive(&f.el)) { self.fling = None }
     }
 
@@ -391,7 +411,7 @@ impl Stage {
                 }
                 // Selecting text is dragging too.
                 let drag = path.iter().take_while(|e| e.edit.is_none()).find_map(|e| Some((e, e.style.on_drag()?))).filter(|d| !val(d.0.style.disabled(), false));
-                let mut drag = drag.map(|(e, on)| Dragging { el: e.clone(), on, axis: e.style.axis().map(Val::get), moved: false, from: (x, y), trail: Vec::new() });
+                let mut drag = drag.map(|(e, on)| Dragging { el: e.clone(), on, axis: e.style.axis().map(Val::get), moved: false, from: (x, y), down: (x, y), trail: Vec::new() });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) { d.note(self.now, x, y); self.dragged(d, false) }
                 self.press = Some(Press { id, touch, x, y, last: (x, y), target, path, selecting, scrolling: false, slide: None, bar, drag, pull: None, since: self.now, held: false });
             }
@@ -580,7 +600,7 @@ impl Stage {
         let speed = |v: f32| if last.0 - first.0 > 1.0 { n(v / (last.0 - first.0) as f32 * 1000.0) } else { Num(0.0) };
         d.on.call_with(Drag {
             x: n(last.1 - r.x), y: n(last.2 - r.y), w: n(r.w), h: n(r.h), dx: n(last.1 - d.from.0), dy: n(last.2 - d.from.1),
-            vx: speed(last.1 - first.1), vy: speed(last.2 - first.2), moved: d.moved, done,
+            vx: speed(last.1 - first.1), vy: speed(last.2 - first.2), moved: d.moved, done, down: (n(d.down.0 - r.x), n(d.down.1 - r.y)),
         })
     }
 
