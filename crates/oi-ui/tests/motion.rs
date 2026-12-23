@@ -114,3 +114,22 @@ mod shapes {
         assert_eq!(back[199], 0.0);
     }
 }
+
+ui! {
+    Ways(on: bool) =
+        t := ease(on, over(100, |t| t))
+        x := ease(if on { 60 } else { 20 }, over(100, |t| t))
+        <v w={t.between(10, 20)} h={t.between(2, 3.5)} bg={t.between("#000000", "#ffffff")} label="box" role=button onClick={|| on = !on} />
+        <v w={x} h=1 label="whole" role=button onClick={|| ()} />
+}
+#[test]
+fn things_go_between_two_values() {
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, |_| oi_ui::element::component(Ways::props().on(Signal::new(false))));
+    let size = |h: &Harness, n: &str| { let r = h.get(n).rect; (r.w, r.h) };
+    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((40.0, 8.0), 80.0));
+    h.click("box");
+    h.wait(1000.0);
+    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((80.0, 14.0), 240.0));
+    assert_eq!(0.5.between(6, 2), Num(4.0));
+    assert_eq!(Num(1.5).between(0, 10), Num(15.0));
+}

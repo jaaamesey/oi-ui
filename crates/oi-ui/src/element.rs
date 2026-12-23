@@ -55,6 +55,12 @@ arithmetic! { Add add + AddAssign add_assign, Sub sub - SubAssign sub_assign, Mu
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Start, Center, End, Stretch, Between }
+/// Where something that takes up no room lies in what it's in: from left to right, and from top to bottom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pin { pub x: Align, pub y: Align }
+impl Pin { pub(crate) fn on(self, a: Axis) -> Align { if a == Axis::X { self.x } else { self.y } } }
+impl From<Align> for Pin { fn from(a: Align) -> Self { Pin { x: a, y: a } } }
+impl From<(Align, Align)> for Pin { fn from((x, y): (Align, Align)) -> Self { Pin { x, y } } }
 /// Whether what's inside can move: the way the container grows, one way, or any.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Scroll { Off, Along, Only(Axis), Both }
@@ -235,7 +241,7 @@ pub struct Style(Box<[Prop]>, u128);
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
-    align: Align, justify: Align, place: Align, wrap: Wrap, scroll: Scroll, snap: Align, clip: bool,
+    align: Align, justify: Align, place: Align, pin: Pin, wrap: Wrap, scroll: Scroll, snap: Align, clip: bool,
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
     bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: Num, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,

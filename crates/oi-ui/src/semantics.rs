@@ -92,6 +92,6 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &m
     for i in range {
         let (k, (x, y)) = (&kids[i], placed.at[i]);
         if parts && role != Role::Text && k.style.on_click().is_none() { continue }
-        if k.in_flow() { visit(stage, k, (left + x, top + y), view, out) }
+        if k.in_flow() || k.pinned() { visit(stage, k, (left + x, top + y), view, out) }
     }
 }

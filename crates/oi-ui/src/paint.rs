@@ -207,7 +207,6 @@ impl El {
                 out.push(Item::Box { rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy), r: (self.radius() + by).max(0.0), color: color.alpha(a), stroke: 0.0, blur, smooth })
             }
         }
-        if self.fuses() { out.extend(self.fuse()) }
         let (mut blur, glass) = (Haze::of(s.backdrop_blur()), px(val(s.glass(), Len::U(0.0))).max(0.0));
         let blurs = blur.most() > 0.0;
         // Glass shows some of its own, however clear.
@@ -223,6 +222,7 @@ impl El {
             Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, stroke: 0.0, smooth }),
             None => {}
         }
+        if self.fuses() { out.extend(self.fuse()) }
         if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
             let [left, top, right, bottom] = self.pad();
             let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
@@ -436,7 +436,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
         return
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
-    if (el.in_flow() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
+    if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
     let kids = el.children().0;
     if kids.is_empty() && !el.has_acts() { return }

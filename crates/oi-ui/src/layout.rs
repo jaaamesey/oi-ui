@@ -139,6 +139,13 @@ impl El {
         let Some(p) = self.parent.upgrade() else { return Live::w() };
         if self.layer { return self.layer_size(X, &p) }
         if self.kind == Kind::Part { return self.part_box().w }
+        if self.pinned() {
+            return self.styled(X).unwrap_or_else(|| match self.pin_len(X) {
+                Len::Fill(_) => self.limit(X, p.w()),
+                Len::Pct(f) => self.limit(X, f * p.w()),
+                _ => self.max_w().min(self.min_w().max(p.w())),
+            })
+        }
         if !self.in_flow() { return p.w() }
         if p.kind != Kind::H && let Some(w) = self.styled(X) { return w }
         self.shared_w()
@@ -148,11 +155,18 @@ impl El {
         let Some(p) = self.parent.upgrade() else { return Live::h() };
         if self.layer { return self.layer_size(Y, &p) }
         if self.kind == Kind::Part { return self.part_box().h }
+        if self.pinned() {
+            return self.styled(Y).unwrap_or_else(|| match self.pin_len(Y) { Len::Fill(_) => self.limit(Y, p.h()), Len::Pct(f) => self.limit(Y, f * p.h()), _ => self.nat_h() })
+        }
         if !self.in_flow() { return p.h() }
         if let Some(h) = self.styled(Y) { return h }
         let own = if p.kind == Kind::V { !self.shares_height() } else { !matches!(self.len(Y), Len::Pct(_)) && !self.stretches(Y, &p) };
         if own { self.nat_h() } else { self.shared_h() }
     }
+    /// Lies over or under what else is in its container, whose size doesn't depend on it. Its own can depend on that.
+    pub(crate) fn pinned(&self) -> bool { self.style.pin().is_some() && !self.covers && !self.layer }
+    fn pin_on(&self, a: Axis) -> Align { val(self.style.pin(), Align::Start.into()).on(a) }
+    fn pin_len(&self, a: Axis) -> Len { match self.len(a) { Len::Fit if self.pin_on(a) == Align::Stretch => Len::Fill(1.0), l => l } }
     /// Which bytes of the text this is part of are its own.
     fn part(&self) -> Option<(Rc<El>, Range<usize>)> {
         let (p, i) = (self.parent.upgrade()?, val(self.style.part(), Num(0.0)).0 as usize);
@@ -257,7 +271,7 @@ impl El {
     }
 
     /// Strokes and fills follow their container's shape and take no part in layout.
-    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) && !self.covers && !self.layer }
+    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) && !self.covers && !self.layer && self.style.pin().is_none() }
     fn flow(self: &Rc<Self>) -> Vec<Rc<El>> { self.children().0.iter().filter(|c| c.in_flow()).cloned().collect() }
 
     /// Left, top, right, bottom.
@@ -303,7 +317,7 @@ impl El {
         while !at.scrolls(a) {
             if at.layer { return None }
             let p = at.parent.upgrade()?;
-            let settled = !at.covers && !p.wraps() && p.kind != Kind::Grid && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
+            let settled = !at.covers && !at.pinned() && !p.wraps() && p.kind != Kind::Grid && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
             if !settled { return None }
             at = p;
         }
@@ -347,6 +361,7 @@ impl El {
         let Some(p) = self.parent.upgrade() else { return true };
         if self.layer { return self.style.at().is_none() || self.styled(a).is_some() }
         if self.covers { return p.definite(a) }
+        if self.pinned() { return match self.pin_len(a) { Len::Fit => false, Len::Fill(_) | Len::Pct(_) => p.definite(a), _ => true } }
         let main = (p.kind == Kind::H) == (a == X);
         match self.len(a) {
             Len::U(_) | Len::Hairline => true,
@@ -587,7 +602,14 @@ impl El {
     }
 
     fn compute_positions(self: &Rc<Self>) -> Placed {
-        if self.kind == Kind::Grid { return self.compute_cell_positions() }
+        let mut out = if self.kind == Kind::Grid { self.compute_cell_positions() } else { self.compute_flow_positions() };
+        for (k, at) in self.children().0.iter().zip(&mut out.at).filter(|k| k.0.pinned()) {
+            let on = |a| match k.pin_on(a) { Align::Start | Align::Stretch => 0.0, Align::End => (self.size(a) - k.size(a)) as f64, _ => ((self.size(a) - k.size(a)) / 2.0) as f64 };
+            *at = (on(X), on(Y));
+        }
+        out
+    }
+    fn compute_flow_positions(self: &Rc<Self>) -> Placed {
         if self.kind == Kind::Text { return Placed { at: self.children().0.iter().map(|k| { let r = k.part_box(); (r.x as f64, r.y as f64) }).collect(), end: 0.0 } }
         let all = self.children();
         let (kids, mut skips) = (&all.0, all.skips().iter().peekable());

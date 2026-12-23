@@ -127,7 +127,7 @@ ui! {
         far := (size - band) / 2.0
         steps := if step > 0.0 { (libm::roundf(max / step) as usize).min(60) } else { 0 }
         set := |to: f32| { let to = if step > 0.0 { libm::roundf(to / step) * step } else { to }.clamp(min, max); if to != value { value = to; on_change() } }
-        <grid w={size} h={size} rows=1 r=full focusable role=slider label={label} range={(value, min, max)} focusRing={ring} hover={hovered} press={pressed}
+        <v w={size} h={size} r=full focusable role=slider label={label} range={(value, min, max)} focusRing={ring} hover={hovered} press={pressed}
             onKey={|k| {
                 let by = if step > 0.0 { step } else { max / 20.0 };
                 match &*k.key { "ArrowRight" | "ArrowUp" => { set(value + by); k.take() } "ArrowLeft" | "ArrowDown" => { set(value - by); k.take() } "Home" => { set(min); k.take() } "End" => { set(max); k.take() } _ => {} }
@@ -141,19 +141,19 @@ ui! {
                 held = !d.done;
                 set(under * max)
             }}>
-            <v col=0 row=0 r=full><stroke w={band} color={linear(180, [pal.surface_high.mix(pal.on_surface, 0.12), pal.surface_high.mix(pal.surface, 0.5)])} /></>
+            <v pin=stretch r=full><stroke w={band} color={linear(180, [pal.surface_high.mix(pal.on_surface, 0.12), pal.surface_high.mix(pal.surface, 0.5)])} /></>
             // Its light stays in the groove.
-            <v col=0 row=0 r=full>
+            <v pin=stretch r=full>
                 <mask><v w=fill h=fill r=full><stroke w={band} color="#ffffff" /></></>
                 <v w=fill h=fill r=full blur={band * 0.3}><stroke w={band} from=0 sweep={t.clamp(0.0, 1.0)} color={pal.primary.alpha(0.8)} /></>
             </>
-            <v col=0 row=0 r=full pad={band * 0.05}><v w=fill h=fill r=full><stroke w={band * 0.9} from=0 sweep={t.clamp(0.0, 1.0)} color={linear(150, [pal.accent, pal.primary])} /></></>
+            <v pin=stretch r=full pad={band * 0.05}><v w=fill h=fill r=full><stroke w={band * 0.9} from=0 sweep={t.clamp(0.0, 1.0)} color={linear(150, [pal.accent, pal.primary])} /></></>
             for i in 0..steps {
-                <v col=0 row=0 place=start w={band * 0.1} h={band * 0.1} r=full bg={if (i as f32) < t * steps as f32 { pal.on_primary.alpha(0.5) } else { pal.on_surface.alpha(0.35) }}
+                <v pin=start w={band * 0.1} h={band * 0.1} r=full bg={if (i as f32) < t * steps as f32 { pal.on_primary.alpha(0.5) } else { pal.on_surface.alpha(0.35) }}
                     dx={around(size, far, i as f32 / steps as f32).0 - band * 0.05} dy={around(size, far, i as f32 / steps as f32).1 - band * 0.05} />
             }
-            <h col=0 row=0 justify=center>{children}</>
-            <v col=0 row=0 place=start w={knob} h={knob} r=full shadow=2 bg={linear(180, ["#ffffff", "#e4e1ea"])}
+            <h pin=stretch justify=center>{children}</>
+            <v pin=start w={knob} h={knob} r=full shadow=2 bg={linear(180, ["#ffffff", "#e4e1ea"])}
                 dx={size / 2.0 + far * libm::cosf(angle) - knob / 2.0} dy={size / 2.0 + far * libm::sinf(angle) - knob / 2.0}><FocusRing on={ring} /></>
         </>
 }

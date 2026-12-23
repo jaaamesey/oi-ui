@@ -67,3 +67,15 @@ fn it_fades_with_the_group() {
     is(&mut h, 197, 170, [197, 0, 58], 16);
     is(&mut h, 203, 170, [58, 0, 197], 16);
 }
+
+ui! {
+    Drops() =
+        <v h=fill bg="#ffffff" fuse=4>for _i in 0..4 { <v pin=start w=12 h=12 dx=10 dy=10 r=full glass=1 bg="#ff0000" /> }</>
+}
+#[test]
+fn drops_on_top_of_each_other_are_no_bigger_than_one() {
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, |_| oi_ui::element::component(Drops::props()));
+    is(&mut h, 64, 64, [255, 0, 0], 2);
+    is(&mut h, 43, 43, [255, 255, 255], 2);
+    is(&mut h, 84, 84, [255, 255, 255], 2);
+}

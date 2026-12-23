@@ -27,9 +27,21 @@ impl Lerp for Num { fn lerp(&self, to: &Num, t: f32) -> Num { Num(self.0.lerp(&t
 impl Lerp for Color { fn lerp(&self, to: &Color, t: f32) -> Color { self.mix(*to, Num(t)) } }
 impl Lerp for Paint { fn lerp(&self, to: &Paint, t: f32) -> Paint { self.mix(to, t) } }
 
-/// What can be followed: anything with an in-between, and `bool`, which goes from 0 to 1.
+/// What `between` can go between: numbers as they're written, colours, and anything else with an in-between.
+pub trait End { type As: Lerp; fn end(self) -> Self::As; }
+macro_rules! ends { ($($t:ty => $to:ty),*) => { $(impl End for $t { type As = $to; fn end(self) -> $to { self.into() } })* }; }
+ends!(i32 => Num, f32 => Num, f64 => Num, Num => Num, Color => Color, Paint => Paint);
+
+/// Part of the way from one value to another: with `t := ease(on, 300)`, `dx={t.between(0, 60)}` slides and
+/// `bg={t.between(pal.surface, pal.primary)}` changes colour. Springs that go past the end do so here too.
+pub trait Between { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As; }
+impl Between for f32 { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As { from.end().lerp(&to.end(), self) } }
+impl Between for Num { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As { self.0.between(from, to) } }
+
+/// What can be followed: anything with an in-between, whole numbers, and `bool`, which goes from 0 to 1.
 pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(target: Signal<Self>) -> Signal<Self::To> where Self: Sized; }
 impl<T: Lerp> Ease for T { type To = T; fn aim(target: Signal<T>) -> Signal<T> { target } }
+impl Ease for i32 { type To = Num; fn aim(to: Signal<i32>) -> Signal<Num> { Signal::derive(move || to.get().into()) } }
 impl Ease for bool { type To = f32; fn aim(on: Signal<bool>) -> Signal<f32> { Signal::derive(move || on.get() as u8 as f32) } }
 
 /// How something gets from one value to another: a function of the milliseconds since it set off that says how much

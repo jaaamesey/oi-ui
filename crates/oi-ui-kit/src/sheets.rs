@@ -19,7 +19,7 @@ fn landing(at: f32, speed: f32, stops: &[f32]) -> usize {
 
 // A page that comes from the side, and the one it covers, which goes a third as far and darkens.
 fn aside(t: Num) -> Pose { Pose::new().slide(1 - t, 0).over() }
-fn under(t: Num) -> Pose { Pose::new().slide((t - 1) * 0.3, 0).fade(0.7 + 0.3 * t) }
+fn under(t: Num) -> Pose { Pose::new().slide((t - 1) * 0.3, 0).fade(t.between(0.7, 1)) }
 
 ui! {
     /// Pages one on top of the other, of which `at` is how many the one that shows is on: `<pages at={deep}>match deep { .. }</>`.
@@ -164,5 +164,5 @@ ui! {
     Dot(on: bool, label: Str, on_click: On) =
         pal := ctx(Palette)
         t: f32 := ease(on, ctx(Motions).lively)
-        <h role=radio label={label} checked={on} onClick={on_click} h=6 px=0.25 focusable=false><v h=1.5 w={1.5 + 3.5 * t} r=full bg={pal.edge_strong.mix(pal.primary, t.clamp(0.0, 1.0))} /></>
+        <h role=radio label={label} checked={on} onClick={on_click} h=6 px=0.25 focusable=false><v h=1.5 w={t.between(1.5, 5)} r=full bg={pal.edge_strong.mix(pal.primary, t.clamp(0.0, 1.0))} /></>
 }

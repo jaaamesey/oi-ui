@@ -49,12 +49,12 @@ ui! {
         made := ctx(Material)
         pal := ctx(Palette)
         bar := ctx(Sizes).control + 6.0
-        <grid h=fill rows=1 bg=background ink=on_surface>
-            <v col=0 row=0 scroll onNearEnd={on_near_end} pl={4.0 + safe[0]} pt={if title.is_empty() { 12.0 } else { bar + 4.0 } + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
+        <v h=fill bg=background ink=on_surface>
+            <v h=fill scroll onNearEnd={on_near_end} pl={4.0 + safe[0]} pt={if title.is_empty() { 12.0 } else { bar + 4.0 } + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
                 <v w=fill max_w={width} place=center gap={gap}>{children}</>
             </>
             if !title.is_empty() {
-                <v col=0 row=0 place=start w=fill pl={4.0 + safe[0]} pr={4.0 + safe[2]} pt={safe[1]} pb=4 inert backdropBlur={fade(180, made.blur * 2.0, 0)} bg={linear(180, [pal.background.alpha(0.8), pal.background.alpha(0.0)])}>
+                <v pin={(stretch, start)} pl={4.0 + safe[0]} pr={4.0 + safe[2]} pt={safe[1]} pb=4 inert backdropBlur={fade(180, made.blur * 2.0, 0)} bg={linear(180, [pal.background.alpha(0.8), pal.background.alpha(0.0)])}>
                     <h w=fill max_w={width} place=center h={bar}><text role=heading style=title w=fill lines=1>{title}</>{actions}</>
                 </>
             }

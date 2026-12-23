@@ -62,7 +62,9 @@ fn fused(p: vec2f, first: u32, count: u32, by: f32) -> Fused {
         let h = max(by - abs(one.x - all.at.x), 0.0) / by;
         let share = select(h * 0.5, 1.0 - h * 0.5, one.x < all.at.x);
         let out_ = mix(all.at.yz, one.yz, share);
-        all = Fused(vec3f(min(one.x, all.at.x) - h * h * by * 0.25, out_ / max(length(out_), 1e-4)), mix(all.deep, d.corner.z, share), mix(all.color, d.color, share));
+        // Only where their edges face different ways, or drops on top of each other would swell.
+        let neck = clamp(1.0 - dot(one.yz, all.at.yz), 0.0, 1.0);
+        all = Fused(vec3f(min(one.x, all.at.x) - h * h * by * 0.25 * neck, out_ / max(length(out_), 1e-4)), mix(all.deep, d.corner.z, share), mix(all.color, d.color, share));
     }
     return all;
 }

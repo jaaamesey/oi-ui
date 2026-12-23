@@ -15,9 +15,9 @@ fn lingering() -> Motion { Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) /
 
 // How things come, and go again once they're gone.
 fn fades(t: Num) -> Pose { Pose::new().fade(t) }
-fn grows(t: Num) -> Pose { Pose::new().fade(t).scale(0.94 + 0.06 * t).shift(0, 4 - 4 * t) }
-fn drops(t: Num) -> Pose { Pose::new().fade(t).scale(0.94 + 0.06 * t).origin(0.5, 0).shift(0, t - 1) }
-fn rises(t: Num) -> Pose { Pose::new().fade(t).shift(0, 8 - 8 * t) }
+fn grows(t: Num) -> Pose { Pose::new().fade(t).scale(t.between(0.94, 1)).shift(0, t.between(4, 0)) }
+fn drops(t: Num) -> Pose { Pose::new().fade(t).scale(t.between(0.94, 1)).origin(0.5, 0).shift(0, t - 1) }
+fn rises(t: Num) -> Pose { Pose::new().fade(t).shift(0, t.between(8, 0)) }
 
 ui! {
     /// A question in the middle of the window, that has to be answered first.
@@ -63,7 +63,7 @@ ui! {
         // What the menu opens next to: a point, or under a finger all of it.
         by := (0.0, 0.0, 0.0, 0.0)
         <v onMenu={|s| { by = if s.touch { (0.0, 0.0, s.w.0, s.h.0) } else { (s.x.0, s.y.0, 0.0, 0.0) }; open = true }}>
-            <v h=0 w=0 place=start><v place=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert><menu open={open} label={label}>{menu}</></></>
+            <v pin=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert><menu open={open} label={label}>{menu}</></>
             {children}
         </>
 

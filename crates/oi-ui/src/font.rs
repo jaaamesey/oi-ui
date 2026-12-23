@@ -62,8 +62,8 @@ local!(static LIBRARY: RefCell<Library> = RefCell::new(Library::default()));
 fn library<R>(f: impl FnOnce(&mut Library) -> R) -> R {
     LIBRARY.with(|l| {
         let mut l = l.borrow_mut();
-        // The web host always installs a list, so an app that brings its own doesn't carry this one.
-        #[cfg(not(target_family = "wasm"))]
+        // Hosts always install a list, so an app that brings its own doesn't carry this one. Tests needn't.
+        #[cfg(feature = "headless")]
         if l.fonts.is_empty() { l.install(ENGLISH) }
         f(&mut l)
     })

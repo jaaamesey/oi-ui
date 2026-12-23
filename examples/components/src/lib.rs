@@ -235,7 +235,7 @@ ui! {
         <Group title="Coming and going">
             <v h=52 clip gap=2 on={rows} motion={spring(380, 0.2)}>
                 for i in rows key=i {
-                    <h shared="row{i}" h=11 gap=3 px=4 r=md squircle bg=surface_high enter={|t| Pose::new().fade(t).scale(0.8 + 0.2 * t)} leave={|t| Pose::new().fade(t).slide(t - 1, 0).blur(2 - 2 * t)}>
+                    <h shared="row{i}" h=11 gap=3 px=4 r=md squircle bg=surface_high enter={|t| Pose::new().fade(t).scale(t.between(0.8, 1))} leave={|t| Pose::new().fade(t).slide(t - 1, 0).blur(t.between(2, 0))}>
                         <v w=3 h=3 r=full bg={VIEWS[i % 4].paint()} /><text w=fill>"Number {i + 1}"</>
                         <iconBtn path={CROSS} size=8 label="Remove {i + 1}" onClick={|| rows = rows.iter().copied().filter(|r| *r != i).collect()} />
                     </>
@@ -270,27 +270,27 @@ ui! {
         out := ease(open, spring(420, 0.35))
         late := ease(open, spring(620, 0.3))
         <v r=xl squircle h=44 clip bg={linear(140, ["#ff5f6d", "#ff9966", "#ffd86b"])} ink="#ffffff">
-            <v h=0><v pad=6><text style=display>"Liquid"</><text style=label>"Press the plus."</></></>
-            <v h=0><v w=30 h=30 r=full dx=66 dy=-8 bg="#ffffff55" /></>
-            <v h=0 dy=26><grid h=12 rows=1 fuse=4>
+            <v pad=6><text style=display>"Liquid"</><text style=label>"Press the plus."</></>
+            <v pin=start w=30 h=30 r=full dx=66 dy=-8 bg="#ffffff55" />
+            <v pin={(stretch, start)} h=12 dy=26 fuse=4>
                 for (i, path, label) in [(1, HEART, "Like"), (2, STAR, "Star"), (3, PIN, "Pin")] {
                     <Drop path={path} label={label} x={6.0 + i as f32 * 17.0 * if i == 3 { late } else { out }} t={out} onClick={|| open = false} />
                 }
                 <Drop path={PLUS} label={if open { "Close" } else { "Do more" }} x=6 t=1 onClick={|| open = !open} />
-            </></>
+            </>
         </>
     Drop(path: Str, label: Str, x: f32, t: f32, on_click: On) =
-        <h col=0 row=0 place=start w=12 h=12 r=full dx={x} glass=4 bg="#ffffff40" justify=center inert={t < 0.5} role=button label={label} onClick={on_click}><icon path={path} size=5 stroke=2 color={Color::rgb(0xffffff).alpha(t.clamp(0.0, 1.0))} /></>
+        <h pin=start w=12 h=12 r=full dx={x} glass=4 bg="#ffffff40" justify=center inert={t < 0.5} role=button label={label} onClick={on_click}><icon path={path} size=5 stroke=2 color={Color::rgb(0xffffff).alpha(t.clamp(0.0, 1.0))} /></>
 
     /// What's inside shows only where the mask is, and that can be anything: text, or a shape that moves.
     Masks() =
         turn := ease_from(0.0, 1.0, turning(8000))
         <v r=xl squircle h=44 clip bg="#0d0d14" ink="#ffffff">
-            <v h=0 w=fill h=44>
-                <mask><v w=fill h=44 justify=center align=center><text size=20 leading=20 weight=900 tracking={-0.6}>"through"</></></>
-                <v h=0><v w=60 h=60 r=full dx={-10.0 + 60.0 * sway(turn)} dy=-8 blur=5 bg="#ff3d81" /></>
-                <v h=0><v w=60 h=60 r=full dx={50.0 - 60.0 * sway(turn)} dy=-10 blur=5 bg="#3d8bff" /></>
-                <v h=0><v w=40 h=40 r=full dx={20.0 + 20.0 * sway(turn + 0.25)} dy=10 blur=5 bg="#ffd23d" /></>
+            <v h=fill>
+                <mask><v w=fill h=fill justify=center align=center><text size=20 leading=20 weight=900 tracking={-0.6}>"through"</></></>
+                <v pin=start w=60 h=60 r=full dx={60.0 * sway(turn) - 10.0} dy=-8 blur=5 bg="#ff3d81" />
+                <v pin=start w=60 h=60 r=full dx={50.0 - 60.0 * sway(turn)} dy=-10 blur=5 bg="#3d8bff" />
+                <v pin=start w=40 h=40 r=full dx={20.0 + 20.0 * sway(turn + 0.25)} dy=10 blur=5 bg="#ffd23d" />
             </>
         </>
 
@@ -299,7 +299,7 @@ ui! {
         turn := ease_from(0.0, 1.0, turning(20000))
         on := false
         read := false
-        drawn := ease(if on { 1.0 } else { 0.0 }, 300)
+        drawn := ease(on, 300)
         <Group title="Type">
             <text wrap=balance style=headline color={linear(100, ["#3a45ff", "#c0389e", "#ff7a3d"])}>"Headings whose lines come out much the same length"</>
             <text wrap=pretty align=stretch color=on_surface_dim>
@@ -310,7 +310,7 @@ ui! {
             <text lines=1 color=on_surface_faint>"Too long for one line, so it ends in an ellipsis rather than running off the edge"</>
             <h gap=4 align=center>
                 <v w=27 h=27 align=center justify=center>
-                    <v h=0 w=0 align=start><v dx={-13.5} dy={-13.5}><text path={circle(11.0, 2.5)} from={turn} weight=bold size=2.9 tracking=0.34>"ROUND AND ROUND IT GOES • "</></></>
+                    <text pin=start path={circle(11.0, 2.5)} from={turn} weight=bold size=2.9 tracking=0.34>"ROUND AND ROUND IT GOES • "</>
                     <text style=headline trim stroke=0.22>"oi"</>
                 </>
                 <v gap=1>
@@ -327,18 +327,18 @@ ui! {
         y := 14.0
         from := (0.0, 0.0)
         held := false
-        size := ease(if held { 1.0 } else { 0.0 }, spring(400, 0.4))
+        t := ease(held, spring(400, 0.4))
         <v r=xl squircle h=64 clip bg={linear(120, ["#1b2cff", "#0a7ce0", "#7ad7f0"])} ink="#ffffff">
-            <v h=0><v w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=22 bg={radial(["#fff3d6", "#ffd08a00"])} /></>
-            <v h=0><v pad=6><text style=display>"Bend me"</><text style=label>"Drag the glass. It bends what's behind it, blue more than red, as a real lens does."</></></>
-            <v h=0 align=center dy=33><text size=30 leading=28 weight=800 tracking={-1.0} glass=3>"9:41"</></>
-            <v h=0><v w={34.0 + size * 4.0} h={24.0 + size * 3.0} dx={x - size * 2.0} dy={y - size * 1.5} r=10 glass=6 shadow=3 role=slider label="Lens"
+            <v pin=start w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=22 bg={radial(["#fff3d6", "#ffd08a00"])} />
+            <v pad=6><text style=display>"Bend me"</><text style=label>"Drag the glass. It bends what's behind it, blue more than red, as a real lens does."</></>
+            <text pin={(center, start)} dy=33 size=30 leading=28 weight=800 tracking={-1.0} glass=3>"9:41"</>
+            <v pin=start w={t.between(34, 38)} h={t.between(24, 27)} dx={x - t * 2.0} dy={y - t * 1.5} r=10 glass=6 shadow=3 role=slider label="Lens"
                 onDrag={|d| {
                     if !held { from = (x, y) }
                     held = !d.done;
                     x = (from.0 + d.dx.0).clamp(-10.0, 90.0);
                     y = (from.1 + d.dy.0).clamp(-8.0, 46.0)
-                }} /></>
+                }} />
         </>
 }
 /// Back and forth.

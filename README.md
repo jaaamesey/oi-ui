@@ -58,7 +58,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
+**Motion and hooks.** `t := ease(on, 200)` goes from 0 to 1 over 200 ms when `on` turns true, and `dx={t.between(0, 60)}` or `bg={t.between(pal.surface, pal.primary)}` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
@@ -150,6 +150,8 @@ ui! {
 
 **Components** in [`oi-ui-kit`](crates/oi-ui-kit/src) are written with the same `ui!` macro, so you can copy and modify them, or [write your own library](COMPONENTS.md).
 
+**On top of something.** `pin` puts an element over what's in its container, without taking up room: `pin=end` in the bottom right corner, `pin={(center, start)}` in the middle of the top, `pin=stretch` over all of it. What comes first is drawn underneath. `dx` and `dy` move it from there.
+
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS. `wrap=balance` evens out the lines of a heading and `wrap=pretty` those of a paragraph, `align=stretch` justifies, `lines=2` ends in an ellipsis, `trim` removes the space above capitals, and `features="tnum"` turns on OpenType features. Text can be a gradient, an outline, or follow a path: `<text path={circle(12.0, 2.5)}>`. A `<text>` inside a `<text>` is part of its paragraph:
 
 ```rust
@@ -164,7 +166,7 @@ use oi_ui::prelude::*;
 ui! { Terms(open: bool) = <text>"Read the "<text onClick={|| open = true} color=primary underline>"terms and conditions"</>" first."</> }
 ```
 
-**Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own:
+**Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own, which leaves the built-in one out of the app:
 
 ```rust,ignore
 oi_ui::launch!(App, fonts: [
