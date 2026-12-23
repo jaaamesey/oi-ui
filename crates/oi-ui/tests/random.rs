@@ -1,7 +1,7 @@
 //! Layout's promises, held to on random trees whose sizes and content depend on each other in every way
 //! `space` allows: nothing is solved twice, nothing loops, and one tree has one answer, whatever was
 //! asked first and whatever size it had before.
-use oi_ui::{element::*, reactive::{Scope, untrack, watch_repeats}, stage::Stage, window::Window};
+use oi_ui::{Signal, element::*, reactive::{Scope, untrack, watch_repeats}, stage::Stage, theme::Color, window::Window};
 use std::rc::Rc;
 
 struct Random(u64);
@@ -105,5 +105,72 @@ fn one_tree_has_one_answer() {
             s.draw(i as f64 * 16.0);
         }
         assert_eq!(rects(&s), expected, "resized into place");
+    }
+}
+
+/// How many knobs a node and everything in it take.
+fn knobs(n: &Node) -> usize { 4 + n.kids.iter().map(knobs).sum::<usize>() }
+
+/// Like `build`, but every size, every text and which children there are follow a knob, from `at` on.
+fn live(n: &Node, k: &Rc<Vec<Signal<u64>>>, at: usize) {
+    let knob = |i: usize| { let k = k.clone(); move || k[at + i].get() };
+    // One in eight sizes hangs on the very first knob too, as when many things share a setting.
+    let len = |i: usize| { let (own, all) = (knob(i), k[0]); Val::of(move || match own() % 8 { 0..=2 => Len::Fit, 3 => Len::U(20.0), 4 => Len::Pct(0.5), 5 | 6 => Len::Fill(1.0), _ => Len::U((all.get() % 50) as f32) }) };
+    let around = space();
+    let mut p = Props::default().w(len(0)).h(len(1)).bg(Val::Is(Color::hex(0x336699ff)));
+    let [gap, pad, start, fades, moves, _, wrap, scroll] = n.flags;
+    let own = knob(2);
+    if gap { p = p.gap(Val::Is(Len::U(2.0))) }
+    if pad { p = p.pad(Val::of(move || Len::U((own() % 3) as f32))) }
+    if start { p = p.align(Val::Is(Align::Start)) }
+    if fades { let own = knob(2); p = p.opacity(Val::of(move || Num((own() % 3) as f32 / 2.0))) }
+    if moves { let own = knob(2); p = p.dx(Val::of(move || Len::U((own() % 5) as f32))) }
+    if wrap && n.kind == Kind::H { let own = knob(2); p = p.wrap(Val::of(move || own() % 2 == 0)) }
+    if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(Scroll::Along)) }
+    let own = knob(3);
+    if n.kind == Kind::Text {
+        return el(Kind::Text, p.label(Val::of(move || match own() % 4 { 0 => "word", 1 => "some long words that can wrap here", 2 if around.w() > 40 => "it depends on the room", _ => "one two three" }.into())), || ())
+    }
+    let (kids, k) = (n.kids.clone(), k.clone());
+    el(n.kind, p, move || {
+        let mut from = at + 4;
+        for (i, kid) in kids.into_iter().enumerate() {
+            let (own, k, at) = (own.clone(), k.clone(), from);
+            from += knobs(&kid);
+            branch(move || (own() >> i) as usize % 4, move |on| if on > 0 { live(&kid, &k, at) })
+        }
+    })
+}
+
+/// What was there before leaves no trace: whatever changes, it comes to the same as starting from there.
+#[test]
+fn changing_comes_to_the_same_as_starting_over() {
+    let count = std::env::var("TREES").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    for seed in 1..=count {
+        let mut r = Random(seed * 104729);
+        for _ in 0..5 { r.below(2); }
+        let tree = Rc::new(node(&mut r, 4));
+        println!("seed {seed}");
+        let k = Rc::new(Scope::new().run(|| (0..knobs(&tree)).map(|_| Signal::new(r.below(64))).collect::<Vec<_>>()));
+        let start = |w: f32, h: f32| { let (tree, k) = (tree.clone(), k.clone()); Stage::new(Window { w, h, ..Default::default() }, move |_| Scope::new().run(|| live(&tree, &k, 0))) };
+        let drawn = |f: &oi_ui::paint::Frame| f.cmds.iter().map(|c| (c.bounds, c.clip, c.opacity)).collect::<Vec<_>>();
+        let (mut w, mut h) = (400.0, 300.0);
+        let mut s = start(w, h);
+        let mut shown = s.draw(0.0).unwrap().frame;
+        // There's only ever one window, so the ones to compare with come once this one is through.
+        let steps: Vec<_> = (1..=12).map(|step| {
+            for _ in 0..=r.below(3) { k[r.below(k.len() as u64) as usize].set(r.below(64)) }
+            if r.one_in(4) { (w, h) = (150.0 + r.below(500) as f32, 100.0 + r.below(400) as f32); s.window.update(|v| (v.w, v.h) = (w, h)) }
+            if let Some(d) = s.draw(step as f64 * 16.0) { shown = d.frame }
+            (w, h, k.iter().map(|k| k.get()).collect::<Vec<_>>(), rects(&s), drawn(&shown))
+        }).collect();
+        drop(s);
+        for (i, (w, h, values, laid, seen)) in steps.into_iter().enumerate() {
+            k.iter().zip(values).for_each(|(k, v)| k.set(v));
+            let mut fresh = start(w, h);
+            let frame = fresh.draw(0.0).unwrap().frame;
+            assert_eq!(laid, rects(&fresh), "step {}: laid out differently", i + 1);
+            assert_eq!(seen, drawn(&frame), "step {}: drawn differently", i + 1);
+        }
     }
 }
