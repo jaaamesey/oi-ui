@@ -1,0 +1,33 @@
+[package]
+name = "repl"
+description = "Write oi-ui in the browser, with oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "repl-agent"
+path = "src/agent.rs"
+required-features = ["headless"]
+
+[[bin]]
+name = "repl"
+path = "src/main.rs"
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = { version = "0.3", default-features = false }
+wasm-bindgen = { version = "0.2", default-features = false }
+
+[lints]
+workspace = true

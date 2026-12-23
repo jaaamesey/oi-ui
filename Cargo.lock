@@ -1269,6 +1269,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lzma-rust2"
+version = "0.15.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
+
+[[package]]
 name = "macro_rules_attribute"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2134,12 +2140,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "repl"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "miniz_oxide 0.8.9",
+ "oi-ui",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "repl-host"
 version = "0.1.0"
 dependencies = [
  "js-sys",
  "oi-ui",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "repl-unpack"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "lzma-rust2",
 ]
 
 [[package]]
@@ -2223,7 +2247,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

@@ -251,6 +251,7 @@ impl El {
     /// Whether the height wanted depends on the width given.
     fn bends(self: &Rc<Self>) -> bool {
         match self.kind {
+            Kind::Input => self.wraps_text(),
             Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
             Kind::Img => true,
             Kind::V | Kind::H => self.wraps() || self.flow().iter().any(|k| k.styled(Y).is_none() && k.bends()),
@@ -380,12 +381,12 @@ impl El {
             settle(&mut grow, x, &mut out.sizes);
             return out;
         }
-        // In a scrolling column there's no fixed space to share: everything is its natural size.
+        // In a scrolling column everything is its natural size, and a fill also takes what's left of the view.
         let shares = !(a == Y && self.scrolls());
         let (mut used, mut grow, mut shrink) = (self.gaps(self.flow().len()), Vec::new(), Vec::new());
         for (i, k) in kids.iter().enumerate().filter(|k| k.1.in_flow()) {
             match k.len(a) {
-                Len::Fill(weight) if shares => { let (lo, hi) = k.limits(a); grow.push((i, weight, lo, hi)); continue }
+                Len::Fill(weight) => { let (lo, hi) = k.limits(a); grow.push((i, weight, if shares { lo } else { natural(k) }, hi)); continue }
                 Len::Pct(f) => out.sizes[i] = k.limit(a, f * full),
                 Len::U(_) | Len::Hairline => out.sizes[i] = natural(k),
                 _ => {
@@ -450,12 +451,15 @@ impl El {
         if let Some(v) = self.style.weight() { style.weight = v.get().0 }
         style
     }
+    /// Whether this is a field that breaks its text into lines, rather than scrolling along them.
+    pub(crate) fn wraps_text(&self) -> bool { self.multiline() && !val(self.style.nowrap(), false) }
+    pub(crate) fn multiline(&self) -> bool { self.edit.is_some() && val(self.style.multiline(), false) }
     fn compute_shaped(self: &Rc<Self>) -> Shaped {
-        let text = match self.style.value() { Some(v) => v.get(), None => val(self.style.label(), "".into()) };
-        shape(&text, self.text_style())
+        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => shape(&val(self.style.label(), "".into()), self.text_style()) }
     }
     fn compute_lines(self: &Rc<Self>) -> Shaped {
         let s = self.shaped();
+        if self.wraps_text() { return s.squeezed(self.inner_w()) }
         // The width came from this text unless a parent decided it; one line stays one line either way.
         if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { if s.rtl() && self.kind == Kind::Text { s.broken(self.inner_w().max(s.max)) } else { (*s).clone() } } else { s.broken(self.inner_w()) }
     }

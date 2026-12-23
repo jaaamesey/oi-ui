@@ -16,10 +16,12 @@ pub struct Window {
     pub touch: bool,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,
+    /// Where the app is, for making links to it: this, `#` and a route. Empty in a window.
+    pub address: Str,
 }
 impl Default for Window {
     fn default() -> Self {
-        Window { w: 800.0, h: 600.0, scale: 1.0, ui_scale: 1.0, text_scale: 1.0, safe: [0.0; 4], dark: false, reduced_motion: false, touch: false, route: "".into() }
+        Window { w: 800.0, h: 600.0, scale: 1.0, ui_scale: 1.0, text_scale: 1.0, safe: [0.0; 4], dark: false, reduced_motion: false, touch: false, route: "".into(), address: "".into() }
     }
 }
 

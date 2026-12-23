@@ -1,6 +1,7 @@
 // Serves a built example and drives it in headless Chromium with software WebGPU.
 // Checks what headless Rust can't: real text input, focus, the accessibility mirror and the canvas itself.
 // Usage: node tools/browser.mjs [outdir] [url]
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { launch, serve } from "./serve.mjs";
@@ -14,10 +15,11 @@ const { browser, close } = await launch();
 const seen = new Set();
 
 // The page's mirror catches up once things stop moving, so this waits for it.
-async function until(check, what, tries = 40) {
+async function until(check, what, tries = 120) {
   for (let i = 0; i < tries; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
   assert.fail(what);
 }
+const click_ = (page, at) => page.mouse.click(...at);
 const count = (l, n) => until(async () => (await l.count()) === n, `expected ${n} of ${l}`);
 
 // A canvas can be blank while everything around it works, so every picture must differ from the last.
@@ -142,6 +144,96 @@ try {
   const compass = await picture("A compass");
   assert(close_(await at(compass.x + compass.width / 2, compass.y + compass.height / 2), [255, 255, 255, 255]), "the SVG's hub is white");
   await pictures.page.close();
+
+  // The REPL, with stand-ins for the compiler and for what it makes. Not everything that's tested has one yet.
+  if (process.argv[3] || !existsSync("dist/repl")) console.log("no REPL here, so not testing it");
+  else for (const small of [false, true]) {
+    // From the server, as neither the service worker nor the sandboxed frame lets the test step in.
+    const fake = await serve("dist", {
+      "/repl/compiler.js": `export async function compile(source, tell) {
+        tell({ stage: "Fetching", done: 1, total: 2 });
+        await new Promise((ok) => setTimeout(ok, 100));
+        if (source.includes("oops")) return { errors: [{ line: 2, col: 1, endLine: 2, endCol: 5, level: "error", message: "no such thing" }] };
+        return { wasm: new TextEncoder().encode(source.slice(0, 40)) };
+      }`,
+      "/repl/preview.js": `
+        let runs = 0;
+        document.body.style.background = "#def"; document.body.textContent = "nothing";
+        addEventListener("message", (e) => { document.body.textContent = ++runs + ": " + new TextDecoder().decode(e.data.wasm); parent.postMessage({ running: true }, "*") });
+        setTimeout(() => parent.postMessage({ ready: true }, "*"), 200)`,
+    });
+    const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${fake.url}repl/`, "Your code");
+    const press = async (l) => small ? page.touchscreen.tap(...(await centre(l))) : click_(page, await centre(l));
+    const code = page.getByRole("textbox", { name: "Your code" }), hole = page.locator("#preview");
+    const toCode = async () => { await press(page.getByRole("radio", { name: "Code" })); await until(async () => !(await hole.isVisible()), "the preview makes way") };
+    const shows = (t) => until(async () => (await page.frameLocator("#preview").locator("body").textContent()).includes(t), `the preview shows ${t}`);
+    await shows("1: use oi_ui");
+    if (small) { assert(!(await hole.isVisible()), "the code covers a phone"); await press(page.getByRole("radio", { name: "Preview" })) }
+    await until(() => hole.isVisible(), "the preview is there");
+    const [at, want] = [await hole.boundingBox(), await page.evaluate(() => [innerWidth, innerHeight])];
+    assert(at.width > want[0] * 0.4 && at.x + at.width <= want[0] && at.y + at.height <= want[1], JSON.stringify(at));
+    await shot(page, small ? "repl-phone-preview" : "repl");
+    if (small) await toCode();
+    await press(code);
+    await until(() => code.evaluate((e) => e === document.activeElement), "the code has focus");
+    // The invisible field lies exactly over what's drawn, so the browser's caret goes where ours does.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("fn a() {");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("oops");
+    await until(async () => (await code.inputValue()) === "fn a() {\n    oops", "Enter indents");
+    if (small) { await press(page.getByRole("button", { name: "&", exact: true })); await until(async () => (await code.inputValue()).endsWith("oops&"), "keys on the screen type"); assert(await code.evaluate((e) => e === document.activeElement), "and leave the keyboard up") }
+    await shot(page, small ? "repl-phone-typing" : "repl-typing");
+    await press(page.getByRole("button", { name: "Run" }));
+    const issue = page.getByRole("button", { name: "Line 2: no such thing" });
+    await count(issue, 1);
+    await shot(page, small ? "repl-phone-problem" : "repl-problem");
+    await press(issue);
+    await until(() => code.evaluate((e) => e.selectionStart === 9), "a problem leads to its place");
+    await page.keyboard.press("ControlOrMeta+z");
+    await until(async () => !(await code.inputValue()).endsWith(small ? "&" : "oops"), "undo");
+    await press(page.getByRole("button", { name: "Copy a link" }));
+    await until(async () => (await page.evaluate(() => location.hash)).startsWith("#code="), "the link is in the address");
+    // Every run gets a page of its own, in the same place, since a program can't be unloaded.
+    for (const next of ["fn first() {}", "fn second() {}"]) {
+      // The preview goes a frame after the tap, sooner than a finger could be back.
+      if (small) await toCode();
+      await press(code);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(next);
+      await press(page.getByRole("button", { name: "Run" }));
+      await until(() => hole.isVisible(), "a run shows the preview");
+      await shows("1: " + next);
+      assert.deepEqual(await hole.boundingBox(), at);
+    }
+    if (small) await toCode();
+    // Saving tidies, in a step the browser can undo, and the browser doesn't offer to save the page.
+    await press(code);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("fn a(){\nb( );\n}\n");
+    await page.evaluate(() => addEventListener("keydown", (e) => { if (e.key === "s") setTimeout(() => { window.stopped = e.defaultPrevented }) }));
+    await code.press("Control+s");
+    await until(async () => (await code.inputValue()) === "fn a() {\n    b( );\n}\n", "saving tidies");
+    await until(() => page.evaluate(() => window.stopped), "the page isn't saved");
+    await code.press("Control+z");
+    await until(async () => (await code.inputValue()) === "fn a(){\nb( );\n}\n", "undo takes that back");
+    const typed = await code.inputValue();
+    await page.reload();
+    await page.waitForFunction(() => window.oi?.("see").includes("Your code"));
+    await until(async () => (await code.inputValue()) === typed, "a reload keeps the code");
+    await page.close();
+    fake.close();
+  }
+
+  // An app in a sandboxed frame has no storage, which mustn't stop it.
+  {
+    const page = await (await browser.newContext()).newPage();
+    await page.route("**/*", async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), "access-control-allow-origin": "*" } }) });
+    await page.route("**/outside.html", (r) => r.fulfill({ contentType: "text/html", body: `<iframe src="${url}" sandbox="allow-scripts" style="width:600px;height:400px">` }));
+    await page.goto(new URL("/outside.html", url).href);
+    await count(page.frameLocator("iframe").getByRole("textbox", { name: "What needs to be done?" }), 1);
+    await page.close();
+  }
 
   // Other scripts are fetched when some text needs them, and not before.
   const world = await open({ viewport: { width: 390, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });

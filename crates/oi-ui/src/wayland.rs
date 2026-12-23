@@ -160,10 +160,13 @@ impl ApplicationHandler<Note> for Host {
                 self.send(Event::Up { id: 0, x, y, touch: false })
             }
             WindowEvent::MouseWheel { delta, phase, .. } => match delta {
+                MouseScrollDelta::LineDelta(0.0, dy) if s.keys.shift_key() => self.send(Event::Slide { x, y, dx: dy * -100.0 }),
+                MouseScrollDelta::LineDelta(dx, dy) if dx.abs() > dy.abs() => self.send(Event::Slide { x, y, dx: dx * -100.0 }),
                 MouseScrollDelta::LineDelta(_, dy) => self.send(Event::Wheel { x, y, dy: dy * -100.0 }),
                 MouseScrollDelta::PixelDelta(d) => {
-                    let dy = -d.to_logical::<f32>(scale as f64).y;
-                    if dy != 0.0 { self.send(Event::Pad { x, y, dy }) }
+                    let d = d.to_logical::<f32>(scale as f64);
+                    let (dx, dy) = (-d.x, -d.y);
+                    if dx.abs() > dy.abs() { self.send(Event::Slide { x, y, dx }) } else if dy != 0.0 { self.send(Event::Pad { x, y, dy }) }
                     if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) { self.send(Event::PadUp) }
                 }
             },
@@ -206,7 +209,11 @@ impl ApplicationHandler<Note> for Host {
 
 impl Host {
     fn now(&self) -> f64 { self.started.elapsed().as_secs_f64() * 1000.0 }
-    fn send(&mut self, e: Event) { let now = self.now(); self.stage.event(e, now) }
+    fn send(&mut self, e: Event) {
+        let now = self.now();
+        self.stage.event(e, now);
+        if let Some(t) = crate::copied() && let Some(s) = &self.shown { s.clipboard.store(&*t) }
+    }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, String> {
         let look = winit::window::Window::default_attributes().with_title(self.name).with_name(self.name, "").with_visible(false)
@@ -259,8 +266,12 @@ impl Host {
         }
     }
     fn writing(&self) -> bool { self.stage.focused().is_some_and(|f| f.edit.is_some()) }
-    /// Fields are one line.
-    fn paste(&mut self, text: &str) { if self.writing() { self.send(Event::Text(text.trim_end_matches(['\r', '\n']).replace("\r\n", " ").replace(['\r', '\n'], " ").into())) } }
+    fn paste(&mut self, text: &str) {
+        let Some(f) = self.stage.focused().filter(|f| f.edit.is_some()) else { return };
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = if f.multiline() { text } else { text.trim_end_matches('\n').replace('\n', " ") };
+        self.send(Event::Text(text.into()))
+    }
     fn back(&mut self) {
         let Some(s) = self.shown.as_mut().filter(|s| s.trail.len() > 1) else { return };
         s.trail.pop();
@@ -342,7 +353,7 @@ fn run_of(field: u32) -> NodeId { NodeId(1 << 32 | field as u64) }
 fn node(n: &Node, scale: f32) -> accesskit::Node {
     let mut a = accesskit::Node::new(match n.role {
         Role::Button => accesskit::Role::Button, Role::Checkbox => accesskit::Role::CheckBox, Role::Radio => accesskit::Role::RadioButton,
-        Role::TextField => accesskit::Role::TextInput, Role::Heading => accesskit::Role::Heading, Role::List => accesskit::Role::List,
+        Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => accesskit::Role::MultilineTextInput, Role::TextField => accesskit::Role::TextInput, Role::Heading => accesskit::Role::Heading, Role::List => accesskit::Role::List,
         Role::ListItem => accesskit::Role::ListItem, Role::Image => accesskit::Role::Image, Role::Text => accesskit::Role::Label, Role::None => accesskit::Role::GenericContainer,
     });
     // What a label says is its value.

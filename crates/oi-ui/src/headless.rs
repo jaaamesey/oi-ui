@@ -3,7 +3,7 @@ use crate::{Font, Signal, Str, debug, font, gpu::{Backend, Gpu}, native, semanti
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use std::path::Path;
 
-pub struct Harness { pub stage: Stage, pub now: f64, gpu: Option<Gpu>, pub last: Option<Drawn>, /** Holds back whatever is fetched, as a slow network would. */ pub slow: bool }
+pub struct Harness { pub stage: Stage, pub now: f64, gpu: Option<Gpu>, pub last: Option<Drawn>, /** Holds back whatever is fetched, as a slow network would. */ pub slow: bool, /** What the app last copied. */ pub clipboard: Option<Str> }
 
 fn gpu() -> Gpu {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -23,7 +23,7 @@ impl Harness {
         font::install(fonts);
         font::hold(true);
         text::use_system(native::EMOJI);
-        let mut h = Harness { stage: Stage::new(window, app), now: 1000.0, gpu: None, last: None, slow: true };
+        let mut h = Harness { stage: Stage::new(window, app), now: 1000.0, gpu: None, last: None, slow: true, clipboard: None };
         h.wait(400.0);
         h
     }
@@ -47,7 +47,7 @@ impl Harness {
         if let Some(g) = &mut self.gpu { g.draw(&d) }
         self.last = Some(d);
     }
-    pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.frame() }
+    pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.clipboard = crate::copied().or(self.clipboard.take()); self.frame() }
 
     /// `#12`, an exact label, or part of one. A role narrows it: `Checkbox:milk`.
     pub fn find(&self, query: &str) -> Option<Node> {
@@ -148,18 +148,20 @@ impl Harness {
     pub fn command(&mut self, line: &str) -> String {
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
-        let takes = match verb { "wheel" | "pad" | "swipe" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
+        let takes = match verb { "wheel" | "pad" | "swipe" | "slide" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
         assert!(n.len() >= takes, "`{verb}` takes {takes} numbers. {HELP}");
         match verb {
             "click" => self.click(rest),
             "double" => self.double_click(rest),
             "tap" => self.tap(rest),
             "hover" => self.hover(rest),
-            "type" => self.text(rest),
+            // `\\n` starts a new line.
+            "type" => self.text(&rest.replace("\\n", "\n")),
             "key" => self.key(rest),
             "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
             "pad" => self.send(Event::Pad { x: n[0], y: n[1], dy: n[2] }),
             "padup" => self.send(Event::PadUp),
+            "slide" => self.send(Event::Slide { x: n[0], y: n[1], dx: n[2] }),
             "swipe" => self.swipe(n[0], n[1], n[2]),
             "down" | "move" | "up" => {
                 let (id, x, y, touch) = (1, n[0], n[1], self.stage.window.peek().touch);
@@ -188,7 +190,7 @@ impl Harness {
 }
 
 const HELP: &str = "\
-click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · pad X Y DY · padup · swipe X Y DY · down|move|up X Y · wait MS
+click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · slide X Y DX · pad X Y DY · padup · swipe X Y DY · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
 shot FILE.png · tree · see · why #ID.PROP · damage · stats

@@ -2,6 +2,7 @@
 //! compares it with the last one and redraws only the regions that differ.
 use crate::{Str, element::*, image::Fit, layout::{px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+use core::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
@@ -23,6 +24,11 @@ impl Rect {
     pub fn contains(self, x: f32, y: f32) -> bool { x >= self.x && y >= self.y && x < self.right() && y < self.bottom() }
 }
 
+/// Colours along a text, each from an offset in bytes on to the next.
+pub type Inks = Rc<[(usize, Color)]>;
+/// Stretches of a text to underline.
+pub type Marks = Rc<[(Range<usize>, Color)]>;
+
 /// What the renderer draws. Coordinates are logical and local to the element.
 #[derive(Clone, PartialEq)]
 pub enum Item {
@@ -30,7 +36,8 @@ pub enum Item {
     Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, squircle: bool },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
-    Text { text: Shaped, x: f32, y: f32, color: Color },
+    /// `inks` changes the colour from some offset in the text on.
+    Text { text: Shaped, x: f32, y: f32, color: Color, inks: Inks },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
     /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
     Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, squircle: bool },
@@ -61,6 +68,7 @@ impl El {
         if let Some(c) = self.style.ink() { return c.get() }
         self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
     }
+    pub(crate) fn inks(&self) -> Inks { val(self.style.inks(), Rc::new([])) }
     pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
 
     pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
@@ -97,7 +105,7 @@ impl El {
             Kind::Text => {
                 let lines = self.lines();
                 let color = color();
-                out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color });
+                out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color, inks: self.inks() });
                 let strike = val(s.strike(), Num(0.0)).0;
                 if strike > 0.0 {
                     // The line crosses each line of text in turn as `strike` goes from 0 to 1.

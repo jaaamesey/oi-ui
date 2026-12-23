@@ -106,6 +106,12 @@ All four requests go out together; only what needs an earlier answer waits for i
 
 **In a window,** the desktop's own services do the same: input methods, both clipboards, screen readers (through [AccessKit](https://accesskit.dev)), dark mode, text size and reduced motion, all followed as they change. Undo, a trackpad's glide, and keeping `storage` in `~/.local/share` are ours. Loading happens on other threads.
 
+**Long text** goes in a `<textarea>`, which wraps, or with `nowrap` slides sideways. `indent="    "` makes it one for code: Tab, Enter and Backspace keep the lines in step. `inks` colours stretches of it, `marks` underlines them, and `selection` can be read and set. `<code_editor>` puts all that together with numbered lines, in `style=code`.
+
+**Things that aren't ours,** like an `<iframe>` or a map, go in a place kept for them: `<v foreign="preview" h=fill />` puts the page's element with that id exactly there, with the same corners, for as long as it's shown. In a window, what's inside the tag stands in for it.
+
+**Kept between visits.** `draft := use_storage("draft", "")` is a signal that saves itself. `copy("..")` puts text on the clipboard, `insert("..")` types into whichever field has focus, and `rewrite("..", caret)` replaces all it says. `onSave` is Ctrl+S or Cmd+S.
+
 ## Seeing what it does
 
 The `agent` binary runs the app with no window, in well under a second:
@@ -128,7 +134,8 @@ tools/wayland.py check
 ## Not there yet
 
 - Windows on macOS, Windows, or X11. On Wayland, never tried with a finger, a real trackpad or a real graphics card, nor on GNOME, which leaves the title bar to us.
-- Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
+- Sideways scrolling outside text fields, scroll snapping, multi-touch, rich text input.
+- Timers, menus and other things that float, and shortcuts for a whole app. Nothing of ours can be drawn over a `foreign` place.
 - [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.

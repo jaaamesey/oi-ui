@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
+use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, paint::{Inks, Marks}, theme::{Color, TextStyle}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -24,6 +24,7 @@ impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
 /// A plain number, written as an integer or a float.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub struct Num(pub f32);
+impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.fmt(f) } }
 impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
 impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
 impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
@@ -54,6 +55,7 @@ pub enum Cursor { Default, Pointer, Text }
 #[allow(non_upper_case_globals)]
 pub mod kw {
     use super::*;
+    use crate::kit::Look;
     pub const fit: Len = Len::Fit;
     pub const fill: Len = Len::Fill(1.0);
     pub const hairline: Len = Len::Hairline;
@@ -76,6 +78,12 @@ pub mod kw {
     pub const heading: Role = Role::Heading;
     pub const list: Role = Role::List;
     pub const listitem: Role = Role::ListItem;
+    /// Nothing a screen reader should mention.
+    pub const decoration: Role = Role::None;
+    pub const filled: Look = Look::Filled;
+    pub const soft: Look = Look::Soft;
+    pub const plain: Look = Look::Plain;
+    pub const danger: Look = Look::Danger;
 }
 
 /// A callback prop. Copy, like everything else a component touches.
@@ -84,7 +92,7 @@ impl<T> Clone for On<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for On<T> {}
 impl<T> On<T> {
     pub fn with(f: impl Fn(T) + 'static) -> Self { On(Signal::new(Rc::new(f))) }
-    pub fn call_with(self, v: T) { let f = self.0.peek(); batch(|| untrack(|| f(v))) }
+    pub fn call_with(self, v: impl Into<T>) { let (f, v) = (self.0.peek(), v.into()); batch(|| untrack(|| f(v))) }
 }
 impl On {
     pub fn new(f: impl Fn() + 'static) -> Self { Self::with(move |()| f()) }
@@ -121,13 +129,13 @@ props! { {
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
     align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
     bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
-    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
+    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
 } {
-    on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
+    on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
     // Interaction state, bound to a signal rather than reported through events.
-    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>,
+    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
 } }
@@ -179,8 +187,8 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
-    let edit = (kind == Kind::Input).then(crate::input::Edit::new);
     let style = Style(props.0.into_boxed_slice());
+    let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
     let el = Rc::new(El {
         kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
@@ -223,6 +231,9 @@ pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
 }
 
 pub trait Component { fn build(self); }
+/// Lets an app that has no use for the window leave it out. One that has it as a prop uses that instead.
+pub trait NoWindow: Sized { fn window(self, _: Signal<crate::prelude::Window>) -> Self { self } }
+impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
 
 pub fn text(f: Val<Str>) { el(Kind::Text, Props::default().label(f), || ()) }

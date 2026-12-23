@@ -1,0 +1,19 @@
+[package]
+name = "repl-unpack"
+description = "Unpacks the REPL's compiler, which is a third smaller as LZMA than as the gzip browsers know"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lzma-rust2 = { version = "0.15", default-features = false }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+dlmalloc = { version = "0.2", features = ["global"] }
+
+[lints]
+workspace = true

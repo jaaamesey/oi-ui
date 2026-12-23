@@ -7,12 +7,13 @@ import { join } from "node:path";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const types = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm" };
 
-export async function serve(dir) {
+/** `instead` has what to say for some paths rather than what's in the folder. */
+export async function serve(dir, instead = {}) {
   const server = createServer(async (q, r) => {
     const path = q.url.split("?")[0].replace(/\/$/, "/index.html");
     try {
-      const body = await readFile(join(dir, path));
-      r.writeHead(200, { "content-type": types[path.split(".").pop()] ?? "text/plain" }).end(body);
+      const body = instead[path] ?? (await readFile(join(dir, path)));
+      r.writeHead(200, { "content-type": types[path.split(".").pop()] ?? "text/plain", "access-control-allow-origin": "*" }).end(body);
     } catch { r.writeHead(404).end() }
   });
   await new Promise((ok) => server.listen(0, ok));

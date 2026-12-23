@@ -176,10 +176,13 @@ impl Gpu {
                     let r = (r * scale * if *squircle { 1.3 } else { 1.0 }).min(w.min(h) / 2.0);
                     out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, corner], ..base })
                 }
-                Item::Text { text, x, y, color } => {
+                Item::Text { text, x, y, color, inks } => {
                     let color = paint(*color);
+                    // Only lines in sight: the rest of a long text costs nothing.
+                    let top = c.clip.rect.y - c.y - y;
                     let mut fits = true;
-                    text.glyphs(|g| {
+                    text.glyphs_in(top..top + c.clip.rect.h, |g| {
+                        let color = inks.partition_point(|i| i.0 <= g.at).checked_sub(1).map_or(color, |i| paint(inks[i].1));
                         if !fits { return }
                         let (gx, gy) = ((c.x + x + g.x) * scale, snap(c.y + y + g.y));
                         let quarter = libm::roundf(gx * 4.0) as i32;
