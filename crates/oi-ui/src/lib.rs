@@ -97,3 +97,8 @@ pub mod storage {
     #[cfg(target_family = "wasm")]
     pub use crate::web::{load, save};
 }
+
+/// The README's example has to compile.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

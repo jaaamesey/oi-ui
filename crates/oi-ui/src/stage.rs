@@ -48,12 +48,13 @@ impl Stage {
         scope.run(|| {
             let window = Signal::new(window);
             Window::install(window);
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None) });
+            Window::rescale();
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)) });
             let root = Scope::new().run(|| {
                 provide(Signal::new(Palette::default()));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
-                make(Kind::V, Style::default(), Weak::new(), || app(window))
+                make(Kind::V, Props::default(), Weak::new(), || app(window))
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
@@ -97,6 +98,7 @@ impl Stage {
     /// Brings the graph up to date. Effects may write state, so this repeats until nothing is stale;
     /// that all happens before anything is shown.
     pub fn settle(&mut self) {
+        Window::rescale();
         for _ in 0..16 {
             batch(|| ());
             self.frame.peek();
@@ -125,13 +127,13 @@ impl Stage {
         batch(|| {
             input::focused().set(el.as_ref().map(|e| e.id));
             if let Some(old) = old {
-                if let Some(f) = old.style.on.on_blur { f.call() }
-                write(old.style.on.focus_ring, false);
-                write(old.style.on.focus, false);
+                if let Some(f) = old.style.on_blur() { f.call() }
+                write(old.style.focus_ring(), false);
+                write(old.style.focus(), false);
             }
             if let Some(el) = &el {
-                write(el.style.on.focus, true);
-                write(el.style.on.focus_ring, ring);
+                write(el.style.focus(), true);
+                write(el.style.focus_ring(), ring);
                 if ring && let Some(edit) = &el.edit { edit.select(el.text_value().len(), el.text_value().len()) }
             }
         });
@@ -164,7 +166,7 @@ impl Stage {
                 let path = self.path_at(x, y);
                 self.hover(if touch { Vec::new() } else { path.clone() });
                 let target = path.iter().find(|e| is_target(e)).cloned();
-                for e in &path { write(e.style.on.press, true) }
+                for e in &path { write(e.style.press(), true) }
                 let mut selecting = false;
                 if !touch {
                     self.focus_target(&path);
@@ -187,7 +189,7 @@ impl Stage {
                     // The finger is scrolling, so it's no longer pressing anything.
                     self.fling = Some(Fling::grab(el.clone(), now));
                     p.target = None;
-                    for e in &p.path { write(e.style.on.press, false) }
+                    for e in &p.path { write(e.style.press(), false) }
                 }
                 if let Some(f) = &mut self.fling && p.touch { f.drag(p.last_y - y, now) }
                 p.last_y = y;
@@ -198,7 +200,7 @@ impl Stage {
             }
             Event::Up { id, x, y, touch } => {
                 let Some(p) = self.press.take_if(|p| p.id == id) else { return };
-                for e in &p.path { write(e.style.on.press, false) }
+                for e in &p.path { write(e.style.press(), false) }
                 if let Some(f) = &mut self.fling { f.release(self.now); return }
                 let path = self.path_at(x, y);
                 if touch {
@@ -209,27 +211,27 @@ impl Stage {
                     }
                 }
                 let Some(target) = p.target.filter(|t| path.iter().any(|e| Rc::ptr_eq(e, t))) else { return };
-                if val(&target.style.disabled, false) { return }
+                if val(target.style.disabled(), false) { return }
                 let twice = self.clicked.take().is_some_and(|c| c.1 == target.id && self.now - c.0 < 400.0);
-                if let Some(f) = target.style.on.on_click { f.call() }
+                if let Some(f) = target.style.on_click() { f.call() }
                 if !twice { self.clicked = Some((self.now, target.id)) }
-                else if let Some(f) = path.iter().find_map(|e| e.style.on.on_double_click) { f.call() }
+                else if let Some(f) = path.iter().find_map(|e| e.style.on_double_click()) { f.call() }
             }
             Event::Cancel { id } => if let Some(p) = self.press.take_if(|p| p.id == id) {
-                for e in &p.path { write(e.style.on.press, false) }
+                for e in &p.path { write(e.style.press(), false) }
                 if let Some(f) = &mut self.fling { f.release(self.now) }
             },
             Event::Leave => self.hover(Vec::new()),
             Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
-            Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.on.value, &f.edit) {
+            Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.value(), &f.edit) {
                 if *v.peek() != value { v.set(value) }
                 edit.select(anchor, focus);
                 self.blink_from = self.now;
             },
             Event::Focus(id) => if let Some(el) = self.by_id(id) { self.set_focus(Some(el), true) },
-            Event::Activate(id) => if let Some(f) = self.by_id(id).filter(|e| !val(&e.style.disabled, false)).and_then(|e| e.style.on.on_click) { f.call() },
+            Event::Activate(id) => if let Some(f) = self.by_id(id).filter(|e| !val(e.style.disabled(), false)).and_then(|e| e.style.on_click()) { f.call() },
             Event::Blur => self.set_focus(None, false),
         }
     }
@@ -250,12 +252,12 @@ impl Stage {
             return
         };
         if f.edit_key(key, shift, word) { return }
-        let on = &f.style.on;
+        let on = &f.style;
         match key {
-            "Enter" if on.on_enter.is_some() => on.on_enter.unwrap().call(),
-            "Escape" if on.on_escape.is_some() => on.on_escape.unwrap().call(),
+            "Enter" if on.on_enter().is_some() => on.on_enter().unwrap().call(),
+            "Escape" if on.on_escape().is_some() => on.on_escape().unwrap().call(),
             "Escape" => self.set_focus(None, false),
-            "Enter" | " " if f.edit.is_none() => if let Some(c) = on.on_click { c.call() },
+            "Enter" | " " if f.edit.is_none() => if let Some(c) = on.on_click() { c.call() },
             _ => {}
         }
     }
@@ -269,15 +271,15 @@ impl Stage {
 
     fn hover(&mut self, path: Vec<Rc<El>>) {
         let now: BTreeSet<u32> = path.iter().map(|e| e.id).collect();
-        for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) { write(e.style.on.hover, false) }
-        for e in &path { write(e.style.on.hover, true) }
+        for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) { write(e.style.hover(), false) }
+        for e in &path { write(e.style.hover(), true) }
         self.hovered = path;
     }
     pub fn cursor(&self) -> Cursor {
-        self.hovered.iter().find_map(|e| match &e.style.cursor {
+        self.hovered.iter().find_map(|e| match e.style.cursor() {
             Some(c) => Some(c.get()),
             None if e.edit.is_some() => Some(Cursor::Text),
-            None => e.style.on.on_click.map(|_| Cursor::Pointer),
+            None => e.style.on_click().map(|_| Cursor::Pointer),
         }).unwrap_or(Cursor::Default)
     }
 
@@ -306,8 +308,8 @@ impl Stage {
 }
 
 fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s && *s.peek() != v { s.set(v) } }
-fn is_target(e: &Rc<El>) -> bool { e.style.on.on_click.is_some() || e.style.on.on_double_click.is_some() || e.edit.is_some() }
+fn is_target(e: &Rc<El>) -> bool { e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some() }
 fn is_focusable(e: &Rc<El>) -> bool {
-    (e.edit.is_some() || e.style.on.on_click.is_some()) && val(&e.style.focusable, true) && !val(&e.style.disabled, false)
+    (e.edit.is_some() || e.style.on_click().is_some()) && val(e.style.focusable(), true) && !val(e.style.disabled(), false)
 }
 fn ancestors(from: Option<Rc<El>>) -> Vec<Rc<El>> { core::iter::successors(from, |e| e.parent.upgrade()).collect() }

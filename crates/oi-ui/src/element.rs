@@ -1,7 +1,7 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, layout::Props, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
-use alloc::{collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
-use core::cell::{Cell, RefCell};
+use crate::{Str, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
+use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
+use core::cell::{Cell, OnceCell, RefCell};
 
 /// A prop: fixed, or read from the graph whenever its element needs it.
 #[derive(Clone)]
@@ -88,13 +88,23 @@ impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f)
 pub enum Kind { V, H, Text, Input, Icon, Fill, Stroke }
 
 macro_rules! props {
-    ($($name:ident: $t:ty),* $(,)?) => {
-        #[derive(Default)]
-        pub struct Style { $(pub $name: Option<Val<$t>>),*, pub on: Handlers }
-        impl Style { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.$name = Some(v); self })* }
+    ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
+        /// One prop that was set.
+        #[allow(non_camel_case_types)]
+        pub enum Prop { $($name(Val<$t>),)* $($handler($h)),* }
+        /// Collects props while an element is written.
+        impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
+        impl Style {
+            $(pub fn $name(&self) -> Option<&Val<$t>> { self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
+            $(pub fn $handler(&self) -> Option<$h> { self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
+        }
     };
 }
-props! {
+#[derive(Default)]
+pub struct Props(Vec<Prop>);
+/// The props an element was given. Most have a handful out of dozens, so only those are stored.
+pub struct Style(Box<[Prop]>);
+props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
     align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
@@ -102,36 +112,30 @@ props! {
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
     edge: Edge, path: Str, stroke: Num, placeholder: Str,
     role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
-}
-
-macro_rules! handlers {
-    ($($name:ident: $t:ty),* $(,)?) => {
-        #[derive(Default)]
-        pub struct Handlers { $(pub $name: Option<$t>),* }
-        impl Style { $(pub fn $name(mut self, v: $t) -> Self { self.on.$name = Some(v); self })* }
-    };
-}
-handlers! {
+} {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
     // Interaction state, bound to a signal rather than reported through events.
     hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>,
-}
+} }
 
 pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>) }
 impl Clone for Child {
     fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s) } }
 }
 
+/// What's inside an element. Only branches and loops can change it.
+pub(crate) enum Content { Fixed(Kids), Live(Box<[Child]>) }
+
 pub struct El {
     pub kind: Kind,
     pub id: u32,
     pub style: Style,
     pub parent: Weak<El>,
-    pub kids: RefCell<Vec<Child>>,
+    pub(crate) content: OnceCell<Content>,
     /// Position among the parent's elements, kept current by `El::children`.
     pub index: Cell<usize>,
     pub(crate) scope: Scope,
-    pub(crate) props: Props,
+    pub(crate) slots: Slots,
     pub(crate) edit: Option<crate::input::Edit>,
     /// Scroll offset, as a signal like any other.
     pub scroll: Option<Signal<f32>>,
@@ -150,39 +154,41 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
     CURSOR.with(|k| { let mut k = k.borrow_mut(); k.parent = saved.0; core::mem::replace(&mut k.out, saved.1) })
 }
 
-pub(crate) fn make(kind: Kind, style: Style, parent: Weak<El>, kids: impl FnOnce()) -> Rc<El> {
+pub(crate) fn make(kind: Kind, props: Props, parent: Weak<El>, kids: impl FnOnce()) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
     let edit = (kind == Kind::Input).then(crate::input::Edit::new);
-    let scroll = style.scroll.is_some().then(|| Signal::new(0.0));
+    let style = Style(props.0.into_boxed_slice());
+    let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
     let el = Rc::new(El {
-        kind, id, style, parent, kids: RefCell::default(), index: Cell::new(0), scope, props: Props::default(), edit, scroll,
+        kind, id, style, parent, content: OnceCell::new(), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll,
     });
-    if let Some(focus) = el.style.on.focus {
+    if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
         effect(move || if focus.get() { crate::input::request_focus(&el) });
     }
     let kids = collect(Rc::downgrade(&el), kids);
-    *el.kids.borrow_mut() = kids;
+    let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), Child::Slot(_) => None }).collect::<Option<Vec<_>>>();
+    let _ = el.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
     el
 }
 
 /// Adds an element where the current component is building.
-pub fn el(kind: Kind, style: Style, kids: impl FnOnce()) {
+pub fn el(kind: Kind, props: Props, kids: impl FnOnce()) {
     let parent = CURSOR.with(|k| k.borrow().parent.clone());
-    push(Child::El(make(kind, style, parent, kids)));
+    push(Child::El(make(kind, props, parent, kids)));
 }
 
 pub trait Component { fn build(self); }
 pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
 
-pub fn text(f: Val<Str>, style: Style) { el(Kind::Text, style.label(f), || ()) }
+pub fn text(f: Val<Str>) { el(Kind::Text, Props::default().label(f), || ()) }
 
 /// Anything that can stand in braces between tags.
 pub trait IntoChild { fn place(self); }
 impl IntoChild for Ui { fn place(self) { (self.0.peek())() } }
 impl IntoChild for Option<Ui> { fn place(self) { if let Some(u) = self { u.place() } } }
-impl<T: core::fmt::Display> IntoChild for Signal<T> { fn place(self) { text(Val::of(move || format_args!("{}", self.it()).into()), Style::default()) } }
+impl<T: core::fmt::Display> IntoChild for Signal<T> { fn place(self) { text(Val::of(move || format_args!("{}", self.it()).into())) } }
 
 /// Runs `kids` with `T` provided to everything inside.
 pub fn provide_to<T: 'static>(value: Signal<T>, kids: impl FnOnce()) { Scope::new().run(|| { provide(value); kids() }) }

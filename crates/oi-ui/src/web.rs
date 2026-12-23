@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Signal, Str, element::{Cursor, Role}, gpu::{Backend, Gpu}, semantics::{self, Node}, stage::{Event, Stage}, window::Window};
+use crate::{Signal, Str, element::{Cursor, Role}, gpu::{Backend, Gpu}, paint::Rect, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, window::Window};
 use alloc::{collections::BTreeMap, format, string::{String, ToString}};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -16,12 +16,17 @@ struct Host {
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
+    /// When the page was last brought in line, how much had been written by then, and what had focus.
+    synced: (f64, u64, Option<u32>),
 }
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
+struct Quiet;
+impl Quiet { fn new() -> Self { SYNCING.with(|s| s.set(true)); Quiet } }
+impl Drop for Quiet { fn drop(&mut self) { SYNCING.with(|s| s.set(false)) } }
 
 fn window() -> dom::Window { dom::window().unwrap() }
 fn document() -> dom::Document { window().document().unwrap() }
@@ -68,7 +73,7 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
 
     let stage = Stage::new(measure(Window::default()), app);
     let gpu = Gpu::new(device, queue, config.format);
-    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, gpu, surface, config, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, gpu, surface, config, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
     listen();
     frame(now());
     Ok(())
@@ -178,7 +183,7 @@ fn read_field() {
     let (anchor, focus) = if backward { (b, a) } else { (a, b) };
     let known = host(|h| h.stage.focused().is_some_and(|f| {
         let edit = f.edit.as_ref();
-        f.style.on.value.is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| (*e.anchor.peek(), *e.focus.peek()) == (anchor, focus))
+        f.style.value().is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| (*e.anchor.peek(), *e.focus.peek()) == (anchor, focus))
     }));
     if known == Some(false) { send(Event::Edit { value: value.into(), anchor, focus }) }
 }
@@ -186,8 +191,9 @@ fn read_field() {
 fn send(e: Event) {
     host(|h| {
         h.stage.event(e, now());
-        // Straight away, not next frame: phones only open a keyboard from inside the tap that asked.
-        h.sync();
+        // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
+        // and the next keystroke edits whatever the field holds by then.
+        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() { h.sync(now()) } else { h.sync_focus() }
         if h.stage.is_dirty() { schedule() }
     });
 }
@@ -200,7 +206,10 @@ fn schedule() {
 fn frame(t: f64) {
     host(|h| {
         h.draw(t);
-        if h.stage.is_dirty() { return schedule() }
+        let moving = h.stage.is_dirty();
+        // Describing every step of a movement would cost more than drawing it.
+        if !moving || t - h.synced.0 > 150.0 { h.sync(t) }
+        if moving { return schedule() }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
             let wait = (at - t).max(10.0) as i32;
@@ -233,15 +242,15 @@ impl Host {
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
         self.gpu.queue().submit([e.finish()]);
         self.gpu.queue().present(texture);
-        self.sync();
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
-    fn sync(&mut self) {
-        SYNCING.with(|s| s.set(true));
+    fn sync(&mut self, t: f64) {
+        let written = writes();
+        if written == self.synced.1 { return }
+        self.synced = (t, written, self.stage.focused().map(|f| f.id));
         self.sync_mirror();
         self.sync_focus();
-        SYNCING.with(|s| s.set(false));
         let cursor = self.stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -253,7 +262,8 @@ impl Host {
     }
 
     fn sync_mirror(&mut self) {
-        let now = semantics::semantics(&self.stage);
+        let _quiet = Quiet::new();
+        let now = semantics::nearby(&self.stage);
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
         self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
         let mut at = self.mirror.first_child();
@@ -266,6 +276,7 @@ impl Host {
     }
 
     fn sync_focus(&self) {
+        let _quiet = Quiet::new();
         let Some(f) = self.stage.focused() else {
             if let Some(a) = document().active_element().filter(|a| a.has_attribute("data-oi")) { let _ = a.unchecked_ref::<dom::HtmlElement>().blur(); }
             return
@@ -277,7 +288,7 @@ impl Host {
             let _ = e.focus_with_options(&o);
         }
         let (Some(input), Some(edit)) = (e.dyn_ref::<dom::HtmlInputElement>(), &f.edit) else { return };
-        let value = f.style.on.value.map(|v| (*v.peek()).clone()).unwrap_or_default();
+        let value = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
         if input.value() != *value { input.set_value(&value) }
         let (a, b) = (to_units(&value, *edit.anchor.peek()), to_units(&value, *edit.focus.peek()));
         let want = (Some(a.min(b)), Some(a.max(b)));
@@ -303,9 +314,10 @@ fn create(n: &Node) -> dom::HtmlElement {
 }
 
 fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
-    if old.is_none_or(|o| o.rect != n.rect) {
-        let s = e.style();
-        for (k, v) in [("left", n.rect.x), ("top", n.rect.y), ("width", n.rect.w), ("height", n.rect.h)] { s.set_property(k, &format!("{v}px")).unwrap() }
+    let sides = |r: Rect| [("left", r.x), ("top", r.y), ("width", r.w), ("height", r.h)];
+    let before = old.map(|o| sides(o.rect));
+    for (i, (k, v)) in sides(n.rect).into_iter().enumerate() {
+        if before.is_none_or(|b| b[i].1 != v) { e.style().set_property(k, &format!("{v}px")).unwrap() }
     }
     if old.is_none_or(|o| o.label != n.label) {
         match n.role {

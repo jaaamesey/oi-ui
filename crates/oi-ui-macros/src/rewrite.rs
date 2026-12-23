@@ -110,7 +110,7 @@ impl VisitMut for Rewriter {
                     Some(s) => {
                         self.reads = true;
                         let direct = m.method == "peek" || m.method == "update";
-                        m.receiver = Box::new(if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) });
+                        *m.receiver = if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) };
                     }
                     None => self.visit_expr_mut(&mut m.receiver),
                 }

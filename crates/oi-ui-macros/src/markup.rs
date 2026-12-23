@@ -23,7 +23,7 @@ pub fn child(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     }
     if let Some(s) = string(t) {
         let v = value(interpolate(&[Part::Text(s)])?, scope);
-        return Ok(quote!(::oi_ui::element::text(#v, ::core::default::Default::default());));
+        return Ok(quote!(::oi_ui::element::text(#v);));
     }
     Err(fail(t.span(), "expected a tag, a string, `{value}`, `if`, `match` or `for`"))
 }
@@ -106,7 +106,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 TokenStream::new()
             } else { close(t, scope, &name)? }
         };
-        return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Style as ::core::default::Default>::default() #props, || { #kids });));
+        return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, || { #kids });));
     }
 
     // Lowercase tags beyond the primitives are the default component set.

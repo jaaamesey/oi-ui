@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 
 /// Signals a stage shares with everything on it.
-pub(crate) struct Clocks { pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>> }
+pub(crate) struct Clocks { pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)> }
 local!(static CLOCKS: RefCell<Option<Rc<Clocks>>> = RefCell::new(None));
 pub(crate) fn install(c: Clocks) { CLOCKS.with(|k| *k.borrow_mut() = Some(Rc::new(c))) }
 pub(crate) fn clocks() -> Rc<Clocks> { CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running") }

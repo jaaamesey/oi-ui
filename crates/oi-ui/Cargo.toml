@@ -15,7 +15,9 @@ oi-ui-macros = { path = "../oi-ui-macros" }
 bytemuck = { version = "1", features = ["derive"] }
 libm = "0.2"
 parley = { version = "0.14", default-features = false, features = ["libm"] }
-swash = { version = "0.2.11", default-features = false, features = ["scale", "render", "libm"] }
+smallvec = { version = "1", default-features = false, features = ["union"] }
+skrifa = { version = "0.50", default-features = false, features = ["libm"] }
+zeno = { version = "0.3.3", default-features = false, features = ["eval", "libm"] }
 wgpu = { version = "31", default-features = false, features = ["wgsl"] }
 png = { version = "0.18", optional = true }
 pollster = { version = "0.4", optional = true }
@@ -31,3 +33,6 @@ web-sys = { version = "0.3", default-features = false, features = [
   "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }
+
+[lints]
+workspace = true

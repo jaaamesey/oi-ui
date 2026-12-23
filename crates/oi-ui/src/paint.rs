@@ -1,6 +1,6 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, layout::{property, px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::Live};
+use crate::{Str, element::*, layout::{px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,41 +44,46 @@ impl Item {
 }
 
 impl El {
-    property!(paint: Rc<Vec<Item>> = compute_paint);
+    /// What this element draws itself, if anything.
+    fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
+        let s = &self.style;
+        let draws = !matches!(self.kind, Kind::V | Kind::H) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some();
+        draws.then(|| self.painted())
+    }
 
     /// Text colour set by the nearest container that chose one.
     fn ink(&self) -> Color {
-        if let Some(c) = &self.style.ink { return c.get() }
+        if let Some(c) = self.style.ink() { return c.get() }
         self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
     }
-    pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(&self.style.r, Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
+    pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
 
-    fn compute_paint(self: Rc<Self>) -> Rc<Vec<Item>> {
+    pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
         let s = &self.style;
         let mut out = Vec::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
-        let squircle = val(&s.squircle, false);
+        let squircle = val(s.squircle(), false);
         let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle };
-        if let Some(depth) = s.shadow.as_ref().map(|v| v.get().0).filter(|d| *d > 0.0) {
+        if let Some(depth) = s.shadow().map(|v| v.get().0).filter(|d| *d > 0.0) {
             let color = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it().shadow;
             // One tight contact shadow and one wide, soft one.
             for (dy, blur, a) in [(depth * 0.5, depth * 1.5, 0.10), (depth * 2.0, depth * 7.0, 0.10)] {
                 out.push(Item::Box { rect: full().at(0.0, dy), r: self.radius(), color: color.alpha(a), stroke: 0.0, blur, squircle });
             }
         }
-        if let Some(c) = &s.bg { out.push(fill(full(), self.radius(), c.get())) }
-        if let Some(b) = &s.border {
-            let color = val(&s.border_color, self.ink().alpha(0.2));
+        if let Some(c) = s.bg() { out.push(fill(full(), self.radius(), c.get())) }
+        if let Some(b) = s.border() {
+            let color = val(s.border_color(), self.ink().alpha(0.2));
             out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, squircle });
         }
         let [left, top, ..] = self.pad();
-        let color = || val(&s.color, self.ink());
+        let color = || val(s.color(), self.ink());
         match self.kind {
             Kind::Text => {
                 let lines = self.lines();
                 let color = color();
-                out.push(Item::Text { text: lines.clone(), x: left, y: top, color });
-                let strike = val(&s.strike, Num(0.0)).0;
+                out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color });
+                let strike = val(s.strike(), Num(0.0)).0;
                 if strike > 0.0 {
                     // The line crosses each line of text in turn as `strike` goes from 0 to 1.
                     let mut left_to_draw = strike * lines.layout.lines().map(|l| l.metrics().advance).sum::<f32>();
@@ -92,19 +97,19 @@ impl El {
             }
             Kind::Input => self.paint_input(&mut out, left, top, color()),
             Kind::Icon => out.push(Item::Icon {
-                path: val(&s.path, "".into()), x: left, y: top, size: self.icon_size(), stroke: val(&s.stroke, Num(0.0)).0, color: color(),
+                path: val(s.path(), "".into()), x: left, y: top, size: self.icon_size(), stroke: val(s.stroke(), Num(0.0)).0, color: color(),
             }),
             // A layer borrows its container's shape.
             Kind::Fill | Kind::Stroke => if let Some(p) = self.parent.upgrade() {
-                let w = if self.kind == Kind::Fill { 0.0 } else { px(val(&s.w, Len::Hairline)) };
-                let out_by = match val(&s.edge, Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
+                let w = if self.kind == Kind::Fill { 0.0 } else { px(val(s.w(), Len::Hairline)) };
+                let out_by = match val(s.edge(), Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
                 let r = p.radius();
                 let r = if r > 0.0 { r + out_by } else { 0.0 };
-                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, squircle: val(&p.style.squircle, false) });
+                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, squircle: val(p.style.squircle(), false) });
             },
             _ => {}
         }
-        Rc::new(out)
+        out
     }
 }
 
@@ -129,6 +134,8 @@ struct Walk<'a> { x: f32, y: f32, clip: Clip, opacity: f32, out: &'a mut Frame }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 pub fn walk(root: &Rc<El>) -> Frame {
+    // Scales aren't tracked one by one, so any change to the window redraws.
+    Window::signal().it();
     let mut out = Frame::default();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, out: &mut out });
@@ -137,28 +144,36 @@ pub fn walk(root: &Rc<El>) -> Frame {
 
 fn visit(el: &Rc<El>, mut w: Walk) {
     let s = &el.style;
-    w.x += s.dx.as_ref().map_or(0.0, |v| px(v.get()));
-    w.y += s.dy.as_ref().map_or(0.0, |v| px(v.get()));
-    w.opacity *= val(&s.opacity, Num(1.0)).0;
+    w.x += s.dx().map_or(0.0, |v| px(v.get()));
+    w.y += s.dy().map_or(0.0, |v| px(v.get()));
+    w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
     let rect = Rect::new(w.x, w.y, el.w(), el.h());
-    push(&mut w, el.id, el.paint());
+    if let Some(items) = el.paint() { push(&mut w, el.id, items) }
     if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     let kids = el.children().0;
     if kids.is_empty() { return }
     let mut clip = w.clip;
     let mut dy = 0.0;
-    if el.scroll.is_some() || val(&s.clip, false) {
+    if el.scroll.is_some() || val(s.clip(), false) {
         clip = Clip { rect: clip.rect.intersect(rect), shape: rect, r: el.radius() };
         dy = crate::input::scroll_offset(el);
     }
     let at = el.positions();
-    for (k, (x, y)) in kids.iter().zip(at) {
-        // Rows scrolled out of view cost nothing more, not even paint. Shadows get some slack.
-        if el.scroll.is_some() && (w.y + y - dy > clip.rect.bottom() + 64.0 || w.y + y - dy + k.h() < clip.rect.y - 64.0) { continue }
-        visit(k, Walk { x: w.x + x, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
+    for i in near(el, &kids, &at, clip.rect.y - w.y + dy, clip.rect.bottom() - w.y + dy) {
+        let (x, y) = at[i];
+        visit(&kids[i], Walk { x: w.x + x, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
     }
     if let Some(bar) = crate::input::scroll_bar(el, dy) { push(&mut w, el.id | 1 << 31, Rc::new(alloc::vec![bar])) }
+}
+
+/// The children of a column that reach into `top..bottom`, with some slack for shadows. A frame reads
+/// nothing about the others, so a long list costs what's on screen.
+pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f32, f32)], top: f32, bottom: f32) -> core::ops::Range<usize> {
+    const SLACK: f32 = 64.0;
+    if el.kind != Kind::V || kids.len() < 8 || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
+    let first = at.partition_point(|p| p.1 <= top - SLACK).saturating_sub(1);
+    first..at.partition_point(|p| p.1 < bottom + SLACK).max(first)
 }
 
 fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {

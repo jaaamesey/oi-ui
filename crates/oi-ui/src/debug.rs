@@ -8,9 +8,9 @@ pub fn tree(stage: &Stage) -> String {
     fn go(stage: &Stage, el: &Rc<El>, depth: usize, out: &mut String) {
         let r = stage.locate(el);
         let _ = write!(out, "{:depth$}#{} {:?} {:.0},{:.0} {:.0}x{:.0}", "", el.id, el.kind, r.x, r.y, r.w, r.h, depth = depth * 2);
-        if let Some(l) = &el.style.label { let _ = write!(out, " {:?}", l.get()); }
-        if let Some(v) = el.style.on.value { let _ = write!(out, " value={:?}", v.get()); }
-        if val(&el.style.opacity, Num(1.0)).0 < 1.0 { out.push_str(" faded") }
+        if let Some(l) = el.style.label() { let _ = write!(out, " {:?}", l.get()); }
+        if let Some(v) = el.style.value() { let _ = write!(out, " value={:?}", v.get()); }
+        if val(el.style.opacity(), Num(1.0)).0 < 1.0 { out.push_str(" faded") }
         out.push('\n');
         el.children().0.iter().for_each(|c| go(stage, c, depth + 1, out));
     }

@@ -4,7 +4,8 @@ use crate::{Str, paint::{Cmd, Item}, stage::Drawn, theme::Color};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 use parley::PositionedLayoutItem;
-use swash::{FontRef, scale::{Render, ScaleContext, Source}, zeno};
+use skrifa::{FontRef, GlyphId, MetadataProvider, instance::Size, outline::{DrawSettings, OutlinePen}, raw::types::F2Dot14};
+use zeno::{Command, PathBuilder};
 
 pub trait Backend {
     /// Draws one frame. Only `damage` may differ from the last one.
@@ -38,7 +39,6 @@ pub struct Gpu {
     pub target: Option<wgpu::Texture>,
     masks: BTreeMap<Mask, Spot>,
     shelf: (u32, u32, u32),
-    scaler: ScaleContext,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
 }
@@ -79,7 +79,7 @@ impl Gpu {
             ],
         });
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, bind, screen, atlas, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), scaler: ScaleContext::new(), stats: (0, 0) }
+        Gpu { device, queue, pipeline, bind, screen, atlas, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
@@ -89,9 +89,9 @@ impl Gpu {
     }
 
     /// Finds a mask in the atlas, drawing it there first if needed. `None` means the atlas is full.
-    fn spot(&mut self, key: Mask, make: impl FnOnce(&mut ScaleContext) -> Option<(Vec<u8>, zeno::Placement)>) -> Option<Spot> {
+    fn spot(&mut self, key: Mask, make: impl FnOnce() -> Option<(Vec<u8>, zeno::Placement)>) -> Option<Spot> {
         if let Some(s) = self.masks.get(&key) { return Some(*s) }
-        let Some((data, p)) = make(&mut self.scaler) else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 }; self.masks.insert(key, s); return Some(s) };
+        let Some((data, p)) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 }; self.masks.insert(key, s); return Some(s) };
         let (mut x, mut y, mut tall) = self.shelf;
         if x + p.width + 1 > ATLAS { (x, y, tall) = (0, y + tall + 1, 0) }
         if y + p.height + 1 > ATLAS { return None }
@@ -147,21 +147,24 @@ impl Gpu {
                                 let quarter = libm::roundf(gx * 4.0) as i32;
                                 let (px, sub) = (quarter.div_euclid(4), quarter.rem_euclid(4) as u8);
                                 let key = Mask::Glyph { font: font.data.id(), index: font.index, glyph: g.id, size: size.to_bits(), coords: coords.clone(), sub };
-                                let spot = self.spot(key, |s| {
-                                    let f = FontRef::from_index(font.data.as_ref(), font.index as usize)?;
-                                    let mut scaler = s.builder(f).size(size).normalized_coords(&coords).build();
-                                    let image = Render::new(&[Source::Outline]).offset(zeno::Vector::new(sub as f32 / 4.0, 0.0)).render(&mut scaler, g.id as u16)?;
-                                    Some((image.data, image.placement))
+                                let spot = self.spot(key, || {
+                                    let f = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+                                    let mut pen = Pen(Vec::new());
+                                    let coords: Vec<F2Dot14> = coords.iter().map(|c| F2Dot14::from_bits(*c)).collect();
+                                    f.outline_glyphs().get(GlyphId::new(g.id))?.draw(DrawSettings::unhinted(Size::new(size), &coords[..]), &mut pen).ok()?;
+                                    let mut mask = zeno::Mask::new(&pen.0[..]);
+                                    let shift = (sub as f32 / 4.0, 0.0);
+                                    Some(mask.offset(shift).render_offset(shift).render())
                                 });
                                 let Some(s) = spot else { return false };
-                                if s.w > 0 { out.push(Quad { rect: [(px + s.left) as f32, gy - s.top as f32, s.w as f32, s.h as f32], uv: [s.x as f32, s.y as f32, s.w as f32, s.h as f32], color, ..base }) }
+                                if s.w > 0 { out.push(Quad { rect: [(px + s.left) as f32, gy + s.top as f32, s.w as f32, s.h as f32], uv: [s.x as f32, s.y as f32, s.w as f32, s.h as f32], color, ..base }) }
                             }
                         }
                     }
                 }
                 Item::Icon { path, x, y, size, stroke, color } => {
                     let px = size * scale;
-                    let spot = self.spot(Mask::Icon { path: path.clone(), size: px.to_bits(), stroke: stroke.to_bits() }, |_| {
+                    let spot = self.spot(Mask::Icon { path: path.clone(), size: px.to_bits(), stroke: stroke.to_bits() }, || {
                         // Icon paths are drawn in the usual 24-unit box.
                         let mut m = zeno::Mask::new(&**path);
                         m.transform(Some(zeno::Transform::scale(px / 24.0, px / 24.0)));
@@ -175,6 +178,16 @@ impl Gpu {
         }
         true
     }
+}
+
+/// Glyph outlines, on their way to the rasteriser. Fonts count up from the baseline, masks count down.
+struct Pen(Vec<Command>);
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) { self.0.move_to((x, -y)); }
+    fn line_to(&mut self, x: f32, y: f32) { self.0.line_to((x, -y)); }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) { self.0.quad_to((cx, -cy), (x, -y)); }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) { self.0.curve_to((ax, -ay), (bx, -by), (x, -y)); }
+    fn close(&mut self) { self.0.close(); }
 }
 
 impl Backend for Gpu {

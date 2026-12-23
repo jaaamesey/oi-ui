@@ -7,44 +7,67 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize) }
 
 fn role(el: &El) -> Role {
-    match &el.style.role {
+    match el.style.role() {
         Some(r) => r.get(),
         None if el.kind == Kind::Text => Role::Text,
         None if el.kind == Kind::Input => Role::TextField,
-        None if el.style.on.on_click.is_some() => Role::Button,
+        None if el.style.on_click().is_some() => Role::Button,
         None => Role::None,
     }
 }
 fn text_in(el: &Rc<El>, out: &mut String) {
     if el.kind == Kind::Text {
         if !out.is_empty() { out.push(' ') }
-        out.push_str(&val(&el.style.label, "".into()));
+        out.push_str(&val(el.style.label(), "".into()));
     }
     el.children().0.iter().for_each(|c| text_in(c, out))
 }
 
-pub fn semantics(stage: &Stage) -> Vec<Node> {
-    let mut out = Vec::new();
-    crate::reactive::untrack(|| visit(stage, stage.root(), stage.locate(stage.root()), &mut out));
+/// Everything there is, on screen or not.
+pub fn semantics(stage: &Stage) -> Vec<Node> { collect(stage, None) }
+
+/// What's on screen and one screen either side, and whatever has focus. Moving focus scrolls, so
+/// stepping through a long list keeps bringing in more of it.
+pub fn nearby(stage: &Stage) -> Vec<Node> {
+    let window = stage.window.peek();
+    let mut out = collect(stage, Some(Rect::new(0.0, -window.h, window.w, window.h * 3.0)));
+    if let Some(f) = stage.focused() && !out.iter().any(|n| n.id == f.id) { out.push(crate::reactive::untrack(|| describe(stage, f, role(f), stage.locate(f)))) }
     out
 }
 
-fn visit(stage: &Stage, el: &Rc<El>, rect: Rect, out: &mut Vec<Node>) {
+fn collect(stage: &Stage, view: Option<Rect>) -> Vec<Node> {
+    let mut out = Vec::new();
+    crate::reactive::untrack(|| visit(stage, stage.root(), stage.locate(stage.root()), view, &mut out));
+    out
+}
+
+fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
+    let label = match el.style.label() {
+        Some(l) => l.get(),
+        None if role == Role::TextField => val(el.style.placeholder(), "".into()),
+        None if matches!(role, Role::List | Role::ListItem) => "".into(),
+        None => { let mut s = String::new(); text_in(el, &mut s); s.into() }
+    };
+    Node {
+        id: el.id, role, label, value: el.style.value().map(|v| v.get()), checked: el.style.checked().map(Val::get),
+        disabled: val(el.style.disabled(), false), focused: stage.focused().is_some_and(|f| f.id == el.id), rect,
+        selection: el.edit.as_ref().map_or((0, 0), |e| (*e.anchor.peek(), *e.focus.peek())),
+    }
+}
+
+fn visit(stage: &Stage, el: &Rc<El>, rect: Rect, view: Option<Rect>, out: &mut Vec<Node>) {
     let role = role(el);
-    if val(&el.style.opacity, Num(1.0)).0 <= 0.0 && role == Role::None { return }
+    if val(el.style.opacity(), Num(1.0)).0 <= 0.0 && role == Role::None { return }
     if role != Role::None {
-        let label = match &el.style.label { Some(l) => l.get(), None if role == Role::TextField => val(&el.style.placeholder, "".into()), None if matches!(role, Role::List | Role::ListItem) => "".into(), None => { let mut s = String::new(); text_in(el, &mut s); s.into() } };
-        let edit = el.edit.as_ref().map_or((0, 0), |e| (*e.anchor.peek(), *e.focus.peek()));
-        out.push(Node {
-            id: el.id, role, label, value: el.style.on.value.map(|v| v.get()), checked: el.style.checked.as_ref().map(Val::get),
-            disabled: val(&el.style.disabled, false), focused: stage.focused().is_some_and(|f| f.id == el.id), rect, selection: edit,
-        });
+        out.push(describe(stage, el, role, rect));
         // These speak for everything inside them.
         if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading) { return }
     }
     let up = crate::input::scroll_offset(el);
-    let kids = el.children().0;
-    for (k, (x, y)) in kids.iter().zip(el.positions()) {
-        if k.in_flow() { visit(stage, k, Rect::new(rect.x + x, rect.y + y - up, k.w(), k.h()), out) }
+    let (kids, at) = (el.children().0, el.positions());
+    let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &at, v.y - rect.y + up, v.bottom() - rect.y + up));
+    for i in range {
+        let (k, (x, y)) = (&kids[i], at[i]);
+        if k.in_flow() { visit(stage, k, Rect::new(rect.x + x, rect.y + y - up, k.w(), k.h()), view, out) }
     }
 }

@@ -12,6 +12,13 @@ const url = process.argv[3] ?? server.url;
 const { browser, close } = await launch();
 const seen = new Set();
 
+// The page's mirror catches up once things stop moving, so this waits for it.
+async function until(check, what) {
+  for (let i = 0; i < 40; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
+  assert.fail(what);
+}
+const count = (l, n) => until(async () => (await l.count()) === n, `expected ${n} of ${l}`);
+
 // A canvas can be blank while everything around it works, so every picture must differ from the last.
 async function shot(page, name) {
   await page.waitForTimeout(350);
@@ -43,11 +50,11 @@ try {
   await shot(page, "web-empty");
   assert(await field.evaluate((e) => e === document.activeElement), "the new-todo field starts focused");
   for (const t of ["Buy milk", "Walk the dog", "Ring Åsa — café at 3 🎉"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
-  assert.equal(await page.getByRole("checkbox").count(), 3);
+  await count(page.getByRole("checkbox"), 3);
   assert.equal(await field.inputValue(), "");
 
   await click(page.getByRole("checkbox", { name: "Buy milk" }));
-  assert.equal(await page.getByRole("checkbox", { name: "Buy milk" }).getAttribute("aria-checked"), "true");
+  await until(async () => (await page.getByRole("checkbox", { name: "Buy milk" }).getAttribute("aria-checked")) === "true", "ticked");
   assert.match(await see(), /2 items left/);
   await shot(page, "web-list");
 
@@ -58,19 +65,19 @@ try {
   await page.keyboard.type("Walk both dogs");
   await shot(page, "web-edit");
   await page.keyboard.press("Enter");
-  assert.equal(await page.getByText("Walk both dogs", { exact: true }).count(), 1);
+  await count(page.getByText("Walk both dogs", { exact: true }), 1);
 
   await click(page.getByRole("button", { name: "Completed", exact: true }));
-  assert.equal(await page.evaluate(() => location.hash), "#/completed");
-  assert.equal(await page.getByRole("checkbox").count(), 1);
+  await until(async () => (await page.evaluate(() => location.hash)) === "#/completed", "the address follows the filter");
+  await count(page.getByRole("checkbox"), 1);
   await page.goBack();
-  assert.equal(await page.getByRole("checkbox").count(), 3);
+  await count(page.getByRole("checkbox"), 3);
 
   await page.keyboard.press("Tab");
   await shot(page, "web-focus");
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
-  assert.equal(await page.getByRole("checkbox").count(), 2);
+  await count(page.getByRole("checkbox"), 2);
   await page.reload();
   await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
 

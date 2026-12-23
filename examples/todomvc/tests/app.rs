@@ -1,0 +1,77 @@
+//! TodoMVC, used the way a person would, without a window.
+#![cfg(feature = "headless")]
+use oi_ui::{element::Role, headless::Harness, reactive::{warnings, watch_repeats}, semantics::semantics, storage, window::Window};
+
+fn open(w: f32, saved: &str) -> Harness {
+    storage::save("todos", saved);
+    Harness::new(Window { w, h: 700.0, ..Default::default() }, |window| oi_ui::element::component(todomvc::App::props().window(window)))
+}
+fn rows(h: &Harness) -> Vec<String> { semantics(&h.stage).into_iter().filter(|n| n.role == Role::Checkbox).map(|n| n.label.to_string()).collect() }
+fn says(h: &Harness, text: &str) -> bool { semantics(&h.stage).iter().any(|n| *n.label == *text) }
+
+#[test]
+fn adding_trims_and_ignores_blanks() {
+    let mut h = open(800.0, "");
+    assert!(!says(&h, "All"), "an empty list shows no footer");
+    for t in ["  Buy milk ", "   ", "Ring Åsa"] { h.text(t); h.key("Enter"); if t.trim().is_empty() { h.key("Ctrl+a"); h.key("Backspace") } }
+    assert_eq!(rows(&h), ["Buy milk", "Ring Åsa"]);
+    assert!(says(&h, "2 items left"));
+    assert_eq!(storage::load("todos").as_deref(), Some("-Buy milk\n-Ring Åsa"));
+}
+
+#[test]
+fn toggling_filtering_and_clearing() {
+    let mut h = open(800.0, "-a\nxb\n-c");
+    h.click("Button:Completed");
+    assert_eq!((rows(&h), &*h.stage.window.peek().route), (vec!["b".into()], "/completed"));
+    h.click("Checkbox:b");
+    assert!(rows(&h).is_empty() && says(&h, "Nothing completed yet"));
+    h.click("Button:All");
+    h.click("Mark all as complete");
+    assert!(says(&h, "0 items left"));
+    h.click("Mark all as complete");
+    assert!(says(&h, "3 items left"));
+    h.click("Checkbox:a");
+    assert!(says(&h, "2 items left"));
+    h.click("Clear completed");
+    assert_eq!(rows(&h), ["b", "c"]);
+    h.click("Delete b");
+    assert!(says(&h, "1 item left"));
+}
+
+#[test]
+fn editing_commits_cancels_and_deletes() {
+    let mut h = open(800.0, "-a\n-b");
+    let edit = |h: &mut Harness, row: &str, to: &str, end: &str| { h.double_click(&format!("Text:{row}")); h.key("Ctrl+a"); if to.is_empty() { h.key("Backspace") } else { h.text(to) } h.key(end) };
+    edit(&mut h, "a", "  apple ", "Enter");
+    edit(&mut h, "b", "banana", "Escape");
+    assert_eq!(rows(&h), ["apple", "b"]);
+    h.double_click("Text:b");
+    h.text("lueberry");
+    h.click("What needs to be done?");
+    assert_eq!(rows(&h), ["apple", "blueberry"], "leaving the field keeps the edit");
+    edit(&mut h, "apple", "", "Enter");
+    assert_eq!(rows(&h), ["blueberry"]);
+}
+
+#[test]
+fn a_row_scrolled_away_keeps_its_place_and_state() {
+    let mut h = open(800.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    h.click("Checkbox:1");
+    h.swipe(400.0, 600.0, -400.0);
+    h.wait(3000.0);
+    assert!(h.get("Checkbox:1").rect.y < 0.0);
+    assert_eq!(h.get("Checkbox:1").checked, Some(true));
+}
+
+/// The promise the layout rests on, held to a whole app: whatever happens, no value is worked out twice for one frame.
+#[test]
+fn nothing_is_solved_twice_in_a_frame() {
+    let mut h = open(900.0, &(0..40).map(|i| format!("{}todo {i} with enough words to wrap when the window gets narrow", if i % 2 == 0 { 'x' } else { '-' })).collect::<Vec<_>>().join("\n"));
+    watch_repeats();
+    for w in [900.0, 640.0, 520.0, 470.0, 380.0, 320.0, 700.0] { h.resize(w, 700.0); assert!(watch_repeats().0 <= 1, "at {w}") }
+    h.click("Mark all as complete");
+    watch_repeats();
+    for _ in 0..20 { h.wait(16.0); let r = watch_repeats(); assert!(r.0 <= 1, "{r:?}") }
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}

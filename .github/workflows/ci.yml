@@ -1,0 +1,53 @@
+name: ci
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32v1-none
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/wasm-bindgen
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb
+      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless
+      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless -- -D warnings
+      - name: Build for the web
+        run: |
+          want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+          wasm-bindgen --version | grep -q " $want$" || cargo install wasm-bindgen-cli --version "$want" --locked --force
+          npm install --global binaryen
+          ./build-web.sh todomvc
+      - name: Performance budget
+        run: cargo run --release -p todomvc --features headless --bin bench -- check dist/todomvc/app_bg.wasm
+      - name: Real browser
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          node tools/browser.mjs shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots, if-no-files-found: ignore }
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
+        with: { path: dist/todomvc }
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

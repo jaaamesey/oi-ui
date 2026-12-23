@@ -24,3 +24,4 @@ rustc-ice-*.txt
 #.idea/
 /dist
 node_modules
+/shots

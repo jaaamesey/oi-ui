@@ -1,0 +1,76 @@
+# oi-ui
+
+Own Interface. A Rust UI library that draws everything itself with WebGPU: reactivity, layout and paint are one graph.
+
+`no_std`, no DOM layout, no JavaScript framework. An early first cut, built around [TodoMVC](examples/todomvc/src/lib.rs).
+
+```rust
+use oi_ui::prelude::*;
+oi_ui::launch!(App);
+
+ui! {
+    App(window: Window) =
+        count := 0
+        <v h=fill align=center justify=center gap=4 bg=background>
+            <text style=display>"{count}"</>
+            <btn onClick={|| count += 1}>"Oi!"</>
+        </>
+}
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/oi-ui` | the library |
+| `crates/oi-ui-macros` | `ui!` |
+| `examples/todomvc` | the app, its tests, `agent` and `bench` |
+| `tools` | real-browser checks |
+| `bench` | the same app in Solid and React, and the [results](BENCHMARKS.md) |
+
+```bash
+cargo test --workspace --features oi-ui/headless,todomvc/headless
+```
+```bash
+./build-web.sh todomvc
+```
+
+The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-opt` is used if present. Serve `dist/todomvc`.
+
+## How it works
+
+**State.** `x := 0` is a signal, `y := x * 2` follows it. Reads track, down to one field of a struct. Plain `Clone + PartialEq` types work, with no derive.
+
+**Layout.** Each size is its own node, solved when asked for, in an order that can't loop: widths, then heights, then positions. Nothing is measured and laid out again. [A test](examples/todomvc/tests/app.rs) holds the whole app to one evaluation per value per frame.
+
+**Container queries.** `space.w` is the room the parent offers, and can change what's rendered, not only how. If an answer ends up depending on itself, that's a contradiction: every query on the loop counts as unbounded, the result is the same whichever way you got there, and the loop is logged once.
+
+**Tokens** come through context. `bg=surface` reads `Palette`, `r=xl` reads `Radii`, `style=label` reads `Type`, from the nearest `<provide>`. Declare your own `Palette` type and bare names resolve to it, so typos don't compile.
+
+**Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work.
+
+**Components** in [`kit.rs`](crates/oi-ui/src/kit.rs) are written with the same `ui!`. Copy one to change it.
+
+**Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
+
+**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, the clipboard and screen readers work. It covers the screen and one screen either side.
+
+## Seeing what it does
+
+The `agent` binary runs the app with no window, in well under a second:
+
+```bash
+cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy milk' 'key Enter' see 'shot a.png' 'why #12.w'
+```
+
+`oi("see")` and the rest work in the browser console too.
+
+## Not there yet
+
+- Not yet run on an iPhone.
+- Emoji and scripts beyond Latin, Greek and Cyrillic: no fonts for them, so they show as boxes.
+- Async and suspense, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
+- `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
+- Hooks must state their return type.
+- WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.
+- Content reaching more than 64px outside its row in a long column can be culled with it.

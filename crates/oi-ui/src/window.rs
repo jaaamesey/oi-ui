@@ -21,6 +21,7 @@ impl Default for Window {
     }
 }
 
+local!(static SCALES: Cell<[f32; 3]> = Cell::new([1.0; 3]));
 local!(static WINDOW: Cell<Option<Signal<Window>>> = Cell::new(None));
 
 macro_rules! fields {
@@ -33,12 +34,21 @@ macro_rules! fields {
 pub(crate) struct Live;
 impl Live {
     fn signal() -> Signal<Window> { Window::signal() }
-    fields!(w: f32, h: f32, scale: f32, ui_scale: f32, text_scale: f32, reduced_motion: bool);
+    fields!(w: f32, h: f32, reduced_motion: bool);
+    /// Scales apply to everything, so rather than have everything subscribe, a change solves the layout again.
+    pub fn scale() -> f32 { SCALES.with(Cell::get)[0] }
+    pub fn text_scale() -> f32 { SCALES.with(Cell::get)[2] }
 }
 
 impl Window {
     pub(crate) fn install(s: Signal<Window>) { WINDOW.with(|w| w.set(Some(s))) }
     pub(crate) fn signal() -> Signal<Window> { WINDOW.with(|w| w.get()).expect("oi-ui: no stage running") }
     /// Logical pixels in one default unit: a quarter rem.
-    pub fn unit() -> f32 { 4.0 * Live::ui_scale() }
+    pub fn unit() -> f32 { 4.0 * SCALES.with(Cell::get)[1] }
+    /// Takes up any new scales.
+    pub(crate) fn rescale() {
+        let w = Self::signal().peek();
+        let new = [w.scale, w.ui_scale, w.text_scale];
+        if SCALES.with(|s| s.replace(new)) != new { crate::reactive::invalidate_layout() }
+    }
 }

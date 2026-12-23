@@ -26,11 +26,11 @@ pub(crate) fn request_focus(el: &Weak<El>) { WANTED.with(|w| *w.borrow_mut() = S
 pub(crate) fn take_request() -> Option<Rc<El>> { WANTED.with(|w| w.borrow_mut().take()).and_then(|w| w.upgrade()) }
 
 impl El {
-    pub(crate) fn text_value(&self) -> Str { self.style.on.value.map(|v| (*v.peek()).clone()).unwrap_or_default() }
+    pub(crate) fn text_value(&self) -> Str { self.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default() }
 
     /// Replaces the selection.
     pub(crate) fn insert(self: &Rc<Self>, text: &str) {
-        let (Some(edit), Some(value)) = (&self.edit, self.style.on.value) else { return };
+        let (Some(edit), Some(value)) = (&self.edit, self.style.value()) else { return };
         let (old, r) = (self.text_value(), edit.range());
         // The app may have changed the text since the selection was made.
         let r = old.floor_char_boundary(r.start)..old.floor_char_boundary(r.end);
@@ -41,7 +41,7 @@ impl El {
     /// Editing keys, for hosts without a native text input. Returns whether the key was used.
     pub(crate) fn edit_key(self: &Rc<Self>, key: &str, shift: bool, word: bool) -> bool {
         let Some(edit) = &self.edit else { return false };
-        let layout = self.shaped().layout;
+        let layout = self.shaped().layout.clone();
         let caret = |at| Caret::from_byte_index(&*layout, at, Affinity::Downstream);
         let now = Selection::new(caret(*edit.anchor.peek()), caret(*edit.focus.peek()));
         let set = |s: Selection| edit.select(s.anchor().index(), s.focus().index());
@@ -83,7 +83,7 @@ impl El {
         let edit = self.edit.as_ref().unwrap();
         let s = self.shaped();
         let focused = focused().it().is_some_and(|f| f == self.id);
-        let empty = self.style.on.value.is_none_or(|v| v.it().is_empty());
+        let empty = self.style.value().is_none_or(|v| v.it().is_empty());
         let palette = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it();
         let room = (self.w() - left - self.pad()[2]).max(0.0);
         let end = self.shaped().layout.text_len();
@@ -99,10 +99,10 @@ impl El {
             out.push(Item::Box { rect, r: 3.0, color: palette.primary.alpha(0.25), stroke: 0.0, blur: 0.0, squircle: false });
         }
         if empty {
-            let hint = crate::text::shape(&val(&self.style.placeholder, "".into()), self.text_style());
+            let hint = crate::text::shape(&val(self.style.placeholder(), "".into()), self.text_style());
             out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint });
         } else {
-            out.push(Item::Text { text: s.clone(), x: left - shift, y: top, color });
+            out.push(Item::Text { text: (*s).clone(), x: left - shift, y: top, color });
         }
         if focused && clocks().blink.get() {
             let rect = Rect::new(left + at - shift, top + s.height * 0.1, 1.5, s.height * 0.8);
@@ -120,14 +120,9 @@ pub(crate) fn scroll_offset(el: &Rc<El>) -> f32 {
 pub(crate) fn scroll_max(el: &Rc<El>) -> f32 { (el.content_h() - el.h()).max(0.0) }
 
 const BAR_MS: f64 = 900.0;
-local!(static BAR: Cell<Option<Signal<(u32, f64)>>> = Cell::new(None));
-/// Which scroller moved last, and when. Its bar shows, then fades.
-fn bar() -> Signal<(u32, f64)> {
-    BAR.with(|f| f.get().filter(|s| s.is_live()).unwrap_or_else(|| { let s = Signal::new((0, 0.0)); f.set(Some(s)); s }))
-}
 pub(crate) fn scroll_bar(el: &Rc<El>, at: f32) -> Option<Item> {
     el.scroll?;
-    let (id, since) = *bar().it();
+    let (id, since) = *clocks().scrolled.it();
     if id != el.id { return None }
     let left = BAR_MS - (*clocks().now.peek() - since);
     let max = scroll_max(el);
@@ -192,7 +187,7 @@ impl Fling {
 }
 impl Drop for Fling { fn drop(&mut self) { SCROLLING.with(|s| if s.get() == self.el.id { s.set(0) }) } }
 
-fn shown(el: &El) { bar().set((el.id, *clocks().now.peek())) }
+fn shown(el: &El) { clocks().scrolled.set((el.id, *clocks().now.peek())) }
 
 /// Scrolls the nearest scroller that can still move, starting at `el`.
 pub(crate) fn scroll_by(el: &Rc<El>, by: f32) -> bool {
