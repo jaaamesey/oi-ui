@@ -1767,6 +1767,7 @@ dependencies = [
 name = "oi-ui-kit"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "oi-ui",
 ]
 

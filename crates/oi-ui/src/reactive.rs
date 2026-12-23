@@ -495,11 +495,13 @@ pub fn provide<T: 'static>(value: Signal<T>) {
     rt(|r| if let Some(o) = r.owner { r.node(o).rare().context.push((TypeId::of::<T>(), Rc::new(value))) })
 }
 
-/// The nearest provided `T`, or its default.
+/// The nearest provided `T`. With none, its default, which is then the same one for everything that asks.
 pub fn ctx<T: Default + 'static>() -> Signal<T> {
+    let mut last = None;
     let found = rt(|r| {
         let mut at = r.owner;
         while let Some(id) = at {
+            last = at;
             let n = r.node(id);
             if let Some((_, v)) = n.rare.as_ref().and_then(|r| r.context.iter().rev().find(|(t, _)| *t == TypeId::of::<T>())) { return Some(v.clone()) }
             at = n.owner;
@@ -508,7 +510,8 @@ pub fn ctx<T: Default + 'static>() -> Signal<T> {
     });
     match found {
         Some(v) => *v.downcast::<Signal<T>>().unwrap(),
-        None => Signal::new(T::default()),
+        // Held by the outermost there is, so that it lasts as long as any of them.
+        None => last.map_or_else(|| Signal::new(T::default()), |id| Scope(id).run(|| { let v = Signal::new(T::default()); provide(v); v })),
     }
 }
 

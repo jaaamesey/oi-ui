@@ -40,7 +40,8 @@ Rust has no stable ABI, so everything is compiled together, and compatibility is
 - Tokens: the names in `Palette`, `Radii`, `Type` and `Motions`. More may be added, so start from `..Palette::light()`.
 - Motion: `ease`, `ease_from`, `Motion::new`, `spring`, `turning`, `after`.
 - Layout: `Arrange`, `Ask`, `Kid`, `Room` and `Cell`.
-- Input: `onDrag`, `onKey`, `<layer>`, roles, `range`, `expanded`.
+- Input: `onDrag`, `onPull`, `onHold`, `onMenu`, `onKey`, `snap`, `snapped`, `<layer>`, roles, `range`, `expanded`.
+- Looks: `glass`, `fuse`, `blur`, `backdropBlur`, `fade`, `squircle`, `<mask>`, gradients.
 
 What's `#[doc(hidden)]`, or only written by `ui!`, may change at any time.
 

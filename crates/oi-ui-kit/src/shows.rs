@@ -1,7 +1,11 @@
 //! What holds things and says how they are.
-use crate::{DOWN, UP, buttons::*, sizes::*};
+use crate::{DOWN, UP, buttons::*, kit, sizes::*};
 use alloc::vec::Vec;
 use oi_ui::{grid::{Arrange, Ask, Axis, Cell, Kid, Room}, prelude::*};
+
+/// Which of the things around is the open one, if there can only be one.
+#[derive(Clone, PartialEq, Default)]
+struct Folds { one: bool, at: Str }
 
 /// How a card stands out from what it's on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,10 +43,21 @@ impl Arrange for Masonry {
 
 ui! {
     /// A whole screen: scrolls, stays clear of notches, and holds a centred column no wider than `width`.
-    Page(width = 150, gap = 6, on_near_end: On = || {}) =
+    /// With a `title` that stays on top, what goes under it blurs more the further up it is. `actions` go at the end of that.
+    Page(width = 150, gap = 6, title: Str = "", actions: Ui = Ui::new(|| ()), on_near_end: On = || {}) =
         safe := ctx(Window).insets()
-        <v scroll onNearEnd={on_near_end} h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
-            <v w=fill max_w={width} place=center gap={gap}>{children}</>
+        made := ctx(Material)
+        pal := ctx(Palette)
+        bar := ctx(Sizes).control + 6.0
+        <grid h=fill rows=1 bg=background ink=on_surface>
+            <v col=0 row=0 scroll onNearEnd={on_near_end} pl={4.0 + safe[0]} pt={if title.is_empty() { 12.0 } else { bar + 4.0 } + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
+                <v w=fill max_w={width} place=center gap={gap}>{children}</>
+            </>
+            if !title.is_empty() {
+                <v col=0 row=0 place=start w=fill pl={4.0 + safe[0]} pr={4.0 + safe[2]} pt={safe[1]} pb=4 inert backdropBlur={fade(180, made.blur * 2.0, 0)} bg={linear(180, [pal.background.alpha(0.8), pal.background.alpha(0.0)])}>
+                    <h w=fill max_w={width} place=center h={bar}><text role=heading style=title w=fill lines=1>{title}</>{actions}</>
+                </>
+            }
         </>
 
     /// A hairline between things in a column.
@@ -102,14 +117,24 @@ ui! {
             <FocusRing on={ring} />
         </>
 
+    /// Things to `<expand>`, only one of which is open at a time: the one whose title `at` is.
+    Accordion(at: Str = "") =
+        folds := Folds { one: true, at }
+        effect(|| at = folds.at)
+        <card pad=1 gap=0><provide {folds}>{children}</></>
+
     /// A title that shows and hides what's inside.
     Expand(title: Str, open = false) =
         pal := ctx(Palette)
         motion := ctx(Motions)
         (hovered, pressed, ring, wash) := use_feel(false)
         t := ease(open, motion.smooth)
+        // In an accordion, the last to open is the one that is.
+        around := ctx(Folds)
+        effect(|| if around.one { open = around.at == title })
+        toggle := || { open = !open; if around.one { around = Folds { one: true, at: if open { title } else { "".into() } } } }
         <v>
-            <h min_h={ctx(Sizes).control + 3.0} px={ctx(Sizes).pad} gap={ctx(Sizes).gap} r=md bg={pal.on_surface.alpha(wash * 0.6)} role=button label={title} expanded={open} onClick={|| open = !open} hover={hovered} press={pressed} focusRing={ring}>
+            <h min_h={ctx(Sizes).control + 3.0} px={ctx(Sizes).pad} gap={ctx(Sizes).gap} r=md bg={pal.on_surface.alpha(wash * 0.6)} role=button label={title} expanded={open} onClick={toggle} hover={hovered} press={pressed} focusRing={ring}>
                 <text w=fill style=label>{title}</>
                 <icon path={if open { UP } else { DOWN }} size={ctx(Sizes).icon} stroke=2 color=on_surface_dim />
                 <FocusRing on={ring} />

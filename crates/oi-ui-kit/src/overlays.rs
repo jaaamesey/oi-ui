@@ -1,10 +1,14 @@
 //! What lies over the rest. `open` is a signal of yours: they're there while it's true, and set it to false themselves.
-use crate::{buttons::*, sizes::*};
+use crate::{buttons::*, kit, sizes::*};
 use oi_ui::prelude::*;
 
 /// Whether the menu around something is open.
 #[derive(Clone, PartialEq, Default)]
 struct Opened(bool);
+
+/// How many tips are up, or were just now.
+#[derive(Clone, PartialEq, Default)]
+struct Tips(i32);
 
 /// After pointing at something for a moment, it comes up. Moving off is quicker.
 fn lingering() -> Motion { Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) / 150.0).max(0.0))) }
@@ -49,13 +53,45 @@ ui! {
             {children}
         </>
 
-    /// Says more about what's inside, when that's pointed at for a while.
-    Tip(text: Str) =
-        over := false
-        shown := ease(over, if over { lingering() } else { Motion::from(120) })
-        <v align=start hover={over}>
+    /// What a right click brings up where it was, or staying on it with a finger, or the keyboard's menu key: `<context menu={<menuItem>"Copy"</>}>`.
+    /// A finger that slides on from there picks what it's lifted on.
+    Context(menu: Ui, label: Str = "") =
+        open := false
+        // What the menu opens next to: a point, or under a finger all of it.
+        by := (0.0, 0.0, 0.0, 0.0)
+        <v onMenu={|s| { by = if s.touch { (0.0, 0.0, s.w.0, s.h.0) } else { (s.x.0, s.y.0, 0.0, 0.0) }; open = true }}>
+            <v h=0 w=0 place=start><v place=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert><menu open={open} label={label}>{menu}</></></>
             {children}
-            if over || shown > 0.0 {
+        </>
+
+    /// Says more about what's inside: once a mouse has been on it for a while, or straight away right after another one,
+    /// when the keyboard gets to it, or when a finger stays on it.
+    Tip(text: Str) =
+        tips := ctx(Tips)
+        over := false
+        pressed := false
+        ring := false
+        held := false
+        // Pressing it or Escape puts it away until next time.
+        hushed := false
+        up := held || (over || ring) && !hushed
+        soon := false
+        shown := ease(up, if !up { Motion::from(120) } else if held || ring || soon { Motion::from(90) } else { lingering() })
+        effect(|| if over { soon = tips.peek().0 > 0 })
+        effect(|| if !over && !ring { hushed = false })
+        effect(|| if pressed && !*held.peek() { hushed = true })
+        effect(|| if held && !pressed { after(1500, || held = false) })
+        // It counts for a little longer than it shows, to get to the next one.
+        seen := shown > 0.5
+        lately := ease(seen, if seen { at_once() } else { Motion::new(|ms| (ms < 350.0).then_some(0.0)) })
+        counts := lately > 0.0
+        effect(|| if counts {
+            tips = Tips(tips.peek().0 + 1);
+            on_cleanup(|| tips = Tips(tips.peek().0 - 1))
+        })
+        <v align=start hover={over} press={pressed} focusRing={ring} onHold={|| held = true} onKey={|k| if &*k.key == "Escape" && up { hushed = true; k.take() }}>
+            {children}
+            if up || shown > 0.0 {
                 <layer at=above align=center inert max_w=70 px=2.5 py=1.5 r=sm bg=inverse ink=on_inverse opacity={shown}><text role=tooltip style=caption>{text}</></>
             }
         </>

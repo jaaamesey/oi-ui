@@ -397,18 +397,20 @@ impl Gpu {
                     let (r, n) = corner(r * scale, *smooth, w, h);
                     out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, n], ..base })
                 }
-                Item::Gradient { rect, r, colors, smooth } => {
+                Item::Gradient { rect, r, colors, stroke, smooth } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
                     let Some((line, row)) = self.line(colors, [x, y, w, h]) else { return false };
                     let (r, n) = corner(r * scale, *smooth, w, h);
-                    out.push(Quad { rect: [x, y, w, h], uv: line, color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, 0.0, row], ..base })
+                    out.push(Quad { rect: [x, y, w, h], uv: line, color: [1.0, 1.0, 1.0, c.opacity], shape: [r, if *stroke > 0.0 { libm::roundf(stroke * scale).max(1.0) } else { 0.0 }, 0.0, n], extra: [base.extra[0], 0.0, 0.0, row], ..base })
                 }
                 Item::Arc { rect, line, from, sweep, color } => {
                     let q = rect.at(c.x, c.y);
                     let (from, sweep) = if *sweep < 0.0 { (from + sweep, -sweep) } else { (*from, *sweep) };
-                    if sweep > 0.0 { out.push(Quad { rect: [q.x * scale, q.y * scale, q.w * scale, q.h * scale], uv: [from, sweep, 0.0, 0.0], color: paint(*color), shape: [0.0, (line * scale).max(1.0), 0.0, 2.0], extra: [base.extra[0], -1.0, 0.0, 0.0], ..base }) }
+                    let rect = [q.x * scale, q.y * scale, q.w * scale, q.h * scale];
+                    let Some((color, more, row)) = self.ink(color, paint, rect) else { return false };
+                    if sweep > 0.0 { out.push(Quad { rect, uv: [from, sweep, 0.0, 0.0], color, shape: [0.0, (line * scale).max(1.0), 0.0, 2.0], extra: [base.extra[0], -1.0, 0.0, row], more, ..base }) }
                 }
                 Item::Backdrop { rect, glass, letters: Some(text), .. } => if let Some(&b) = behind.first() {
                     let mut fits = true;

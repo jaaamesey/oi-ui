@@ -58,7 +58,7 @@ const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", 
 /// What part of a text can say.
 const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.
-const BOUND: [&str; 6] = ["value", "selection", "hover", "press", "focus", "focus_ring"];
+const BOUND: [&str; 7] = ["snapped", "value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
 const MARKUP: [&str; 1] = ["fallback"];
 
@@ -331,14 +331,20 @@ const OPTIONS: [&str; 6] = ["key", "h", "w", "eager", "forget", "reveal"];
 
 fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
-    let item = t.ident()?;
+    // A pattern takes each item apart: `for (name, colour) in ..`.
+    let (item, pat) = match t.peek(0) {
+        Some(TokenTree::Ident(i)) if i.to_string().starts_with(|c: char| c.is_lowercase() || c == '_') => (t.ident()?, None),
+        _ => { let at = t.span(); (Ident::new("__row", at), Some(Pat::parse_single.parse2(t.until(|t| t.word("in"))).map_err(|_| fail(at, "expected a name"))?)) }
+    };
+    let names = pat.as_ref().map_or_else(|| vec![item.clone()], rewrite::bindings);
     if !t.eat_word("in") { return Err(fail(t.span(), "expected `in`")) }
     // A name right after a whole expression can only be an option.
     let option = |t: &Tokens| t.after_value() && !t.word("as") && matches!(t.peek(0), Some(TokenTree::Ident(_)));
     let of = t.until(|t| t.at_brace() || option(t));
     let (list, hooks) = rewrite::expression(syn::parse2(of.clone())?, scope);
     let mut plain = scope.clone();
-    plain.add(&item, Kind::Item);
+    names.iter().for_each(|n| plain.add(n, Kind::Item));
+    let apart = pat.as_ref().map(|p| quote!(let #p = #item;));
     let mut uses = of;
     let (mut key, mut sizes, mut single, mut eager, mut forget) = (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
@@ -356,19 +362,23 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         if !t.eat("=") { return Err(fail(name.span(), &format!("write `{word}=..`"))) }
         let v = match t.group('{') { Some(mut g) => g.rest(), None => t.until(|t| t.at_brace() || option(t)) };
         if flag { let v = rewrite::alone(syn::parse2(v)?, scope); *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v); continue }
-        let own = Tokens::new(v.clone()).mentions(&item.to_string());
+        let own = names.iter().any(|n| Tokens::new(v.clone()).mentions(&n.to_string()));
         if word == "reveal" { let h = rewrite::signal(syn::parse2(v)?, scope); reveal = quote!(::core::option::Option::Some(#h)); continue }
         uses.extend(v.clone());
         let v = rewrite::alone(syn::parse2(v)?, &plain);
         if word == "key" { key = v.into_token_stream(); continue }
         single = Some(name.clone());
-        sizes.extend(quote_spanned!(name.span()=> .#name(#own, #[allow(unused_variables)] move |#item| ::core::convert::Into::into(#v))));
+        sizes.extend(quote_spanned!(name.span()=> .#name(#own, #[allow(unused_variables)] move |#item| { #apart ::core::convert::Into::into(#v) })));
     }
     if let (Some(at), "true", "true") = (forgets, &*eager.to_string(), &*forget.to_string()) { return Err(fail(at, "an `eager` loop keeps every row, so there's nothing to forget")) }
-    let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| #key)#sizes);
+    let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| { #apart #key })#sizes);
     let source = hooks.before(source);
     let source = scope.hoist(&Tokens::new(uses), &source).map_or(source, |n| n.into_token_stream());
-    let inner = scope.row(&item);
+    let mut inner = scope.row(&item);
+    let apart = match &pat {
+        Some(p) => { let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner); bind(p, &of, None, &mut inner) }
+        None => TokenStream::new(),
+    };
     let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
     let made = if let Some(name) = single {
         let alone = fail(name.span(), &format!("`{name}=` is the size of each row, so the loop holds one element and nothing else"));
@@ -379,5 +389,5 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     } else { children(&mut body, &inner) };
     let ahead = inner.leave();
     let made = made?;
-    Ok(quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #made }); }))
+    Ok(quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }))
 }

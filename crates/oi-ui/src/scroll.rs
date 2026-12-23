@@ -212,7 +212,8 @@ fn thumb(el: &Rc<El>, a: Axis, at: f64) -> Option<(f32, f32, f64)> {
     (max > 0.0 && view > size).then(|| (((view - size) * (at / max).clamp(0.0, 1.0)) as f32, size as f32, max / (view - size)))
 }
 pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Vec<Item> {
-    if el.scroll.is_none() { return Vec::new() }
+    // Where it's bound to which child it's at, something else says so.
+    if el.scroll.is_none() || el.style.snapped().is_some() { return Vec::new() }
     BOTH.into_iter().filter(|a| el.scrolls(*a)).filter_map(|a| bar(el, a, a.of(at))).collect()
 }
 fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
@@ -239,7 +240,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
 /// Which scroll bar a point in the element's own coordinates is on, if any. A finger only finds one while that's showing.
 pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
     let (id, since) = *clocks().scrolled.peek();
-    if el.scroll.is_none() || touch && (id != el.id || *clocks().now.peek() - since >= BAR_MS) { return None }
+    if el.scroll.is_none() || el.style.snapped().is_some() || touch && (id != el.id || *clocks().now.peek() - since >= BAR_MS) { return None }
     let (reach, slack) = if touch { (28.0, 12.0) } else { (12.0, 0.0) };
     [Y, X].into_iter().find(|a| {
         let (across, along) = if *a == Y { (x, y) } else { (y, x) };

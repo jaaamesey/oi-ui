@@ -79,12 +79,17 @@ ui! {
     /// A few choices next to each other, all as wide, with what marks the one that's on sliding between them. Writes through to the signal it's given.
     Segments(names: Vec<Str>, value: Str, label: Str = "", on_change: On = || {}) =
         motion := ctx(Motions)
-        at := ease(names.iter().position(|n| *n == value).unwrap_or(0) as f32, motion.lively)
+        which := names.iter().position(|n| *n == value).unwrap_or(0) as f32
+        at := ease(which, motion.quick)
+        late := ease(which, motion.lively)
         <grid h={ctx(Sizes).control + 1.0} pad=1 r=full bg=surface_high role=list label={label} arrows cols={names.len()} rows=1>
-            <Mark at={at} of={names.len()} />
+            <Mark at={at} late={late} of={names.len()} />
             for i in 0..names.len() { <Segment i={i} name={names[i]} on={names[i] == value} onClick={|| { value = names[i]; on_change() }} /> }
         </>
-    Mark(at: f32, of: usize) = <v col=0 row=0 r=full bg=surface shadow=0.75 dx={space.w * Num(at) / Num::from(of.max(1))} />
+    /// Its back follows its front, so it stretches on the way like something wet.
+    Mark(at: f32, late: f32, of: usize) =
+        one := space.w.0 / of.max(1) as f32
+        <v col=0 row=0 r=full bg=surface shadow=0.75 dx={at.min(late) * one} w={(1.0 + (at - late).abs()) * one} />
     Segment(i: usize, name: Str, on: bool, on_click: On) =
         (hovered, _pressed, ring, _wash) := use_feel(false)
         <h col={i} row=0 px=3 r=full justify=center role=radio label={name} checked={on} onClick={on_click} hover={hovered} focusRing={ring}
@@ -106,4 +111,51 @@ ui! {
             <text style=label nowrap>{name}</>
             <FocusRing on={ring} />
         </>
+
+    /// A value on a ring, by dragging round it: the top is 0 and all the way round is `max`. It doesn't go past either end.
+    /// What's inside goes in the middle.
+    Knob(value: f32, label: Str = "", min: f32 = 0.0, max: f32 = 1.0, step: f32 = 0.0, size: f32 = 60.0, on_change: On = || {}) =
+        pal := ctx(Palette)
+        motion := ctx(Motions)
+        (hovered, pressed, ring, _wash) := use_feel(false)
+        band := size * 0.2
+        held := false
+        under: f32 := 0.0
+        t := ease(if held { under } else { value / max }, if held { Motion::from(70) } else { motion.lively })
+        angle := (t - 0.25) * core::f32::consts::TAU
+        knob := ease(if pressed { band * 0.82 } else if hovered { band * 0.76 } else { band * 0.68 }, motion.lively)
+        far := (size - band) / 2.0
+        steps := if step > 0.0 { (libm::roundf(max / step) as usize).min(60) } else { 0 }
+        set := |to: f32| { let to = if step > 0.0 { libm::roundf(to / step) * step } else { to }.clamp(min, max); if to != value { value = to; on_change() } }
+        <grid w={size} h={size} rows=1 r=full focusable role=slider label={label} range={(value, min, max)} focusRing={ring} hover={hovered} press={pressed}
+            onKey={|k| {
+                let by = if step > 0.0 { step } else { max / 20.0 };
+                match &*k.key { "ArrowRight" | "ArrowUp" => { set(value + by); k.take() } "ArrowLeft" | "ArrowDown" => { set(value - by); k.take() } "Home" => { set(min); k.take() } "End" => { set(max); k.take() } _ => {} }
+            }}
+            onDrag={|d| {
+                let (x, y) = (d.x.0 - size / 2.0, d.y.0 - size / 2.0);
+                if !held { under = value / max }
+                let at = libm::atan2f(y, x) / core::f32::consts::TAU + 0.25;
+                // The way round that's nearest to where it was, so that it can't jump from one end to the other.
+                under = (at + libm::roundf(under - at)).clamp(min / max, 1.0);
+                held = !d.done;
+                set(under * max)
+            }}>
+            <v col=0 row=0 r=full><stroke w={band} color={linear(180, [pal.surface_high.mix(pal.on_surface, 0.12), pal.surface_high.mix(pal.surface, 0.5)])} /></>
+            // Its light stays in the groove.
+            <v col=0 row=0 r=full>
+                <mask><v w=fill h=fill r=full><stroke w={band} color="#ffffff" /></></>
+                <v w=fill h=fill r=full blur={band * 0.3}><stroke w={band} from=0 sweep={t.clamp(0.0, 1.0)} color={pal.primary.alpha(0.8)} /></>
+            </>
+            <v col=0 row=0 r=full pad={band * 0.05}><v w=fill h=fill r=full><stroke w={band * 0.9} from=0 sweep={t.clamp(0.0, 1.0)} color={linear(150, [pal.accent, pal.primary])} /></></>
+            for i in 0..steps {
+                <v col=0 row=0 place=start w={band * 0.1} h={band * 0.1} r=full bg={if (i as f32) < t * steps as f32 { pal.on_primary.alpha(0.5) } else { pal.on_surface.alpha(0.35) }}
+                    dx={around(size, far, i as f32 / steps as f32).0 - band * 0.05} dy={around(size, far, i as f32 / steps as f32).1 - band * 0.05} />
+            }
+            <h col=0 row=0 justify=center>{children}</>
+            <v col=0 row=0 place=start w={knob} h={knob} r=full shadow=2 bg={linear(180, ["#ffffff", "#e4e1ea"])}
+                dx={size / 2.0 + far * libm::cosf(angle) - knob / 2.0} dy={size / 2.0 + far * libm::sinf(angle) - knob / 2.0}><FocusRing on={ring} /></>
+        </>
 }
+/// Where something is that's part of the way round, from the top.
+fn around(size: f32, far: f32, t: f32) -> (f32, f32) { let a = (t - 0.25) * core::f32::consts::TAU; (size / 2.0 + far * libm::cosf(a), size / 2.0 + far * libm::sinf(a)) }

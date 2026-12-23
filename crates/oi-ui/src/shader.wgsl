@@ -7,7 +7,7 @@ struct Quad {
     @location(4) shape: vec4f,       // radius, stroke width (of what's behind: how thick the glass is), blur, corner exponent (0 = atlas mask)
     @location(5) bounds: vec4f,      // plain clip rectangle: left, top, right, bottom
     @location(6) extra: vec4f,       // clip corner (see `cut`), whether the mask has its own colours (-1 for an arc), picture number, gradient (below 0 goes outwards)
-    @location(7) more: vec4f,        // where a gradient in letters or in how blurred it is goes, or where in the atlas the field of a letter of glass is
+    @location(7) more: vec4f,        // where a gradient in letters, an arc or in how blurred it is goes, or where in the atlas the field of a letter of glass is
 }
 struct Out {
     @builtin(position) pos: vec4f,
@@ -105,7 +105,7 @@ fn cut(o: Out) -> f32 {
     }
     if (o.extra.z > 0.0) { return textureSampleLevel(colors, smooth_, o.uv.xy + clamp((o.p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw, 0.0) * a; }
     if (o.extra.w != 0.0) {
-        if (o.shape.w == 0.0) { return ramp(o.more, o.extra.w, o.p) * a; }
+        if (o.shape.w == 0.0 || o.extra.y < 0.0) { return ramp(o.more, o.extra.w, o.p) * a; }
         return ramp(o.uv, o.extra.w, o.p) * a;
     }
     return vec4f(o.color.rgb * a, a);

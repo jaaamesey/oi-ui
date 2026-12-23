@@ -9,11 +9,12 @@ mod buttons;
 mod choices;
 mod fields;
 mod overlays;
+mod sheets;
 mod shows;
 mod sizes;
 
 /// Every component. Lowercase tags look here: `<btn>` is `kit::Btn`.
-pub mod kit { pub use crate::{buttons::*, choices::*, fields::*, overlays::*, shows::*, sizes::*}; }
+pub mod kit { pub use crate::{buttons::*, choices::*, fields::*, overlays::*, sheets::*, shows::*, sizes::*}; }
 
 /// Everything an app needs in scope, with `oi_ui`'s own.
 pub mod prelude {

@@ -36,10 +36,10 @@ pub type Marks = Rc<[(Range<usize>, Color)]>;
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `smooth` is how gradually its corners start: 1 is as in Apple's.
     Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, smooth: f32 },
-    /// A filled box, in several colours.
-    Gradient { rect: Rect, r: f32, colors: Gradient, smooth: f32 },
+    /// A box in several colours, filled or `stroke` thick.
+    Gradient { rect: Rect, r: f32, colors: Gradient, stroke: f32, smooth: f32 },
     /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
-    Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Color },
+    Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Paint },
     /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
     /// Or through letters, whose text starts at the corner of `rect`.
     Backdrop { rect: Rect, r: f32, blur: Haze, glass: f32, smooth: f32, letters: Option<Shaped> },
@@ -165,7 +165,7 @@ impl El {
         } else if blurs || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur, glass, smooth, letters: None }) }
         match s.bg().map(Val::get).filter(|_| !fused) {
             Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
-            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, smooth }),
+            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, stroke: 0.0, smooth }),
             None => {}
         }
         if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
@@ -222,12 +222,16 @@ impl El {
                 let out_by = match val(s.edge(), Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
                 if self.kind == Kind::Stroke && let Some(sweep) = s.sweep() {
                     let from = val(s.from(), Num(0.0)).0;
-                    out.push(Item::Arc { rect: full().grow(out_by), line: w, from, sweep: sweep.get().0.clamp(-1.0, 1.0), color: color() });
+                    out.push(Item::Arc { rect: full().grow(out_by), line: w, from, sweep: sweep.get().0.clamp(-1.0, 1.0), color: paint() });
                     return out
                 }
                 let r = p.radius();
                 let r = if r > 0.0 { r + out_by } else { 0.0 };
-                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, smooth: val(p.style.squircle(), Num(0.0)).0 });
+                let (rect, smooth) = (full().grow(out_by), val(p.style.squircle(), Num(0.0)).0);
+                out.push(match paint() {
+                    Paint::Flat(color) => Item::Box { rect, r, color, stroke: w, blur: 0.0, smooth },
+                    Paint::Gradient(colors) => Item::Gradient { rect, r, colors, stroke: w, smooth },
+                });
             },
             _ => {}
         }
@@ -291,8 +295,8 @@ pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
 
 fn visit(el: &Rc<El>, mut w: Walk) {
     let s = &el.style;
-    w.x += s.dx().map_or(0.0, |v| px(v.get())) as f64;
-    w.y += s.dy().map_or(0.0, |v| px(v.get())) as f64;
+    let (dx, dy) = el.moved();
+    (w.x, w.y) = (w.x + dx, w.y + dy);
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());

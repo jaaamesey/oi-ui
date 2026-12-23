@@ -303,12 +303,12 @@ impl Stage {
             if let Some(old) = old {
                 old.settle();
                 if let Some(f) = old.style.on_blur() { f.call() }
-                write(old.style.focus_ring(), false);
+                for e in lit(&old) { write(e.style.focus_ring(), false) }
                 focused(&old, false);
             }
             if let Some(el) = &el {
                 focused(el, true);
-                write(el.style.focus_ring(), ring);
+                for e in lit(el) { write(e.style.focus_ring(), ring) }
                 if ring && !el.multiline() && let Some(edit) = &el.edit { edit.select(el.text_value().len(), el.text_value().len()) }
             }
         });
@@ -709,6 +709,8 @@ impl Stage {
     pub fn locate(&self, el: &Rc<El>) -> Rect {
         let ((mut left, mut top), mut at) = ((0.0, 0.0), el.clone());
         while let Some(p) = at.parent.upgrade() {
+            let (dx, dy) = at.moved();
+            (left, top) = (left + dx, top + dy);
             if at.layer { let (x, y) = at.beside(self.locate(&p)); (left, top) = (left + x, top + y); break }
             let (x, y) = at.offset();
             (left, top) = (left + x - scroll::offset(&p, Axis::X), top + y - scroll::offset(&p, Axis::Y));
@@ -732,6 +734,8 @@ impl Press {
     /// Whether staying put could still mean something.
     fn waits(&self) -> bool { self.touch && !self.held && !self.scrolling && self.slide.is_none() && self.bar.is_none() && self.drag.as_ref().is_none_or(|d| !d.moved) && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0 && self.path.iter().any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()) }
 }
+/// What shows that the keyboard is on something: that, and whatever around it can't have focus itself.
+fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> { let id = e.id; around(Some(e.clone())).into_iter().filter(move |e| e.id == id || !is_focusable(e)) }
 fn is_target(e: &Rc<El>) -> bool { e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some() }
 pub(crate) fn is_focusable(e: &Rc<El>) -> bool { val(e.style.focusable(), e.edit.is_some() || e.style.on_click().is_some()) && !val(e.style.disabled(), false) }
 /// An element and what it's in, up to the layer it's on.

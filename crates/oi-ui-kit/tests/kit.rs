@@ -217,3 +217,158 @@ fn tokens_come_from_whatevers_around() {
     let corner = px(&mut h, top + 1.0);
     assert!(green(corner), "square: {corner:?}");
 }
+
+ui! {
+    Sheets(open: bool, n: i32) =
+        <v h=fill><btn onClick={|| open = true}>"Open"</>
+            <sheet open={open} title="Places">for i in 0..40 { <btn onClick={|| n += 1}>"Row {i}"</> }</>
+        </>
+    Trips(at: usize) = <v pad=4 w=80><carousel of=4 at={at} label="Trips">for i in 0..4 { <slide><card><text>"Trip {i}"</></></> }</></>
+    TwoTips(n: i32) = <h pad=20 gap=2 align=start><tip text="Keeps it"><btn onClick={|| n += 1}>"Save"</></><tip text="Drops it"><btn>"Bin"</></></>
+    Contexts(n: i32) = <v h=fill pad=10 align=start>
+        <context menu={<menuItem onClick={|| n += 1}>"Copy"</><menuItem onClick={|| n += 10}>"Paste"</>}><btn onClick={|| n += 100}>"Target"</></>
+    </>
+    Folding(at: Str) = <v pad=4><accordion at={at}><expand title="One"><text>"First"</></><expand title="Two"><text>"Second"</></></></>
+    Months(v: f32) = <v pad=10 h=80 scroll align=start><knob value={v} label="Months" min=1 max=12 step=1><text>"{v}"</></><v h=100 /></>
+}
+fn swipe(h: &mut Harness, x: f32, y: f32, dy: f32, ms: f32) {
+    h.send(Event::Down { id: 1, x, y, touch: true, shift: false });
+    let n = (ms / 16.0) as i32;
+    for i in 1..=n { h.wait(16.0); h.send(Event::Move { id: 1, x, y: y + dy * i as f32 / n as f32, touch: true }) }
+    h.send(Event::Up { id: 1, x, y: y + dy, touch: true });
+    h.wait(1200.0);
+}
+
+#[test]
+fn a_sheet_goes_up_before_its_list_scrolls_and_down_once_that_is_at_its_top() {
+    let (mut h, open) = app!(false, Sheets.open.n(0));
+    h.tap("Open"); h.wait(1200.0);
+    let top = |h: &Harness| h.get("Dialog:Places").rect.y;
+    let row = |h: &Harness| h.get("Row 0").rect.y;
+    let (low, first) = (top(&h), row(&h));
+    assert!((180.0..220.0).contains(&low), "half way up: {low}");
+    // Up: the sheet moves, and the list in it stays where it is in there.
+    swipe(&mut h, 200.0, 330.0, -120.0, 300.0);
+    let high = top(&h);
+    assert!(high < 40.0, "all the way up: {high}");
+    assert!(((row(&h) - high) - (first - low)).abs() < 8.0);
+    // Again: now it's the list.
+    swipe(&mut h, 200.0, 330.0, -200.0, 200.0);
+    assert!((top(&h) - high).abs() < 1.0);
+    assert!(h.find("Row 0").is_none_or(|r| r.rect.y < high), "the list scrolled");
+    // A slow pull down gets the list back to its top, and then goes on to the sheet in the same motion.
+    for _ in 0..6 { swipe(&mut h, 200.0, 100.0, 250.0, 300.0); if !*open.peek() || top(&h) > high + 50.0 { break } }
+    assert!(!*open.peek() || top(&h) > high + 50.0, "the sheet came down");
+    if *open.peek() { swipe(&mut h, 200.0, 240.0, 150.0, 80.0) }
+    assert!(!*open.peek(), "a flick closes it");
+    assert!(h.find("Dialog:Places").is_none());
+}
+
+#[test]
+fn a_carousel_steps() {
+    let (mut h, at) = app!(0usize, Trips.at);
+    h.click("Next"); h.wait(900.0);
+    assert_eq!(*at.peek(), 1);
+    let x = h.get("Trip 1").rect.x;
+    h.click("3 of 4"); h.wait(900.0);
+    assert_eq!(*at.peek(), 2);
+    assert!((h.get("Trip 2").rect.x - x).abs() < 1.5);
+    let y = h.get("Trip 2").rect.y;
+    // However hard it's flicked, it goes one further.
+    h.send(Event::Down { id: 1, x: 250.0, y, touch: true, shift: false });
+    for i in 1..=5 { h.wait(12.0); h.send(Event::Move { id: 1, x: 250.0 - 40.0 * i as f32, y, touch: true }) }
+    h.send(Event::Up { id: 1, x: 50.0, y, touch: true });
+    h.wait(1500.0);
+    assert_eq!(*at.peek(), 3);
+    assert!((h.get("Trip 3").rect.x - x).abs() < 1.5);
+}
+
+#[test]
+fn tips_wait_the_first_time_and_answer_a_finger() {
+    let (mut h, n) = app!(0, TwoTips.n);
+    let tip = |h: &Harness, t: &str| h.find(t).is_some();
+    h.hover("Save"); h.wait(200.0);
+    assert!(!tip(&h, "Keeps it"));
+    h.wait(600.0);
+    assert!(tip(&h, "Keeps it"));
+    h.hover("Bin"); h.wait(150.0);
+    assert!(tip(&h, "Drops it"), "no waiting right after another");
+    h.click("Bin"); h.wait(400.0);
+    assert!(!tip(&h, "Drops it"), "pressing puts it away");
+    h.send(Event::Leave); h.wait(1000.0);
+    h.hold("Save");
+    assert!(tip(&h, "Keeps it"));
+    assert_eq!(*n.peek(), 0, "that wasn't a tap");
+    h.wait(2500.0);
+    assert!(!tip(&h, "Keeps it"));
+    h.tap("Save"); h.wait(300.0);
+    assert!(!tip(&h, "Keeps it"));
+    assert_eq!(*n.peek(), 1);
+    h.key("Tab"); h.wait(200.0);
+    assert!(tip(&h, "Keeps it") || tip(&h, "Drops it"), "the keyboard gets them at once");
+    h.key("Escape"); h.wait(300.0);
+    assert!(!tip(&h, "Keeps it") && !tip(&h, "Drops it"));
+}
+
+#[test]
+fn a_context_menu_opens_by_mouse_finger_and_key() {
+    let (mut h, n) = app!(0, Contexts.n);
+    h.menu("Target"); h.wait(500.0);
+    h.click("Copy"); h.wait(500.0);
+    assert_eq!(*n.peek(), 1);
+    assert!(h.find("Copy").is_none());
+    h.hold("Target"); h.wait(500.0);
+    assert_eq!(*n.peek(), 1, "no click");
+    h.tap("Paste"); h.wait(500.0);
+    assert_eq!(*n.peek(), 11);
+    // Held, slid onto an item, and lifted there.
+    let r = h.get("Target").rect;
+    h.send(Event::Down { id: 1, x: r.x + 10.0, y: r.y + 10.0, touch: true, shift: false });
+    h.wait(900.0);
+    let to = h.get("Paste").rect;
+    for i in 0..5 { h.wait(16.0); h.send(Event::Move { id: 1, x: to.x + 10.0, y: r.y + 10.0 + (to.y + 10.0 - r.y - 10.0) * (i + 1) as f32 / 5.0, touch: true }) }
+    h.send(Event::Up { id: 1, x: to.x + 10.0, y: to.y + 10.0, touch: true });
+    h.wait(500.0);
+    assert_eq!(*n.peek(), 21);
+    h.key("Tab"); h.key("ContextMenu"); h.wait(500.0);
+    assert!(h.find("Copy").is_some());
+    h.key("Escape"); h.wait(500.0);
+    assert!(h.find("Copy").is_none());
+}
+
+#[test]
+fn an_accordion_has_one_open() {
+    let (mut h, at) = app!(Str::from("One"), Folding.at);
+    h.wait(600.0);
+    assert!(h.find("First").is_some() && h.find("Second").is_none());
+    h.click("Two"); h.wait(900.0);
+    assert_eq!(&**at.peek(), "Two");
+    assert!(h.find("First").is_none() && h.find("Second").is_some());
+    h.click("Two"); h.wait(900.0);
+    assert_eq!(&**at.peek(), "");
+    at.set("One".into()); h.wait(900.0);
+    assert!(h.find("First").is_some());
+}
+
+#[test]
+fn a_knob_goes_round_and_stops_at_its_ends() {
+    let (mut h, v) = app!(3.0f32, Months.v);
+    let r = h.get("Slider:Months").rect;
+    let at = |hours: f32| { let a = (hours / 12.0 - 0.25) * core::f32::consts::TAU; (r.x + r.w / 2.0 + r.w * 0.4 * a.cos(), r.y + r.h / 2.0 + r.w * 0.4 * a.sin()) };
+    let mut round = |from: i32, to: i32, touch: bool| {
+        let (x, y) = at(from as f32);
+        h.send(Event::Down { id: 1, x, y, touch, shift: false });
+        let n = (to - from).abs() * 4;
+        for i in 1..=n { h.wait(16.0); let (x, y) = at(from as f32 + (to - from) as f32 * i as f32 / n as f32); h.send(Event::Move { id: 1, x, y, touch }) }
+        let (x, y) = at(to as f32);
+        h.send(Event::Up { id: 1, x, y, touch });
+        h.wait(900.0);
+        *v.peek()
+    };
+    assert_eq!(round(3, 7, true), 7.0);
+    assert_eq!(round(7, 15, true), 12.0, "past the top it stays at its end");
+    assert_eq!(round(12, 5, false), 5.0);
+    assert_eq!(round(5, -2, false), 1.0);
+    h.key("Tab"); h.key("ArrowRight");
+    assert_eq!(*v.peek(), 2.0);
+}

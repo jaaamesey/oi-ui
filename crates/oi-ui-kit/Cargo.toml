@@ -11,6 +11,7 @@ headless = ["oi-ui/headless"]
 
 [dependencies]
 oi-ui.workspace = true
+libm = "0.2"
 
 [lints]
 workspace = true

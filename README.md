@@ -107,17 +107,28 @@ ui! { Wall() = <layout by={masonry} gap=4><v h=20 /><v h=8 /><v h=10 /></> }
 
 The kit has one for any number of columns: `<layout by={masonry(60)}>`.
 
-**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends light by Snell's law around its edges, splits it a little into colours and catches it on the rim. `shadow=2` lifts something up, and glows with a `shadowColor`.
+**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends what's behind around its edges, splits it a little into colours and catches light on the rim. The bend is [measured from Apple's](crates/oi-ui/src/glass.wgsl). `glass` works on text too. Inside `fuse=4`, pieces of glass that get that close run together like drops. `shadow=2` lifts something up, and glows with a `shadowColor`.
+
+Blurs can vary: `backdropBlur={fade(180, 4, 0)}` goes from 4 to none, top to bottom, for a bar that things scroll under. `squircle` rounds corners like Apple's, and `squircle=0.5` halfway to that. In a container with a `<mask>`, the rest shows only where what's in the mask is, or isn't with `<mask out>`.
+
+**Blur is cheap to repeat.** Pictures are made smaller until little blur is needed, and blurs that don't lie on each other share their render passes. Apps with no glass never compile its shader.
 
 **Layers.** `<layer>` draws over everything: the whole window, or next to what it's in with `at=below`. `onDismiss` makes it keep the focus until Escape or a press outside.
 
 **Gestures and keys.** `onDrag={|d| ..}` says how far and how fast, and with `axis=x` leaves scrolling the other way alone. `onKey={|k| ..}` gets keys while focused. `arrows` on a container lets the arrow keys go through what's in it.
 
+`onHold` is a long press, and `onMenu={|spot| ..}` a right click, a long press or the menu key. `onPull={|p| ..}` gets a finger's movement before anything inside scrolls, and `p.take(..)` keeps some of it, which is how a sheet and the list in it share one motion. `snap=start` makes a scroller come to rest at its children, and `snapped={at}` says which, or goes to it.
+
 **Timers.** `after(500, || ..)` runs something later, unless what asked for it is gone.
 
 **Components** in [`oi-ui-kit`](crates/oi-ui-kit/src) are written with the same `ui!` macro, so you can copy and modify them, or [write your own library](COMPONENTS.md).
 
-**Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
+**Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS. `wrap=balance` evens out the lines of a heading and `wrap=pretty` those of a paragraph, `align=stretch` justifies, `lines=2` ends in an ellipsis, `trim` removes the space above capitals, and `features="tnum"` turns on OpenType features. Text can be a gradient, an outline, or follow a path: `<text path={circle(12.0, 2.5)}>`. A `<text>` inside a `<text>` is part of its paragraph:
+
+```rust
+use oi_ui::prelude::*;
+ui! { Note() = <text wrap=pretty>"Some of it "<text weight=bold color=primary>"stands out"</>"."</> }
+```
 
 **Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own:
 
@@ -217,13 +228,13 @@ tools/wayland.py check
 ## Known limitations
 
 - Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
-- No scroll snapping, sticky headers, multi-touch or rich text input.
+- No sticky headers, multi-touch or rich text input.
 - No app-wide shortcuts. Rows in a custom layout are all built, not only those near the screen. Nothing can be drawn over a `foreign` element.
 - No [reactive SVG](sloproadmap/inline-svg.md).
 - Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
 - A panic stops the app, and the message only appears in the console.
 - In scripts without a bundled font, such as Tamil, the caret moves by whole words on the web. Thai may break lines inside words.
-- No `await` in hooks, `Map`, portals, text effects, or layers other than `fill` and `stroke`.
+- No `await` in hooks or `Map`.
 - Hooks must declare their return type.
 - Shaders are compiled at startup, because WebGPU doesn't support precompiled ones.
 - In a long column, content that extends more than 64px outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.

@@ -192,6 +192,8 @@ impl El {
     }
 
     /// Where this is in its parent.
+    /// How far it's drawn from where it was laid out, along with all that's in it.
+    pub(crate) fn moved(&self) -> (f64, f64) { let by = |v: Option<&Val<Len>>| v.map_or(0.0, |v| px(v.get())) as f64; (by(self.style.dx()), by(self.style.dy())) }
     pub(crate) fn offset(self: &Rc<Self>) -> (f64, f64) {
         let Some(p) = self.parent.upgrade().filter(|_| !self.covers) else { return (0.0, 0.0) };
         p.children();

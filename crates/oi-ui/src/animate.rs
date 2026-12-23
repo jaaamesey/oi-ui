@@ -85,6 +85,18 @@ pub fn spring(ms: impl Into<Num>, bounce: impl Into<Num>) -> Motion {
     }), Some((1, ms, bounce)))
 }
 
+/// Settles without a bounce in about `ms`, but sets off as fast as something was thrown: `speed` is how much of the way it would
+/// go in a second. Below 0 it's thrown the other way, and turns round first.
+pub fn thrown(ms: impl Into<Num>, speed: impl Into<Num>) -> Motion {
+    let (ms, speed) = (ms.into().0.max(1.0), speed.into().0);
+    // Stiffer if it's so fast that it would swing past.
+    let rate = (core::f32::consts::TAU / ms).max(speed / 1000.0);
+    Motion(Rc::new(move |now| {
+        let left = (1.0 + (rate - speed / 1000.0) * now) * libm::expf(-rate * now);
+        (rate * now < 1.0 || left.abs() > 5e-4).then_some(1.0 - left)
+    }), Some((4, ms, speed)))
+}
+
 /// Follows `target`. `motion` says how: milliseconds, a `spring`, or anything else a `Motion` can be. A change midway
 /// carries on from where it is, and as fast as it was going.
 pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<Signal<Motion>>) -> Signal<T::To> { follow(None, T::aim(target), motion.into()) }

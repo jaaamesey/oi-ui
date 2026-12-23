@@ -5,6 +5,8 @@ use oi_ui_kit::prelude::*;
 oi_ui::launch!(App);
 
 const PLUS: &str = "M12 5 V19 M5 12 H19";
+const STAR: &str = "M12 3 L14.7 8.8 L21 9.6 L16.4 14 L17.6 20.3 L12 17.2 L6.4 20.3 L7.6 14 L3 9.6 L9.3 8.8 Z";
+const PIN: &str = "M12 21 C7 15.5 5 12.5 5 9.5 A7 7 0 0 1 19 9.5 C19 12.5 17 15.5 12 21 Z M12 7 V12";
 const HEART: &str = "M12 20 C4 14.5 3 11 3 8.5 A4.6 4.6 0 0 1 12 7 A4.6 4.6 0 0 1 21 8.5 C21 11 20 14.5 12 20 Z";
 
 ui! {
@@ -22,18 +24,19 @@ ui! {
             {Radii::default().scaled(round)}
             {Sizes::default().scaled(dense)}
             {Type::default().font(if mono { "mono" } else { "" })}>
-        <Page width=240 gap=5>
-            <v pb=3>
-                <text role=heading style=display>"Components"</>
-                <text color=on_surface_dim>"Everything in oi-ui-kit, to press and drag."</>
-            </>
+        <Page width=240 gap=5 title="Components">
+            <text color=on_surface_dim>"Everything in oi-ui-kit, to press and drag."</>
             <layout by={masonry(80)} gap=5>
                 <Theme brand dark mono round dense />
                 <Buttons saved={saved} deleting={deleting} />
                 <Choices />
                 <Fields />
                 <Showing />
+                <Months />
+                <Sliding />
                 <Rows />
+                <Liquid />
+                <Masks />
                 <Effects />
                 <Lettering />
             </>
@@ -143,7 +146,70 @@ ui! {
             for i in 0..2 {
                 <entry title={["Serra de Sintra", "Cabo da Roca"][i]} detail={["Forest, 6 km", "Cliffs, 9 km"][i]} on={on == i} onClick={|| on = i}><badge text={["Easy", "Hard"][i]} look=plain /></>
             }
+        </>
+        <accordion at="What to bring">
             <expand title="What to bring"><text style=label color=on_surface_dim>"Water, a hat, and shoes that don't mind mud."</></>
+            <expand title="Getting there"><text style=label color=on_surface_dim>"The 434 bus, every half hour from the station."</></>
+            <expand title="If it rains"><text style=label color=on_surface_dim>"Go anyway. The forest is better for it."</></>
+        </>
+
+    /// The dial Airbnb had, which PanGui copied to show itself off.
+    Months() =
+        months := 3.0
+        <Group title="How long for?">
+            <v align=center><knob value={months} label="Months" min=1 max=12 step=1 size=64>
+                <v align=center><text style=display size=16 leading=16 features="tnum">"{months}"</><text style=label color=on_surface_dim>{if months == 1.0 { "month" } else { "months" }}</></>
+            </></>
+        </>
+
+    /// Sheets, slides and what comes up on a right click or a long press.
+    Sliding() =
+        open := false
+        note := "Right click or hold this"
+        views := [("Sintra", 0x2b7a5a, 0xbfe3a1), ("Cabo da Roca", 0x1f5fbf, 0xffb27a), ("Arrábida", 0x0f8f9f, 0xf3e3a1), ("Óbidos", 0x8a4fbf, 0xffc0cb)]
+        <Group title="Moving about">
+            <carousel of=4 show=1.15 label="Places">
+                for (name, a, b) in views {
+                    <slide><v h=36 r=xl squircle justify=end pad=4 bg={linear(160, [Color::rgb(a), Color::rgb(b)])} ink="#ffffff"><text style=title>{name}</></></>
+                }
+            </>
+            <context menu={<menuItem onClick={|| note = "Copied"}>"Copy"</><menuItem onClick={|| note = "Shared"}>"Share"</><divider /><menuItem danger onClick={|| note = "Gone"}>"Delete"</>}>
+                <v h=16 r=lg squircle justify=center align=center bg=surface_high><text style=label color=on_surface_dim>{note}</></>
+            </>
+            <btn look=soft onClick={|| open = true}>"All places"</>
+            <sheet open={open} title="Places nearby">
+                for i in 0..30 { <entry title={["Sintra", "Cascais", "Sesimbra", "Tomar", "Évora"][i % 5]} detail="{12 + i * 7} km"><badge text="{i + 1}" look=plain /></> }
+            </>
+        </>
+
+    /// Drops that part and join.
+    Liquid() =
+        open := false
+        out := ease(open, spring(420, 0.35))
+        late := ease(open, spring(620, 0.3))
+        <v r=xl squircle h=44 clip bg={linear(140, ["#ff5f6d", "#ff9966", "#ffd86b"])} ink="#ffffff">
+            <v h=0><v pad=6><text style=display>"Liquid"</><text style=label>"Press the plus."</></></>
+            <v h=0><v w=30 h=30 r=full dx=66 dy=-8 bg="#ffffff55" /></>
+            <v h=0 dy=26><grid h=12 rows=1 fuse=4>
+                for (i, path, label) in [(1, HEART, "Like"), (2, STAR, "Star"), (3, PIN, "Pin")] {
+                    <Drop path={path} label={label} x={6.0 + i as f32 * 17.0 * if i == 3 { late } else { out }} t={out} onClick={|| open = false} />
+                }
+                <Drop path={PLUS} label={if open { "Close" } else { "Do more" }} x=6 t=1 onClick={|| open = !open} />
+            </></>
+        </>
+    Drop(path: Str, label: Str, x: f32, t: f32, on_click: On) =
+        <h col=0 row=0 place=start w=12 h=12 r=full dx={x} glass=4 bg="#ffffff40" justify=center inert={t < 0.5} role=button label={label} onClick={on_click}><icon path={path} size=5 stroke=2 color={Color::rgb(0xffffff).alpha(t.clamp(0.0, 1.0))} /></>
+
+    /// What's inside shows only where the mask is, and that can be anything: text, or a shape that moves.
+    Masks() =
+        turn := ease_from(0.0, 1.0, turning(8000))
+        <v r=xl squircle h=44 clip bg="#0d0d14" ink="#ffffff">
+            <v h=0 w=fill h=44>
+                <mask><v w=fill h=44 justify=center align=center><text size=20 leading=20 weight=900 tracking={-0.6}>"through"</></></>
+                <v h=0><v w=60 h=60 r=full dx={-10.0 + 60.0 * sway(turn)} dy=-8 blur=5 bg="#ff3d81" /></>
+                <v h=0><v w=60 h=60 r=full dx={50.0 - 60.0 * sway(turn)} dy=-10 blur=5 bg="#3d8bff" /></>
+                <v h=0><v w=40 h=40 r=full dx={20.0 + 20.0 * sway(turn + 0.25)} dy=10 blur=5 bg="#ffd23d" /></>
+            </>
         </>
 
     /// What text can do.

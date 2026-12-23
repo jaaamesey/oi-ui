@@ -25,6 +25,14 @@ ui! {
         <btn look={if on { filled } else if plain { soft_look() } else { danger }} onClick={|| text = crate::plain(on)}>"call"</>
         <check value={if on { soft } else { plain }} label="mine" />
         <text>{maybe.unwrap_or("nothing".into())}</>
+
+    Pairs(items: Vec<(Str, i32)>) =
+        <v>
+            for (name, n) in items key=name {
+                <h><text>"{name} {n} {n}"</> for (i, _) in [(n, 0), (n + 1, 0)] { <text>"{name}{i}"</> }</>
+            }
+            for (_, n) in items h={n} { <v label="{n} high" role=button /> }
+        </>
 }
 fn soft_look() -> Look { Look::Soft }
 
@@ -44,4 +52,17 @@ fn bare_words_work_inside_an_if_and_names_win() {
     h.click("const");
     assert!(texts(&mut h).contains(&"nothing".into()));
     assert_eq!(h.get("box").label, *"box");
+}
+
+#[test]
+fn a_for_takes_its_items_apart() {
+    let items = Signal::new(vec![(Str::from("a"), 1), (Str::from("b"), 5)]);
+    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Pairs::props().items(items)));
+    assert_eq!(texts(&mut h), ["a 1 1", "a1", "a2", "b 5 5", "b5", "b6"]);
+    let row = h.get("a 1 1").id;
+    assert_eq!((h.get("1 high").rect.h, h.get("5 high").rect.h), (4.0, 20.0));
+    items.set(vec![("b".into(), 6), ("a".into(), 1)]);
+    h.wait(16.0);
+    assert_eq!(texts(&mut h), ["b 6 6", "b6", "b7", "a 1 1", "a1", "a2"]);
+    assert_eq!(h.get("a 1 1").id, row, "rows are kept by the key");
 }
