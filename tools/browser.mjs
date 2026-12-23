@@ -269,7 +269,9 @@ try {
   assert.match(await phone.see(), /"1 left"/);
   const text = phone.page.getByText("Water the plants", { exact: true });
   await phone.page.evaluate(() => addEventListener("touchend", () => { window.before = window.focused }, { capture: true }));
-  await tap(text); await tap(text);
+  // Found once, as looking again on a slow machine can take longer than a double tap may.
+  const spot = await phone.centre(text);
+  await phone.page.touchscreen.tap(...spot); await phone.page.touchscreen.tap(...spot);
   // This field didn't exist when the finger landed, so focus has to come from inside the touch.
   assert(await phone.page.evaluate(() => window.focused > window.before), "focused during touchend");
   const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
