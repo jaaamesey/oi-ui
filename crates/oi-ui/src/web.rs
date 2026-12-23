@@ -15,6 +15,8 @@ struct Host {
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
+    /// What had focus when the finger went down, and where it last came up.
+    touched: Option<u32>, lifted: (f32, f32),
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
 }
@@ -88,17 +90,32 @@ async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String>
     };
     let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
+    fonts();
     let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
     body.append_child(&canvas).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
-    let stage = Stage::new(measure(Window::default()), app);
-    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
+    let mut stage = Stage::new(measure(Window::default()), app);
+    stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
+    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None) }));
     listen();
     frame(now());
     Ok(())
+}
+
+/// Gives the page our fonts, so carets and handles in its fields fall where the drawn letters are.
+fn fonts() {
+    for (name, data) in crate::text::FONTS {
+        let of = dom::FontFaceDescriptors::new();
+        of.set_weight("100 900");
+        if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(name, data, &of) { let _ = document().fonts().add(&f); }
+    }
+    let style = document().create_element("style").unwrap();
+    // What's selected is drawn on the canvas.
+    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
+    document().document_element().unwrap().append_child(&style).unwrap();
 }
 
 fn media(query: &str) -> Option<dom::MediaQueryList> { window().match_media(query).ok().flatten() }
@@ -143,29 +160,39 @@ fn listen() {
     let Some((canvas, mirror)) = host(|h| (h.canvas.clone(), h.mirror.clone())) else { return };
     let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
     let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
-    let c = canvas.clone();
-    on(&canvas, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
-        let _ = c.set_pointer_capture(e.pointer_id());
-        let (id, x, y) = at(&e);
-        // The first finger down means none were, whatever we last heard.
-        if e.is_primary() { host(|h| h.stage.release()); }
-        send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
-    });
-    on(&canvas, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
-    on(&canvas, "pointerup", move |e: dom::PointerEvent| {
-        let (id, x, y) = at(&e);
-        let before = host(|h| h.stage.focused().map(|f| f.id));
-        send(Event::Up { id, x, y, touch: touch(&e) });
-        // A field can keep focus after its keyboard was put away. Only focusing it afresh brings that back.
-        if touch(&e) { host(|h| if h.stage.tapped_field(x, y) && before == Some(h.stage.focused().map(|f| f.id)) {
-            { let _quiet = Quiet::new(); if let Some(a) = active() { let _ = a.blur(); } }
-            h.sync_focus()
-        }); }
-    });
-    on(&canvas, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
+    // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
+    // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
+    for target in [canvas.unchecked_ref::<dom::HtmlElement>(), &mirror] {
+        let c = canvas.clone();
+        on(target, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
+            if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
+            let (id, x, y) = at(&e);
+            // The first finger down means none were, whatever we last heard.
+            if e.is_primary() { host(|h| { h.stage.release(); h.touched = h.stage.focused().map(|f| f.id) }); }
+            send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
+        });
+        on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
+        on(target, "pointerup", move |e: dom::PointerEvent| {
+            let (id, x, y) = at(&e);
+            send(Event::Up { id, x, y, touch: touch(&e) });
+            host(|h| h.lifted = (x, y));
+        });
+        on(target, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
+    }
     on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
-    for name in ["mousedown", "touchend"] { on(&canvas, name, |e: dom::Event| if e.cancelable() { e.prevent_default() }) }
+    on(&canvas, "mousedown", |e: dom::Event| e.prevent_default());
+    on(&canvas, "touchend", |e: dom::Event| {
+        if e.cancelable() { e.prevent_default() }
+        // A field this tap brought up. Some phones only open a keyboard for focus given right here.
+        host(|h| if h.stage.focused().is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id)) {
+            { let _quiet = Quiet::new(); if let Some(a) = active() { let _ = a.blur(); } }
+            h.sync_focus();
+            h.touched = h.stage.focused().map(|f| f.id)
+        });
+    });
+    // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
+    on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
     on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
@@ -351,11 +378,13 @@ fn create(n: &Node) -> dom::HtmlElement {
         Role::Text | Role::None => ("span", ""),
     };
     let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
-    // 16px stops phones zooming in on focus.
-    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;overflow:hidden;white-space:nowrap;pointer-events:none").unwrap();
+    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;pointer-events:none").unwrap();
     e.set_attribute("data-oi", &n.id.to_string()).unwrap();
     if !role.is_empty() { e.set_attribute("role", role).unwrap() }
-    if n.role == Role::TextField { for (k, v) in [("type", "text"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() } }
+    if n.role == Role::TextField {
+        if media("(pointer: coarse)").is_some_and(|m| m.matches()) { for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] { e.style().set_property(k, v).unwrap() } }
+        for (k, v) in [("type", "text"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() }
+    }
     e
 }
 
@@ -371,6 +400,12 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
             _ if !n.label.is_empty() => e.set_attribute("aria-label", &n.label).unwrap(),
             _ => {}
         }
+    }
+    if let Some(f) = n.field.as_ref().filter(|_| old.is_none_or(|o| o.field != n.field)) {
+        let names: String = crate::text::FONTS.iter().map(|(n, _)| format!("\"{n}\",")).collect();
+        // Phones zoom in on fields with text smaller than 16px.
+        let all = [("font", format!("{} {}px {names}sans-serif", f.weight, f.size.max(16.0))), ("letter-spacing", format!("{}px", f.tracking)), ("padding", format!("0 {}px 0 {}px", f.right, f.left))];
+        for (k, v) in all { e.style().set_property(k, &v).unwrap() }
     }
     if let Some(c) = n.checked { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
     if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); }

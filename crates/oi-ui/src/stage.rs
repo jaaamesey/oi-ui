@@ -36,6 +36,8 @@ pub struct Stage {
     press: Option<Press>,
     fling: Option<Fling>,
     clicked: Option<(f64, u32)>,
+    /// The host puts real text fields under the finger, and they place the caret.
+    pub native_fields: bool,
     blink_from: f64,
 }
 
@@ -58,7 +60,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, hovered: Vec::new(), press: None, fling: None, clicked: None, blink_from: 0.0,
+                focus: None, hovered: Vec::new(), press: None, fling: None, clicked: None, native_fields: false, blink_from: 0.0,
             }
         })
     }
@@ -196,7 +198,7 @@ impl Stage {
                 let mut selecting = false;
                 if !touch {
                     self.focus_target(&path);
-                    if let Some(t) = target.as_ref().filter(|t| t.edit.is_some()) {
+                    if let Some(t) = target.as_ref().filter(|t| t.edit.is_some() && !self.native_fields) {
                         let at = self.caret_at(t, x);
                         let edit = t.edit.as_ref().unwrap();
                         let twice = self.clicked.is_some_and(|c| c.1 == t.id && self.now - c.0 < 400.0);

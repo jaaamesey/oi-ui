@@ -53,7 +53,7 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. It covers the screen and one screen either side.
+**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side.
 
 ## Seeing what it does
 
@@ -68,7 +68,6 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 ## Not there yet
 
 - Not yet run on an iPhone.
-- Touch text editing: no long-press menu, loupe or selection handles.
 - Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
 - Images.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.

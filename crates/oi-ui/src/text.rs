@@ -5,7 +5,7 @@ use core::cell::RefCell;
 use parley::{FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, LineHeight, StyleProperty, fontique::{Blob, FontInfoOverride}, style::FontWeight};
 
 /// The default font: Noto Sans, split by script so each file stays small. Later entries are fallbacks.
-const FONTS: [(&str, &[u8]); 4] = [
+pub(crate) const FONTS: [(&str, &[u8]); 4] = [
     ("oi", include_bytes!("../fonts/noto-sans-latin.ttf")),
     ("oi latin-ext", include_bytes!("../fonts/noto-sans-latin-ext.ttf")),
     ("oi greek", include_bytes!("../fonts/noto-sans-greek.ttf")),
@@ -31,8 +31,11 @@ fn load() -> Fonts {
 pub struct Shaped { pub layout: Rc<Layout<()>>, pub min: f32, pub max: f32, pub height: f32, line: f32 }
 impl PartialEq for Shaped { fn eq(&self, o: &Self) -> bool { Rc::ptr_eq(&self.layout, &o.layout) } }
 
+/// Logical pixels in one unit of text size.
+pub(crate) fn scale() -> f32 { Window::unit() * Live::text_scale() }
+
 pub fn shape(text: &str, style: TextStyle) -> Shaped {
-    let scale = Window::unit() * Live::text_scale();
+    let scale = scale();
     let line = style.line * scale;
     let mut layout = CONTEXT.with(|c| {
         let mut c = c.borrow_mut();

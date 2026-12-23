@@ -4,7 +4,10 @@ use crate::{Str, element::*, layout::val, paint::Rect, stage::Stage};
 use alloc::{rc::Rc, string::String, vec::Vec};
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize) }
+pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize), pub field: Option<Field> }
+/// How a text field's text is set, in logical pixels, so a native one can lie exactly over it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Field { pub size: f32, pub weight: f32, pub tracking: f32, pub left: f32, pub right: f32 }
 
 fn role(el: &El) -> Role {
     match el.style.role() {
@@ -52,6 +55,10 @@ fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
         id: el.id, role, label, value: el.style.value().map(|v| v.get()), checked: el.style.checked().map(Val::get),
         disabled: val(el.style.disabled(), false), focused: stage.focused().is_some_and(|f| f.id == el.id), rect,
         selection: el.edit.as_ref().map_or((0, 0), |e| (*e.anchor.peek(), *e.focus.peek())),
+        field: el.edit.as_ref().map(|_| {
+            let (style, [left, _, right, _], scale) = (el.text_style(), el.pad(), crate::text::scale());
+            Field { size: style.size * scale, weight: style.weight, tracking: style.tracking * scale, left, right }
+        }),
     }
 }
 

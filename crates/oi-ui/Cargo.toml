@@ -29,7 +29,7 @@ js-sys = { version = "0.3", default-features = false }
 wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
 web-sys = { version = "0.3", default-features = false, features = [
-  "AddEventListenerOptions", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions",
+  "AddEventListenerOptions", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
   "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }

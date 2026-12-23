@@ -88,16 +88,36 @@ try {
 
   const phone = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, colorScheme: "dark" });
   const tap = async (l) => phone.page.touchscreen.tap(...(await phone.centre(l)));
-  // Phones open the keyboard only when a tap calls focus(), so nothing may claim the field before one does.
+  // A phone opens its keyboard when a tap lands on a real field and the page lets it through. Nothing may
+  // claim the field before that.
   assert.equal(await phone.page.evaluate(() => window.focused), 0);
-  for (const n of [1, 2]) { await tap(phone.page.getByRole("textbox")); assert.equal(await phone.page.evaluate(() => window.focused), n, "every tap on the field asks for the keyboard") }
+  await phone.page.evaluate(() => {
+    window.taps = [];
+    addEventListener("click", (e) => window.taps.push(e.target.getAttribute("aria-label") ?? e.target.tagName));
+  });
+  for (const n of [1, 2]) {
+    await tap(phone.page.getByRole("textbox"));
+    await until(async () => (await phone.page.evaluate(() => window.taps.length)) === n, "the tap goes through");
+  }
+  assert.deepEqual(await phone.page.evaluate(() => window.taps), ["What needs to be done?", "What needs to be done?"]);
   for (const t of ["Water the plants", "Book the ferry to Gotland for the whole family, and ask about the dog"]) { await phone.page.keyboard.type(t); await phone.page.keyboard.press("Enter") }
   await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
   assert.match(await phone.see(), /"1 left"/);
   const text = phone.page.getByText("Water the plants", { exact: true });
+  await phone.page.evaluate(() => addEventListener("touchend", () => { window.before = window.focused }, { capture: true }));
   await tap(text); await tap(text);
+  // This field didn't exist when the finger landed, so focus has to come from inside the touch.
+  assert(await phone.page.evaluate(() => window.focused > window.before), "focused during touchend");
   const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
   assert(await editor.evaluate((e) => e === document.activeElement), "a double tap opens a focused editor");
+  // The native caret lands where the drawn letters are.
+  const box = await editor.boundingBox();
+  await phone.page.waitForTimeout(500);
+  await phone.page.touchscreen.tap(box.x + 12 + 48, box.y + box.height / 2);
+  await phone.page.waitForTimeout(100);
+  await shot(phone.page, "web-caret");
+  assert.equal(await editor.evaluate((e) => e.value.slice(0, e.selectionStart).trim()), "Water");
+  assert(await phone.page.evaluate(() => document.fonts.check("16px oi") && [...document.fonts].some((f) => f.family === "oi" && f.status === "loaded")), "fields use the drawn font");
   await phone.page.keyboard.press("Escape");
   await shot(phone.page, "web-phone");
   // Pinching in enlarges the picture and nothing else: same layout, still usable, and back out again.
@@ -122,6 +142,18 @@ try {
   await tap(phone.page.getByRole("textbox"));
   await phone.page.keyboard.type("A long one that runs well past the edge of the field and must be cut off there");
   await shot(phone.page, "web-recovered");
+  // Dragging from a field scrolls, and doesn't focus it.
+  await tap(phone.page.getByText("Double-tap a todo to edit it"));
+  await phone.page.setViewportSize({ width: 390, height: 300 });
+  await phone.page.waitForTimeout(400);
+  const top = async () => (await phone.page.getByRole("textbox").boundingBox()).y;
+  const [from, [x, y]] = [await top(), await phone.centre(phone.page.getByRole("textbox"))];
+  const touch = (type, dy) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y: y - dy }] });
+  await touch("touchStart", 0);
+  for (let i = 1; i <= 8; i++) { await touch("touchMove", i * 10); await phone.page.waitForTimeout(16) }
+  await touch("touchEnd");
+  await until(async () => (await top()) < from - 40, "it scrolls");
+  assert.equal(await phone.page.evaluate(() => document.activeElement.tagName), "BODY");
   console.log("ok", await phone.page.evaluate(() => window.oi("stats")));
 } finally {
   await close();
