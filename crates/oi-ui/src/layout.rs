@@ -251,6 +251,7 @@ impl El {
     /// Whether the height wanted depends on the width given.
     fn bends(self: &Rc<Self>) -> bool {
         match self.kind {
+            Kind::Input => self.wraps_text(),
             Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
             Kind::Img => true,
             Kind::V | Kind::H => self.wraps() || self.flow().iter().any(|k| k.styled(Y).is_none() && k.bends()),
@@ -450,12 +451,15 @@ impl El {
         if let Some(v) = self.style.weight() { style.weight = v.get().0 }
         style
     }
+    /// Whether this is a field that breaks its text into lines, rather than scrolling along them.
+    pub(crate) fn wraps_text(&self) -> bool { self.multiline() && !val(self.style.nowrap(), false) }
+    pub(crate) fn multiline(&self) -> bool { self.edit.is_some() && val(self.style.multiline(), false) }
     fn compute_shaped(self: &Rc<Self>) -> Shaped {
-        let text = match self.style.value() { Some(v) => v.get(), None => val(self.style.label(), "".into()) };
-        shape(&text, self.text_style())
+        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => shape(&val(self.style.label(), "".into()), self.text_style()) }
     }
     fn compute_lines(self: &Rc<Self>) -> Shaped {
         let s = self.shaped();
+        if self.wraps_text() { return s.squeezed(self.inner_w()) }
         // The width came from this text unless a parent decided it; one line stays one line either way.
         if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { if s.rtl() && self.kind == Kind::Text { s.broken(self.inner_w().max(s.max)) } else { (*s).clone() } } else { s.broken(self.inner_w()) }
     }

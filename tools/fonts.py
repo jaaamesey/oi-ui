@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Makes crates/oi-ui/fonts/web: the fonts that are only fetched when some text needs them.
 
-Takes unpacked @fontsource-variable packages (the Noto fonts as Google slices them for the web):
-  npm pack @fontsource-variable/noto-sans @fontsource-variable/noto-sans-arabic @fontsource-variable/noto-sans-jp
+Takes unpacked @fontsource-variable packages (Noto and JetBrains Mono, as Google slices them for the web):
+  npm pack @fontsource-variable/noto-sans @fontsource-variable/noto-sans-arabic @fontsource-variable/noto-sans-jp @fontsource-variable/jetbrains-mono
   tools/fonts.py DIR   with each unpacked to DIR/<name>. Needs fonttools and brotli.
 """
 import gzip, io, json, pathlib, shutil, sys
@@ -12,7 +12,7 @@ from fontTools.varLib import instancer
 
 OUT = pathlib.Path(__file__).parent.parent / "crates/oi-ui/fonts/web"
 # Japanese is by far the biggest, so it only keeps the weights the type styles use.
-SINGLE = {"latin": "noto-sans", "latin-ext": "noto-sans", "vietnamese": "noto-sans", "greek": "noto-sans", "greek-ext": "noto-sans", "cyrillic": "noto-sans", "cyrillic-ext": "noto-sans", "arabic": "noto-sans-arabic"}
+SINGLE = {"latin": "noto-sans", "latin-ext": "noto-sans", "vietnamese": "noto-sans", "greek": "noto-sans", "greek-ext": "noto-sans", "cyrillic": "noto-sans", "cyrillic-ext": "noto-sans", "arabic": "noto-sans-arabic", "mono": "jetbrains-mono"}
 DROP = {"DSIG", "gasp", "MVAR", "STAT", "VORG", "vhea", "vmtx", "VVAR", "BASE", "meta"}
 
 def pack(job):
@@ -33,7 +33,7 @@ def pack(job):
 if __name__ == "__main__":
     src = pathlib.Path(sys.argv[1])
     shutil.rmtree(OUT, ignore_errors=True)
-    file = lambda family, part: src / family / "files" / f"{family}-{part}-wght-normal.woff2"
+    file = lambda family, part: src / family / "files" / f"{family}-{'latin' if part == 'mono' else part}-wght-normal.woff2"
     jobs = [(file(family, part), OUT / f"{part}.ttf.gz", False) for part, family in SINGLE.items()]
     slices = json.loads((src / "noto-sans-jp/unicode.json").read_text())
     index = []

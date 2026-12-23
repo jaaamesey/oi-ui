@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
+use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, paint::{Inks, Marks}, theme::{Color, TextStyle}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -121,13 +121,13 @@ props! { {
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
     align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
     bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
-    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
+    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
     // Interaction state, bound to a signal rather than reported through events.
-    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>,
+    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
 } }
@@ -179,8 +179,8 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
-    let edit = (kind == Kind::Input).then(crate::input::Edit::new);
     let style = Style(props.0.into_boxed_slice());
+    let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
     let el = Rc::new(El {
         kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,

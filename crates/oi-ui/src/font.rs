@@ -6,6 +6,7 @@
 use crate::animate::clocks;
 use alloc::{format, string::String, vec::Vec};
 use core::cell::RefCell;
+use smallvec::SmallVec;
 
 /// Where a font comes from, and so when. Files are TrueType or OpenType, gzipped or not. `covers` is a
 /// CSS `unicode-range`: a font that isn't here yet can't say itself what it has.
@@ -19,6 +20,8 @@ pub enum Font {
     Eager { from: &'static str, covers: &'static str },
     /// Fetched the first time some text needs it.
     Lazy { from: &'static str, covers: &'static str },
+    /// The same, for text styles that are `mono`. What it hasn't got comes from the others.
+    Mono { from: &'static str, covers: &'static str },
 }
 
 pub const LATIN: &str = "20-7e,a0-ff,131,152-153,2bb-2bc,2c6,2da,2dc,2000-206f,20ac,2122,2191,2193,2212,2215,feff,fffd";
@@ -27,6 +30,7 @@ pub const LATIN: &str = "20-7e,a0-ff,131,152-153,2bb-2bc,2c6,2da,2dc,2000-206f,2
 pub static ENGLISH: &[Font] = &[Font::Static(include_bytes!("../fonts/noto-sans-latin.ttf"))];
 /// Every list ends with these. They cost nothing until some text needs them.
 static WORLD: &[Font] = &[
+    Font::Mono { from: "fonts/mono.ttf.gz", covers: LATIN },
     Font::Lazy { from: "fonts/latin.ttf.gz", covers: LATIN },
     Font::Lazy { from: "fonts/latin-ext.ttf.gz", covers: "100-2ba,2bd-2c5,2c7-2cc,2ce-2d7,2dd-2ff,1d00-1dbf,1e00-1e9f,1ef2-1eff,2020,20a0-20ab,20ad-20c0,2113,2c60-2c7f,a720-a7ff" },
     Font::Lazy { from: "fonts/vietnamese.ttf.gz", covers: "300-301,303-304,308-309,323,329,1ea0-1ef9" },
@@ -41,7 +45,7 @@ static WORLD: &[Font] = &[
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum State { Ready, Listed, Asked, Idle, Failed }
 
-struct Entry { data: &'static [u8], from: String, covers: Vec<(u32, u32)>, state: State }
+struct Entry { data: &'static [u8], from: String, covers: Vec<(u32, u32)>, state: State, mono: bool }
 
 /// Something a host should fetch.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -68,9 +72,9 @@ impl Library {
     }
     fn add(&mut self, f: Font) {
         match f {
-            Font::Static(data) => self.fonts.push(Entry { data, from: String::new(), covers: Vec::new(), state: State::Ready }),
-            Font::Eager { from, covers } => { self.fonts.push(Entry { data: &[], from: from.into(), covers: ranges(covers), state: State::Idle }); self.ask(self.fonts.len() - 1) }
-            Font::Lazy { from, covers } => self.fonts.push(Entry { data: &[], from: from.into(), covers: ranges(covers), state: State::Idle }),
+            Font::Static(data) => self.fonts.push(Entry { data, from: String::new(), covers: Vec::new(), state: State::Ready, mono: false }),
+            Font::Eager { from, covers } => { self.fonts.push(Entry { data: &[], from: from.into(), covers: ranges(covers), state: State::Idle, mono: false }); self.ask(self.fonts.len() - 1) }
+            Font::Lazy { from, covers } | Font::Mono { from, covers } => self.fonts.push(Entry { data: &[], from: from.into(), covers: ranges(covers), state: State::Idle, mono: matches!(f, Font::Mono { .. }) }),
         }
     }
     fn ask(&mut self, ix: usize) {
@@ -106,7 +110,7 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
         Want::System(c) => library(|l| {
             l.sought = None;
             let data: &'static [u8] = data.map_or(&[], |d| d.leak());
-            if ttf_parser::Face::parse(data, 0).is_ok_and(|f| f.glyph_index(c).is_some()) { l.fonts.push(Entry { data, from: String::new(), covers: Vec::new(), state: State::Ready }) } else { l.missing.push(c) }
+            if ttf_parser::Face::parse(data, 0).is_ok_and(|f| f.glyph_index(c).is_some()) { l.fonts.push(Entry { data, from: String::new(), covers: Vec::new(), state: State::Ready, mono: false }) } else { l.missing.push(c) }
         }),
         Want::Font(ix) => {
             // Fonts stay for good, so everything made from them can simply point into them.
@@ -119,9 +123,9 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
                 if list && let Ok(list) = core::str::from_utf8(data) {
                     e.state = State::Listed;
                     let base = e.from.rfind('/').map_or("", |i| &e.from[..=i]).into();
-                    let base: String = base;
+                    let (base, mono): (String, bool) = (base, e.mono);
                     for (from, covers) in list.lines().filter_map(|l| l.split_once(' ')) {
-                        l.fonts.push(Entry { data: &[], from: format!("{base}{from}"), covers: ranges(covers), state: State::Idle })
+                        l.fonts.push(Entry { data: &[], from: format!("{base}{from}"), covers: ranges(covers), state: State::Idle, mono })
                     }
                 } else { e.data = data }
             })
@@ -139,10 +143,11 @@ pub fn loading() -> bool { watch(); library(|l| l.sought.is_some() || l.shaper =
 pub(crate) enum Pick { Font(u16), /** On its way. */ Soon, Nowhere }
 
 /// The font for a character, asking for it if it isn't here.
-pub(crate) fn pick(c: char, mut has: impl FnMut(u16, &'static [u8]) -> bool) -> Pick {
+pub(crate) fn pick(c: char, mono: bool, mut has: impl FnMut(u16, &'static [u8]) -> bool) -> Pick {
     library(|l| {
         let u = c as u32;
-        for ix in 0..l.fonts.len() {
+        let order = (0..l.fonts.len()).filter(|i| mono && l.fonts[*i].mono).chain((0..l.fonts.len()).filter(|i| !l.fonts[*i].mono));
+        for ix in order.collect::<SmallVec<[usize; 16]>>() {
             let e = &l.fonts[ix];
             match e.state {
                 State::Ready => if (e.covers.is_empty() || covered(&e.covers, u)) && has(ix as u16, e.data) { return Pick::Font(ix as u16) },
@@ -180,11 +185,11 @@ local!(static HOLD: core::cell::Cell<bool> = core::cell::Cell::new(false));
 #[cfg(feature = "headless")]
 pub(crate) fn hold(on: bool) { HOLD.with(|h| h.set(on)) }
 
-/// A font that's here, for pages that need it too: its data, and what it covers as CSS has it.
+/// A font that's here, for pages that need it too: its data, what it covers as CSS has it, and whether it's for code.
 #[cfg(target_family = "wasm")]
-pub(crate) fn ready(ix: usize) -> Option<(&'static [u8], String)> {
+pub(crate) fn ready(ix: usize) -> Option<(&'static [u8], String, bool)> {
     library(|l| l.fonts.get(ix).filter(|e| !e.data.is_empty()).map(|e| {
         let css: Vec<_> = e.covers.iter().map(|(a, b)| format!("U+{a:x}-{b:x}")).collect();
-        (e.data, if css.is_empty() { "U+0-10ffff".into() } else { css.join(",") })
+        (e.data, if css.is_empty() { "U+0-10ffff".into() } else { css.join(",") }, e.mono)
     }))
 }

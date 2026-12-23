@@ -66,19 +66,20 @@ impl Default for Radii {
     fn default() -> Self { let u = Len::U; Radii { none: u(0.0), sm: u(2.0), md: u(3.0), lg: u(4.0), xl: u(7.0), full: u(999.0) } }
 }
 
-/// Size, line height and tracking in units, so 4 is 1rem.
+/// Size, line height and tracking in units, so 4 is 1rem. `mono` is for code: every letter as wide as the next.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct TextStyle { pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32 }
+pub struct TextStyle { pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32, pub mono: bool }
 
 tokens!(/// Text styles.
-    Type: TextStyle { display, headline, title, body, label, caption });
+    Type: TextStyle { display, headline, title, body, label, caption, code });
 pub(crate) const fn body() -> TextStyle { style(4.0, 6.0, 400.0, 0.0) }
-const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking } }
+const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking, mono: false } }
 impl Default for Type {
     fn default() -> Self {
         Type {
             display: style(11.0, 13.0, 600.0, -0.25), headline: style(7.0, 9.0, 600.0, -0.1), title: style(5.0, 7.0, 600.0, 0.0),
             body: body(), label: style(3.5, 5.0, 500.0, 0.02), caption: style(3.0, 4.0, 500.0, 0.05),
+            code: TextStyle { mono: true, ..style(3.5, 5.5, 400.0, 0.0) },
         }
     }
 }

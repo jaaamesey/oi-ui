@@ -63,6 +63,7 @@ pub mod web;
 
 pub use font::Font;
 pub use list::List;
+pub use paint::{Inks, Marks};
 pub use oi_ui_macros::ui;
 pub use reactive::Signal;
 pub use str::Str;
@@ -70,7 +71,7 @@ pub use theme::Color;
 
 /// Everything an app needs in scope.
 pub mod prelude {
-    pub use crate::{Color, List, Signal, Str, ui, storage};
+    pub use crate::{Color, List, Signal, Str, copy, ui, storage};
     pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
 }
@@ -103,6 +104,12 @@ fn log(message: &str) {
     #[cfg(not(target_family = "wasm"))]
     std::eprintln!("oi-ui: {message}");
 }
+
+local!(static COPIED: core::cell::RefCell<Option<Str>> = core::cell::RefCell::new(None));
+/// Puts text on the clipboard. Browsers only allow it in answer to a click or a key.
+pub fn copy(text: impl Into<Str>) { COPIED.with(|c| *c.borrow_mut() = Some(text.into())) }
+/// What to put there, for hosts.
+pub(crate) fn copied() -> Option<Str> { COPIED.with(|c| c.borrow_mut().take()) }
 
 /// Small values that outlive the app. The browser's local storage on the web, and a file
 /// each in the user's data folder for an app with a window. Tests keep them in memory.

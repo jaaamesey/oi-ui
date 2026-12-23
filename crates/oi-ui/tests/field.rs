@@ -1,0 +1,188 @@
+//! Text fields of many lines: carets, keys, colours, and room for what isn't ours.
+#![cfg(feature = "headless")]
+use oi_ui::{headless::Harness, prelude::*, stage::Event};
+
+ui! {
+    /// Everything that can be asked of a field.
+    Code(value: Str, selection: (usize, usize), on_enter: On) =
+        pal := use_ctx(Palette)
+        <v scroll h=fill>
+            <textarea value={value} selection={selection} label="Code" style=code nowrap indent="    "
+                inks={[(0, pal.danger), (2, pal.primary)]} marks={[(0..2, pal.danger)]} onEnter={on_enter} />
+        </>
+    Prose(value: Str) = <textarea value={value} label="Prose" w=40 />
+    Framed(open = true) =
+        <v scroll h=fill pad=5>
+            <v h=50 />
+            if open { <v foreign="preview" h=100 r=lg /> }
+            <v h=200 />
+        </>
+}
+
+fn code(text: &str) -> (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>) {
+    let (value, sel, ran) = (Signal::new(Str::from(text)), Signal::new((0, 0)), Signal::new(0));
+    let mut h = Harness::new(Window { w: 400.0, h: 200.0, ..Default::default() }, move |_| oi_ui::element::component(Code::props().value(value).selection(sel).on_enter(On::new(move || ran.set(*ran.peek() + 1)))));
+    h.send(Event::Key { key: "Tab".into(), shift: false, word: false });
+    (h, value, sel, ran)
+}
+
+#[test]
+fn enter_keeps_the_indent_and_deepens_it() {
+    let (mut h, value, sel, ran) = code("");
+    h.text("fn a() {}");
+    h.key("ArrowLeft");
+    h.key("Enter");
+    h.text("b();");
+    h.key("Enter");
+    h.text("c();");
+    assert_eq!(*value.peek(), "fn a() {\n    b();\n    c();\n}");
+    h.key("Enter");
+    h.key("Backspace");
+    h.text("}");
+    assert_eq!(*value.peek(), "fn a() {\n    b();\n    c();\n}\n}");
+    h.key("Ctrl+Enter");
+    assert_eq!(*ran.peek(), 1);
+    for _ in 0..12 { h.key("Ctrl+z") }
+    assert_eq!(*value.peek(), "");
+    for _ in 0..12 { h.key("Ctrl+Shift+z") }
+    assert_eq!(*value.peek(), "fn a() {\n    b();\n    c();\n}\n}");
+    assert_eq!(sel.peek().0, sel.peek().1);
+}
+
+#[test]
+fn tab_indents_lines() {
+    let (mut h, value, sel, _) = code("a\nb\n\nc");
+    sel.set((0, 3));
+    h.key("Tab");
+    assert_eq!(*value.peek(), "    a\n    b\n\nc");
+    h.key("Tab");
+    h.key("Shift+Tab");
+    assert_eq!(*value.peek(), "    a\n    b\n\nc");
+    h.key("Shift+Tab");
+    assert_eq!((&**value.peek(), *sel.peek()), ("a\nb\n\nc", (0, 3)));
+    // The way out.
+    h.key("Escape");
+    assert!(!h.get("Code").focused);
+}
+
+#[test]
+fn the_caret_goes_up_and_down() {
+    let (mut h, _, sel, _) = code("long line\n\n  x\nlong line");
+    let at = |s: Signal<(usize, usize)>| s.peek().1;
+    sel.set((7, 7));
+    h.key("ArrowDown");
+    assert_eq!(at(sel), 10);
+    h.key("ArrowDown");
+    assert_eq!(at(sel), 14, "the end of a shorter line");
+    h.key("ArrowDown");
+    assert_eq!(at(sel), 22, "as far along as it started");
+    h.key("Home");
+    assert_eq!(at(sel), 15);
+    h.key("ArrowUp");
+    h.key("End");
+    h.key("Home");
+    assert_eq!(at(sel), 13, "the first letter");
+    h.key("Home");
+    assert_eq!(at(sel), 11);
+    h.key("ArrowLeft");
+    assert_eq!(at(sel), 10);
+    h.key("Ctrl+End");
+    h.key("Shift+ArrowUp");
+    assert_eq!(*sel.peek(), (24, 14));
+}
+
+#[test]
+fn pointers_pick_a_line() {
+    let (mut h, _, sel, _) = code("one two\nthree four\nfive");
+    let r = h.get("Code").rect;
+    let line = r.h / 3.0;
+    h.click_at(r.x + 300.0, r.y + line * 1.5);
+    assert_eq!(*sel.peek(), (18, 18));
+    h.send(Event::Down { id: 0, x: r.x, y: r.y + line * 0.5, touch: false, shift: false });
+    h.send(Event::Move { id: 0, x: r.x + 300.0, y: r.y + line * 2.5, touch: false });
+    h.send(Event::Up { id: 0, x: r.x + 300.0, y: r.y + line * 2.5, touch: false });
+    assert_eq!(*sel.peek(), (0, 23));
+    assert_eq!(h.stage.selected().as_deref(), Some("one two\nthree four\nfive"));
+    h.wait(500.0);
+    h.click_at(r.x + 12.0, r.y + line * 1.5);
+    h.click_at(r.x + 12.0, r.y + line * 1.5);
+    assert_eq!(*sel.peek(), (8, 13));
+}
+
+#[test]
+fn the_caret_stays_in_sight() {
+    let text: String = (0..60).map(|i| format!("line {i} {}\n", "wide ".repeat(i))).collect();
+    let (mut h, value, sel, _) = code(&text);
+    let seen = |h: &mut Harness| { h.wait(16.0); let c = h.stage.caret().unwrap(); c.x >= 0.0 && c.right() <= 400.0 && c.y >= 0.0 && c.bottom() <= 200.0 };
+    assert!(seen(&mut h));
+    h.key("Ctrl+End");
+    assert!(seen(&mut h));
+    h.key("ArrowLeft");
+    assert!(seen(&mut h), "far along a wide line");
+    sel.set((300, 300));
+    assert!(seen(&mut h), "wherever the app puts it");
+    // Looking elsewhere is fine until something is typed.
+    h.send(Event::Wheel { x: 100.0, y: 100.0, dy: 900.0 });
+    assert!(!seen(&mut h));
+    h.text("x");
+    assert!(seen(&mut h));
+    // Sideways too, by wheel or finger.
+    let shift = |h: &Harness| h.get("Code").field.unwrap().shift;
+    let was = shift(&h);
+    h.send(Event::Slide { x: 100.0, y: 100.0, dx: 50.0 });
+    assert_eq!(shift(&h), was + 50.0);
+    let before = *sel.peek();
+    h.send(Event::Down { id: 1, x: 200.0, y: 100.0, touch: true, shift: false });
+    h.send(Event::Move { id: 1, x: 150.0, y: 100.0, touch: true });
+    h.send(Event::Up { id: 1, x: 150.0, y: 100.0, touch: true });
+    assert_eq!((shift(&h), *sel.peek()), (was + 100.0, before));
+    assert!(value.peek().contains('x'));
+}
+
+/// Only what changed is set again, and the result has to be the same as from scratch.
+#[test]
+fn edits_match_a_fresh_start() {
+    let (mut h, value, sel, _) = code("a\nbb\nccc\n");
+    let mut seed = 7u32;
+    let mut next = |n: usize| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as usize % n };
+    for _ in 0..300 {
+        let n = value.peek().len();
+        sel.set((next(n + 1), next(n + 1)));
+        h.text(["x", "\n", "", "yy\nz", "\n\n", "wide"][next(6)]);
+        let (field, text) = (h.get("Code"), value.peek().clone());
+        let fresh = oi_ui::text::shape(&text, TextStyle { mono: true, ..Type::default().code });
+        assert_eq!(field.rect.h, fresh.height, "{text:?}");
+        let caret = h.stage.caret().unwrap();
+        let at = sel.peek().1;
+        assert_eq!((caret.x + field.field.unwrap().shift, caret.y - field.rect.y), (fresh.x_of(at), fresh.row_of(at) as f32 * fresh.line_height()), "{text:?} at {at}");
+    }
+}
+
+#[test]
+fn prose_wraps() {
+    let value = Signal::new(Str::from("some words that have to wrap around"));
+    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Prose::props().value(value)));
+    let tall = h.get("Prose").rect.h;
+    assert!(tall >= 48.0);
+    h.key("Tab");
+    h.key("Ctrl+a");
+    h.text("averyveryverylongwordwithnowheretobreakatall");
+    assert!(h.get("Prose").rect.h >= 48.0, "breaks a word rather than running out");
+    h.key("Ctrl+Home");
+    h.key("End");
+    h.key("ArrowDown");
+    assert!(h.stage.caret().unwrap().y > 20.0);
+}
+
+#[test]
+fn a_place_for_something_foreign() {
+    let open = Signal::new(true);
+    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Framed::props().open(open)));
+    let at = h.stage.foreign();
+    assert_eq!((&*at[0].name, at[0].rect.y, at[0].clip.bottom()), ("preview", 220.0, 300.0));
+    h.send(Event::Wheel { x: 100.0, y: 100.0, dy: 50.0 });
+    assert_eq!(h.stage.foreign()[0].rect.y, 170.0);
+    open.set(false);
+    h.wait(16.0);
+    assert!(h.stage.foreign().is_empty());
+}
