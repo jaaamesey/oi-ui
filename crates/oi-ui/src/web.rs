@@ -85,7 +85,7 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
         e.set_attribute("style", style).unwrap();
         e
     };
-    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:none;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
+    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
     let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
@@ -93,7 +93,7 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
-    let stage = Stage::new(measure(Window::default()), app);
+    let stage = Stage::new(measure(Window { w: 0.0, ..Default::default() }), app);
     HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
     listen();
     frame(now());
@@ -102,6 +102,9 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
 
 fn media(query: &str) -> Option<dom::MediaQueryList> { window().match_media(query).ok().flatten() }
 
+/// Whether the reader has pinched in. The browser does that zooming, by enlarging what's drawn.
+fn zoomed() -> bool { window().visual_viewport().is_some_and(|v| v.scale() > 1.01) }
+
 /// Reads everything the page knows about its surroundings.
 fn measure(old: Window) -> Window {
     let w = window();
@@ -109,11 +112,13 @@ fn measure(old: Window) -> Window {
     let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
     // The visual viewport shrinks when an on-screen keyboard opens; the page doesn't.
     let (vw, vh) = w.visual_viewport().map_or((number(w.inner_width()), number(w.inner_height())), |v| (v.width() * v.scale(), v.height() * v.scale()));
+    // Zooming in changes what's seen of the page, not its size.
+    let (vw, vh) = if zoomed() && old.w > 0.0 { (old.w, old.h) } else { (vw as f32, vh as f32) };
     let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
     let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
     let hash = w.location().hash().unwrap_or_default();
     Window {
-        w: vw as f32, h: vh as f32, scale: w.device_pixel_ratio() as f32,
+        w: vw, h: vh, scale: w.device_pixel_ratio() as f32,
         text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
         safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
         dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch: matches("(pointer: coarse)"),
@@ -154,12 +159,14 @@ fn listen() {
     });
     on(&canvas, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
     on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
-    // Focus is ours to move, and there are no compatibility mouse events or zoom gestures to want.
-    for name in ["mousedown", "touchstart", "touchend"] { on(&canvas, name, |e: dom::Event| e.prevent_default()) }
+    // Focus is ours to move, and there are no compatibility mouse events to want.
+    for name in ["mousedown", "touchend"] { on(&canvas, name, |e: dom::Event| e.prevent_default()) }
     on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
-        e.prevent_default();
+        let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
-        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit })
+        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit });
+        // Zoomed in, whatever the interface has no use for moves the view.
+        if !zoomed() || (writes() != before && e.delta_y().abs() > e.delta_x().abs()) { e.prevent_default() }
     });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
@@ -188,7 +195,7 @@ fn listen() {
     if let Some(v) = window().visual_viewport() {
         on(&v, "resize", resized);
         // Browsers scroll to reveal a focused input; the canvas already shows it.
-        on(&v, "scroll", |_: dom::Event| window().scroll_to_with_x_and_y(0.0, 0.0));
+        on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
     }
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }

@@ -95,6 +95,18 @@ try {
   await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
   assert.match(await phone.see(), /"1 left"/);
   await shot(phone.page, "web-phone");
+  // Pinching in enlarges the picture and nothing else: same layout, still usable, and back out again.
+  const cdp = await phone.page.context().newCDPSession(phone.page);
+  const pinch = (scaleFactor) => cdp.send("Input.synthesizePinchGesture", { x: 195, y: 300, scaleFactor });
+  const zoom = () => phone.page.evaluate(() => visualViewport.scale);
+  const before = await phone.see();
+  await pinch(2);
+  assert(await zoom() > 1.5, "a pinch zooms in");
+  await shot(phone.page, "web-zoomed");
+  assert.equal(await phone.see(), before);
+  await pinch(0.3);
+  assert.equal(await zoom(), 1);
+  assert.equal(await phone.see(), before);
   // Phones take the graphics device from tabs in the background.
   await phone.page.evaluate(() => window.oi("lose"));
   await phone.page.waitForTimeout(1000);
