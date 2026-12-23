@@ -66,7 +66,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Japanese and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
+**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
 
 ```rust,ignore
 oi_ui::launch!(App, fonts: [
@@ -100,7 +100,7 @@ All four requests go out together; only what needs an earlier answer waits for i
 
 **Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, be it fonts, pictures or anything awaited, once: later arrivals never bring it back. On an `<img>` it's for that picture alone. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
 
-**Scrolling** is [iOS's](crates/oi-ui/src/input.rs), under a finger and a trackpad alike: a list pulled past its end stays there until you let go. Scroll bars are always there for a mouse or trackpad, and only while scrolling for fingers.
+**Scrolling** is [iOS's](crates/oi-ui/src/input.rs), under a finger, and in a window under a trackpad too: a list pulled past its end stays there until you let go. On the web a trackpad's movement is the browser's, and lists stop at their edges. Scroll bars are always there for a mouse or trackpad, and only while scrolling for fingers.
 
 **On the web,** accessibility and input go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side, and [costs little](BENCHMARKS.md), so it's always on.
 
@@ -139,8 +139,7 @@ tools/wayland.py check
 - [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.
-- Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words.
-- Only Safari, since 26.2, says at once when fingers leave a trackpad. Elsewhere that's [guessed](crates/oi-ui/src/coasting.rs). In older Safaris, and while zoomed in, a stretched list goes back once the fingers have been still for 150 ms, even if they're still there.
+- Scripts we ship no font for, like Tamil, are drawn by the browser a word at a time, so the caret skips over whole words. Thai may break lines inside words.
 - `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.

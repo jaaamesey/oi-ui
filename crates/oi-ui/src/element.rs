@@ -280,10 +280,14 @@ pub fn bind<T: PartialEq + Clone + 'static>(f: impl Fn() -> Option<T> + 'static)
     })
 }
 
+/// Which row of a `for` this is when it has no `key`: a list's own item, wherever it moves, or a plain value by its place.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Nth { Item(Id), At(usize) }
+
 struct Kept<T: 'static> { scope: Scope, kids: Vec<Child>, item: Signal<T>, owned: bool }
 
 /// `for`: rows are kept by key, so they move instead of being rebuilt.
-pub fn each<S: Each, K: Ord + Clone + 'static>(list: impl Fn() -> S + 'static, key: impl Fn(Signal<S::Item>, usize) -> K + 'static, build: impl Fn(Signal<S::Item>) + 'static)
+pub fn each<S: Each, K: Ord + Clone + 'static>(list: impl Fn() -> S + 'static, key: impl Fn(Signal<S::Item>, Nth) -> K + 'static, build: impl Fn(Signal<S::Item>) + 'static)
 where S::Item: Clone + PartialEq {
     let (home, parent) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()));
     let kept: RefCell<BTreeMap<K, Kept<S::Item>>> = RefCell::default();
@@ -296,7 +300,7 @@ where S::Item: Clone + PartialEq {
                 Row::Item(s) => (None, s, false),
                 Row::Value(v) => { let s = home.run(Scope::new); (Some(s), s.run(|| Signal::new(v)), true) }
             };
-            let k = key(item, i);
+            let k = key(item, if owned { Nth::At(i) } else { Nth::Item(item.id) });
             if new.contains_key(&k) { warn("two rows of a `for` share a key, so only the first is shown".into()); continue }
             let row = match old.remove(&k) {
                 Some(r) if r.owned && owned => {

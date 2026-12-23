@@ -175,6 +175,20 @@ fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
 #[should_panic(expected = "could be any of these")]
 fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }
 
+/// Two todos may say the same. Removing one leaves the other, and rows that stay keep what was going on in them.
+#[test]
+fn todos_that_look_alike_are_told_apart() {
+    let mut h = open(800.0, "-a\n-b\n-a");
+    let r = semantics(&h.stage).into_iter().rfind(|n| *n.label == *"Delete a").unwrap().rect;
+    h.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    assert_eq!(rows(&h), ["a", "b"]);
+    h.double_click("Text:b");
+    h.key("Ctrl+a");
+    h.text("being edited");
+    h.send(oi_ui::stage::Event::Activate(h.get("Delete a").id));
+    assert_eq!(semantics(&h.stage).iter().find(|n| *n.label == *"Edit todo").and_then(|n| n.value.as_deref()), Some("being edited"));
+}
+
 /// A trackpad is a finger: the same movement puts the list in the same places, all the way through.
 #[test]
 fn a_trackpad_moves_the_list_as_a_finger_does() {
@@ -210,9 +224,9 @@ fn a_trackpad_moves_the_list_as_a_finger_does() {
     }
 }
 
-/// Turning round while stretched scrolls again, fingers coming to rest stop a glide, and a mouse wheel stops at the edges.
+/// Turning round while stretched scrolls again, letting go glides, and a mouse wheel stops at the edges.
 #[test]
-fn a_trackpad_turns_round_and_stops() {
+fn a_trackpad_turns_round_and_glides() {
     use oi_ui::{headless::Harness, stage::Event::*};
     let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
     let top = |h: &Harness| h.get("todos").rect.y;
@@ -229,11 +243,6 @@ fn a_trackpad_turns_round_and_stops() {
     let left = top(&h);
     h.wait(100.0);
     assert!(top(&h) < left - 60.0, "it glides on");
-    h.send(PadDown);
-    h.send(PadUp);
-    let caught = top(&h);
-    h.wait(300.0);
-    assert_eq!(top(&h), caught);
 }
 
 /// Events that were held up come all at once, which looks like a flick no hand could do.

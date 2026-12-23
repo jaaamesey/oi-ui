@@ -26,6 +26,14 @@ impl<T: 'static> List<T> {
         let s = self.scope.run(|| Signal::new(item));
         self.items.update(|v| v.insert(at, s))
     }
+    /// Removes one item, and only that one, however alike others are.
+    pub fn remove(&self, item: Signal<T>) {
+        let mut keep = (*self.items.peek()).clone();
+        let Some(at) = keep.iter().position(|s| *s == item) else { return };
+        keep.remove(at);
+        self.items.set(keep);
+        dispose_later(item.id)
+    }
     /// Keeps the items `f` accepts and removes the rest.
     pub fn retain(&self, f: impl Fn(&T) -> bool) {
         let (keep, gone): (Vec<_>, Vec<_>) = self.items.peek().iter().partition(|s| f(&s.peek()));

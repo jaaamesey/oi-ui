@@ -5,30 +5,19 @@ use alloc::{format, string::String, vec::Vec};
 use oi_ui::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Todo { pub id: u32, pub title: Str, pub done: bool }
-
-/// Which todos are listed. Lives in the route, so back, reload and links work.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Show { All, Active, Completed }
-
-impl Show {
-    fn of(route: &str) -> Self { match route { "/active" => Show::Active, "/completed" => Show::Completed, _ => Show::All } }
-    fn route(self) -> Str { match self { Show::All => "/", Show::Active => "/active", Show::Completed => "/completed" }.into() }
-    fn name(self) -> Str { match self { Show::All => "All", Show::Active => "Active", Show::Completed => "Completed" }.into() }
-    fn admits(self, t: &Todo) -> bool { match self { Show::All => true, Show::Active => !t.done, Show::Completed => t.done } }
-}
+pub struct Todo { pub title: Str, pub done: bool }
 
 fn load() -> List<Todo> {
     let saved = storage::load("todos").unwrap_or_default();
-    let todo = |(i, line): (usize, &str)| line.split_at_checked(1).map(|(done, title)| Todo { id: i as u32, title: title.into(), done: done == "x" });
-    saved.lines().enumerate().filter_map(todo).collect()
+    saved.lines().filter_map(|l| l.split_at_checked(1)).map(|(done, title)| Todo { title: title.into(), done: done == "x" }).collect()
 }
 fn save(todos: &[Todo]) {
     let lines: Vec<String> = todos.iter().map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title)).collect();
     storage::save("todos", lines.join("\n"))
 }
-fn next_id(todos: List<Todo>) -> u32 { todos.snapshot().iter().map(|t| t.id + 1).max().unwrap_or(0) }
 
+/// What can be listed, and the route that lists it, so back, reload and links work.
+const FILTERS: [(&str, &str); 3] = [("All", "/"), ("Active", "/active"), ("Completed", "/completed")];
 const CROSS: &str = "M7 7 L17 17 M17 7 L7 17";
 const CHECK_ALL: &str = "M1.5 12.5 L6.5 17.5 L15.5 7.5 M11.5 16.5 L12.5 17.5 L22 7.5";
 
@@ -46,23 +35,24 @@ ui! {
         </>
 
     Card(todos: List<Todo>, window: Window) =
-        show := Show::of(&window.route)
-        visible := todos.filter(|t| show.admits(t))
+        active := window.route == "/active"
+        completed := window.route == "/completed"
+        visible := todos.filter(|t| if active { !t.done } else { t.done || !completed })
         left := todos.filter(|t| !t.done).len()
 
         <v bg=surface r=xl shadow=2 clip>
             <NewTodo todos left />
-            for t in visible key t.id {
+            for t in visible {
                 <divider />
-                <Row t onRemove={|| todos.retain(|x| x.id != t.id)} />
+                <Row t onRemove={|| todos.remove(t)} />
             }
             if visible.is_empty() && !todos.is_empty() {
                 <divider />
-                <text py=8 place=center color=on_surface_faint>{if show == Show::Active { "Nothing left to do" } else { "Nothing completed yet" }}</>
+                <text py=8 place=center color=on_surface_faint>{if active { "Nothing left to do" } else { "Nothing completed yet" }}</>
             }
             if !todos.is_empty() {
                 <divider />
-                <Footer todos left show onShow={|s: Show| window.route = s.route()} />
+                <Footer todos left window />
             }
         </>
 
@@ -71,7 +61,7 @@ ui! {
         focused := true
         add := || {
             if !draft.trim().is_empty() {
-                todos.push(Todo { id: next_id(todos), title: draft.trim().into(), done: false });
+                todos.push(Todo { title: draft.trim().into(), done: false });
                 draft = ""
             }
         }
@@ -120,7 +110,7 @@ ui! {
             </>
         </>
 
-    Footer(todos: List<Todo>, left: usize, show: Show, on_show: On<Show>) =
+    Footer(todos: List<Todo>, left: usize, window: Window) =
         // The words depend on the room, not on the screen.
         roomy := space.w > 148
         noun := if left == 1 { "item" } else { "items" }
@@ -131,18 +121,19 @@ ui! {
             <h justify=between gap=2>
                 // Equal fills either side keep the filters in the middle.
                 <text w=fill style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
-                if roomy { <Filters show onShow /> }
+                if roomy { <Filters window /> }
                 <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
                     <btn look=plain disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
                 </>
             </>
-            if !roomy { <v place=center><Filters show onShow /></> }
+            if !roomy { <v place=center><Filters window /></> }
         </>
 
-    Filters(show: Show, on_show: On<Show>) =
+    Filters(window: Window) =
+        route := if window.route.is_empty() { "/" } else { window.route }
         <h gap=1>
-            for s in [Show::All, Show::Active, Show::Completed] {
-                <btn look={if s == show { soft } else { plain }} onClick={|| on_show(s)}>{s.name()}</>
+            for f in FILTERS {
+                <btn look={if route == f.1 { soft } else { plain }} onClick={|| window.route = "{f.1}"}>{f.0}</>
             }
         </>
 }

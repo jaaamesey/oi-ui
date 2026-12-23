@@ -7,7 +7,7 @@ pub struct Str(Rc<str>);
 
 impl Str {
     /// This, or something else if it's empty.
-    pub fn or(self, other: impl Into<Str>) -> Str { if self.is_empty() { other.into() } else { self } }
+    pub fn or(&self, other: impl Into<Str>) -> Str { if self.is_empty() { other.into() } else { self.clone() } }
 }
 impl Default for Str { fn default() -> Self { "".into() } }
 impl Deref for Str { type Target = str; fn deref(&self) -> &str { &self.0 } }
