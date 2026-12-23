@@ -37,7 +37,7 @@ pub enum Item {
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
-    Text { text: Shaped, x: f32, y: f32, color: Color, inks: Inks },
+    Text { text: Shaped, x: f32, y: f32, color: Color, inks: Option<Inks> },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
     /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
     Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, squircle: bool },
@@ -68,7 +68,7 @@ impl El {
         if let Some(c) = self.style.ink() { return c.get() }
         self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
     }
-    pub(crate) fn inks(&self) -> Inks { val(self.style.inks(), Rc::new([])) }
+    pub(crate) fn inks(&self) -> Option<Inks> { self.style.inks().map(|i| i.get()) }
     pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
 
     pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {

@@ -213,7 +213,7 @@ impl El {
         }
         if empty {
             let hint = crate::text::shape(&val(self.style.placeholder(), "".into()), self.text_style());
-            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint, inks: Rc::new([]) });
+            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint, inks: None });
         } else {
             out.push(Item::Text { text: (*s).clone(), x: left, y: top, color, inks: self.inks() });
         }

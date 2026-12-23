@@ -177,7 +177,7 @@ impl Gpu {
                     out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, corner], ..base })
                 }
                 Item::Text { text, x, y, color, inks } => {
-                    let color = paint(*color);
+                    let (color, inks) = (paint(*color), inks.as_deref().unwrap_or_default());
                     // Only lines in sight: the rest of a long text costs nothing.
                     let top = c.clip.rect.y - c.y - y;
                     let mut fits = true;
