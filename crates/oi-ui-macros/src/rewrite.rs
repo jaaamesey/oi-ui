@@ -88,11 +88,10 @@ impl VisitMut for Rewriter {
             }
             Expr::Assign(a) => {
                 strings(&mut a.right);
-                // A name has a type of its own, so it can be turned into the one wanted here.
-                let named = matches!(*a.right, Expr::Path(_));
+                let typed = is_typed(&a.right);
                 self.visit_expr_mut(&mut a.right);
                 let right = &a.right;
-                let right = if named { quote!(::core::convert::Into::into(#right)) } else { quote!(#right) };
+                let right = if typed { quote!(::core::convert::Into::into(#right)) } else { quote!(#right) };
                 match self.place(&a.left) {
                     Some(s) => *e = parse_quote_spanned!(a.left.span()=> { let __v = #right; #s.set(__v) }),
                     None => self.visit_expr_mut(&mut a.left),
@@ -205,11 +204,44 @@ fn strings(e: &mut Expr) {
     }
 }
 
-/// Among a call's arguments, only text with `{values}` in it. The rest may be wanted as it is.
+/// Whether something has a type of its own, so it can be turned into the one that's wanted: a constant, a
+/// variable, or what a plain function returns. Not `None` or `Vec::new()`, which wait to be told.
+fn is_typed(e: &Expr) -> bool {
+    let path = match e { Expr::Path(p) => p, Expr::Call(c) => match &*c.func { Expr::Path(p) => p, _ => return false }, _ => return false };
+    let names: Vec<_> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let constant = names.last().is_some_and(|n| n.len() > 1 && !n.contains(char::is_lowercase));
+    constant && matches!(e, Expr::Path(_)) || names.iter().all(|n| n.starts_with(char::is_lowercase))
+}
+
+/// Among a call's arguments, only text with `{values}` in it. The rest may be wanted as it is, like the
+/// brace in `text.find("{")`, or anything in a raw string.
 fn filled(e: &mut Expr) {
     match e {
-        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value().contains('{') => strings(e),
+        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => {
+            let raw = s.token().to_string().starts_with('r');
+            if !raw && interpolate(&[Part::Text(s.clone())]).is_ok_and(|e| matches!(e, Expr::Call(c) if matches!(c.args[0], Expr::Macro(_)))) { strings(e) }
+        }
         Expr::Reference(r) => filled(&mut r.expr),
+        _ => {}
+    }
+}
+
+/// Bare words at the ends of an `if` or `match`: `look={if on { soft } else { plain }}`.
+pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
+    let last = |b: &mut syn::Block, scope: &Scope| if let [syn::Stmt::Expr(e, None)] = &mut b.stmts[..] { ends(e, scope, word) };
+    fn ends(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
+        match name(e) {
+            Some(n) => if scope.get(n).is_none() && n.to_string().starts_with(char::is_lowercase) { *e = word(n) },
+            None => words(e, scope, word),
+        }
+    }
+    let without = |names: Vec<Ident>| { let mut s = scope.clone(); names.iter().for_each(|n| s.add(n, Kind::Signal)); s };
+    match e {
+        Expr::If(i) => {
+            last(&mut i.then_branch, &without(lets(&i.cond)));
+            match i.else_branch.as_mut().map(|e| &mut *e.1) { Some(Expr::Block(b)) => last(&mut b.block, scope), Some(e) => words(e, scope, word), None => {} }
+        }
+        Expr::Match(m) => m.arms.iter_mut().for_each(|a| ends(&mut a.body, &without(bindings(&a.pat)), word)),
         _ => {}
     }
 }

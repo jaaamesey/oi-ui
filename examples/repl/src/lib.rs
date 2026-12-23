@@ -31,10 +31,7 @@ const BACK: &str = "M4 9 H14 a5.5 5.5 0 0 1 0 11 H8 M8 5 L4 9 L8 13";
 const INDENT: &str = "M4 5 V19 M8 12 H20 M15 7 L20 12 L15 17";
 
 fn example(tab: Str) -> &'static str { EXAMPLES.iter().find(|e| tab == e.0).map_or("", |e| e.1) }
-fn tabs(open: Str) -> Vec<Str> {
-    let shared = open == SHARED || storage::load("code/Shared").is_some();
-    EXAMPLES.iter().map(|e| e.0).chain(shared.then_some(SHARED)).map(Str::from).collect()
-}
+fn tabs(shared: bool) -> Vec<Str> { EXAMPLES.iter().map(|e| e.0).chain(shared.then_some(SHARED)).map(Str::from).collect() }
 
 oi_ui::launch!(App);
 
@@ -48,11 +45,12 @@ ui! {
         view := "Code"
         wide := space.w > 200
 
-        // Goes to the preview when there's something to see, if someone asked for it.
+        // Once built, goes to where there's something to see, if someone asked for it.
         start := |asked: bool| {
             built = source;
+            status = Status::Building("Compiling".into(), 0.0);
             build(source, |now| {
-                if asked && !matches!(now, Status::Building(..)) { view = if matches!(now, Status::Failed(_)) { "Code" } else { "Preview" } }
+                if asked && status.is_building() && !now.is_building() { view = if matches!(now, Status::Failed(_)) { "Code" } else { "Preview" } }
                 status = now
             })
         }
@@ -61,7 +59,7 @@ ui! {
         share := || {
             window.route = share::write(source);
             followed = window.route;
-            copy("{if window.address.is_empty() { HOME.into() } else { window.address }}#{window.route}");
+            copy("{window.address.or(HOME)}#{window.route}");
             copied = source
         }
         // A link opens in a tab of its own, once. After that, what was changed since is what counts.
@@ -85,12 +83,12 @@ ui! {
 
         <h px=3 py=2 gap=2 wrap>
             if wide { <text style=title color=primary role=heading>"oi"</> }
-            <Tabs names={tabs(tab)} value={tab} />
-            if edited { <IconBtn path={BACK} label="Undo all changes to {tab}" size=8 onClick={|| source = example(tab).into()} /> }
+            <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={tab} />
+            if edited { <IconBtn path={BACK} label="Undo all changes to {tab}" size=8 onClick={|| source = example(tab)} /> }
             <h w=fill justify=end gap=2>
                 if !wide { <Tabs names={["Code", "Preview"]} value={view} /> <v w=fill /> }
                 <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy a link to this" }} size=8 onClick={on_share} />
-                <btn look={if fresh { Look::Soft } else { Look::Filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
+                <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
             </>
         </>
 

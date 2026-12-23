@@ -1,6 +1,6 @@
 //! Text editing and scrolling: state that lives on elements.
-use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, reshape, scale, word_around, word_from}, theme::{Color, Palette, TextStyle}, window::Live};
-use alloc::{format, rc::{Rc, Weak}, string::String, vec::Vec};
+use crate::{Str, animate::clocks, element::*, indent::{self, Change}, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, reshape, scale, word_around, word_from}, theme::{Color, Palette, TextStyle}, window::Live};
+use alloc::{format, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, RefCell}, ops::Range};
 
 /// Caret and selection of one text field, as byte offsets into its value.
@@ -67,6 +67,12 @@ impl El {
         value.set(new);
         edit.select(r.start + text.len(), r.start + text.len());
     }
+    fn change(self: &Rc<Self>, c: Change) {
+        let Some(edit) = &self.edit else { return };
+        edit.select(c.range.start, c.range.end);
+        self.insert(&c.text);
+        edit.select(c.select.0, c.select.1);
+    }
     /// Leaves whatever is being composed as it is.
     pub(crate) fn settle(&self) { if let Some(e) = &self.edit && e.marked.peek().0 != e.marked.peek().1 { e.marked.set((0, 0)) } }
     fn step_back(&self, redo: bool) {
@@ -111,7 +117,7 @@ impl El {
         let Some(edit) = &self.edit else { return false };
         let (s, text, (from, at)) = (self.lines(), self.text_value(), *edit.at.peek());
         let go = |to: usize| edit.select(if shift { from } else { to }, to);
-        let multiline = self.multiline();
+        let (multiline, step) = (self.multiline(), self.style.indent().map(|i| i.get()));
         match key {
             "ArrowLeft" | "ArrowRight" if word => go(word_from(&text, at, (key == "ArrowRight") != s.rtl())),
             // Letting go of a selection leaves the caret at that end of it.
@@ -127,48 +133,21 @@ impl El {
             "Home" | "End" if word || !multiline => go(if key == "Home" { 0 } else { text.len() }),
             "End" => go(s.row_range(s.row_of(at)).end),
             // The first letter, and then the very start.
-            "Home" => { let r = s.row_range(s.row_of(at)); let first = r.start + indent(&text[r.clone()]).len(); go(if at == first { r.start } else { first }) }
+            "Home" => { let r = s.row_range(s.row_of(at)); let first = r.start + indent::lead(&text[r.clone()]).len(); go(if at == first { r.start } else { first }) }
             "a" if word => edit.select(0, text.len()),
             "z" | "Z" | "y" if word => self.step_back(shift || key == "y"),
-            "Enter" if multiline && !word => {
-                let r = edit.range();
-                let start = line_start(&text, r.start);
-                let mut new = format!("\n{}", indent(&text[start..r.start]));
-                if let Some(step) = self.style.indent() {
-                    let (opens, closes) = (text[..r.start].ends_with(['{', '(', '[', '>', '=']) && !text[..r.start].ends_with("/>"), text[r.end..].starts_with(['}', ')', ']']) || text[r.end..].starts_with("</"));
-                    let outer = new.len();
-                    if opens { new.push_str(&step.get()) }
-                    if opens && closes {
-                        // What closes goes on a line of its own.
-                        let caret = r.start + new.len();
-                        let outer: Str = new[..outer].into();
-                        new.push_str(&outer);
-                        self.insert(&new);
-                        edit.select(caret, caret);
-                        return true
-                    }
-                }
-                self.insert(&new)
-            }
-            "Tab" if !word && let Some(step) = self.style.indent() => {
-                let (step, r) = (step.get(), edit.range());
-                if !shift && !text[r.clone()].contains('\n') { self.insert(&step); return true }
-                let start = line_start(&text, r.start);
-                // A line that's only touched at its start isn't part of it.
-                let end = if r.end > r.start && text[..r.end].ends_with('\n') { r.end - 1 } else { r.end };
-                let end = text[end..].find('\n').map_or(text.len(), |i| end + i);
-                let new: Vec<String> = text[start..end].split('\n').map(|l| if shift { l[indent(l).len().min(step.len())..].into() } else if l.is_empty() { String::new() } else { format!("{step}{l}") }).collect();
-                let new = new.join("\n");
-                let caret = (r.start + new.len()).saturating_sub(end - start).max(start);
-                edit.select(start, end);
-                self.insert(&new);
-                if r.is_empty() { edit.select(caret, caret) } else { edit.select(start, start + new.len()) }
-            }
+            "Enter" if multiline && !word => self.change(indent::enter(&text, edit.range(), step.as_deref())),
+            "Tab" if !word && let Some(step) = step => self.change(indent::tab(&text, edit.range(), &step, shift)),
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
-                // Back over a step of indent at once.
-                let step = self.style.indent().map(|i| i.get()).filter(|i| !on && !i.is_empty() && { let before = &text[line_start(&text, at)..at]; !before.is_empty() && before.len() % i.len() == 0 && before.trim_start().is_empty() });
-                if at == from { edit.select(at, if word { word_from(&text, at, on) } else if let Some(i) = step { at - i.len() } else { s.step(at, on, false) }) }
+                if at == from {
+                    let to = match &step {
+                        _ if word => word_from(&text, at, on),
+                        Some(step) if !on && indent::on_a_step(&text, at, step) => at - step.len(),
+                        _ => s.step(at, on, false),
+                    };
+                    edit.select(at, to)
+                }
                 self.insert("")
             }
             _ => return false,
@@ -244,8 +223,6 @@ impl El {
         }
     }
 }
-fn line_start(text: &str, at: usize) -> usize { text[..at].rfind('\n').map_or(0, |i| i + 1) }
-fn indent(line: &str) -> &str { &line[..line.len() - line.trim_start_matches([' ', '\t']).len()] }
 
 /// How far a scroller's content has moved up, kept in range unless a finger or bounce is moving it.
 pub(crate) fn scroll_offset(el: &Rc<El>) -> f32 {

@@ -153,13 +153,15 @@ try {
         return { wasm: new TextEncoder().encode(source.slice(0, 40)) };
       }` }));
       await page.route("**/preview.html", (r) => r.fulfill({ contentType: "text/html", body: `<body style="background:#def">nothing<script>
-        addEventListener("message", (e) => { document.body.textContent = new TextDecoder().decode(e.data.wasm); e.source.postMessage({ running: true }, "*") })</script>` }));
+        let runs = 0;
+        addEventListener("message", (e) => { document.body.textContent = ++runs + ": " + new TextDecoder().decode(e.data.wasm); e.source.postMessage({ running: true }, "*") });
+        setTimeout(() => parent.postMessage({ ready: true }, "*"), 200)</script>` }));
     };
     const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${server.url}repl/`, "Your code", stub);
     const press = async (l) => small ? page.touchscreen.tap(...(await centre(l))) : click_(page, await centre(l));
     const code = page.getByRole("textbox", { name: "Your code" }), hole = page.locator("#preview");
     const shows = (t) => until(async () => (await page.frameLocator("#preview").locator("body").textContent()).includes(t), `the preview shows ${t}`);
-    await shows("use oi_ui");
+    await shows("1: use oi_ui");
     if (small) { assert(!(await hole.isVisible()), "the code covers a phone"); await press(page.getByRole("radio", { name: "Preview" })) }
     await until(() => hole.isVisible(), "the preview is there");
     const [at, want] = [await hole.boundingBox(), await page.evaluate(() => [innerWidth, innerHeight])];
@@ -186,10 +188,33 @@ try {
     await until(async () => !(await code.inputValue()).endsWith(small ? "&" : "oops"), "undo");
     await press(page.getByRole("button", { name: "Copy a link" }));
     await until(async () => (await page.evaluate(() => location.hash)).startsWith("#code="), "the link is in the address");
+    // Every run gets a page of its own, in the same place, since a program can't be unloaded.
+    for (const next of ["fn first() {}", "fn second() {}"]) {
+      // The preview goes a frame after the tap, sooner than a finger could be back.
+      if (small) { await press(page.getByRole("radio", { name: "Code" })); await until(async () => !(await hole.isVisible()), "the preview makes way") }
+      await press(code);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(next);
+      await press(page.getByRole("button", { name: "Run" }));
+      await until(() => hole.isVisible(), "a run shows the preview");
+      await shows("1: " + next);
+      assert.deepEqual(await hole.boundingBox(), at);
+    }
+    if (small) await press(page.getByRole("radio", { name: "Code" }));
     const typed = await code.inputValue();
     await page.reload();
     await page.waitForFunction(() => window.oi?.("see").includes("Your code"));
     await until(async () => (await code.inputValue()) === typed, "a reload keeps the code");
+    await page.close();
+  }
+
+  // An app in a sandboxed frame has no storage, which mustn't stop it.
+  {
+    const page = await (await browser.newContext()).newPage();
+    await page.route("**/*", async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), "access-control-allow-origin": "*" } }) });
+    await page.route("**/outside.html", (r) => r.fulfill({ contentType: "text/html", body: `<iframe src="${url}" sandbox="allow-scripts" style="width:600px;height:400px">` }));
+    await page.goto(new URL("/outside.html", url).href);
+    await count(page.frameLocator("iframe").getByRole("textbox", { name: "What needs to be done?" }), 1);
     await page.close();
   }
 

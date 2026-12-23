@@ -5,7 +5,7 @@ oi_ui::launch!(App);
 ui! {
     App() =
         on := false
-        t := use_ease(if on { 1.0 } else { 0.0 }, 600)
+        t := use_ease(on, 600)
 
         <page width=100>
             <text role=heading style=headline>"Motion"</>

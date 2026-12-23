@@ -8,12 +8,28 @@ use oi_ui::prelude::*;
 pub struct Problem { pub at: Range<usize>, pub line: usize, pub message: Str, pub error: bool }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Status { Idle, /** What's going on, and how much of it is done, from 0 to 1. */ Building(Str, f32), Starting, Running, /** It didn't get as far as running. */ Failed(Vec<Problem>), Stopped(Str) }
+pub enum Status {
+    Idle,
+    /// What's going on, and how much of it is done, from 0 to 1.
+    Building(Str, f32),
+    Starting,
+    Running,
+    /// It didn't get as far as running.
+    Failed(Vec<Problem>),
+    /// It ran, or the compiler did, until this.
+    Stopped(Str),
+}
 impl Status {
+    pub fn is_building(&self) -> bool { matches!(self, Status::Building(..)) }
     pub fn problems(&self) -> Vec<Problem> { if let Status::Failed(p) = self { p.clone() } else { Vec::new() } }
-    /// What there is to wait for, if anything.
+    /// What there is to wait for, or nothing.
     pub fn doing(&self) -> Str {
-        match self { Status::Building(what, done) if *done > 0.0 => alloc::format!("{what} {:.0}%", done * 100.0).into(), Status::Building(what, _) => what.clone(), Status::Starting => "Starting".into(), _ => "".into() }
+        match self {
+            Status::Building(stage, 0.0) => stage.clone(),
+            Status::Building(stage, done) => alloc::format!("{stage} {:.0}%", done * 100.0).into(),
+            Status::Starting => "Starting".into(),
+            _ => Str::default(),
+        }
     }
 }
 
