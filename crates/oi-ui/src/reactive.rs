@@ -464,6 +464,28 @@ impl From<f64> for Signal<Num> { fn from(v: f64) -> Self { Signal::new(v.into())
 impl From<&str> for Signal<Str> { fn from(v: &str) -> Self { Signal::new(v.into()) } }
 impl From<Signal<&'static str>> for Signal<Str> { fn from(v: Signal<&'static str>) -> Self { Signal::named("text", move || (*v.it()).into()) } }
 
+/// What `ui!` calls a method on when it's written on a signal. Options and results are mostly used up by their
+/// methods, as in `name.unwrap_or_default()`, so those come as a copy; anything else is only looked at.
+#[doc(hidden)]
+pub trait Look<T: 'static>: Sized { fn look(self) -> Seen<T>; }
+impl<T: 'static> Look<T> for Signal<T> {
+    #[track_caller]
+    fn look(self) -> Seen<T> { Seen(self.it()) }
+}
+// Rust prefers these to the trait's.
+impl<T: Clone + 'static> Signal<Option<T>> {
+    #[doc(hidden)] #[track_caller]
+    pub fn look(self) -> Option<T> { self.get() }
+}
+impl<T: Clone + 'static, E: Clone + 'static> Signal<Result<T, E>> {
+    #[doc(hidden)] #[track_caller]
+    pub fn look(self) -> Result<T, E> { self.get() }
+}
+/// Has no methods of its own that could stand in front of the value's, as `Rc` does with `min` or `cmp`.
+#[doc(hidden)]
+pub struct Seen<T>(Rc<T>);
+impl<T> core::ops::Deref for Seen<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
+
 impl<T: 'static> Signal<T> {
     fn from_id(id: Id) -> Self { Signal { id, t: PhantomData } }
 

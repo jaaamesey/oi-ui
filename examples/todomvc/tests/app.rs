@@ -175,6 +175,20 @@ fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
 #[should_panic(expected = "could be any of these")]
 fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }
 
+/// Two todos may say the same. Removing one leaves the other, and rows that stay keep what was going on in them.
+#[test]
+fn todos_that_look_alike_are_told_apart() {
+    let mut h = open(800.0, "-a\n-b\n-a");
+    let r = semantics(&h.stage).into_iter().filter(|n| *n.label == *"Delete a").last().unwrap().rect;
+    h.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    assert_eq!(rows(&h), ["a", "b"]);
+    h.double_click("Text:b");
+    h.key("Ctrl+a");
+    h.text("being edited");
+    h.send(oi_ui::stage::Event::Activate(h.get("Delete a").id));
+    assert_eq!(semantics(&h.stage).iter().find(|n| *n.label == *"Edit todo").and_then(|n| n.value.as_deref()), Some("being edited"));
+}
+
 /// A trackpad is a finger: the same movement puts the list in the same places, all the way through.
 #[test]
 fn a_trackpad_moves_the_list_as_a_finger_does() {

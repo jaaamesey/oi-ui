@@ -105,14 +105,14 @@ impl VisitMut for Rewriter {
             }
             Expr::MethodCall(m) => {
                 self.calls = true;
-                m.args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                // Lists take out the item itself, not whatever equals it.
+                let whole = m.method == "remove" && self.place(&m.receiver).is_some() && m.args.len() == 1 && name(&m.args[0]).is_some_and(|n| self.scope.get(n) == Some(Kind::Signal));
+                if !whole { m.args.iter_mut().for_each(|a| self.visit_expr_mut(a)) }
                 match self.place(&m.receiver) {
                     Some(s) => {
                         self.reads = true;
                         let direct = m.method == "peek" || m.method == "update";
-                        // These use up what they're called on, so they get their own.
-                        let takes = ["clone", "unwrap", "unwrap_or", "unwrap_or_else", "unwrap_or_default", "expect", "map", "map_or", "and_then", "or", "or_else", "ok", "ok_or"].iter().any(|n| m.method == n);
-                        *m.receiver = if direct { parse_quote!(#s) } else if takes { parse_quote_spanned!(m.receiver.span()=> #s.get()) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) };
+                        *m.receiver = if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #s.look() }) };
                     }
                     None => self.visit_expr_mut(&mut m.receiver),
                 }
