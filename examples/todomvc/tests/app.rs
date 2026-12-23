@@ -72,7 +72,7 @@ fn a_finger_stops_a_moving_list_dead() {
     let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
     // Once in the middle, and once while bouncing off the top edge.
     for (by, ms) in [(-400.0, 200.0), (500.0, 60.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6, smooth: false });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
         h.swipe(200.0, 300.0, by);
         h.wait(ms);
         let at = top(&h);
@@ -111,7 +111,7 @@ fn the_scroll_bar_can_be_dragged() {
     let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
     let height = h.stage.window.peek().h;
     for (touch, rest) in [(false, 0.0), (true, 200.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0, smooth: false });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
         let at = top(&h);
         h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
         h.wait(rest);
@@ -122,11 +122,11 @@ fn the_scroll_bar_can_be_dragged() {
         h.send(Move { id: 1, x: 300.0, y: 5000.0, touch });
         assert!(h.get("300 left").rect.y < height, "the end of the bar is the end of the list");
         h.send(Up { id: 1, x: 300.0, y: 5000.0, touch });
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6, smooth: false });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
     }
     // Letting go of the bar mid-flick keeps the list going for a while. With a mouse it stays put.
     for (touch, rest) in [(true, 200.0), (false, 0.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0, smooth: false });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
         h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
         h.wait(rest);
         for i in 1..=6 { h.wait(16.0); h.send(Move { id: 1, x: 394.0, y: 12.0 + i as f32 * 10.0, touch }) }
@@ -135,10 +135,10 @@ fn the_scroll_bar_can_be_dragged() {
         h.wait(1500.0);
         // The glide a finger at that speed (10px every 16ms) gets anywhere: speed / -ln(0.998).
         if touch { assert!((at - top(&h) - 312.0).abs() < 25.0, "{}", at - top(&h)) } else { assert_eq!(top(&h), at) }
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6, smooth: false });
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
     }
     // A finger that moves straight away scrolls the usual way.
-    h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0, smooth: false });
+    h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
     let at = top(&h);
     h.swipe(394.0, 60.0, -50.0);
     assert!(top(&h) < at && top(&h) > at - 200.0);
@@ -175,33 +175,64 @@ fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
 #[should_panic(expected = "could be any of these")]
 fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }
 
-/// A trackpad stretches the list a little past its edges and lets it spring back. A mouse wheel stops at them.
+/// Fingers on a trackpad stretch the list past its edges and hold it there. Letting go brings it back, as
+/// fast as macOS does. A mouse wheel stops at the edges.
 #[test]
 fn a_trackpad_stretches_past_the_edges() {
-    use oi_ui::stage::Event::*;
+    use oi_ui::{headless::Harness, stage::Event::*};
     let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
-    let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
+    let top = |h: &Harness| h.get("todos").rect.y;
     let rest = top(&h);
-    let push = |h: &mut oi_ui::headless::Harness, dy: f32, smooth: bool| { h.wait(16.0); h.send(Wheel { x: 200.0, y: 300.0, dy, smooth }) };
-    for _ in 0..5 { push(&mut h, -20.0, false) }
+    let (x, y) = (200.0, 300.0);
+    let push = |h: &mut Harness, dy: f32, coasting: bool| { h.wait(16.0); h.send(Pad { x, y, dy, coasting }) };
+    for _ in 0..5 { h.wait(16.0); h.send(Wheel { x, y, dy: -20.0 }) }
     assert_eq!(top(&h), rest);
-    let mut most = 0.0f32;
-    // Coasting hard into the edge, slowing down as it goes.
-    for i in 0..60 { push(&mut h, -120.0 * 0.93f32.powi(i), true); most = most.max(top(&h) - rest) }
-    assert!((30.0..130.0).contains(&most), "a bit: {most}");
-    h.wait(600.0);
+
+    for _ in 0..10 { push(&mut h, -20.0, false) }
+    let held = top(&h) - rest;
+    assert!((70.0..110.0).contains(&held), "like a finger on glass: {held}");
+    h.wait(2000.0);
+    assert_eq!(top(&h) - rest, held, "it stays for as long as the fingers do");
+    h.send(PadUp { glide: false });
+    h.wait(96.0);
+    let left = (top(&h) - rest) / held;
+    assert!((0.25..0.38).contains(&left), "macOS has e^(-12.5 * 0.096) = 0.30 left, not {left}");
+    h.wait(500.0);
     assert_eq!(top(&h), rest);
-    // Turning round mid-stretch scrolls straight away.
-    for _ in 0..4 { push(&mut h, -20.0, true) }
+
+    // Coasting into the edge bounces once, and what's left of it changes nothing.
+    h.send(Wheel { x, y, dy: 200.0 });
+    let (mut most, mut back) = (0.0f32, 0);
+    for i in 0..60 { push(&mut h, -60.0 * 0.95f32.powi(i), true); most = most.max(top(&h) - rest); if back == 0 && most > 0.0 && top(&h) == rest { back = i } }
+    assert!((5.0..60.0).contains(&most), "a bit: {most}");
+    assert!((10..45).contains(&back) && top(&h) == rest, "back after {back}");
+
+    // Turning round mid-stretch scrolls again.
+    for _ in 0..4 { push(&mut h, -20.0, false) }
     assert!(top(&h) > rest);
-    for _ in 0..8 { push(&mut h, 20.0, true) }
+    for _ in 0..12 { push(&mut h, 20.0, false) }
     assert!(top(&h) < rest - 60.0);
-    h.wait(600.0);
-    let last = |h: &oi_ui::headless::Harness| h.get("300 left").rect.y;
-    h.send(Wheel { x: 200.0, y: 300.0, dy: 1e6, smooth: false });
+    h.send(PadUp { glide: false });
+    let last = |h: &Harness| h.get("300 left").rect.y;
+    h.send(Wheel { x, y, dy: 1e6 });
     let end = last(&h);
-    for _ in 0..10 { push(&mut h, 20.0, true) }
+    for _ in 0..10 { push(&mut h, 20.0, false) }
     assert!(last(&h) < end - 10.0);
-    h.wait(600.0);
+    h.send(PadUp { glide: false });
+    h.wait(700.0);
     assert_eq!(last(&h), end);
+}
+
+/// Scroll bars are there whenever a mouse or trackpad is, and only while scrolling when it's fingers.
+#[test]
+fn scroll_bars_stay_for_pointers() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..100).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let bar = |h: &mut oi_ui::headless::Harness| { h.wait(1500.0); let (w, _, p) = h.pixels(); (0..200).any(|y| { let i = ((y * w + w - 6) * 4) as usize; p[i].abs_diff(p[((y * w + w - 14) * 4) as usize]) > 30 }) };
+    assert!(bar(&mut h));
+    h.send(Down { id: 1, x: 5.0, y: 300.0, touch: true, shift: false });
+    h.send(Up { id: 1, x: 5.0, y: 300.0, touch: true });
+    assert!(!bar(&mut h));
+    h.send(Move { id: 0, x: 5.0, y: 300.0, touch: false });
+    assert!(bar(&mut h));
 }

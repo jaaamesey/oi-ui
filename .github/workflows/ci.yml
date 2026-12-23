@@ -19,9 +19,14 @@ jobs:
             ~/.cargo/bin/wasm-bindgen
             target
           key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb sway grim wtype wl-clipboard dbus at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil libwayland-bin libwayland-dev wayland-protocols fonts-noto-color-emoji
       - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
       - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless -- -D warnings
+      - name: Real window
+        run: |
+          cargo build --workspace --bins --features todomvc/headless,gallery/headless
+          /usr/bin/python3 -m pip install --break-system-packages pywayland
+          /usr/bin/python3 tools/wayland.py check shots
       - name: Build for the web
         run: |
           want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)

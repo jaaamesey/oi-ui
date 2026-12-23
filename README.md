@@ -6,7 +6,7 @@ Own Interface. A Rust UI library that draws everything itself with WebGPU: react
 
 ```rust
 use oi_ui::prelude::*;
-oi_ui::launch!(App);
+oi_ui::launch!(App); // makes `main`, for a window or a web page
 
 ui! {
     App(window: Window) =
@@ -26,17 +26,28 @@ ui! {
 | `crates/oi-ui-macros` | `ui!` |
 | `examples/todomvc` | the app, its tests, `agent` and `bench` |
 | `examples/gallery` | pictures |
-| `tools` | real-browser checks |
+| `tools` | checks in a real window and a real browser |
 | `bench` | the same app in Solid and React, and the [results](BENCHMARKS.md) |
 
+In a window, on Linux with Wayland:
+
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
+cargo run -p todomvc
 ```
+
+On the web:
+
 ```bash
 ./build-web.sh todomvc
 ```
 
-The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-opt` is used if present. Serve `dist/todomvc`.
+That needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-opt` is used if present. Serve `dist/todomvc`.
+
+The tests:
+
+```bash
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
+```
 
 ## How it works
 
@@ -54,7 +65,7 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Japanese and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser. To choose for yourself:
+**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Japanese and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser, or with the system's fonts in a window. To choose for yourself:
 
 ```rust,ignore
 oi_ui::launch!(App, fonts: [
@@ -88,7 +99,11 @@ All four requests go out together; only what needs an earlier answer waits for i
 
 **Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, be it fonts, pictures or anything awaited, once: later arrivals never bring it back. On an `<img>` it's for that picture alone. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
 
-**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side, and [costs little](BENCHMARKS.md), so it's always on. Native builds have none.
+**Scrolling** is iOS's under a finger and [macOS's](crates/oi-ui/src/input.rs) under a trackpad: a list pulled past its end stays there until you let go. Scroll bars are always there for a mouse or trackpad, and only while scrolling for fingers.
+
+**On the web,** accessibility and input go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side, and [costs little](BENCHMARKS.md), so it's always on.
+
+**In a window,** the desktop's own services do the same: input methods, both clipboards, screen readers (through [AccessKit](https://accesskit.dev)), dark mode, text size and reduced motion, all followed as they change. Undo, a trackpad's glide, and keeping `storage` in `~/.local/share` are ours. Loading happens on other threads.
 
 ## Seeing what it does
 
@@ -100,16 +115,25 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 
 `oi("see")` and the rest work in the browser console too.
 
+`tools/wayland.py` does it in a real window, on a Wayland desktop of its own that needs no screen. It takes two seconds, and everything goes through the desktop: keys, trackpad, clipboard, screen reader.
+
+```bash
+tools/wayland.py todomvc 800x700@2 'type Buy milk' 'key Return' see 'shot a.png'
+```
+```bash
+tools/wayland.py check
+```
+
 ## Not there yet
 
-- Not yet run on an iPhone.
+- Windows on macOS, Windows, or X11. On Wayland, never tried with a finger, a real trackpad or a real graphics card, nor on GNOME, which leaves the title bar to us.
 - Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
-- A native window. Native code runs headless so far, with the same drawing, fonts and pictures.
 - [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.
-- Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words. Native builds show boxes for them.
-- `fetch` reads files in native builds, not the network yet. `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
+- Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words.
+- Browsers don't say when a trackpad starts gliding by itself, so that's [guessed](crates/oi-ui/src/coasting.rs). Safari before 26.2 doesn't say when fingers leave it either.
+- `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.
 - WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.

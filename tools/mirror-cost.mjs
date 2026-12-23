@@ -21,7 +21,7 @@ const all = {
   "toggle one": () => page.mouse.click(b.x + 5, b.y + 5),
   // Sent from inside the page, at the pace of a real wheel, however slowly this machine draws.
   "scroll 60 steps": (i) => page.evaluate(async (dy) => {
-    for (let k = 0; k < 60; k++) { document.querySelector("canvas").dispatchEvent(new WheelEvent("wheel", { deltaY: dy, clientX: 500, clientY: 400, bubbles: true, cancelable: true })); await new Promise((ok) => setTimeout(ok, 16)) }
+    for (let k = 0; k < 60; k++) { document.querySelector("#oi-pad").dispatchEvent(new WheelEvent("wheel", { deltaY: dy, clientX: 500, clientY: 400, bubbles: true, cancelable: true })); await new Promise((ok) => setTimeout(ok, 16)) }
   }, i % 4 < 2 ? 60 : -60),
   "switch filter": (i) => page.evaluate((h) => { location.hash = h }, i % 4 < 2 ? "#/active" : "#/"),
 };

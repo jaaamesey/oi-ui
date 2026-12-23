@@ -331,7 +331,7 @@ pub fn census() -> Vec<(&'static str, usize)> {
 pub(crate) fn quietly(f: impl FnOnce()) { let n = rt(|r| r.writes); f(); rt(|r| r.writes = n) }
 
 /// How many writes there have been. Unchanged means nothing on screen can have moved.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
 pub(crate) fn writes() -> u64 { rt(|r| r.writes) }
 
 /// A property of an element, as a node. `slot` remembers it.

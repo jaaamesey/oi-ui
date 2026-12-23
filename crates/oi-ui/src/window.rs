@@ -11,7 +11,9 @@ pub struct Window {
     pub ui_scale: f32, pub text_scale: f32,
     /// Notches and system bars: left, top, right, bottom, in logical pixels.
     pub safe: [f32; 4],
-    pub dark: bool, pub reduced_motion: bool, pub touch: bool,
+    pub dark: bool, pub reduced_motion: bool,
+    /// Whether it was a finger that last pointed at something, rather than a mouse or trackpad.
+    pub touch: bool,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,
 }
@@ -34,7 +36,7 @@ macro_rules! fields {
 pub(crate) struct Live;
 impl Live {
     fn signal() -> Signal<Window> { Window::signal() }
-    fields!(w: f32, h: f32, reduced_motion: bool);
+    fields!(w: f32, h: f32, reduced_motion: bool, touch: bool);
     /// Scales apply to everything, so rather than have everything subscribe, a change solves the layout again.
     pub fn scale() -> f32 { SCALES.with(Cell::get)[0] }
     pub fn text_scale() -> f32 { SCALES.with(Cell::get)[2] }

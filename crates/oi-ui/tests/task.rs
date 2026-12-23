@@ -120,3 +120,27 @@ fn work_can_finish_on_another_thread() {
     for _ in 0..200 { if h.find("42").is_some() { break } std::thread::sleep(std::time::Duration::from_millis(2)); h.wait(17.0) }
     assert!(h.find("42").is_some() && h.find("One moment").is_none());
 }
+
+ui! {
+    Remote(url: Str) =
+        text := await fetch_text("{url}")
+        <text>{text.unwrap_or("nothing".into())}</>
+}
+
+#[test]
+fn native_builds_fetch_over_the_network() {
+    use std::{io::{Read, Write}, net::TcpListener};
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = server.local_addr().unwrap();
+    std::thread::spawn(move || for (i, c) in server.incoming().enumerate() {
+        let mut c = c.unwrap();
+        let _ = c.read(&mut [0; 2048]);
+        let (status, body) = if i == 0 { ("200 OK", "from afar") } else { ("404 Not Found", "lost") };
+        write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    for want in ["from afar", "nothing"] {
+        let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Remote::props().url(Str::from(format!("http://{at}/x")))));
+        h.wait(20.0);
+        h.get(want);
+    }
+}

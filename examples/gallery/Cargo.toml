@@ -14,6 +14,10 @@ name = "gallery-agent"
 path = "src/agent.rs"
 required-features = ["headless"]
 
+[[bin]]
+name = "gallery"
+path = "src/main.rs"
+
 [features]
 headless = ["oi-ui/headless"]
 

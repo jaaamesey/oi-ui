@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use crate::{Font, Signal, Str, coasting::Coasting, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
 use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -15,6 +15,11 @@ struct Host {
     /// `None` while the browser has taken the graphics device away.
     screen: Option<Screen>,
     canvas: dom::HtmlCanvasElement,
+    /// Lies over the canvas and takes the input. With a trackpad about it's a scroller with nothing to see
+    /// in it, as only something that scrolls gets to hear when the fingers leave.
+    pad: dom::HtmlElement, coasting: Coasting,
+    /// How many more times to hand over the same picture.
+    again: u8,
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
@@ -98,22 +103,27 @@ async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String>
         e.set_attribute("style", style).unwrap();
         e
     };
-    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
+    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
     let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
     body.append_child(&canvas).unwrap();
     let style = document().create_element("style").unwrap();
     // What's selected is drawn on the canvas.
-    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
+    style.set_text_content(Some("[data-oi]::selection{background:transparent}#oi-pad::-webkit-scrollbar{display:none}"));
     body.append_child(&style).unwrap();
+    let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;overscroll-behavior:none;scrollbar-width:none;-webkit-user-select:none;user-select:none");
+    for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
+    pad.append_child(&make("div", "height:2000000px")).unwrap();
+    body.append_child(&pad).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), again: 0, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
     listen();
+    ready_pad();
     frame(now());
     Ok(())
 }
@@ -325,13 +335,13 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
 }
 
 fn listen() {
-    let Some((canvas, mirror)) = host(|h| (h.canvas.clone(), h.mirror.clone())) else { return };
+    let Some((pad, mirror)) = host(|h| (h.pad.clone(), h.mirror.clone())) else { return };
     let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
     let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
-    for target in [canvas.unchecked_ref::<dom::HtmlElement>(), &mirror] {
-        let c = canvas.clone();
+    for target in [&pad, &mirror] {
+        let c = pad.clone();
         on(target, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
             if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
             let (id, x, y) = at(&e);
@@ -347,10 +357,10 @@ fn listen() {
         });
         on(target, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
     }
-    on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
+    on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
-    on(&canvas, "mousedown", |e: dom::Event| e.prevent_default());
-    on(&canvas, "touchend", |e: dom::Event| {
+    on(&pad, "mousedown", |e: dom::Event| e.prevent_default());
+    on(&pad, "touchend", |e: dom::Event| {
         if e.cancelable() { e.prevent_default() }
         // A field this tap brought up. Some phones only open a keyboard for focus given right here.
         host(|h| if h.stage.focused().is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id)) {
@@ -361,13 +371,19 @@ fn listen() {
     });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
-    on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
+    on(&pad, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
-        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit, smooth: smooth(&e) });
+        let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
+        if smooth(&e) {
+            let coasting = host(|h| h.coasting.moved(e.time_stamp(), dy)).unwrap_or_default();
+            if dy != 0.0 { send(Event::Pad { x, y, dy, coasting }) }
+            if !tells_when_over() || zoomed() { lift_later() }
+        } else { send(Event::Wheel { x, y, dy }) }
         // Zoomed in, whatever the interface has no use for moves the view.
-        if !zoomed() || (writes() != before && e.delta_y().abs() > e.delta_x().abs()) { e.prevent_default() }
+        if zoomed() && writes() != before && e.delta_y().abs() > e.delta_x().abs() { e.prevent_default() }
     });
+    on(&pad, "scrollend", |_: dom::Event| if ready_pad() { host(|h| h.coasting.over()); send(Event::PadUp { glide: false }) });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
         // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
@@ -386,6 +402,9 @@ fn listen() {
     on(&document(), "visibilitychange", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
+        ready_pad();
+        // Browsers put what they have on screen again while zooming.
+        host(|h| h.again = 3);
         host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
         // Draw now, so the canvas never shows a stretched old frame.
         frame(now());
@@ -395,18 +414,40 @@ fn listen() {
     if let Some(v) = window().visual_viewport() {
         on(&v, "resize", resized);
         // Browsers scroll to reveal a focused input; the canvas already shows it.
-        on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
+        on(&v, "scroll", |_: dom::Event| if zoomed() { host(|h| h.again = 3); schedule() } else { window().scroll_to_with_x_and_y(0.0, 0.0) });
     }
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }
 
+/// Puts the pad back in the middle, with room to scroll either way. False if it was there already.
+fn ready_pad() -> bool {
+    const MIDDLE: i32 = 1_000_000;
+    let Some(pad) = host(|h| h.pad.clone()) else { return false };
+    // Zoomed in, wheels move the view instead. Fingers on a screen never scroll it.
+    let scrolls = !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches());
+    pad.style().set_property("overflow", if scrolls { "scroll" } else { "clip" }).unwrap();
+    let moved = scrolls && pad.scroll_top() != MIDDLE;
+    if moved { pad.set_scroll_top(MIDDLE) }
+    moved
+}
+/// Whether the browser has `scrollend`. Safari does since 26.2.
+fn tells_when_over() -> bool { js_sys::Reflect::has(&window(), &"onscrollend".into()).unwrap_or(false) }
+/// Takes the fingers to have left once they've been still for a moment.
+fn lift_later() {
+    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| {
+        if now() - host(|h| h.wheeled).unwrap_or(0.0) > 140.0 { send(Event::PadUp { glide: false }) }
+    }).unchecked_ref(), 150);
+}
+
 /// Whether this comes from a trackpad. Nothing says so outright, but those start gently, while a notch
-/// of a wheel is a big step at once.
+/// of a wheel is a big step at once, and only a trackpad's match the older way of counting to the pixel.
 fn smooth(e: &dom::WheelEvent) -> bool {
-    let smooth = e.delta_mode() == 0 && (e.delta_x() != 0.0 || e.delta_y().abs() < 40.0 || e.time_stamp() - SMOOTH.with(Cell::get) < 100.0);
+    let old = js_sys::Reflect::get(e, &"wheelDeltaY".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let smooth = e.delta_mode() == 0 && (old != 0.0 && old == e.delta_y() * -3.0 || e.delta_x() != 0.0 || e.delta_y().abs() < 40.0 || e.time_stamp() - SMOOTH.with(Cell::get) < 100.0);
     if smooth { SMOOTH.with(|s| s.set(e.time_stamp())) }
     smooth
 }
+local!(static WEBKIT: bool = js_sys::Reflect::has(&window(), &"GestureEvent".into()).unwrap_or(false));
 local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
 
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
@@ -438,7 +479,7 @@ fn read_field() {
 
 fn send(e: Event) {
     host(|h| {
-        if matches!(e, Event::Wheel { .. }) { h.wheeled = now() }
+        if matches!(e, Event::Wheel { .. } | Event::Pad { .. }) { h.wheeled = now() }
         h.stage.event(e, now());
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.
@@ -465,7 +506,7 @@ fn frame(t: f64) {
         // A wheel moves in steps, each of which looks like the last.
         let wheeling = t - h.wheeled < 120.0;
         if !(moving || wheeling) || t - h.synced.0 > 150.0 { h.sync(t) }
-        if moving { return schedule() }
+        if moving || h.again > 0 { return schedule() }
         if wheeling { after(130) }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
@@ -478,17 +519,19 @@ fn frame(t: f64) {
 impl Host {
     fn draw(&mut self, t: f64) {
         let Some(Screen { gpu, surface, config }) = &mut self.screen else { return };
-        let Some(drawn) = self.stage.draw(t) else { return };
-        gpu.draw(&drawn);
-        let target = gpu.target.as_ref().unwrap();
+        let drawn = self.stage.draw(t);
+        // Safari keeps a few pictures and shows whichever is next when it has to put the canvas on screen
+        // again, as it does while zooming. One we never drew in is black, so all of them get the latest.
+        self.again = match &drawn { Some(d) => { gpu.draw(d); if WEBKIT.with(|w| *w) { 3 } else { 0 } } None if self.again == 0 => return, None => self.again - 1 };
+        let Some(target) = &gpu.target else { return };
         let (w, h) = (target.width(), target.height());
         if (config.width, config.height) != (w, h) {
             (config.width, config.height) = (w, h);
             self.canvas.set_width(w);
             self.canvas.set_height(h);
-            let style = self.canvas.style();
-            style.set_property("width", &format!("{}px", w as f32 / drawn.window.scale)).unwrap();
-            style.set_property("height", &format!("{}px", h as f32 / drawn.window.scale)).unwrap();
+            let (style, scale) = (self.canvas.style(), self.stage.window.peek().scale);
+            style.set_property("width", &format!("{}px", w as f32 / scale)).unwrap();
+            style.set_property("height", &format!("{}px", h as f32 / scale)).unwrap();
             surface.configure(gpu.device(), config);
         }
         use wgpu::CurrentSurfaceTexture::*;
@@ -513,7 +556,7 @@ impl Host {
         if cursor != self.cursor {
             self.cursor = cursor;
             let name = match cursor { Cursor::Default => "default", Cursor::Pointer => "pointer", Cursor::Text => "text" };
-            self.canvas.style().set_property("cursor", name).unwrap();
+            self.pad.style().set_property("cursor", name).unwrap();
         }
         let (route, location) = (self.stage.window.peek().route.clone(), window().location());
         if location.hash().unwrap_or_default().trim_start_matches('#') != &*route { let _ = location.set_hash(&route); }

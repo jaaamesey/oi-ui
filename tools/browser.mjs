@@ -88,19 +88,26 @@ try {
   await page.waitForTimeout(300);
   await page.mouse.move(500, 200);
   await page.mouse.wheel(0, -5000);
-  await page.waitForTimeout(400);
+  // Chrome takes half a second to decide that a wheel has stopped.
+  await page.waitForTimeout(800);
   const home = await title();
   const stretched = await page.evaluate(async () => {
-    let most = -1e9;
+    const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]);
     for (let i = 0; i < 20; i++) {
-      document.querySelector("canvas").dispatchEvent(new WheelEvent("wheel", { deltaY: -20, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
+      pad.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
       await new Promise((ok) => setTimeout(ok, 16));
-      most = Math.max(most, Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]));
     }
-    return most;
+    const pulled = top();
+    // Fingers resting on the pad say nothing.
+    await new Promise((ok) => setTimeout(ok, 700));
+    const held = top();
+    // The browser says when they've left, as it does for anything that scrolls.
+    pad.scrollTop -= 400;
+    return [pulled, held];
   });
-  assert(stretched > home + 5 && stretched < home + 60, `stretched from ${home} to ${stretched}`);
+  assert(stretched[0] > home + 40 && stretched[0] === stretched[1], `pulled from ${home} to ${stretched[0]}, then ${stretched[1]}`);
   await until(async () => (await title()) === home, "it springs back");
+  assert(await page.evaluate(() => document.querySelector("#oi-pad").scrollTop) === 1000000, "the pad is ready for more");
   await page.setViewportSize({ width: 1000, height: 720 });
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
@@ -187,7 +194,10 @@ try {
   };
   const zoom = () => phone.page.evaluate(() => visualViewport.scale);
   const before = await phone.see();
+  // Safari shows a picture we never drew in, unless it's handed one while zooming.
+  await phone.page.evaluate(() => { const p = GPUCanvasContext.prototype, f = p.getCurrentTexture; window.handed = 0; p.getCurrentTexture = function () { window.handed++; return f.call(this) } });
   await pinch(2);
+  assert(await phone.page.evaluate(() => window.handed) >= 4, "the picture is handed over again");
   assert(await zoom() > 1.5, "a pinch zooms in");
   await shot(phone.page, "web-zoomed");
   assert.equal(await phone.see(), before);

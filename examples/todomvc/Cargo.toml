@@ -19,6 +19,10 @@ name = "bench"
 path = "src/bench.rs"
 required-features = ["headless"]
 
+[[bin]]
+name = "todomvc"
+path = "src/main.rs"
+
 [features]
 headless = ["oi-ui/headless"]
 

@@ -11,10 +11,16 @@ pub enum Event {
     Cancel { id: i32 },
     /// The mouse left the window.
     Leave,
-    /// `smooth` for a trackpad, which can stretch past the edges, rather than a wheel with notches.
-    Wheel { x: f32, y: f32, dy: f32, smooth: bool },
+    /// A wheel with notches, which stops at the edges.
+    Wheel { x: f32, y: f32, dy: f32 },
+    /// Fingers moving on a trackpad. `coasting` when they've left it and the system carries on for them.
+    Pad { x: f32, y: f32, dy: f32, coasting: bool },
+    /// They've left it. `glide` if carrying on is left to us.
+    PadUp { glide: bool },
     Key { key: Str, shift: bool, word: bool },
     Text(Str),
+    /// What an input method has so far, with the caret in it. It replaces what it had before.
+    Compose { text: Str, at: usize },
     /// A native text input changed the focused field: new value and selection.
     Edit { value: Str, anchor: usize, focus: usize },
     /// Assistive tech, or the host's own focus handling, acting on an element by id.
@@ -38,6 +44,9 @@ pub struct Stage {
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
+    /// The list has bounced, so whatever is left of the trackpad's coasting goes nowhere.
+    spent: bool,
+    mouse: (f32, f32),
     clicked: Option<(f64, u32)>,
     /// The host puts real text fields under the finger, and they place the caret.
     pub native_fields: bool,
@@ -65,7 +74,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, hovered: Vec::new(), press: None, fling: None, clicked: None, native_fields: false, blink_from: 0.0,
+                focus: None, hovered: Vec::new(), press: None, fling: None, spent: false, mouse: (0.0, 0.0), clicked: None, native_fields: false, blink_from: 0.0,
             }
         })
     }
@@ -152,6 +161,11 @@ impl Stage {
         warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
     }
 
+    /// The selected text, for the clipboard.
+    pub fn selected(&self) -> Option<Str> { self.focus.as_ref()?.selected() }
+    /// Where the caret is, while a text field has focus.
+    pub fn caret(&self) -> Option<Rect> { let f = self.focus.as_ref().filter(|f| f.edit.is_some())?; let r = self.locate(f); Some(f.caret_rect().at(r.x, r.y)) }
+
     fn is_focused(&self, el: &Rc<El>) -> bool { self.focus.as_ref().is_some_and(|f| Rc::ptr_eq(f, el)) }
 
     /// Elements that left the interface lose focus, hover and press.
@@ -169,6 +183,7 @@ impl Stage {
         batch(|| {
             input::focused().set(el.as_ref().map(|e| e.id));
             if let Some(old) = old {
+                old.settle();
                 if let Some(f) = old.style.on_blur() { f.call() }
                 write(old.style.focus_ring(), false);
                 write(old.style.focus(), false);
@@ -203,6 +218,11 @@ impl Stage {
     }
 
     fn handle(&mut self, e: Event) {
+        if let Event::Down { x, y, touch, .. } | Event::Move { x, y, touch, .. } = e {
+            if self.window.peek().touch != touch { self.window.update(|w| w.touch = touch) }
+            // Nobody moves the pointer while scrolling. Browsers do send moves to where it already is.
+            if !touch && core::mem::replace(&mut self.mouse, (x, y)) != (x, y) { self.lift_pad(false) }
+        }
         match e {
             Event::Down { id, x, y, touch, shift } => {
                 if self.press.is_some() { return }
@@ -290,13 +310,19 @@ impl Stage {
                 if let Some(f) = &mut self.fling { f.release(self.now) }
             },
             Event::Leave => self.hover(Vec::new()),
-            Event::Wheel { x, y, dy, smooth } => if let Some(e) = self.path_at(x, y).first() {
-                if smooth && self.fling.as_mut().is_some_and(|f| f.stretch(dy)) { return }
-                self.fling = None;
-                if !input::scroll_by(e, dy) && smooth && let Some(mut f) = input::at_rest(e, self.now) && f.stretch(dy) { self.fling = Some(f) }
-            },
+            Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
+            Event::Pad { x, y, dy, coasting } => {
+                if self.press.is_some() || coasting && self.spent { return }
+                // It's bouncing already.
+                self.spent = coasting && self.fling.as_ref().is_some_and(|f| f.pad && !f.held);
+                if self.spent { return }
+                if !self.fling.as_ref().is_some_and(|f| f.held) { self.fling = self.path_at(x, y).first().and_then(|e| input::under(e, dy)).map(Fling::grab_pad) }
+                if let Some(f) = &mut self.fling { if coasting { self.spent = f.coast(dy, self.now) } else { f.drag(dy, self.now) } }
+            }
+            Event::PadUp { glide } => self.lift_pad(glide),
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
+            Event::Compose { text, at } => if let Some(f) = &self.focus { f.compose(&text, at); self.blink_from = self.now },
             Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.value(), &f.edit) {
                 if *v.peek() != value { v.set(value) }
                 edit.select(anchor, focus);
@@ -306,6 +332,10 @@ impl Stage {
             Event::Activate(id) => if let Some(f) = self.by_id(id).filter(|e| !val(e.style.disabled(), false)).and_then(|e| e.style.on_click()) { f.call() },
             Event::Blur => self.set_focus(None, false),
         }
+    }
+
+    fn lift_pad(&mut self, glide: bool) {
+        if self.press.is_none() && let Some(f) = self.fling.as_mut().filter(|f| f.pad && f.held) { f.release(self.now); if !glide { f.stop() } }
     }
 
     fn key(&mut self, key: &str, shift: bool, word: bool) {

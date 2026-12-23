@@ -52,8 +52,8 @@ fn measure(n: usize, counts: &mut Counts) {
     h.key("Ctrl+a"); h.key("Backspace");
     time("move the mouse", 20, &mut || h.send(Event::Move { id: 0, x, y: 400.0, touch: false }));
     time("toggle one", 10, &mut || { h.click_at(x, y); h.wait(300.0) });
-    time("scroll one frame", 30, &mut || { h.send(Event::Wheel { x, y, dy: 20.0, smooth: false }); h.wait(16.0) });
-    h.send(Event::Wheel { x, y, dy: -1e6, smooth: false });
+    time("scroll one frame", 30, &mut || { h.send(Event::Wheel { x, y, dy: 20.0 }); h.wait(16.0) });
+    h.send(Event::Wheel { x, y, dy: -1e6 });
     time("resize", 6, &mut || { let w = if h.stage.window.peek().w > 500.0 { 480.0 } else { 1000.0 }; h.resize(w, 720.0) });
     let r = h.get("Mark all as complete").rect;
     time("toggle all", 4, &mut || { h.click_at(r.x + 5.0, r.y + 5.0); h.wait(300.0) });

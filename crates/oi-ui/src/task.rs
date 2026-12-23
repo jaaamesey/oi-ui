@@ -14,6 +14,8 @@ impl Wake for Bell {
         self.0.store(true, Relaxed);
         #[cfg(target_family = "wasm")]
         crate::web::schedule();
+        #[cfg(not(target_family = "wasm"))]
+        crate::native::wake();
     }
 }
 

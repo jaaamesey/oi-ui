@@ -148,7 +148,7 @@ impl Harness {
     pub fn command(&mut self, line: &str) -> String {
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
-        let takes = match verb { "wheel" | "swipe" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
+        let takes = match verb { "wheel" | "pad" | "swipe" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
         assert!(n.len() >= takes, "`{verb}` takes {takes} numbers. {HELP}");
         match verb {
             "click" => self.click(rest),
@@ -157,7 +157,9 @@ impl Harness {
             "hover" => self.hover(rest),
             "type" => self.text(rest),
             "key" => self.key(rest),
-            "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2], smooth: rest.ends_with("smooth") }),
+            "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
+            "pad" => self.send(Event::Pad { x: n[0], y: n[1], dy: n[2], coasting: false }),
+            "padup" => self.send(Event::PadUp { glide: true }),
             "swipe" => self.swipe(n[0], n[1], n[2]),
             "down" | "move" | "up" => {
                 let (id, x, y, touch) = (1, n[0], n[1], self.stage.window.peek().touch);
@@ -186,7 +188,7 @@ impl Harness {
 }
 
 const HELP: &str = "\
-click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY [smooth] · swipe X Y DY · down|move|up X Y · wait MS
+click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · pad X Y DY · padup · swipe X Y DY · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
 shot FILE.png · tree · see · why #ID.PROP · damage · stats

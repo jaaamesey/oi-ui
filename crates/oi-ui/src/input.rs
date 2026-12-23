@@ -1,13 +1,21 @@
 //! Text editing and scrolling: state that lives on elements.
-use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, word_around, word_from}, theme::{Color, Palette}};
+use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, word_around, word_from}, theme::{Color, Palette}, window::Live};
 use alloc::{format, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, RefCell}, ops::Range};
 
 /// Caret and selection of one text field, as byte offsets into its value.
-pub struct Edit { pub anchor: Signal<usize>, pub focus: Signal<usize>, shift: Cell<f32> }
+pub struct Edit {
+    pub anchor: Signal<usize>, pub focus: Signal<usize>, shift: Cell<f32>,
+    /// What an input method is still working on, which is underlined.
+    marked: Signal<(usize, usize)>,
+    history: RefCell<History>,
+}
+/// Undo and redo, for hosts without a native text input.
+#[derive(Default)]
+struct History { past: Vec<(Str, usize)>, future: Vec<(Str, usize)>, /** The value as we left it. If the app changed it since, there's nothing to go back to. */ left: Str, /** Whether the last change was typing, which is undone a word at a time. */ typing: bool }
 
 impl Edit {
-    pub(crate) fn new() -> Self { Edit { anchor: Signal::new(0), focus: Signal::new(0), shift: Cell::new(0.0) } }
+    pub(crate) fn new() -> Self { Edit { anchor: Signal::new(0), focus: Signal::new(0), shift: Cell::new(0.0), marked: Signal::new((0, 0)), history: Default::default() } }
     pub fn select(&self, anchor: usize, focus: usize) {
         if *self.anchor.peek() != anchor { self.anchor.set(anchor) }
         if *self.focus.peek() != focus { self.focus.set(focus) }
@@ -33,8 +41,57 @@ impl El {
         let (old, r) = (self.text_value(), edit.range());
         // The app may have changed the text since the selection was made.
         let r = old.floor_char_boundary(r.start)..old.floor_char_boundary(r.end);
-        value.set(format!("{}{}{}", &old[..r.start], text, &old[r.end..]).into());
+        let new: Str = format!("{}{}{}", &old[..r.start], text, &old[r.end..]).into();
+        if new != old && edit.marked.peek().0 == edit.marked.peek().1 {
+            let mut h = edit.history.borrow_mut();
+            if h.left != old { *h = History::default() }
+            let typing = r.is_empty() && text.chars().count() == 1 && !text.starts_with(' ');
+            if !(typing && h.typing) { h.past.push((old.clone(), *edit.focus.peek())) }
+            h.typing = typing;
+            h.future.clear();
+            h.left = new.clone();
+        }
+        value.set(new);
         edit.select(r.start + text.len(), r.start + text.len());
+    }
+    /// Leaves whatever is being composed as it is.
+    pub(crate) fn settle(&self) { if let Some(e) = &self.edit && e.marked.peek().0 != e.marked.peek().1 { e.marked.set((0, 0)) } }
+    fn step_back(&self, redo: bool) {
+        let (Some(edit), Some(value)) = (&self.edit, self.style.value()) else { return };
+        let (old, at) = (self.text_value(), *edit.focus.peek());
+        let mut h = edit.history.borrow_mut();
+        if h.left != old { *h = History::default() }
+        let Some((text, to)) = (if redo { h.future.pop() } else { h.past.pop() }) else { return };
+        if redo { h.past.push((old, at)) } else { h.future.push((old, at)) }
+        (h.left, h.typing) = (text.clone(), false);
+        drop(h);
+        value.set(text);
+        edit.select(to, to);
+    }
+    /// Takes up the latest of what an input method is composing.
+    pub(crate) fn compose(self: &Rc<Self>, text: &str, at: usize) {
+        let Some(edit) = &self.edit else { return };
+        let (from, to) = *edit.marked.peek();
+        if from == to && text.is_empty() { return }
+        if from != to { edit.select(from, to) }
+        else if !edit.range().is_empty() { self.insert("") }
+        let from = edit.range().start;
+        // From here to the end of composing, nothing goes into the history.
+        edit.marked.set((from, from + text.len().max(1)));
+        self.insert(text);
+        edit.marked.set((from, from + text.len()));
+        edit.select(from + at.min(text.len()), from + at.min(text.len()));
+    }
+    pub(crate) fn selected(&self) -> Option<Str> {
+        let (text, r) = (self.text_value(), self.edit.as_ref()?.range());
+        text.get(r).filter(|t| !t.is_empty()).map(Into::into)
+    }
+    /// The caret, in the element's own coordinates.
+    pub(crate) fn caret_rect(self: &Rc<Self>) -> Rect {
+        let (s, p) = (self.shaped(), self.pad());
+        let edit = self.edit.as_ref();
+        let at = edit.map_or(0, |e| *e.focus.peek());
+        Rect::new(p[0] + self.text_start(&s, self.room()) + s.x_of(at) - edit.map_or(0.0, |e| e.shift.get()), p[1], 1.5, s.height)
     }
 
     /// Editing keys, for hosts without a native text input. Returns whether the key was used.
@@ -50,6 +107,7 @@ impl El {
             "Home" => go(0),
             "End" => go(text.len()),
             "a" if word => edit.select(0, text.len()),
+            "z" | "Z" | "y" if word => self.step_back(shift || key == "y"),
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
                 if at == from { edit.select(at, if word { word_from(&text, at, on) } else { s.step(at, on, false) }) }
@@ -100,6 +158,11 @@ impl El {
         } else {
             out.push(Item::Text { text: (*s).clone(), x: left - shift, y: top, color });
         }
+        let (from, to) = edit.marked.get();
+        if from != to && focused {
+            let (a, b) = (caret(from), caret(to));
+            out.push(Item::Box { rect: Rect::new(left + a.min(b) - shift, top + s.height - 2.0, (b - a).abs(), 1.5), r: 0.0, color, stroke: 0.0, blur: 0.0, squircle: false });
+        }
         if focused && clocks().blink.get() {
             let rect = Rect::new(left + at - shift, top + s.height * 0.1, 1.5, s.height * 0.8);
             out.push(Item::Box { rect, r: 0.75, color: palette.primary, stroke: 0.0, blur: 0.0, squircle: false });
@@ -130,26 +193,28 @@ pub(crate) fn scroll_bar(el: &Rc<El>, at: f32) -> Option<Item> {
     // Thickens in hand.
     let t = if held == el.id { ((now() - from) as f32 / 120.0).min(1.0) } else { 1.0 };
     let (held, thick) = if held == el.id { (on, if on { t } else { 1.0 - t }) } else { (false, 0.0) };
-    if id != el.id && !held { return None }
-    let left = if held { BAR_MS } else { BAR_MS - (now() - since) };
+    // With a mouse or trackpad it's always there. Fingers cover little and know they can scroll.
+    let always = !Live::touch();
+    if id != el.id && !held && !always { return None }
+    let left = if held || always { BAR_MS } else { BAR_MS - (now() - since) };
     if left <= 0.0 { return None }
     let (y, size, _) = thumb(el, at)?;
-    if !held || t < 1.0 { clocks().now.it(); }
+    if !(held || always) || t < 1.0 { clocks().now.it(); }
     let w = 4.0 + 4.0 * thick;
     let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
     Some(Item::Box { rect: Rect::new(el.w() - 3.0 - w, y + 3.0, w, size - 6.0), r: w / 2.0, color, stroke: 0.0, blur: 0.0, squircle: false })
 }
-/// Whether a point in the element's own coordinates is on its scroll bar, while that shows.
+/// Whether a point in the element's own coordinates is on its scroll bar, while a finger has that showing.
 pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> bool {
     let (id, since) = *clocks().scrolled.peek();
-    if el.scroll.is_none() || id != el.id || *clocks().now.peek() - since >= BAR_MS { return false }
+    if el.scroll.is_none() || touch && (id != el.id || *clocks().now.peek() - since >= BAR_MS) { return false }
     let (reach, slack) = if touch { (28.0, 12.0) } else { (12.0, 0.0) };
     x >= el.w() - reach && thumb(el, scroll_offset(el)).is_some_and(|(top, size, _)| y >= top - slack && y <= top + size + slack)
 }
 /// Takes hold of a scroll bar, or lets go.
 pub(crate) fn grab_bar(el: &Rc<El>, on: bool) { shown(el); clocks().grabbed.set((el.id, *clocks().now.peek(), on)) }
 /// Finger scrolling with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
-pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64, /** How far the content goes for each pixel of the finger, which is more than one by the scroll bar. */ ratio: f32, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
+pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, /** Whether this is a trackpad's, which bounces as macOS has it. */ pub pad: bool, raw: f32, velocity: f32, last: f64, /** How far the content goes for each pixel of the finger, which is more than one by the scroll bar. */ ratio: f32, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
 const TRAIL_MS: f64 = 80.0;
@@ -157,12 +222,18 @@ const TRAIL_MS: f64 = 80.0;
 fn band(over: f32, view: f32) -> f32 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
 fn unband(shown: f32, view: f32) -> f32 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
 
+/// How macOS brings a stretched list back: `(stretch + speed * KICK * t) * exp(-PULL * t)`, from Apple's
+/// `ScrollElasticityController` (stiffness 20, period 1.6, amplitude 0.31), in milliseconds.
+const PAD_PULL: f32 = 20.0 / 1.6 / 1000.0;
+const PAD_KICK: f32 = 0.31;
+
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
-        let mut f = Fling { el, held: true, raw: 0.0, velocity: 0.0, last: 0.0, ratio: 1.0, trail: Vec::new() };
+        let mut f = Fling { el, held: true, pad: false, raw: 0.0, velocity: 0.0, last: 0.0, ratio: 1.0, trail: Vec::new() };
         f.catch();
         f
     }
+    pub fn grab_pad(el: Rc<El>) -> Self { let mut f = Self::grab(el); f.pad = true; f }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
         SCROLLING.with(|s| s.set(self.el.id));
@@ -192,26 +263,33 @@ impl Fling {
         self.held = false;
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());
+        if self.pad && self.raw != self.raw.clamp(0.0, scroll_max(&self.el)) { self.velocity *= PAD_KICK }
     }
-    /// Stretches past an edge a little further, as a trackpad does. A spring pulls back all the while, as
-    /// nothing says whether fingers are still on it. False if this turns back into plain scrolling.
-    pub fn stretch(&mut self, by: f32) -> bool {
+    /// Goes no further, except back from past an edge.
+    pub fn stop(&mut self) { self.velocity = 0.0 }
+    /// Goes along with a trackpad's own glide. True when that runs into an edge, where this lets go to bounce.
+    pub fn coast(&mut self, by: f32, now: f64) -> bool {
         let max = scroll_max(&self.el);
-        let over = self.raw - self.raw.clamp(0.0, max);
-        if self.held || (over == 0.0 && !(self.raw <= 0.0 && by < 0.0 || self.raw >= max && by > 0.0)) || (over + by) * over < 0.0 { return false }
-        // It gets stiffer the further it goes, up to a fifth of the view.
-        let give = if over * by < 0.0 { 1.0 } else { 0.55 * (1.0 - over.abs() / (self.el.h() * 0.2)).clamp(0.0, 1.0) };
-        self.show_at((over + by.clamp(-60.0, 60.0) * give) + self.raw - over);
+        let inside = self.raw == self.raw.clamp(0.0, max);
+        self.drag(by, now);
+        if self.raw == self.raw.clamp(0.0, max) { return false }
+        if inside { self.raw = self.raw.clamp(0.0, max); self.show(self.raw) }
+        self.release(now);
         true
     }
-    fn show_at(&mut self, at: f32) { self.raw = at; self.show(at) }
     /// Moves one frame on. False once it has settled.
     pub fn step(&mut self, now: f64) -> bool {
         if self.held { return true }
         let (dt, max) = (((now - self.last) as f32).clamp(0.0, 64.0), scroll_max(&self.el));
         self.last = now;
         let edge = self.raw.clamp(0.0, max);
-        let moving = if self.raw != edge {
+        let moving = if self.raw != edge && self.pad {
+            let decay = libm::expf(-PAD_PULL * dt);
+            let (x, next) = (self.raw - edge, (self.raw - edge + self.velocity * dt) * decay);
+            self.velocity *= decay;
+            self.raw = if next.abs() < 0.5 && self.velocity.abs() < 0.05 || next * x < 0.0 { edge } else { edge + next };
+            self.raw != edge
+        } else if self.raw != edge {
             const STIFF: f32 = 0.012;
             let (x, decay) = (self.raw - edge, libm::expf(-STIFF * dt));
             let c = self.velocity + STIFF * x;
@@ -224,7 +302,9 @@ impl Fling {
             let decay = libm::powf(0.998, dt);
             self.raw += self.velocity * (decay - 1.0) / libm::logf(0.998);
             self.velocity *= decay;
-            self.velocity.abs() > 0.02
+            let over = self.raw - self.raw.clamp(0.0, max);
+            if self.pad && over != 0.0 { self.raw += over * (PAD_KICK - 1.0); self.velocity *= PAD_KICK }
+            over != 0.0 || self.velocity.abs() > 0.02
         };
         self.show(self.raw);
         if !moving { SCROLLING.with(|s| s.set(0)) }
@@ -250,13 +330,18 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: f32) -> bool {
     false
 }
 
-/// The nearest scroller with something to scroll, let go at rest.
-pub(crate) fn at_rest(el: &Rc<El>, now: f64) -> Option<Fling> {
-    let mut at = el.clone();
-    while at.scroll.is_none() || scroll_max(&at) <= 0.0 { let up = at.parent.upgrade()?; at = up }
-    let mut f = Fling::grab(at);
-    f.release(now);
-    Some(f)
+/// The scroller a trackpad moves: the nearest that can go that way, or else the nearest there is.
+pub(crate) fn under(el: &Rc<El>, by: f32) -> Option<Rc<El>> {
+    let (mut at, mut first) = (Some(el.clone()), None);
+    while let Some(e) = at {
+        if let Some(s) = e.scroll && scroll_max(&e) > 0.0 {
+            let now = *s.peek();
+            if if by > 0.0 { now < scroll_max(&e) } else { now > 0.0 } { return Some(e) }
+            first.get_or_insert(e.clone());
+        }
+        at = e.parent.upgrade();
+    }
+    first
 }
 
 /// Scrolls so `el` is in view.

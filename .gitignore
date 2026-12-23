@@ -25,3 +25,4 @@ rustc-ice-*.txt
 /dist
 node_modules
 /shots
+__pycache__

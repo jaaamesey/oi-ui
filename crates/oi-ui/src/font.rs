@@ -45,10 +45,10 @@ struct Entry { data: &'static [u8], from: String, covers: Vec<(u32, u32)>, state
 
 /// Something a host should fetch.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Want { Font(usize), /** The full text shaper, for scripts whose letters join, stack or run right to left. */ Shaper }
+pub enum Want { Font(usize), /** The full text shaper, for scripts whose letters join, stack or run right to left. */ Shaper, /** Whichever of the system's fonts has this character. */ System(char) }
 
 #[derive(Default)]
-struct Library { fonts: Vec<Entry>, queue: Vec<(Want, String)>, shaper: Option<State> }
+struct Library { fonts: Vec<Entry>, queue: Vec<(Want, String)>, shaper: Option<State>, /** Whether to look among the system's fonts, and what's being looked for or wasn't there. */ system: bool, sought: Option<char>, missing: Vec<char> }
 local!(static LIBRARY: RefCell<Library> = RefCell::new(Library::default()));
 
 fn library<R>(f: impl FnOnce(&mut Library) -> R) -> R {
@@ -63,7 +63,7 @@ fn library<R>(f: impl FnOnce(&mut Library) -> R) -> R {
 
 impl Library {
     fn install(&mut self, first: &[Font]) {
-        *self = Library { shaper: self.shaper.filter(|s| *s == State::Ready), ..Default::default() };
+        *self = Library { system: self.system, shaper: self.shaper.filter(|s| *s == State::Ready), ..Default::default() };
         for f in first.iter().chain(WORLD) { self.add(*f) }
     }
     fn add(&mut self, f: Font) {
@@ -103,6 +103,11 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
     let failed = data.is_none();
     match want {
         Want::Shaper => library(|l| l.shaper = Some(if failed { State::Failed } else { State::Ready })),
+        Want::System(c) => library(|l| {
+            l.sought = None;
+            let data: &'static [u8] = data.map_or(&[], |d| d.leak());
+            if ttf_parser::Face::parse(data, 0).is_ok_and(|f| f.glyph_index(c).is_some()) { l.fonts.push(Entry { data, from: String::new(), covers: Vec::new(), state: State::Ready }) } else { l.missing.push(c) }
+        }),
         Want::Font(ix) => {
             // Fonts stay for good, so everything made from them can simply point into them.
             let data: &'static [u8] = data.map_or(&[], |d| d.leak());
@@ -122,14 +127,14 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
             })
         }
     }
-    if failed { crate::reactive::warn(format!("couldn't get {want:?}, so text that needs it shows as boxes")) }
+    if failed && !matches!(want, Want::System(_)) { crate::reactive::warn(format!("couldn't get {want:?}, so text that needs it shows as boxes")) }
     let version = clocks().fonts;
     let next = *version.peek() + 1;
     version.set(next);
 }
 
 /// Whether anything is on its way. Tracked, for showing it.
-pub fn loading() -> bool { watch(); library(|l| l.shaper == Some(State::Asked) || l.fonts.iter().any(|f| f.state == State::Asked)) }
+pub fn loading() -> bool { watch(); library(|l| l.sought.is_some() || l.shaper == Some(State::Asked) || l.fonts.iter().any(|f| f.state == State::Asked)) }
 
 pub(crate) enum Pick { Font(u16), /** On its way. */ Soon, Nowhere }
 
@@ -145,9 +150,15 @@ pub(crate) fn pick(c: char, mut has: impl FnMut(u16, &'static [u8]) -> bool) -> 
                 State::Asked | State::Idle => if covered(&e.covers, u) { l.ask(ix); return Pick::Soon },
             }
         }
-        Pick::Nowhere
+        if !l.system || l.missing.contains(&c) { return Pick::Nowhere }
+        // One at a time: the font that has this one probably has its neighbours too.
+        if l.sought.is_none() { l.sought = Some(c); l.queue.push((Want::System(c), String::from(c))) }
+        Pick::Soon
     })
 }
+/// Lets text fall back on fonts installed on this computer, which the host then has to find.
+#[cfg(not(target_family = "wasm"))]
+pub fn seek_system(on: bool) { library(|l| l.system = on) }
 fn covered(r: &[(u32, u32)], c: u32) -> bool { let i = r.partition_point(|r| r.0 <= c); i > 0 && c <= r[i - 1].1 }
 
 pub(crate) fn data(ix: u16) -> &'static [u8] { library(|l| l.fonts[ix as usize].data) }

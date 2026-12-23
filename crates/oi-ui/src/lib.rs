@@ -52,8 +52,12 @@ pub mod window;
 
 #[cfg(feature = "headless")]
 pub mod headless;
-#[cfg(feature = "native")]
+#[cfg(not(target_family = "wasm"))]
 pub mod native;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(any(target_family = "wasm", test))]
+mod coasting;
 #[cfg(target_family = "wasm")]
 pub mod web;
 
@@ -74,7 +78,8 @@ pub mod prelude {
 #[doc(hidden)]
 pub use element::component as __component;
 
-/// Makes this crate a runnable web app whose root is `$app`, which takes `window: Window`.
+/// Makes this crate an app whose root is `$app`, which takes `window: Window`: a web page when built for
+/// wasm, and otherwise a window, opened by the `main` this makes.
 ///
 /// English comes built in and other scripts are fetched when needed. `launch!(App, fonts: [...])` puts
 /// your own `Font`s first, in place of the built-in one.
@@ -86,6 +91,9 @@ macro_rules! launch {
         #[cfg(target_family = "wasm")]
         #[unsafe(no_mangle)]
         pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| $crate::__component($app::props().window(window))) }
+        /// Opens the app in a window, until that's closed.
+        #[cfg(not(target_family = "wasm"))]
+        pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| $crate::__component($app::props().window(window))) }
     };
 }
 
@@ -96,16 +104,11 @@ fn log(message: &str) {
     std::eprintln!("oi-ui: {message}");
 }
 
-/// Small values that outlive the app. The browser's local storage on the web; memory elsewhere.
+/// Small values that outlive the app. The browser's local storage on the web, and a file
+/// each in the user's data folder for an app with a window. Tests keep them in memory.
 pub mod storage {
     #[cfg(not(target_family = "wasm"))]
-    use crate::Str;
-    #[cfg(not(target_family = "wasm"))]
-    local!(static STORE: core::cell::RefCell<alloc::collections::BTreeMap<Str, Str>> = Default::default());
-    #[cfg(not(target_family = "wasm"))]
-    pub fn load(key: &str) -> Option<Str> { STORE.with(|s| s.borrow().get(&Str::from(key)).cloned()) }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn save(key: &str, value: &str) { STORE.with(|s| { s.borrow_mut().insert(key.into(), value.into()); }) }
+    pub use crate::native::{load, save};
     #[cfg(target_family = "wasm")]
     pub use crate::web::{load, save};
 }

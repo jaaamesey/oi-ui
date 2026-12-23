@@ -7,10 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# What a native host needs besides a window: graphics, picture decoders and the system's emoji.
-native = ["wgpu/std", "wgpu/vulkan", "wgpu/metal", "wgpu/dx12", "dep:flate2", "dep:png", "dep:resvg", "dep:zune-jpeg"]
 # Runs apps without a window: tests, screenshots, the agent CLI.
-headless = ["native", "dep:pollster"]
+headless = []
 
 [dependencies]
 oi-ui-macros = { path = "../oi-ui-macros" }
@@ -19,14 +17,23 @@ libm = "0.2"
 ttf-parser = { version = "0.25", default-features = false, features = ["no-std-float", "opentype-layout", "variable-fonts"] }
 smallvec = { version = "1", default-features = false, features = ["union"] }
 wgpu = { version = "31", default-features = false, features = ["wgsl"] }
-flate2 = { version = "1", optional = true }
-png = { version = "0.18", optional = true }
-resvg = { version = "0.45", default-features = false, optional = true }
-zune-jpeg = { version = "0.5", optional = true }
-pollster = { version = "0.4", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 oi-ui-shaper = { path = "../oi-ui-shaper" }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "metal", "dx12"] }
+flate2 = "1"
+png = "0.18"
+pollster = "0.4"
+resvg = { version = "0.45", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+zune-jpeg = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
+smithay-clipboard = "0.7"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+zbus = "5"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 dlmalloc = { version = "0.2", features = ["global"] }
