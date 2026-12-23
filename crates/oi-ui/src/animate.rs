@@ -1,5 +1,5 @@
 //! Motion as derived state: an eased signal follows its target, and only asks for frames while moving.
-use crate::{Color, element::{El, Num}, layout::Axis, reactive::Signal, window::Live};
+use crate::{Color, theme::Paint, element::{El, Num}, layout::Axis, reactive::Signal, window::Live};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
@@ -17,6 +17,7 @@ impl Lerp for f32 { fn lerp(&self, to: &f32, t: f32) -> f32 { self + (to - self)
 impl Lerp for f64 { fn lerp(&self, to: &f64, t: f32) -> f64 { self + (to - self) * t as f64 } }
 impl Lerp for Num { fn lerp(&self, to: &Num, t: f32) -> Num { Num(self.0.lerp(&to.0, t)) } }
 impl Lerp for Color { fn lerp(&self, to: &Color, t: f32) -> Color { self.mix(*to, Num(t)) } }
+impl Lerp for Paint { fn lerp(&self, to: &Paint, t: f32) -> Paint { self.mix(to, t) } }
 
 /// What can be followed: anything with an in-between, and `bool`, which goes from 0 to 1.
 pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(target: Signal<Self>) -> Signal<Self::To> where Self: Sized; }

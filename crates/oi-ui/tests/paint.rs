@@ -1,0 +1,92 @@
+//! Gradients, blur and arcs, down to the pixel.
+#![cfg(feature = "headless")]
+use oi_ui::{headless::Harness, prelude::*};
+
+const RED: Color = Color::hex(0xff0000ff);
+const BLUE: Color = Color::hex(0x0000ffff);
+
+ui! {
+    Gradients() =
+        <h>
+            <v w=25 h=25 bg={linear(90, [RED, BLUE])} />
+            <v w=25 h=25 bg={linear(180, [(RED, 0.5), (BLUE, 0.5)])} />
+            <v w=25 h=25 bg={radial([RED, BLUE])} />
+            <v w=25 h=25 r=full bg={linear(0, [RED, RED.alpha(0.0)])} opacity=0.5 />
+        </>
+
+    /// Everything that needs more than the pixel it's at, with something moving behind it and in it.
+    Glass(x: f32, on: bool) =
+        <v h=fill bg="#ffffff">
+            <h h=0 align=start>
+                for i in 0..10 { <v w=10 h=100 bg={if i % 2 == 0 { RED } else { BLUE }} /> }
+                <fill color="#00000000" />
+            </>
+            <v h=0><v w=6 h=6 r=full bg="#00ff00" dx={x} dy={x} /></>
+            <v h=0><v w=40 h=20 dx=20 dy=20 r=5 backdropBlur=3 bg="#ffffff66" shadow=2><v w=4 h=4 bg="#000000" dx={x} /></></>
+            <v h=0><v w=20 h=20 dx=70 dy=50 blur={if on { 2.0 } else { 0.0 }} opacity=0.8><v w=20 h=10 bg="#222222" /><v w=5 h=5 backdropBlur=1 bg="#ffff0055" /></></>
+            <v h=0 w=20 dx=70 dy=5><v scroll h=20><v h=60 bg={linear(180, [RED, BLUE])} blur=2 /></></>
+        </>
+
+    Ring() = <v w=25 h=25><stroke w=3 from=0.0 sweep=0.25 color="#ff0000" /></>
+}
+
+fn open(w: f32, h: f32, scale: f32, app: impl FnOnce() + 'static) -> Harness { Harness::new(Window { w, h, scale, ..Default::default() }, move |_| app()) }
+fn at(p: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] { let i = ((y * p.0 + x) * 4) as usize; [p.2[i], p.2[i + 1], p.2[i + 2]] }
+fn near(a: [u8; 3], b: [u8; 3]) { assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 26), "{a:?}, not {b:?}") }
+
+#[test]
+fn gradients_go_where_they_say() {
+    let p = open(400.0, 100.0, 1.0, || oi_ui::__component(Gradients::props())).pixels();
+    near(at(&p, 1, 50), [255, 0, 0]);
+    near(at(&p, 98, 50), [0, 0, 255]);
+    let mid = at(&p, 50, 10);
+    assert!(mid[0] > 100 && mid[2] > 100, "bright all the way, not {mid:?}");
+    near(at(&p, 150, 48), [255, 0, 0]);
+    near(at(&p, 150, 52), [0, 0, 255]);
+    near(at(&p, 250, 50), [255, 0, 0]);
+    near(at(&p, 201, 50), [0, 0, 255]);
+    near(at(&p, 350, 98), [255, 128, 128]);
+    near(at(&p, 302, 2), [255, 255, 255]);
+}
+
+#[test]
+fn an_arc_goes_as_far_as_it_says() {
+    let p = open(100.0, 100.0, 1.0, || oi_ui::__component(Ring::props())).pixels();
+    near(at(&p, 80, 20), [255, 0, 0]);
+    near(at(&p, 20, 20), [255, 255, 255]);
+    near(at(&p, 50, 50), [255, 255, 255]);
+}
+
+/// Blur spreads, so a change to one pixel is a change to those around it. What's redrawn in parts has to come to the same as all of it at once.
+#[test]
+fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
+    use std::{cell::Cell, rc::Rc};
+    for scale in [1.0, 2.0] {
+        let signals = Rc::new(Cell::new(None));
+        let give = signals.clone();
+        let mut h = open(400.0, 300.0, scale, move || {
+            let (x, on) = (Signal::new(0.0f32), Signal::new(true));
+            give.set(Some((x, on)));
+            oi_ui::__component(Glass::props().x(x).on(on))
+        });
+        let (x, on) = signals.get().unwrap();
+        let first = h.pixels();
+        let px = |x: f32, y: f32| at(&first, (x * scale) as u32, (y * scale) as u32);
+        let glass = px(150.0, 150.0);
+        assert!(glass[0] > 100 && glass[2] > 100 && glass[0] < 255 && glass[2] < 255, "red and blue run into each other behind glass: {glass:?}");
+        near(px(20.0, 250.0), [255, 0, 0]);
+        let (over, edge, under) = (px(350.0, 205.0), px(350.0, 239.0), px(350.0, 275.0));
+        assert!(over[0] < edge[0] && edge[0] < under[0], "a blurred edge is soft: {over:?} {edge:?} {under:?}");
+        for i in 1..14 {
+            if i % 5 == 0 { on.set(i % 2 == 0) }
+            x.set(i as f32 * 5.0);
+            h.wait(16.0);
+            let parts = h.pixels();
+            h.stage.redraw();
+            h.wait(16.0);
+            let whole = h.pixels();
+            let off = parts.2.iter().zip(&whole.2).enumerate().filter(|(_, (a, b))| a.abs_diff(**b) > 1).map(|(i, _)| (i as u32 / 4 % parts.0, i as u32 / 4 / parts.0)).next();
+            assert_eq!(off, None, "at {i}, scale {scale}");
+        }
+    }
+}

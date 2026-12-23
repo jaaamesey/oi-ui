@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, TextStyle}, window::Window};
+use crate::{Str, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -139,7 +139,11 @@ props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
     align: Align, justify: Align, place: Align, wrap: bool, scroll: Scroll, clip: bool,
-    bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
+    bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
+    // Blurs what's inside, and what's behind.
+    blur: Len, backdrop_blur: Len,
+    // How far round a stroke starts and how much of the way it goes, in turns.
+    from: Num, sweep: Num,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,

@@ -180,7 +180,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         let digits = s.value().strip_prefix('#').map(|d| if d.len() == 6 { format!("{d}ff") } else { d.to_string() });
         let hex = digits.filter(|d| d.len() == 8).and_then(|d| u32::from_str_radix(&d, 16).ok());
         let hex = hex.ok_or_else(|| fail(s.span(), "colours are `#rrggbb` or `#rrggbbaa`"))?;
-        return Ok(is(quote!(::oi_ui::Color::hex(#hex))));
+        return Ok(is(quote!(::core::convert::Into::into(::oi_ui::Color::hex(#hex)))));
     }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
@@ -198,7 +198,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             let key = i.to_string();
             Ok(quote!({
                 let __tokens = ::oi_ui::reactive::ctx::<#tokens>();
-                ::oi_ui::element::Val::of(move || __tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get())
+                ::oi_ui::element::Val::of(move || ::core::convert::Into::into(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()))
             }))
         }
         t => Err(fail(t.map_or(prop.span(), |t| t.span()), "expected a value; wrap expressions in `{}`")),

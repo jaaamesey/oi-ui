@@ -304,7 +304,7 @@ fn damage_covers_every_difference() {
     use oi_ui::paint::{Clip, Cmd, Rect, damage};
     let screen = Rect::new(0.0, 0.0, 1000.0, 1000.0);
     let items = std::rc::Rc::new(vec![]);
-    let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0 }, opacity: 1.0, bounds: r } };
+    let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0 }, opacity: 1.0, bounds: r, layer: None, whole: None } };
     let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 100.0)).collect();
     let with = |f: &dyn Fn(&mut Vec<Cmd>)| { let mut new = old.clone(); f(&mut new); damage(&old, &new, screen) };
     let at = |d: &[Rect], xs: &[f32]| { let mut got: Vec<f32> = d.iter().map(|r| r.x).collect(); got.sort_by(f32::total_cmp); assert_eq!(got, xs) };
@@ -316,4 +316,12 @@ fn damage_covers_every_difference() {
     at(&with(&|n| { n.pop(); n.insert(0, cmd(9, 900.0)) }), &[500.0, 900.0]);
     at(&with(&|n| n.clear()), &[0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
     assert_eq!(with(&|n| n.swap(1, 4)), [screen]);
+    // Something blurred is redrawn whole if any of what it depends on is, and so is whatever that touches.
+    let whole = |c: Cmd, x: f32, w: f32| Cmd { whole: Some(Rect::new(x, 0.0, w, 10.0)), ..c };
+    let (old, mut new) = { let o: Vec<Cmd> = old.iter().enumerate().map(|(i, c)| match i { 1 => whole(c.clone(), 90.0, 120.0), 3 => whole(c.clone(), 205.0, 120.0), _ => c.clone() }).collect(); (o.clone(), o) };
+    new[2] = Cmd { opacity: 0.5, ..new[2].clone() };
+    assert_eq!(damage(&old, &new, screen), [Rect::new(90.0, 0.0, 235.0, 10.0)]);
+    new[2] = old[2].clone();
+    new[5] = cmd(5, 700.0);
+    assert_eq!(damage(&old, &new, screen).len(), 2);
 }

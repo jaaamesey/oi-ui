@@ -4,6 +4,7 @@
 //! `Palette`, radii in `Radii`, text styles in `Type`, using whichever type with that name is in scope.
 //! So an app replaces a set by defining its own `Palette`, and the compiler checks every use of it.
 use crate::element::{Len, Num};
+use alloc::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
@@ -21,6 +22,84 @@ impl Color {
         let t = t.into().0;
         let m = |a: f32, b: f32| a + (b - a) * t;
         Color { r: m(self.r, o.r), g: m(self.g, o.g), b: m(self.b, o.b), a: m(self.a, o.a) }
+    }
+}
+
+/// What a surface is painted with: a colour, or several that run into each other.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Paint { Flat(Color), Gradient(Gradient) }
+impl From<Color> for Paint { fn from(c: Color) -> Self { Paint::Flat(c) } }
+impl Default for Paint { fn default() -> Self { Paint::Flat(Color::CLEAR) } }
+
+/// Colours from one place to another, each with how far along it is from 0 to 1. In between they're mixed the way eyes
+/// see them (Oklab), so nothing turns grey on the way.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Gradient { pub shape: Shape, pub stops: Rc<[(Color, f32)]> }
+/// Which way a gradient goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shape {
+    /// In a straight line, corner to corner. In degrees as CSS has them: 0 goes up and 90 to the right.
+    Linear(f32),
+    /// Outwards from a point, given in fractions of the box, as far as the edge furthest from it.
+    Radial(f32, f32),
+}
+/// The colours of a gradient: `[a, b, c]` evenly spread, or `[(a, 0.0), (b, 0.8)]`.
+pub trait Stops { fn stops(self) -> Rc<[(Color, f32)]>; }
+impl<const N: usize> Stops for [Color; N] { fn stops(self) -> Rc<[(Color, f32)]> { self.iter().enumerate().map(|(i, c)| (*c, i as f32 / (N.max(2) - 1) as f32)).collect() } }
+impl<const N: usize> Stops for [(Color, f32); N] { fn stops(self) -> Rc<[(Color, f32)]> { self.into() } }
+impl<const N: usize> Stops for [(Color, f64); N] { fn stops(self) -> Rc<[(Color, f32)]> { self.iter().map(|s| (s.0, s.1 as f32)).collect() } }
+/// A gradient in a straight line: `bg={linear(135, [a, b])}`.
+pub fn linear(degrees: impl Into<Num>, colors: impl Stops) -> Paint { Paint::Gradient(Gradient { shape: Shape::Linear(degrees.into().0), stops: colors.stops() }) }
+/// A gradient outwards from the middle. `radial_at` starts somewhere else.
+pub fn radial(colors: impl Stops) -> Paint { radial_at(0.5, 0.5, colors) }
+pub fn radial_at(x: impl Into<Num>, y: impl Into<Num>, colors: impl Stops) -> Paint { Paint::Gradient(Gradient { shape: Shape::Radial(x.into().0, y.into().0), stops: colors.stops() }) }
+
+impl Paint {
+    /// Somewhere between two. A colour counts as a gradient of only that; between ones that don't match there's no in between.
+    pub(crate) fn mix(&self, to: &Paint, t: f32) -> Paint {
+        let same = |g: &Gradient, c: Color| Gradient { shape: g.shape, stops: g.stops.iter().map(|s| (c, s.1)).collect() };
+        let (a, b) = match (self, to) {
+            (Paint::Flat(a), Paint::Flat(b)) => return a.mix(*b, t).into(),
+            (Paint::Gradient(a), Paint::Flat(b)) => (a.clone(), same(a, *b)),
+            (Paint::Flat(a), Paint::Gradient(b)) => (same(b, *a), b.clone()),
+            (Paint::Gradient(a), Paint::Gradient(b)) => (a.clone(), b.clone()),
+        };
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        let shape = match (a.shape, b.shape) { (Shape::Linear(a), Shape::Linear(b)) => Shape::Linear(m(a, b)), (Shape::Radial(x, y), Shape::Radial(z, w)) => Shape::Radial(m(x, z), m(y, w)), _ => return if t < 0.5 { self.clone() } else { to.clone() } };
+        if a.stops.len() != b.stops.len() { return if t < 0.5 { self.clone() } else { to.clone() } }
+        Paint::Gradient(Gradient { shape, stops: a.stops.iter().zip(b.stops.iter()).map(|(a, b)| (a.0.mix(b.0, t), m(a.1, b.1))).collect() })
+    }
+}
+impl Gradient {
+    /// The colours along it in `n` steps, multiplied by their alpha.
+    #[cfg(not(oi_outline))]
+    pub(crate) fn ramp(&self, n: usize) -> alloc::vec::Vec<[u8; 4]> {
+        let stops: alloc::vec::Vec<_> = self.stops.iter().map(|s| (s.0.lab(), s.1)).collect();
+        (0..n).map(|i| {
+            let at = i as f32 / (n - 1) as f32;
+            let next = stops.partition_point(|s| s.1 <= at);
+            let (Some(b), Some(a)) = (stops.get(next).or(stops.last()), stops.get(next.saturating_sub(1))) else { return [0; 4] };
+            let t = if b.1 > a.1 { ((at - a.1) / (b.1 - a.1)).clamp(0.0, 1.0) } else { 1.0 };
+            Color::of_lab(core::array::from_fn(|i| a.0[i] + (b.0[i] - a.0[i]) * t))
+        }).collect()
+    }
+}
+/// https://bottosson.github.io/posts/oklab/, with the alpha multiplied in.
+#[cfg(not(oi_outline))]
+impl Color {
+    fn lab(self) -> [f32; 4] {
+        let line = |v: f32| if v <= 0.04045 { v / 12.92 } else { libm::powf((v + 0.055) / 1.055, 2.4) };
+        let [r, g, b] = [self.r, self.g, self.b].map(line);
+        let [l, m, s] = [0.41222147 * r + 0.53633254 * g + 0.051445995 * b, 0.2119035 * r + 0.6806995 * g + 0.10739696 * b, 0.08830246 * r + 0.28171884 * g + 0.6299787 * b].map(libm::cbrtf);
+        [0.21045426 * l + 0.7936178 * m - 0.004072047 * s, 1.9779985 * l - 2.4285922 * m + 0.4505937 * s, 0.025904037 * l + 0.78277177 * m - 0.80867577 * s, 1.0].map(|v| v * self.a)
+    }
+    fn of_lab([l, a, b, alpha]: [f32; 4]) -> [u8; 4] {
+        if alpha <= 0.0 { return [0; 4] }
+        let [l, a, b] = [l, a, b].map(|v| v / alpha);
+        let [l, m, s] = [l + 0.39633778 * a + 0.21580376 * b, l - 0.105561346 * a - 0.06385417 * b, l - 0.08948418 * a - 1.2914855 * b].map(|v| v * v * v);
+        let curve = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * libm::powf(v, 1.0 / 2.4) - 0.055 };
+        let [r, g, b] = [4.0767417 * l - 3.3077116 * m + 0.23096994 * s, -1.268438 * l + 2.6097574 * m - 0.34131938 * s, -0.0041960863 * l - 0.7034186 * m + 1.7076147 * s].map(|v| curve(v).clamp(0.0, 1.0) * alpha);
+        [r, g, b, alpha].map(|v| libm::roundf(v * 255.0) as u8)
     }
 }
 

@@ -16,6 +16,8 @@ macro_rules! local {
     (static $n:ident: $t:ty = $e:expr) => { static $n: $crate::Local<$t> = $crate::Local::new(|| $e); };
 }
 
+pub(crate) use local;
+
 #[cfg(target_family = "wasm")]
 struct Local<T> { cell: core::cell::OnceCell<T>, init: fn() -> T }
 // SAFETY: wasm without atomics has one thread, checked below.
@@ -77,7 +79,7 @@ pub use theme::Color;
 pub mod prelude {
     pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
     pub use crate::{animate::{Motion, ease, ease_from, over, spring}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
-    pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
+    pub use crate::{theme::{Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at}, window::Window};
 }
 
 #[doc(hidden)]

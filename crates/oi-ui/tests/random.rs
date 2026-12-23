@@ -117,7 +117,7 @@ fn live(n: &Node, k: &Rc<Vec<Signal<u64>>>, at: usize) {
     // One in eight sizes hangs on the very first knob too, as when many things share a setting.
     let len = |i: usize| { let (own, all) = (knob(i), k[0]); Val::of(move || match own() % 8 { 0..=2 => Len::Fit, 3 => Len::U(20.0), 4 => Len::Pct(0.5), 5 | 6 => Len::Fill(1.0), _ => Len::U((all.get() % 50) as f32) }) };
     let around = space();
-    let mut p = Props::default().w(len(0)).h(len(1)).bg(Val::Is(Color::hex(0x336699ff)));
+    let mut p = Props::default().w(len(0)).h(len(1)).bg(Val::Is(Color::hex(0x336699ff).into()));
     let [gap, pad, start, fades, moves, _, wrap, scroll] = n.flags;
     let own = knob(2);
     if gap { p = p.gap(Val::Is(Len::U(2.0))) }

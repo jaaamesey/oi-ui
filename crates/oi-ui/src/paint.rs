@@ -1,6 +1,6 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, image::Fit, layout::{Axis::*, px, val}, reactive::Signal, scroll, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
+use crate::{Str, element::*, image::Fit, layout::{Axis::*, px, val}, reactive::Signal, scroll, text::Shaped, theme::{Color, Gradient, Paint, Palette}, window::{Live, Window}};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use core::ops::Range;
 
@@ -20,6 +20,8 @@ impl Rect {
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
         Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
     }
+    /// Whether all of another is inside.
+    pub fn holds(self, o: Rect) -> bool { o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom() }
     pub fn area(self) -> f32 { self.w * self.h }
     pub fn contains(self, x: f32, y: f32) -> bool { x >= self.x && y >= self.y && x < self.right() && y < self.bottom() }
 }
@@ -34,6 +36,12 @@ pub type Marks = Rc<[(Range<usize>, Color)]>;
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `squircle` uses continuous corners.
     Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, squircle: bool },
+    /// A filled box, in several colours.
+    Gradient { rect: Rect, r: f32, colors: Gradient, squircle: bool },
+    /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
+    Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Color },
+    /// What's behind the element, blurred. `blur` is how far it spreads, as in CSS.
+    Backdrop { rect: Rect, r: f32, blur: f32, squircle: bool },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
@@ -46,7 +54,7 @@ pub enum Item {
 impl Item {
     fn bounds(&self) -> Rect {
         match self {
-            Item::Clip(rect) | Item::Image { rect, .. } => *rect,
+            Item::Clip(rect) | Item::Image { rect, .. } | Item::Gradient { rect, .. } | Item::Arc { rect, .. } | Item::Backdrop { rect, .. } => *rect,
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * 0.25),
@@ -59,7 +67,7 @@ impl El {
     /// What this element draws itself, if anything.
     fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
         let s = &self.style;
-        let draws = !matches!(self.kind, Kind::V | Kind::H) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some();
+        let draws = !matches!(self.kind, Kind::V | Kind::H) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some();
         draws.then(|| self.painted())
     }
 
@@ -84,7 +92,12 @@ impl El {
                 out.push(Item::Box { rect: full().at(0.0, dy), r: self.radius(), color: color.alpha(a), stroke: 0.0, blur, squircle });
             }
         }
-        if let Some(c) = s.bg() { out.push(fill(full(), self.radius(), c.get())) }
+        if let Some(b) = s.backdrop_blur().map(|b| px(b.get())).filter(|b| *b > 0.0) { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: b, squircle }) }
+        match s.bg().map(Val::get) {
+            Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
+            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, squircle }),
+            None => {}
+        }
         if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
             let [left, top, right, bottom] = self.pad();
             let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
@@ -126,6 +139,11 @@ impl El {
             Kind::Fill | Kind::Stroke => if let Some(p) = self.parent.upgrade() {
                 let w = if self.kind == Kind::Fill { 0.0 } else { px(val(s.w(), Len::Hairline)) };
                 let out_by = match val(s.edge(), Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
+                if self.kind == Kind::Stroke && let Some(sweep) = s.sweep() {
+                    let from = val(s.from(), Num(0.0)).0;
+                    out.push(Item::Arc { rect: full().grow(out_by), line: w, from, sweep: sweep.get().0.clamp(-1.0, 1.0), color: color() });
+                    return out
+                }
                 let r = p.radius();
                 let r = if r > 0.0 { r + out_by } else { 0.0 };
                 out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, squircle: val(p.style.squircle(), false) });
@@ -140,11 +158,23 @@ impl El {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip { pub rect: Rect, pub shape: Rect, pub r: f32 }
 
+/// Blurring means drawing apart from the rest. Everything between an `Open` and its `Close` is a picture of its own,
+/// which goes where the `Close` is with this much blur.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Layer { Open, Close(f32) }
+
 #[derive(Clone)]
-pub struct Cmd { pub id: u32, pub items: Rc<Vec<Item>>, pub x: f32, pub y: f32, pub clip: Clip, pub opacity: f32, pub bounds: Rect }
+pub struct Cmd {
+    pub id: u32, pub items: Rc<Vec<Item>>, pub x: f32, pub y: f32, pub clip: Clip, pub opacity: f32, pub bounds: Rect,
+    pub layer: Option<Layer>,
+    /// What has to be drawn again as a whole when any of it is, as each pixel depends on many others.
+    pub whole: Option<Rect>,
+}
+/// How far something blurred spreads. Past this it can't be seen.
+pub(crate) const REACH: f32 = 3.0;
 impl Cmd {
     fn same(&self, o: &Cmd) -> bool {
-        Rc::ptr_eq(&self.items, &o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip
+        Rc::ptr_eq(&self.items, &o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && (self.layer, self.whole) == (o.layer, o.whole)
     }
 }
 
@@ -156,7 +186,7 @@ pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit> }
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
 const SLACK: f64 = 64.0;
 
-struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, out: &'a mut Frame }
+struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ spread: f32, out: &'a mut Frame }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 /// `last` is how much the frame before had, as this one will have much the same.
@@ -165,7 +195,7 @@ pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
     Window::signal().it();
     let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1) };
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
-    visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, out: &mut out });
+    visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, spread: 0.0, out: &mut out });
     out
 }
 
@@ -176,6 +206,29 @@ fn visit(el: &Rc<El>, mut w: Walk) {
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
+    let blur = s.blur().map_or(0.0, |b| px(b.get()));
+    if blur > 0.0 { return blurred(el, w, blur) }
+    inside(el, w, rect)
+}
+
+/// Draws an element apart, to be blurred. Its opacity is that of the whole.
+fn blurred(el: &Rc<El>, w: Walk, blur: f32) {
+    let reach = blur * REACH;
+    let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
+    let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
+    // What's just outside the clip still shows once it has spread.
+    inside(el, Walk { clip: Clip { rect: wide, shape: wide, r: 0.0 }, opacity: 1.0, spread: w.spread + reach, x: w.x, y: w.y, out: w.out }, rect);
+    let Some(all) = w.out.cmds[from..].iter().map(|c| c.bounds).reduce(Rect::union) else { return };
+    let bounds = all.intersect(w.clip.rect);
+    if bounds.area() <= 0.0 { w.out.cmds.truncate(from); return }
+    let edge = |id, layer| Cmd { id, items: NOTHING.with(|n| n.clone()), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(layer), whole: Some(all) };
+    w.out.cmds.insert(from, edge(el.id | 1 << 30, Layer::Open));
+    w.out.cmds.push(edge(el.id | 3 << 30, Layer::Close(blur)));
+}
+crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
+
+fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
+    let s = &el.style;
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
     if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
@@ -192,7 +245,7 @@ fn visit(el: &Rc<El>, mut w: Walk) {
     let (from, to) = ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy));
     for i in near(el, &kids, &placed.at, from, to) {
         let (x, y) = placed.at[i];
-        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
+        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, spread: w.spread, out: w.out });
     }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }
@@ -210,8 +263,10 @@ pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], from: (f64, f64)
 fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
     let Some(bounds) = items.iter().map(Item::bounds).reduce(Rect::union) else { return };
     let (x, y) = (w.x as f32, w.y as f32);
-    let bounds = bounds.at(x, y).intersect(w.clip.rect);
-    if bounds.area() > 0.0 { w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds }) }
+    let bounds = bounds.at(x, y).grow(w.spread).intersect(w.clip.rect);
+    if bounds.area() <= 0.0 { return }
+    let behind = items.iter().find_map(|i| match i { Item::Backdrop { rect, blur, .. } => Some(rect.at(x, y).grow(blur * REACH + 1.0)), _ => None });
+    w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole: behind })
 }
 
 /// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.
@@ -224,6 +279,7 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     let (old, before_end) = old.split_at(old.len() - end);
     let (new, after_end) = new.split_at(new.len() - end);
     for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { if !o.same(c) { dirty.push(o.bounds); dirty.push(c.bounds) } }
+    let whole: Vec<Rect> = old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect();
     let (old, new) = (&old[start..], &new[start..]);
     let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
     let mut seen = 0;
@@ -245,11 +301,13 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
         dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
     }
     let mut merged: Vec<Rect> = Vec::new();
-    for mut d in dirty {
+    fn add(merged: &mut Vec<Rect>, mut d: Rect) {
         // Join what overlaps or nearly touches; keep far corners apart.
         while let Some(i) = merged.iter().position(|m| m.grow(8.0).intersect(d).area() > 0.0) { d = d.union(merged.swap_remove(i)) }
         merged.push(d);
     }
+    for d in dirty { add(&mut merged, d) }
+    while let Some(w) = whole.iter().find(|w| merged.iter().any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))) { add(&mut merged, *w) }
     let area: f32 = merged.iter().map(|r| r.area()).sum();
     if merged.len() > MAX_RECTS || area > screen.area() * 0.5 { alloc::vec![screen] } else { merged }
 }
