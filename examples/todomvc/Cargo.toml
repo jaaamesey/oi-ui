@@ -24,10 +24,12 @@ name = "todomvc"
 path = "src/main.rs"
 
 [features]
-headless = ["oi-ui/headless"]
+headless = ["oi-ui/headless", "dep:stats_alloc"]
 
 [dependencies]
 oi-ui.workspace = true
+# For the benchmark.
+stats_alloc = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -9,6 +9,8 @@ license = "MIT"
 repository = "https://github.com/jaaamesey/oi-ui"
 
 [workspace.lints.rust]
+# Not without saying why it can't be done safely, in an `expect` right where it is.
+unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oi_outline)"] }
 
 [workspace.lints.clippy]
@@ -21,6 +23,7 @@ new_without_default = "allow"
 
 [workspace.dependencies]
 oi-ui = { path = "crates/oi-ui" }
+stats_alloc = "0.1.10"
 
 [profile.release]
 opt-level = "s"

@@ -62,6 +62,7 @@ impl Shaper {
 
 /// The same, for another wasm module to call: write into `input`, call, read what comes back.
 #[cfg(target_family = "wasm")]
+#[expect(unsafe_code, reason = "exports need a name of their own, which could clash with another's")]
 mod exports {
     use super::*;
     #[global_allocator]
@@ -70,19 +71,16 @@ mod exports {
     fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 
     struct State { shaper: Shaper, input: Vec<u8>, output: Vec<Glyph> }
-    static mut STATE: State = State { shaper: Shaper { faces: Vec::new(), buffer: None }, input: Vec::new(), output: Vec::new() };
-    #[allow(clippy::mut_from_ref)]
-    // SAFETY: wasm without atomics has one thread, and no export calls another.
-    fn state() -> &'static mut State { unsafe { &mut *&raw mut STATE } }
+    static STATE: spin::Mutex<State> = spin::Mutex::new(State { shaper: Shaper { faces: Vec::new(), buffer: None }, input: Vec::new(), output: Vec::new() });
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn input(len: usize) -> *mut u8 { let s = state(); s.input = alloc::vec![0; len]; s.input.as_mut_ptr() }
+    pub extern "C" fn input(len: usize) -> *mut u8 { let mut s = STATE.lock(); s.input = alloc::vec![0; len]; s.input.as_mut_ptr() }
     #[unsafe(no_mangle)]
-    pub extern "C" fn font(ix: usize) { let s = state(); s.shaper.add(ix, core::mem::take(&mut s.input)) }
+    pub extern "C" fn font(ix: usize) { let s = &mut *STATE.lock(); s.shaper.add(ix, core::mem::take(&mut s.input)) }
     /// The input holds `text` bytes of text, then a font for each character. Returns the glyph count, negative if right to left.
     #[unsafe(no_mangle)]
     pub extern "C" fn shape(text: usize, weight: f32) -> i32 {
-        let s = state();
+        let s = &mut *STATE.lock();
         let (text, fonts) = s.input.split_at(text);
         let fonts: Vec<u16> = fonts.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
         let (rtl, glyphs) = s.shaper.shape(core::str::from_utf8(text).unwrap_or(""), &fonts, weight);
@@ -91,5 +89,5 @@ mod exports {
         if rtl { -n } else { n }
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn output() -> *const Glyph { state().output.as_ptr() }
+    pub extern "C" fn output() -> *const Glyph { STATE.lock().output.as_ptr() }
 }

@@ -5,24 +5,20 @@
 //!
 //! Times are for everything up to handing over a frame, without the GPU's part.
 use oi_ui::{List, element::component, headless::Harness, reactive::untrack, stage::{Event, Stage}, window::Window};
-use std::{alloc::{GlobalAlloc, Layout, System}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, time::Instant};
+use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
+use std::{alloc::System, time::Instant};
 use virtualisation::{COLUMNS, Feed, ROWS, Sheet, posts};
 
-struct Counting;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-// SAFETY: passes straight through to the system allocator.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 { LIVE.fetch_add(l.size(), Relaxed); unsafe { System.alloc(l) } }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { LIVE.fetch_sub(l.size(), Relaxed); unsafe { System.dealloc(p, l) } }
-}
 #[global_allocator]
-static COUNTING: Counting = Counting;
+static MEMORY: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+/// How many bytes are in use, and how many times any were asked for.
+fn memory() -> (usize, usize) { let s = MEMORY.stats(); (s.bytes_allocated - s.bytes_deallocated, s.allocations + s.reallocations) }
 
 const LIMIT: f64 = 8.0;
 fn window() -> Window { Window { w: 1000.0, h: 720.0, ..Default::default() } }
 fn feed(n: usize) -> Harness { Harness::new(window(), move |_| component(Feed::props().posts(List::from(posts(0, n))))) }
 fn sheet() -> Harness { Harness::new(window(), |_| component(Sheet::props().rows(ROWS).columns(COLUMNS))) }
-fn mib() -> f64 { LIVE.load(Relaxed) as f64 / 1048576.0 }
+fn mib() -> f64 { memory().0 as f64 / 1048576.0 }
 fn ms(f: impl FnOnce()) -> f64 { let at = Instant::now(); f(); at.elapsed().as_secs_f64() * 1000.0 }
 
 /// Prints the middle, the 99th percentile and the longest. Under the limit if even the longest is, but for one hiccup in 200.

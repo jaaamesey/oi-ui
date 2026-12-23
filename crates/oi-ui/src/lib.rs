@@ -20,6 +20,7 @@ macro_rules! local {
 struct Local<T> { cell: core::cell::OnceCell<T>, init: fn() -> T }
 // SAFETY: wasm without atomics has one thread, checked below.
 #[cfg(target_family = "wasm")]
+#[expect(unsafe_code, reason = "only `std` has a safe way to keep what isn't `Sync` in a static")]
 unsafe impl<T> Sync for Local<T> {}
 #[cfg(all(target_family = "wasm", target_feature = "atomics"))]
 compile_error!("oi-ui's runtime is single-threaded; build without wasm atomics");
@@ -94,6 +95,7 @@ macro_rules! launch {
     (@ $app:ident, $fonts:expr) => {
         #[cfg(target_family = "wasm")]
         #[unsafe(no_mangle)]
+        #[allow(unsafe_code)] // A name of its own is what the page calls it by, and could clash with another's.
         pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
         /// Opens the app in a window, until that's closed.
         #[cfg(not(target_family = "wasm"))]

@@ -18,9 +18,9 @@ mod run {
     impl Host for Page {
         fn address(&self, name: &str) -> Option<u32> { Some(self.get(name)?.dyn_into::<Global>().ok()?.value().as_f64()? as i32 as u32) }
         fn room(&self, size: u32, align: u32) -> Option<u32> {
-            let layout = alloc::alloc::Layout::from_size_align(size.max(1) as usize, align as usize).ok()?;
-            // SAFETY: it isn't empty. It's never freed, as programs aren't unloaded: the page around them is.
-            Some(unsafe { alloc::alloc::alloc_zeroed(layout) } as u32).filter(|at| *at != 0)
+            // It's never freed, as programs aren't unloaded: the page around them is.
+            let room: &'static mut [u8] = alloc::vec![0; size.checked_add(align)? as usize].leak();
+            (room.as_ptr() as u32).checked_next_multiple_of(align)
         }
         fn slots(&self, n: u32) -> Option<u32> { self.table.grow(n).ok() }
     }

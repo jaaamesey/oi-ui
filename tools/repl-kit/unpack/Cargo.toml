@@ -14,6 +14,7 @@ lzma-rust2 = { version = "0.15", default-features = false }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 dlmalloc = { version = "0.2", features = ["global"] }
+spin = { version = "0.12", default-features = false, features = ["mutex", "spin_mutex"] }
 
 [lints]
 workspace = true

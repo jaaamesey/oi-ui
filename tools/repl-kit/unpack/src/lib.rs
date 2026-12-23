@@ -22,6 +22,7 @@ impl Unpacker {
 }
 
 #[cfg(target_family = "wasm")]
+#[expect(unsafe_code, reason = "exports need a name of their own, which could clash with another's")]
 mod exports {
     use super::*;
     #[global_allocator]
@@ -29,18 +30,17 @@ mod exports {
     #[panic_handler]
     fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
 
-    static mut INPUT: Vec<u8> = Vec::new();
-    static mut UNPACKER: Option<Unpacker> = None;
-    // SAFETY, for all of these: wasm without atomics has one thread, and no export calls another.
+    static INPUT: spin::Mutex<Vec<u8>> = spin::Mutex::new(Vec::new());
+    static UNPACKER: spin::Mutex<Option<Unpacker>> = spin::Mutex::new(None);
     #[unsafe(no_mangle)]
-    pub extern "C" fn input(len: usize) -> *mut u8 { let i = unsafe { &mut *&raw mut INPUT }; *i = vec![0; len]; i.as_mut_ptr() }
+    pub extern "C" fn input(len: usize) -> *mut u8 { let mut i = INPUT.lock(); *i = vec![0; len]; i.as_mut_ptr() }
     /// How long the next piece is: 0 at the end, -1 when the bytes are damaged.
     #[unsafe(no_mangle)]
     pub extern "C" fn next() -> i32 {
-        let (unpacker, input) = unsafe { (&mut *&raw mut UNPACKER, &mut *&raw mut INPUT) };
+        let (unpacker, input) = (&mut *UNPACKER.lock(), &mut *INPUT.lock());
         if !input.is_empty() { *unpacker = Unpacker::new(core::mem::take(input)) }
         unpacker.as_mut().and_then(Unpacker::piece).map_or(-1, |p| p.len() as i32)
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn output() -> *const u8 { unsafe { &*&raw const UNPACKER }.as_ref().map_or(core::ptr::null(), |u| u.piece.as_ptr()) }
+    pub extern "C" fn output() -> *const u8 { UNPACKER.lock().as_ref().map_or(core::ptr::null(), |u| u.piece.as_ptr()) }
 }

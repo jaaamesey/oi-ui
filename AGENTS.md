@@ -5,8 +5,10 @@
 - Tests: `cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless`. Native pictures need a Vulkan driver (`mesa-vulkan-drivers`).
 - Native comes first; the web is where we started because it's the hardest. What any native host needs goes in `native.rs`, not `headless.rs` or `wayland.rs`.
 - Browser: `./build-web.sh && ./build-web.sh gallery && ./build-web.sh virtualisation && node tools/browser.mjs shots`. It needs Playwright, and Xvfb on Linux: headless Chromium shows software WebGPU as blank.
+- CI has no tests that depend on how fast the machine is: a flaky test is a bug, so fix it or take it out. That leaves out `tools/wayland.py check` and `tools/browser.mjs`. Run them yourself before merging, above all when `wayland.rs` or `web.rs` changed.
 - Performance: `cargo run --release -p todomvc --features headless --bin bench -- check`. Only `save` a worse baseline on purpose.
 - The library is `no_std`. Check with `cargo check -p oi-ui --target wasm32v1-none`.
+- Unsafe code is banned: the compiler refuses it. Where nothing safe can do it (exporting a function from wasm, say), an `expect` right there says why.
 - Layout must stay single-pass. A property may only read ones earlier in the order at the top of `layout.rs`.
 - Global signals belong to the stage (`Clocks` in `animate.rs`). One made lazily belongs to whichever node asked first, and dies with it.
 - Markup must never look worse than unoptimised React markup. We own the DSL and every layer, so where Rust shows through (clones, wrappers, long paths, ceremony), fix the DSL or the library, not the example.

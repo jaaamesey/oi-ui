@@ -7,18 +7,13 @@
 //! Times depend on the machine, so they're only printed. Computations, allocations and bytes come out
 //! the same everywhere, so those are what `check` holds to `bench/baseline.txt`.
 use oi_ui::{headless::Harness, reactive::{census, computed}, stage::Event, storage, window::Window};
-use std::{alloc::{GlobalAlloc, Layout, System}, collections::BTreeMap, sync::atomic::{AtomicUsize, Ordering::Relaxed}, time::Instant};
+use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
+use std::{alloc::System, collections::BTreeMap, time::Instant};
 
-struct Counting;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-// SAFETY: passes straight through to the system allocator.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 { LIVE.fetch_add(l.size(), Relaxed); CALLS.fetch_add(1, Relaxed); unsafe { System.alloc(l) } }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { LIVE.fetch_sub(l.size(), Relaxed); unsafe { System.dealloc(p, l) } }
-}
 #[global_allocator]
-static COUNTING: Counting = Counting;
+static MEMORY: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+/// How many bytes are in use, and how many times any were asked for.
+fn memory() -> (usize, usize) { let s = MEMORY.stats(); (s.bytes_allocated - s.bytes_deallocated, s.allocations + s.reallocations) }
 
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/baseline.txt");
 
@@ -30,9 +25,9 @@ fn measure(n: usize, counts: &mut Counts) {
     let window = || Window { w: 1000.0, h: 720.0, ..Default::default() };
     println!("{n} todos\n{:18}{:>10}{:>14}{:>14}", "", "ms", "computations", "allocations");
     let mut time = |name: &str, times: usize, f: &mut dyn FnMut()| {
-        let (at, ran, calls) = (Instant::now(), computed(), CALLS.load(Relaxed));
+        let (at, ran, calls) = (Instant::now(), computed(), memory().1);
         for _ in 0..times { f() }
-        let (ms, ran, calls) = (at.elapsed().as_secs_f64() * 1000.0 / times as f64, (computed() - ran) / times as u64, ((CALLS.load(Relaxed) - calls) / times) as u64);
+        let (ms, ran, calls) = (at.elapsed().as_secs_f64() * 1000.0 / times as f64, (computed() - ran) / times as u64, ((memory().1 - calls) / times) as u64);
         println!("{name:18}{ms:>10.3}{ran:>14}{calls:>14}");
         counts.insert(format!("{n} {name}: computations"), ran);
         counts.insert(format!("{n} {name}: allocations"), calls);
@@ -40,12 +35,12 @@ fn measure(n: usize, counts: &mut Counts) {
     // Fonts and other one-off costs come out of a first, empty run.
     storage::save("todos", "");
     drop(Harness::new(window(), app));
-    let base = LIVE.load(Relaxed);
+    let base = memory().0;
     storage::save("todos", (0..n).map(|i| format!("{}Todo number {i}", if i % 3 == 0 { 'x' } else { '-' })).collect::<Vec<_>>().join("\n"));
     let mut h = None;
     time("start", 1, &mut || h = Some(Harness::new(window(), app)));
     let mut h = h.unwrap();
-    let bytes = (LIVE.load(Relaxed) - base) as u64;
+    let bytes = (memory().0 - base) as u64;
     let r = h.get("Checkbox:Todo number 1").rect;
     let (x, y) = (r.x + 5.0, r.y + 5.0);
     time("type a letter", 20, &mut || h.text("a"));

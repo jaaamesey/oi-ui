@@ -220,6 +220,7 @@ impl Host {
         let window = Arc::new(events.create_window(look).map_err(|e| e.to_string())?);
         let RawDisplayHandle::Wayland(display) = window.display_handle().map_err(|e| e.to_string())?.as_raw() else { return Err("this needs a Wayland desktop".into()) };
         // SAFETY: the display stays open until the event loop is gone, which outlives the host's window and clipboard.
+        #[expect(unsafe_code, reason = "the clipboard library takes the display as a pointer")]
         let clipboard = unsafe { Clipboard::new(display.display.as_ptr()) };
         let reader = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
         let screen = Some(Screen::open(window.clone())?);
