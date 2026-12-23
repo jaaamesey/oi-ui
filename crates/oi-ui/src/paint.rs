@@ -28,6 +28,8 @@ impl Rect {
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `squircle` uses continuous corners.
     Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, squircle: bool },
+    /// Cuts off whatever this element draws after it.
+    Clip(Rect),
     Text { text: Shaped, x: f32, y: f32, color: Color },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
 }
@@ -35,6 +37,7 @@ pub enum Item {
 impl Item {
     fn bounds(&self) -> Rect {
         match self {
+            Item::Clip(rect) => *rect,
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.layout.width(), text.height).grow(4.0),

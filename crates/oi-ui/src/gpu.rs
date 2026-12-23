@@ -112,7 +112,7 @@ impl Gpu {
     fn encode(&mut self, c: &Cmd, scale: f32, out: &mut Vec<Quad>) -> bool {
         let snap = |v: f32| libm::roundf(v * scale);
         let clip = c.clip;
-        let base = Quad {
+        let mut base = Quad {
             rect: [0.0; 4], uv: [0.0; 4], color: [0.0; 4],
             clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
             shape: [0.0; 4],
@@ -122,6 +122,10 @@ impl Gpu {
         let paint = |c_: Color| [c_.r, c_.g, c_.b, c_.a * c.opacity];
         for item in c.items.iter() {
             match item {
+                Item::Clip(rect) => {
+                    let r = rect.at(c.x, c.y).intersect(clip.rect);
+                    base.bounds = [snap(r.x), snap(r.y), snap(r.right()), snap(r.bottom())];
+                }
                 Item::Box { rect, r, color, stroke, blur, squircle } => {
                     let q = rect.at(c.x, c.y);
                     // Edges land on whole pixels, so boxes that touch never show a seam.

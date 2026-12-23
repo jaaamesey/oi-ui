@@ -93,6 +93,8 @@ impl El {
         let at = caret(to);
         let shift = if focused { edit.shift.get().clamp((at + 2.0 - room).max(0.0), at.max(0.0)) } else { 0.0 }.min((s.max + 2.0 - room).max(0.0));
         edit.shift.set(shift);
+        // Room for the caret either side, and for tall glyphs.
+        out.push(Item::Clip(Rect::new(left - 2.0, 0.0, room + 4.0, self.h())));
         if focused && from != to {
             let (a, b) = (caret(from.min(to)), caret(from.max(to)));
             let rect = Rect::new(left + a - shift, top, b - a, s.height);

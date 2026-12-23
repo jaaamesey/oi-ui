@@ -45,6 +45,8 @@ impl Window {
     pub(crate) fn signal() -> Signal<Window> { WINDOW.with(|w| w.get()).expect("oi-ui: no stage running") }
     /// Logical pixels in one default unit: a quarter rem.
     pub fn unit() -> f32 { 4.0 * SCALES.with(Cell::get)[1] }
+    /// `safe` in units, for padding.
+    pub fn insets(&self) -> [f32; 4] { self.safe.map(|v| v / Self::unit()) }
     /// Takes up any new scales.
     pub(crate) fn rescale() {
         let w = Self::signal().peek();

@@ -9,15 +9,43 @@ use web_sys as dom;
 
 struct Host {
     stage: Stage,
-    gpu: Gpu,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    /// `None` while the browser has taken the graphics device away.
+    screen: Option<Screen>,
     canvas: dom::HtmlCanvasElement,
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
+}
+
+/// The graphics device, and the canvas's connection to it.
+struct Screen { gpu: Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration }
+
+impl Screen {
+    async fn open(canvas: &dom::HtmlCanvasElement) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(|e| e.to_string())?;
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.map_err(|_| "no graphics adapter".to_string())?;
+        let (device, queue) = adapter.request_device(&Default::default()).await.map_err(|e| e.to_string())?;
+        // Phones take the device back from tabs in the background.
+        device.set_device_lost_callback(|_, _| { host(|h| h.screen = None); reopen() });
+        let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("no compatible canvas format")?;
+        config.format = config.format.remove_srgb_suffix();
+        config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        Ok(Screen { gpu: Gpu::new(device, queue, config.format), surface, config })
+    }
+}
+
+/// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
+fn reopen() {
+    if document().hidden() { return }
+    let Some(Some(canvas)) = host(|h| h.screen.is_none().then(|| h.canvas.clone())) else { return };
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(screen) = Screen::open(&canvas).await else { return };
+        host(|h| if h.screen.is_none() { h.screen = Some(screen); h.stage.redraw() });
+        frame(now());
+    });
 }
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
@@ -59,21 +87,14 @@ async fn start(app: impl FnOnce(Signal<Window>)) -> Result<(), String> {
     };
     let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:none;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(|e| e.to_string())?;
-    let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.map_err(|_| "no graphics adapter".to_string())?;
-    let (device, queue) = adapter.request_device(&Default::default()).await.map_err(|e| e.to_string())?;
-    let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("no compatible canvas format")?;
-    config.format = config.format.remove_srgb_suffix();
-    config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
     body.append_child(&canvas).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
     let stage = Stage::new(measure(Window::default()), app);
-    let gpu = Gpu::new(device, queue, config.format);
-    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, gpu, surface, config, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, synced: (0.0, 0, None) }));
     listen();
     frame(now());
     Ok(())
@@ -121,7 +142,16 @@ fn listen() {
         send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
     });
     on(&canvas, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
-    on(&canvas, "pointerup", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Up { id, x, y, touch: touch(&e) }) });
+    on(&canvas, "pointerup", move |e: dom::PointerEvent| {
+        let (id, x, y) = at(&e);
+        let before = host(|h| h.stage.focused().map(|f| f.id));
+        send(Event::Up { id, x, y, touch: touch(&e) });
+        // A field can keep focus after its keyboard was put away. Only focusing it afresh brings that back.
+        if touch(&e) { host(|h| if h.stage.tapped_field(x, y) && before == Some(h.stage.focused().map(|f| f.id)) {
+            { let _quiet = Quiet::new(); if let Some(a) = active() { let _ = a.blur(); } }
+            h.sync_focus()
+        }); }
+    });
     on(&canvas, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
     on(&canvas, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events or zoom gestures to want.
@@ -145,6 +175,8 @@ fn listen() {
     on(&mirror, "click", |e: dom::Event| if let Some(id) = id_of(e.target()) { send(Event::Activate(id)) });
     on(&mirror, "focusin", |e: dom::Event| if !SYNCING.with(Cell::get) && let Some(id) = id_of(e.target()) { send(Event::Focus(id)) });
     on(&mirror, "focusout", |e: dom::FocusEvent| if !SYNCING.with(Cell::get) && e.related_target().is_none() && document().has_focus().unwrap_or(true) { send(Event::Blur) });
+
+    on(&document(), "visibilitychange", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
         host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
@@ -205,6 +237,7 @@ fn schedule() {
 
 fn frame(t: f64) {
     host(|h| {
+        if h.screen.is_none() { return }
         h.draw(t);
         let moving = h.stage.is_dirty();
         // Describing every step of a movement would cost more than drawing it.
@@ -220,28 +253,29 @@ fn frame(t: f64) {
 
 impl Host {
     fn draw(&mut self, t: f64) {
+        let Some(Screen { gpu, surface, config }) = &mut self.screen else { return };
         let Some(drawn) = self.stage.draw(t) else { return };
-        self.gpu.draw(&drawn);
-        let target = self.gpu.target.as_ref().unwrap();
+        gpu.draw(&drawn);
+        let target = gpu.target.as_ref().unwrap();
         let (w, h) = (target.width(), target.height());
-        if (self.config.width, self.config.height) != (w, h) {
-            (self.config.width, self.config.height) = (w, h);
+        if (config.width, config.height) != (w, h) {
+            (config.width, config.height) = (w, h);
             self.canvas.set_width(w);
             self.canvas.set_height(h);
             let style = self.canvas.style();
             style.set_property("width", &format!("{}px", w as f32 / drawn.window.scale)).unwrap();
             style.set_property("height", &format!("{}px", h as f32 / drawn.window.scale)).unwrap();
-            self.surface.configure(self.gpu.device(), &self.config);
+            surface.configure(gpu.device(), config);
         }
         use wgpu::CurrentSurfaceTexture::*;
-        let texture = match self.surface.get_current_texture() {
+        let texture = match surface.get_current_texture() {
             Success(t) | Suboptimal(t) => t,
-            _ => { self.surface.configure(self.gpu.device(), &self.config); return schedule() }
+            _ => { surface.configure(gpu.device(), config); return schedule() }
         };
-        let mut e = self.gpu.device().create_command_encoder(&Default::default());
+        let mut e = gpu.device().create_command_encoder(&Default::default());
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
-        self.gpu.queue().submit([e.finish()]);
-        self.gpu.queue().present(texture);
+        gpu.queue().submit([e.finish()]);
+        gpu.queue().present(texture);
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
@@ -340,8 +374,9 @@ pub fn oi(command: &str) -> String {
             "tree" => crate::debug::tree(&h.stage),
             "see" => crate::debug::semantics(&h.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
-            "stats" => format!("{}, last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), h.gpu.stats, core::arch::wasm32::memory_size(0) * 64),
-            _ => "tree · see · why #ID.PROP · stats".into(),
+            "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "took the graphics device away; it should come back by itself".into() }
+            "stats" => format!("{}, last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
+            _ => "tree · see · why #ID.PROP · stats · lose".into(),
         }
     }).unwrap_or_default()
 }

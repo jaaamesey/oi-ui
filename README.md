@@ -43,7 +43,7 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Layout.** Each size is its own node, solved when asked for, in an order that can't loop: widths, then heights, then positions. Nothing is measured and laid out again. [A test](examples/todomvc/tests/app.rs) holds the whole app to one evaluation per value per frame.
 
-**Container queries.** `space.w` is the room the parent offers, and can change what's rendered, not only how. If an answer ends up depending on itself, that's a contradiction: every query on the loop counts as unbounded, the result is the same whichever way you got there, and the loop is logged once.
+**Container queries.** `space.w` is the room the container offers, siblings included, and can change what's rendered, not only how. It never depends on content, so asking can't loop. One case is a contradiction by nature: `space.h` in a fill, in a column whose own width comes from its content. Style alone gives it away, so nothing is tried and undone: the height counts as unbounded and a warning says how to settle it. [Random trees](crates/oi-ui/tests/random.rs) hold layout to one answer from any order and any history.
 
 **Tokens** come through context. `bg=surface` reads `Palette`, `r=xl` reads `Radii`, `style=label` reads `Type`, from the nearest `<provide>`. Declare your own `Palette` type and bare names resolve to it, so typos don't compile.
 
@@ -53,7 +53,7 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
-**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, the clipboard and screen readers work. It covers the screen and one screen either side.
+**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. It covers the screen and one screen either side.
 
 ## Seeing what it does
 
@@ -68,9 +68,11 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 ## Not there yet
 
 - Not yet run on an iPhone.
+- Touch text editing: no long-press menu, loupe or selection handles.
+- Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
 - Emoji and scripts beyond Latin, Greek and Cyrillic: no fonts for them, so they show as boxes.
 - Async and suspense, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.
 - WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.
-- Content reaching more than 64px outside its row in a long column can be culled with it.
+- Content reaching more than 64px outside its row in a long column can be culled with it. A column with a `fill` or `stroke` of its own isn't culled.

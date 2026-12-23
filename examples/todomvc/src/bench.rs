@@ -55,7 +55,8 @@ fn measure(n: usize, counts: &mut Counts) {
     time("scroll one frame", 30, &mut || { h.send(Event::Wheel { x, y, dy: 20.0 }); h.wait(16.0) });
     h.send(Event::Wheel { x, y, dy: -1e6 });
     time("resize", 6, &mut || { let w = if h.stage.window.peek().w > 500.0 { 480.0 } else { 1000.0 }; h.resize(w, 720.0) });
-    time("toggle all", 4, &mut || { h.click("Mark all as complete"); h.wait(300.0) });
+    let r = h.get("Mark all as complete").rect;
+    time("toggle all", 4, &mut || { h.click_at(r.x + 5.0, r.y + 5.0); h.wait(300.0) });
     time("filter", 4, &mut || { let to = if h.stage.window.peek().route.is_empty() { "/active" } else { "" }; h.stage.window.update(|w| w.route = to.into()); h.wait(300.0) });
     println!("{:18}{:>10.1} KiB, {:.1} a row", "memory", bytes as f64 / 1024.0, bytes as f64 / 1024.0 / n as f64);
     counts.insert(format!("{n} memory: bytes"), bytes);

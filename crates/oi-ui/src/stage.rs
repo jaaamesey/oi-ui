@@ -72,6 +72,17 @@ impl Stage {
         clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
     }
 
+    /// Forgets what's on screen, so the next frame draws all of it.
+    pub fn redraw(&mut self) { self.last_size = (0.0, 0.0, 0.0) }
+    /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn tapped_field(&self, x: f32, y: f32) -> bool {
+        self.fling.is_none() && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
+    }
+    /// What a press at a point would land on, innermost first.
+    #[cfg(feature = "headless")]
+    pub(crate) fn hit(&self, x: f32, y: f32) -> Vec<u32> { self.path_at(x, y).iter().map(|e| e.id).collect() }
+
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
         self.scope.run(|| {
@@ -83,7 +94,7 @@ impl Stage {
             if *clock.blink.peek() != lit { clock.blink.set(lit) }
             if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
         });
-        self.settle();
+        self.settle(false);
         collect_garbage();
         let frame = self.frame.peek();
         let window = (*self.window.peek()).clone();
@@ -97,14 +108,20 @@ impl Stage {
 
     /// Brings the graph up to date. Effects may write state, so this repeats until nothing is stale;
     /// that all happens before anything is shown.
-    pub fn settle(&mut self) {
+    ///
+    /// Phones only open a keyboard for something the user did. Focus asked for at any other time would
+    /// claim a field that then can't be typed in, and stop the tap that could open it from counting.
+    pub fn settle(&mut self, acting: bool) {
         Window::rescale();
         for _ in 0..16 {
             batch(|| ());
             self.frame.peek();
             self.forget_removed();
             let wanted = input::take_request();
-            if let Some(el) = &wanted && !self.is_focused(el) { self.set_focus(Some(el.clone()), true) }
+            if let Some(el) = &wanted && !self.is_focused(el) {
+                if !acting && self.window.peek().touch { write(el.style.focus(), false); continue }
+                self.set_focus(Some(el.clone()), true)
+            }
             if !self.frame.is_stale() && wanted.is_none() { return }
         }
         warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
@@ -152,10 +169,10 @@ impl Stage {
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
         self.now = self.now.max(now);
-        self.settle();
+        self.settle(false);
         let scope = self.scope;
         batch(|| scope.run(|| self.handle(e)));
-        self.settle();
+        self.settle(true);
     }
 
     fn handle(&mut self, e: Event) {

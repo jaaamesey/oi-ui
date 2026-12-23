@@ -114,6 +114,7 @@ fn a_real_contradiction_warns_and_settles_the_same_way_from_anywhere() {
     let first = answer(&show(800.0, 500.0, mount!(Paradox)));
     assert_eq!(warnings().len(), 1, "{:?}", warnings());
     assert!(warnings()[0].contains("space.h"));
+    assert!(show(800.0, 500.0, mount!(Paradox)).find("narrow").is_some(), "unbounded room counts as tall");
     // Arriving by resizing, and asking different questions first, changes nothing.
     let mut h = show(300.0, 200.0, mount!(Paradox));
     for (w, tall) in [(500.0, 900.0), (900.0, 300.0), (800.0, 500.0)] { h.resize(w, tall) }
@@ -206,4 +207,20 @@ fn typing_asks_for_a_frame_and_the_caret_blinks() {
     assert!(s.draw(2.0).is_some() && s.draw(3.0).is_none());
     assert!(s.draw(600.0).is_some(), "the caret goes out");
     assert!(s.draw(1100.0).is_some(), "and comes back");
+}
+
+ui! {
+    /// An ordinary responsive grid: cards share each line, and what's in them depends on their width.
+    Grid = <h wrap w=100 gap=2><v w=45%><Tile /></><v w=45%><Tile /></><v w=fill min_w=60 h=5 /><v w=fill min_w=30 h=5 /></>
+    Tile =
+        <text nowrap>{if space.w > 40 { "a tile with plenty of room" } else { "tile" }}</>
+}
+
+#[test]
+fn a_wrapping_row_shares_its_lines_and_its_tiles_can_ask_how_wide_they_are() {
+    let h = show(800.0, 600.0, mount!(Grid));
+    assert!(h.find("plenty").is_some() && warnings().is_empty(), "{:?}", warnings());
+    let b = boxes(&h);
+    let tops: Vec<_> = [1, 3, 5, 6].iter().map(|i| [b[*i][0], b[*i][2]]).collect();
+    assert_eq!(tops, [[0.0, 180.0], [188.0, 180.0], [0.0, 240.0], [248.0, 152.0]].map(|[x, w]: [f32; 2]| [x, w]), "{b:?}");
 }

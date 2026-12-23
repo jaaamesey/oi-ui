@@ -7,16 +7,24 @@
 //! Text needs its width to know its height, and heights never feed back into widths, so this can't
 //! loop: one evaluation per property gives the final answer. A fill or percentage inside a parent
 //! that fits its content counts as its natural size while that parent is being sized.
+//!
+//! Content may depend on `space`, which would let sizes reach back into content. So `space` only ever
+//! comes from above: a size that depends on content is skipped in favour of the parent's own offer.
+//!   space.w: a fixed, filled or percentage width, else whatever the parent offers.
+//!   space.h: the same, or unbounded where nothing above settles it.
+//! One case is a contradiction by nature: filling the height left in a column by content that wraps,
+//! while the column's width comes from its content. Style alone shows it, so it's settled before
+//! anything is solved: `space.h` is unbounded there, and a warning says so.
 use crate::{element::*, reactive::{Id, Value, property}, text::{Shaped, shape}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::Cell;
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 13]);
-impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 13]) } }
+pub struct Slots([Cell<Id>; 14]);
+impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 14]) } }
 #[derive(Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, paint }
+pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint }
 
 #[derive(Clone)]
 pub struct Kids(pub Rc<Vec<Rc<El>>>);
@@ -78,6 +86,7 @@ impl El {
         pub offer_w -> f32 = offer_w compute_offer_w);
     property!(pub offer_h -> f32 = offer_h compute_offer_h);
     property!(main -> Rc<Main> = main compute_main);
+    property!(line_heights -> Rc<Vec<f32>> = rows compute_line_heights);
     property!(/// Where each child goes, relative to this element.
         pub positions -> Rc<Vec<(f32, f32)>> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
@@ -110,6 +119,7 @@ impl El {
     pub fn h(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::h() };
         if !self.in_flow() { return p.h() }
+        if let Some(h) = self.styled(Y) { return h }
         let own = if p.kind == Kind::V { !self.shares_height() } else { !matches!(self.len(Y), Len::Pct(_)) && !self.stretches(Y, &p) };
         if own { self.nat_h() } else { self.shared_h() }
     }
@@ -176,19 +186,36 @@ impl El {
         match self.len(a) {
             Len::U(_) | Len::Hairline => true,
             Len::Fill(_) if a == Y && p.scrolls() => false,
+            // Lines are as tall as what's on them.
+            _ if a == Y && p.wraps() => false,
             Len::Fill(_) | Len::Pct(_) => p.definite(a),
             Len::Fit => !main && self.stretches(a, &p) && p.definite(a),
         }
     }
     fn compute_offer_w(self: &Rc<Self>) -> f32 {
         let outer = match self.parent.upgrade() {
+            Some(_) if let Some(w) = self.styled(X) => w,
             Some(p) if !self.definite(X) => self.limit(X, p.offer_w()),
             _ => self.w(),
         };
         (outer - self.pad_x()).max(0.0)
     }
     fn compute_offer_h(self: &Rc<Self>) -> f32 {
-        if self.definite(Y) && !self.scrolls() { (self.h() - self.pad_y()).max(0.0) } else { f32::INFINITY }
+        if self.scrolls() || !self.definite(Y) { return f32::INFINITY }
+        if let Some(column) = self.contradiction() {
+            crate::reactive::warn(alloc::format!("layout contradiction: `space.h` in element #{} is what the rest of column #{} leaves over, which depends on the column's width, which comes from its content. It was treated as unbounded. Giving the column a width settles it.", self.id, column.id));
+            return f32::INFINITY
+        }
+        (self.h() - self.pad_y()).max(0.0)
+    }
+    /// The column, if any, whose content decides both its width and what's left of its height for this.
+    fn contradiction(self: &Rc<Self>) -> Option<Rc<El>> {
+        let p = self.parent.upgrade()?;
+        match self.len(Y) {
+            Len::U(_) | Len::Hairline => None,
+            Len::Fill(_) if p.kind == Kind::V && !p.definite(X) && p.flow().iter().any(|k| k.len(Y) == Len::Fit) => Some(p),
+            _ => p.contradiction(),
+        }
     }
 
     fn compute_min_w(self: &Rc<Self>) -> f32 { self.content_width(true) }
@@ -215,10 +242,10 @@ impl El {
 
     fn compute_w(self: &Rc<Self>) -> f32 {
         let p = self.parent.upgrade().unwrap();
+        if let Len::Pct(f) = self.len(X) { return self.limit(X, f * p.inner_w()) }
         if p.kind == Kind::H { p.children(); return p.main().sizes[self.index.get()] }
         let full = p.inner_w();
         self.limit(X, match self.len(X) {
-            Len::Pct(f) => f * full,
             _ if self.stretches(X, &p) => full,
             _ => self.max_w().min(self.min_w().max(full)),
         })
@@ -227,15 +254,15 @@ impl El {
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, || self.pad_y() + match self.kind {
             Kind::V => { let kids = self.flow(); self.gaps(kids.len()) + kids.iter().map(El::nat_h).sum::<f32>() }
+            Kind::H if !self.wraps() => self.flow().iter().map(El::nat_h).fold(0.0, f32::max),
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
             Kind::Fill | Kind::Stroke => 0.0,
         })
     }
-    fn line_heights(self: &Rc<Self>) -> Vec<f32> {
+    fn compute_line_heights(self: &Rc<Self>) -> Vec<f32> {
         let kids = self.flow();
-        if !self.wraps() { return alloc::vec![kids.iter().map(El::nat_h).fold(0.0, f32::max)] }
         let main = self.main();
         let mut out = Vec::new();
         for k in kids {
@@ -248,7 +275,11 @@ impl El {
 
     fn compute_h(self: &Rc<Self>) -> f32 {
         let p = self.parent.upgrade().unwrap();
-        if p.kind == Kind::V { p.children(); return p.main().sizes[self.index.get()] }
+        if p.kind == Kind::V {
+            if let Len::Pct(f) = self.len(Y) { return self.limit(Y, f * p.inner_h()) }
+            p.children();
+            return p.main().sizes[self.index.get()]
+        }
         let full = || if p.wraps() { p.line_heights()[p.main().line[self.index.get()]] } else { p.inner_h() };
         match self.len(Y) {
             Len::Pct(f) => self.limit(Y, f * full()),
@@ -265,13 +296,27 @@ impl El {
         let natural = |k: &Rc<El>| if a == X { k.max_w() } else { k.nat_h() };
         let full = if a == X { self.inner_w() } else { self.inner_h() };
         if self.wraps() {
-            let (mut x, mut line) = (0.0, 0);
+            // Fills break onto lines at their least width, then share what's left of their line.
+            let (gap, mut x, mut line) = (self.gap(), 0.0, 0);
+            let mut grow: Vec<(usize, f32, f32, f32)> = Vec::new();
+            let settle = |grow: &mut Vec<_>, x: f32, sizes: &mut [f32]| {
+                let fixed = x - gap - grow.iter().map(|g: &(usize, f32, f32, f32)| g.2).sum::<f32>();
+                let level = fill_level(grow, full - fixed);
+                for (i, weight, lo, hi) in grow.drain(..) { sizes[i] = (weight * level).min(hi).max(lo) }
+            };
             for (i, k) in kids.iter().enumerate().filter(|k| k.1.in_flow()) {
-                let size = natural(k).min(full.max(k.min_w()));
-                if x > 0.0 && x + size > full + 0.01 { x = 0.0; line += 1 }
-                x += size + self.gap();
+                let share = if let Len::Fill(weight) = k.len(a) { Some((weight, k.limits(a))) } else { None };
+                let size = match k.len(a) {
+                    Len::Pct(f) => k.limit(a, f * full),
+                    _ if let Some((_, (lo, _))) = share => lo,
+                    _ => natural(k).min(full.max(k.min_w())),
+                };
+                if x > 0.0 && x + size > full + 0.01 { settle(&mut grow, x, &mut out.sizes); x = 0.0; line += 1 }
+                if let Some((weight, (lo, hi))) = share { grow.push((i, weight, lo, hi)) }
+                x += size + gap;
                 (out.sizes[i], out.line[i]) = (size, line);
             }
+            settle(&mut grow, x, &mut out.sizes);
             return out;
         }
         // In a scrolling column there's no fixed space to share: everything is its natural size.
@@ -280,7 +325,7 @@ impl El {
         for (i, k) in kids.iter().enumerate().filter(|k| k.1.in_flow()) {
             match k.len(a) {
                 Len::Fill(weight) if shares => { let (lo, hi) = k.limits(a); grow.push((i, weight, lo, hi)); continue }
-                Len::Pct(f) if shares => out.sizes[i] = k.limit(a, f * full),
+                Len::Pct(f) => out.sizes[i] = k.limit(a, f * full),
                 Len::U(_) | Len::Hairline => out.sizes[i] = natural(k),
                 _ => {
                     out.sizes[i] = natural(k);
@@ -303,13 +348,12 @@ impl El {
         let [left, top, ..] = self.pad();
         let (gap, row, justify) = (self.gap(), self.kind == Kind::H, val(self.style.justify(), Align::Start));
         let flow: Vec<_> = kids.iter().filter(|k| k.in_flow()).collect();
-        let lines = if row { self.line_heights() } else { alloc::vec![] };
-        let line_of = |k: &El| if self.wraps() { self.main().line[k.index.get()] } else { 0 };
+        let wrapped = self.wraps().then(|| (self.main(), self.line_heights()));
+        let line_of = |k: &El| wrapped.as_ref().map_or(0, |w| w.0.line[k.index.get()]);
         let size = |k: &Rc<El>| if row { k.w() } else { k.h() };
         let mut out = alloc::vec![(0.0, 0.0); kids.len()];
         let mut cross_at = 0.0;
-        for line in 0..lines.len().max(1) {
-            let on: Vec<_> = flow.iter().filter(|k| line_of(k) == line).collect();
+        for on in flow.chunk_by(|a, b| line_of(a) == line_of(b)) {
             // Only reads the full size when something has to be placed against it.
             let spare = || (if row { self.inner_w() } else { self.inner_h() }) - on.iter().map(|k| size(k)).sum::<f32>() - self.gaps(on.len());
             let (mut at, step) = match justify {
@@ -318,8 +362,8 @@ impl El {
                 Align::Between if on.len() > 1 => (0.0, gap + spare().max(0.0) / (on.len() - 1) as f32),
                 _ => (0.0, gap),
             };
-            let height = if self.wraps() { lines[line] } else if row { self.inner_h() } else { 0.0 };
-            for k in on {
+            let height = if let Some((_, lines)) = &wrapped { lines[line_of(on[0])] } else if row { self.inner_h() } else { 0.0 };
+            for &k in on {
                 let room = || if row { height - k.h() } else { self.inner_w() - k.w() };
                 let cross = match k.cross_align(self) { Align::Center => room() / 2.0, Align::End => room(), _ => 0.0 };
                 out[k.index.get()] = if row { (left + at, top + cross_at + cross) } else { (left + cross, top + at) };

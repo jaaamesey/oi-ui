@@ -1,8 +1,7 @@
 //! One lazy dependency graph. Signals, UI structure, layout properties and paint are all nodes in it.
 //!
 //! Values are pulled: writing only marks dependents stale, reading recomputes what's needed, once.
-//! A *query* (container space) that ends up depending on its own answer is a contradiction. Every
-//! query on the loop then takes its fallback, so the result never depends on where evaluation began.
+//! The graph has no loops: `layout.rs` explains why sizes can't make one.
 
 use crate::{Str, element::{El, Num}};
 use alloc::{boxed::Box, collections::{BTreeSet, VecDeque}, format, rc::{Rc, Weak}, string::String, vec::Vec};
@@ -63,6 +62,8 @@ struct Node {
     generation: u32,
     live: bool,
     effect: bool,
+    /// Depends on what a unit is worth, which isn't tracked.
+    scaled: bool,
     /// Being evaluated right now.
     running: bool,
     state: State,
@@ -84,17 +85,12 @@ struct Node {
 struct Rare {
     /// Lenses forward writes to the signal they focus on.
     write: Option<Rc<dyn Fn(Shared)>>,
-    /// Fallback used when this node is a query caught in a contradiction.
-    fallback: Option<Value>,
-    broken: Option<Vec<Id>>,
     cleanups: Vec<Box<dyn FnOnce()>>,
     context: Vec<(TypeId, Shared)>,
     paths: Vec<(&'static str, Id)>,
 }
 impl Node {
     fn rare(&mut self) -> &mut Rare { self.rare.get_or_insert_default() }
-    fn broken(&self) -> bool { self.rare.as_ref().is_some_and(|r| r.broken.is_some()) }
-    fn is_query(&self) -> bool { self.rare.as_ref().is_some_and(|r| r.fallback.is_some()) }
     fn paths(&self) -> &[(&'static str, Id)] { self.rare.as_ref().map_or(&[], |r| &r.paths) }
 }
 
@@ -149,7 +145,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, live: true, effect: false, running: false, state, name, value, compute,
+            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, state, name, value, compute,
             sources: SmallVec::new(), subs: Subs::Few(SmallVec::new()), owner, owned: Vec::new(), rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -195,21 +191,10 @@ fn read(id: Id) -> Value {
 }
 
 fn refresh(id: Id) {
-    let (state, on_stack, broken) = rt(|r| {
-        let n = r.node(id);
-        (n.state, n.running, n.broken())
-    });
-    if on_stack {
-        if broken { return }
-        return reenter(id);
-    }
+    let (state, running) = rt(|r| { let n = r.node(id); (n.state, n.running) });
+    if running { rt(|r| { let from = r.stack.iter().position(|s| *s == id).unwrap_or(0); let on = r.stack[from..].to_vec(); panic!("oi-ui: a value depends on itself: {}", r.describe(&on)) }) }
     if state == State::Clean { return }
-    if broken {
-        // Re-solve the whole loop from scratch, so the answer never depends on history.
-        rt(|r| for m in r.node(id).rare().broken.take().unwrap() {
-            if m != id && r.try_node(m).is_some_and(|n| !matches!(n.compute, Compute::Held)) { r.stale(alloc::vec![(m, State::Dirty)]) }
-        });
-    } else if state == State::Check {
+    if state == State::Check {
         rt(|r| { r.stack.push(id); r.node(id).running = true });
         let sources = rt(|r| r.node(id).sources.clone());
         for s in sources {
@@ -219,35 +204,11 @@ fn refresh(id: Id) {
         rt(|r| { r.stack.pop(); if let Some(n) = r.try_node(id) { n.running = false; if n.state == State::Check { n.state = State::Clean } } });
         if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Clean)) { return }
     }
-    run(id, false);
+    run(id);
 }
 
-/// Evaluation came back to a node that is still being solved.
-fn reenter(id: Id) {
-    let message = rt(|r| {
-        let from = r.stack.iter().position(|s| *s == id).unwrap();
-        let members = r.stack[from..].to_vec();
-        let queries: Vec<Id> = members.iter().copied().filter(|m| r.node(*m).is_query()).collect();
-        assert!(!queries.is_empty(), "oi-ui: a signal depends on itself: {}", r.describe(&members));
-        let mut fresh = false;
-        for q in queries {
-            let n = r.node(q);
-            if !n.broken() {
-                fresh = true;
-                n.value = n.rare().fallback.clone();
-                n.rare().broken = Some(members.clone());
-                r.changed(q);
-            }
-        }
-        fresh.then(|| format!("layout contradiction: a container query depends on its own answer, so it was treated as unbounded. Loop: {}", r.describe(&members)))
-    });
-    if let Some(m) = message { warn(m) }
-    // With the loop cut, this node has a well-defined value: solve it.
-    run(id, true);
-}
-
-fn run(id: Id, nested: bool) {
-    if !nested { reset(id) }
+fn run(id: Id) {
+    reset(id);
     let (compute, prev, saved) = rt(|r| {
         let saved = (r.observer.replace(id), r.owner.replace(id));
         r.stack.push(id);
@@ -261,6 +222,8 @@ fn run(id: Id, nested: bool) {
         }
         let n = r.node(id);
         n.running = true;
+        // Up to date from here on, so an effect that writes what it read goes stale and runs again.
+        n.state = State::Clean;
         (n.compute.clone(), n.value.clone(), saved)
     });
     let new = match compute {
@@ -272,10 +235,7 @@ fn run(id: Id, nested: bool) {
         (r.observer, r.owner) = saved;
         r.stack.pop();
         let Some(n) = r.try_node(id) else { return };
-        let new = if n.broken() { None } else { new };
-        // An outer evaluation of the same node may still be going, on a loop that was just cut.
-        n.running = nested;
-        n.state = State::Clean;
+        n.running = false;
         if let Some(v) = new { n.value = Some(v); r.changed(id) }
     });
 }
@@ -309,7 +269,10 @@ pub(crate) fn dispose(id: Id) {
 
 impl Runtime {
     fn describe(&mut self, ids: &[Id]) -> String {
-        let names: Vec<_> = ids.iter().map(|i| self.node(*i).name).collect();
+        let names: Vec<_> = ids.iter().map(|i| match self.node(*i) {
+            Node { name, compute: Compute::Of(el, _), .. } => el.upgrade().map_or(String::new(), |e| format!("#{}.{name}", e.id)),
+            n => n.name.into(),
+        }).collect();
         names.join(" → ")
     }
 }
@@ -337,7 +300,7 @@ pub(crate) fn explain(id: Id, depth: usize) -> String {
             else if let Some(s) = v.downcast_ref::<crate::Str>() { format!("{s:?}") }
             else { "(…)".into() }
         });
-        out.push_str(&format!("{:indent$}{} = {value}{}\n", "", n.name, if n.broken() { "  (contradiction: fallback)" } else { "" }));
+        out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name));
         if left > 0 { for s in n.sources.clone() { go(r, s, left - 1, indent + 2, out) } }
     }
     let mut out = String::new();
@@ -379,7 +342,7 @@ pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<
 /// Solves every element property and container query again, for when what a unit means has changed.
 pub(crate) fn invalidate_layout() {
     rt(|r| {
-        let all = r.nodes.iter().enumerate().filter(|(_, n)| n.live && (matches!(n.compute, Compute::Of(..)) || n.is_query()));
+        let all = r.nodes.iter().enumerate().filter(|(_, n)| n.live && n.scaled);
         let all = all.map(|(ix, n)| (Id { ix: ix as u32, generation: n.generation }, State::Dirty)).collect();
         r.stale(all)
     })
@@ -502,10 +465,10 @@ impl<T: 'static> Signal<T> {
         Self::from_id(rt(|r| r.create(name, None, compute)))
     }
 
-    /// A derived signal that may take `fallback` if it turns out to depend on itself.
-    pub(crate) fn query(name: &'static str, fallback: T, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
+    /// A derived signal that turns pixels into units.
+    pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
         let s = Self::named(name, f);
-        rt(|r| r.node(s.id).rare().fallback = Some(Value::Shared(Rc::new(fallback))));
+        rt(|r| r.node(s.id).scaled = true);
         s
     }
 
@@ -517,7 +480,8 @@ impl<T: 'static> Signal<T> {
     pub fn peek(self) -> Rc<T> { untrack(|| self.it()) }
 
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
-    pub fn set(self, value: T) { self.put(Rc::new(value)) }
+    /// Writing what's already there does nothing.
+    pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value)) } }
 
     fn put(self, value: Shared) {
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) { return w(value) }
@@ -533,14 +497,14 @@ impl<T: 'static> Signal<T> {
         flush();
     }
 
-    pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone {
+    pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone + PartialEq {
         let mut v = (*self.peek()).clone();
         f(&mut v);
         self.set(v)
     }
 
     /// A signal for one part of this one, reading and writing through it. Only wakes when that part changes.
-    pub fn at<U: Clone + PartialEq + 'static>(self, path: &'static str, get: fn(&T) -> &U, get_mut: fn(&mut T) -> &mut U) -> Signal<U> where T: Clone {
+    pub fn at<U: Clone + PartialEq + 'static>(self, path: &'static str, get: fn(&T) -> &U, get_mut: fn(&mut T) -> &mut U) -> Signal<U> where T: Clone + PartialEq {
         if let Some(id) = rt(|r| r.node(self.id).paths().iter().find(|p| p.0 == path).map(|p| p.1)) && rt(|r| r.try_node(id).is_some()) { return Signal::from_id(id) }
         // Lives as long as the signal it focuses on, whoever asked first.
         let saved = rt(|r| { let owner = r.node(self.id).owner; core::mem::replace(&mut r.owner, owner) });

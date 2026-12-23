@@ -10,10 +10,11 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 
 ## In short
 
-- At 1000 todos oi-ui uses about a quarter less page memory than either, and toggles and deletes with less work.
-- **It downloads 988 KiB gzipped against 11 (Solid) and 71 (React).** 150 of that is fonts; most of the rest is text shaping and font parsing.
-- It starts slower: about 2× the CPU of the others. The adapter request alone took 150 ms here, in software.
-- Scrolling costs more CPU than the browser's own, about 6 ms a frame here.
+- **It downloads about 1 MB gzipped, against 11 KB (Solid) and 71 KB (React).** 150 of that is fonts; most of the rest is text shaping and font parsing.
+- Toggling takes the least work at either size. Typing, adding and deleting are close between all three, and at 100 todos the DOM apps are a little ahead.
+- **Scrolling costs more**: about 3× their main-thread work at 100 todos, 15% more at 1000. That's roughly 6 ms a frame here.
+- **It starts slower**: about 2× their CPU. The adapter request alone took 150 ms here, in software.
+- Memory, page and GPU process together: 3 to 6% less than theirs at 1000 todos, 18% more at 100.
 - The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui builds and lays out every row too, but only paints and describes those near the screen.
 
 ## 1000 todos

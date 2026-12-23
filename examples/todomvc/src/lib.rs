@@ -38,10 +38,11 @@ ui! {
     App(window: Window) =
         todos := load()
         effect(|| save(&todos.snapshot()))
+        safe := window.insets()
 
         <provide {if window.dark { Palette::dark() } else { Palette::light() }}>
-            <v scroll h=fill bg=background ink=on_surface px=4 pt=12 pb=16>
-                <v w=fill max_w=140 place=center gap=6>
+            <v scroll h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
+                <v w=fill max_w=150 place=center gap=6>
                     <text role=heading style=display color=primary place=center>"todos"</>
                     <Card todos window />
                     <text style=caption color=on_surface_faint place=center>{if window.touch { "Double-tap a todo to edit it" } else { "Double-click a todo to edit it" }}</>
@@ -126,16 +127,17 @@ ui! {
 
     Footer(todos: List<Todo>, left: usize, show: Show, on_show: On<Show>) =
         // The words depend on the room, not on the screen.
-        roomy := space.w > 120
+        roomy := space.w > 148
         noun := if left == 1 { "item" } else { "items" }
         any_done := left < todos.len()
         clear := || todos.retain(|t| !t.done)
 
         <v px=4 py=3 gap=3>
             <h justify=between gap=2>
-                <text style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
+                // Equal fills either side keep the filters in the middle.
+                <text w=fill style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
                 if roomy { <Filters show onShow /> }
-                <v opacity={if any_done { 1.0 } else { 0.0 }}>
+                <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
                     <btn look={Look::Plain} disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
                 </>
             </>

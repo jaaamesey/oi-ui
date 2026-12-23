@@ -35,6 +35,11 @@ async function shot(page, name) {
 
 async function open(options) {
   const page = await (await browser.newContext(options)).newPage();
+  await page.addInitScript(() => {
+    const focus = HTMLElement.prototype.focus;
+    window.focused = 0;
+    HTMLElement.prototype.focus = function (o) { window.focused++; focus.call(this, o) };
+  });
   page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.goto(url);
@@ -83,11 +88,19 @@ try {
 
   const phone = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, colorScheme: "dark" });
   const tap = async (l) => phone.page.touchscreen.tap(...(await phone.centre(l)));
-  await tap(phone.page.getByRole("textbox"));
+  // Phones open the keyboard only when a tap calls focus(), so nothing may claim the field before one does.
+  assert.equal(await phone.page.evaluate(() => window.focused), 0);
+  for (const n of [1, 2]) { await tap(phone.page.getByRole("textbox")); assert.equal(await phone.page.evaluate(() => window.focused), n, "every tap on the field asks for the keyboard") }
   for (const t of ["Water the plants", "Book the ferry to Gotland for the whole family, and ask about the dog"]) { await phone.page.keyboard.type(t); await phone.page.keyboard.press("Enter") }
   await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
   assert.match(await phone.see(), /"1 left"/);
   await shot(phone.page, "web-phone");
+  // Phones take the graphics device from tabs in the background.
+  await phone.page.evaluate(() => window.oi("lose"));
+  await phone.page.waitForTimeout(1000);
+  await tap(phone.page.getByRole("textbox"));
+  await phone.page.keyboard.type("A long one that runs well past the edge of the field and must be cut off there");
+  await shot(phone.page, "web-recovered");
   console.log("ok", await phone.page.evaluate(() => window.oi("stats")));
 } finally {
   await close();

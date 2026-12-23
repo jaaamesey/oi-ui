@@ -41,8 +41,17 @@ impl Harness {
     }
     #[track_caller]
     pub fn get(&self, query: &str) -> Node { self.find(query).unwrap_or_else(|| panic!("nothing called {query:?} in:\n{}", debug::semantics(&self.stage))) }
+    /// Where to press something, once it's been scrolled into view.
     #[track_caller]
-    fn center(&self, query: &str) -> (f32, f32) { let r = self.get(query).rect; (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+    fn center(&mut self, query: &str) -> (f32, f32) {
+        let id = self.get(query).id;
+        if let Some(el) = self.stage.by_id(id) { crate::input::reveal(&el) }
+        self.frame();
+        let r = self.get(query).rect;
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert!(self.stage.hit(x, y).contains(&id), "{query:?} (#{id}) can't be pressed: it's off screen or under something else at {x:.0},{y:.0}");
+        (x, y)
+    }
 
     #[track_caller]
     pub fn click(&mut self, query: &str) { let (x, y) = self.center(query); self.click_at(x, y) }
@@ -108,6 +117,8 @@ impl Harness {
     pub fn command(&mut self, line: &str) -> String {
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
+        let takes = match verb { "wheel" | "swipe" => 3, "size" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
+        assert!(n.len() >= takes, "`{verb}` takes {takes} numbers. {HELP}");
         match verb {
             "click" => self.click(rest),
             "double" => self.double_click(rest),
@@ -120,6 +131,9 @@ impl Harness {
             "wait" => self.wait(n[0] as f64),
             "size" => self.resize(n[0], n[1]),
             "dark" => self.stage.window.update(|w| w.dark = rest != "off"),
+            "touch" => self.stage.window.update(|w| w.touch = rest != "off"),
+            "safe" => self.stage.window.update(|w| w.safe = [n[0], n[1], n[2], n[3]]),
+            "text-scale" => self.stage.window.update(|w| w.text_scale = n[0]),
             "route" => self.stage.window.update(|w| w.route = rest.into()),
             "shot" => { self.wait(300.0); self.shot(rest); return format!("wrote {rest}\n") }
             "tree" => return debug::tree(&self.stage),
@@ -127,22 +141,36 @@ impl Harness {
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); return debug::why(&self.stage, id.parse().unwrap_or(0), prop) }
             "damage" => return format!("{:.0?}\n", self.last.as_ref().map(|d| &d.damage)),
             "stats" => return format!("{}\n", self.stage.describe()),
-            _ => return "click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · swipe X Y DY · wait MS · size WxH · dark [off] · route R\nshot FILE.png · tree · see · why #ID.PROP · damage · stats\nNAME is a label, part of one, #id, or Role:label\n".to_string(),
+            "help" => return HELP.into(),
+            _ => panic!("no command `{verb}`. {HELP}"),
         }
         self.frame();
         String::new()
     }
 }
 
+const HELP: &str = "\
+click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · swipe X Y DY · wait MS
+size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
+shot FILE.png · tree · see · why #ID.PROP · damage · stats
+NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
+";
+
 /// Command-line entry: each argument is a command, run in order. `390x844@3` first sets the window.
 pub fn cli(app: impl FnOnce(Signal<Window>)) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut window = Window::default();
+    let (mut window, mut warned) = (Window::default(), 0);
     if let Some((size, scale)) = args.first().and_then(|a| a.split_once('@')).map(|(a, b)| (a.to_string(), b.to_string())) && let Some((w, h)) = size.split_once('x') {
         (window.w, window.h, window.scale) = (w.parse().unwrap(), h.parse().unwrap(), scale.parse().unwrap());
         args.remove(0);
     }
     if args.is_empty() { args.push("help".into()) }
+    // Mistakes end the run with one plain line and a failing exit code.
+    std::panic::set_hook(alloc::boxed::Box::new(|p| std::eprintln!("error: {}", p.payload_as_str().unwrap_or("panicked"))));
     let mut h = Harness::new(window, app);
-    for a in args { std::print!("{}", h.command(&a)) }
+    for a in args {
+        std::print!("{}", h.command(&a));
+        for w in crate::reactive::warnings().iter().skip(warned) { std::println!("warning: {w}") }
+        warned = crate::reactive::warnings().len();
+    }
 }

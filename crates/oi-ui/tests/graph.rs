@@ -91,3 +91,27 @@ fn reading_a_disposed_signal_says_so() {
     scope.dispose();
     s.get();
 }
+
+#[test]
+fn an_effect_that_writes_what_it_read_runs_until_it_settles() {
+    root(|| {
+        let c = Signal::new(0);
+        effect(move || if c.get() < 5 { c.set(c.get() + 1) });
+        assert_eq!(c.get(), 5);
+    });
+}
+
+#[test]
+fn writing_the_same_value_is_not_a_change() {
+    root(|| {
+        let (a, runs) = (Signal::new(1), Rc::new(Cell::new(0)));
+        let double = Signal::derive(move || a.get() * 2);
+        let r = runs.clone();
+        effect(move || { a.get(); r.set(r.get() + 1) });
+        double.set(99);
+        a.set(1);
+        assert_eq!((runs.get(), double.get()), (1, 99), "an override lasts until a dependency changes");
+        a.set(2);
+        assert_eq!((runs.get(), double.get()), (2, 4));
+    });
+}

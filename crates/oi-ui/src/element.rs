@@ -257,7 +257,8 @@ where S::Item: Clone + PartialEq {
     })))
 }
 
-/// The space the parent offers here. Never the component's own size, so asking can't feed back into itself.
+/// The room the container offers here: all of it, whatever else is inside. Never this content's own
+/// size, so asking can't feed back into itself. See `layout.rs`.
 #[derive(Clone, Copy)]
 pub struct Space { w: Signal<f32>, h: Signal<f32> }
 impl Space {
@@ -268,7 +269,7 @@ pub fn space() -> Space {
     let at = CURSOR.with(|k| k.borrow().parent.clone());
     let ask = |name, f: fn(&Rc<El>) -> f32| {
         let at = at.clone();
-        Signal::query(name, f32::INFINITY, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))
+        Signal::scaled(name, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))
     };
     Space { w: ask("space.w", |p| p.offer_w()), h: ask("space.h", |p| p.offer_h()) }
 }
