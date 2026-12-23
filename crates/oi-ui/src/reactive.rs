@@ -505,7 +505,7 @@ pub struct Seen<T>(Rc<T>);
 impl<T> core::ops::Deref for Seen<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
 
 impl<T: 'static> Signal<T> {
-    fn from_id(id: Id) -> Self { Signal { id, t: PhantomData } }
+    pub(crate) fn from_id(id: Id) -> Self { Signal { id, t: PhantomData } }
 
     pub fn new(value: T) -> Self { Self::from_id(rt(|r| r.create("signal", Some(Value::Shared(Rc::new(value))), Compute::Held))) }
 

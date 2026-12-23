@@ -27,6 +27,7 @@ ui! {
 | `crates/oi-ui-macros` | `ui!` |
 | `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
 | `examples/gallery` | image loading |
+| `examples/virtualisation` | a feed of 100,000 posts and a spreadsheet, scrolled hard |
 | `examples/repl` | the [browser REPL](examples/repl/README.md) |
 | `tools` | native window and browser tests |
 | `bench` | TodoMVC in Solid and React, for [comparison](BENCHMARKS.md) |
@@ -48,7 +49,7 @@ This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `w
 Tests:
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless
 ```
 
 ## How it works
@@ -107,6 +108,35 @@ All four requests here run in parallel. When `id` changes they're sent again, an
 
 **Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.
 
+Add `scroll` to a container to scroll it the way it's laid out, `scroll=x` or `scroll=y` to choose, or `scroll=both` to go any way, diagonals included.
+
+**Lists.** `for` only builds the rows near the screen, so a list of 100,000 starts as fast as one of 100:
+
+```rust
+use oi_ui::prelude::*;
+#[derive(Clone, PartialEq)]
+struct Message { id: u32, text: Str }
+ui! {
+    Messages(messages: Vec<Message>, more: On) =
+        <v scroll h=fill onNearEnd={more}>
+            for m in messages key=m.id {
+                <v pad=2><text>{m.text}</></>
+            }
+        </>
+}
+```
+
+> **Rows off screen may not exist.** A row is built when it first comes near the screen, and may be dropped once it's far away. Its effects and awaits only run while it exists. Put work that must happen for every item outside the loop, or write `for m in messages eager { .. }` to build every row and keep it.
+
+- A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
+- `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
+- `eager` is for effects that must run for every row. It doesn't make anything faster.
+- `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
+- `onNearEnd` on the scrolling container says when to load more, once each time the list grows.
+- Every row is still built when nothing around the list scrolls, when the list's width comes from its widest row, or when something centres or spreads it by its total height.
+
+See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
+
 **Web input and accessibility** use an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens you get the system keyboard, paste menu and selection handles. The mirror covers the visible screen plus one screen either side, and is [cheap enough](BENCHMARKS.md) to leave on.
 
 **Native input and accessibility** use the desktop's input methods, clipboards and screen readers (through [AccessKit](https://accesskit.dev)). Dark mode, text size and reduced motion follow the system settings. `storage` is saved in `~/.local/share`.
@@ -139,13 +169,13 @@ tools/wayland.py check
 ## Known limitations
 
 - Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
-- No sideways scrolling outside text fields, scroll snapping, multi-touch or rich text input.
+- No scroll snapping, sticky headers, multi-touch or rich text input.
 - No timers, menus, popovers or app-wide shortcuts. Nothing can be drawn over a `foreign` element.
 - No [reactive SVG](sloproadmap/inline-svg.md).
 - Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
 - A panic stops the app, and the message only appears in the console.
 - In scripts without a bundled font, such as Tamil, the caret moves by whole words on the web. Thai may break lines inside words.
-- No `await` in hooks, `Map`, portals, text effects, list virtualisation, or layers other than `fill` and `stroke`.
+- No `await` in hooks, `Map`, portals, text effects, or layers other than `fill` and `stroke`.
 - Hooks must declare their return type.
 - Shaders are compiled at startup, because WebGPU doesn't support precompiled ones.
 - In a long column, content that extends more than 64px outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.

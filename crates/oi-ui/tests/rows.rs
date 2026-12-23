@@ -98,7 +98,7 @@ fn building_late_looks_the_same() {
                 0..=2 => { let by = r.below(1600) as f32 - 800.0; wheel(&mut late, 0.0, by); format!("wheel {by}") }
                 3 => { let k = mine.signals()[r.below(n)].peek().id; to.set(Some(k)); late.wait(16.0); assert!(row(&late, &k.to_string()).is_some_and(|n| n.rect.y > -n.rect.h && n.rect.y < 400.0), "{k} should show"); format!("reveal {k}") }
                 4 => { let y = if r.below(2) == 0 { 300.0 } else { -300.0 }; late.swipe(100.0, if y > 0.0 { 50.0 } else { 350.0 }, 0.0, y); late.wait(r.below(2000) as f64); late.click_at(-5.0, -5.0); late.wait(700.0); format!("fling {y}") }
-                5 => { let w = 200.0 + 50.0 * r.below(5) as f32; late.resize(w, 400.0); all.resize(w, 400.0); format!("resize {w}") }
+                5 => { let w = 200.0 + 50.0 * r.below(5) as f32; for h in [&mut late, &mut all] { h.resize(w, 400.0) } late.wait(16.0); format!("resize {w}") }
                 6 => { held = true; let (at, count) = (r.below(n), 1 + r.below(60)); for l in [mine, theirs] { l.splice(at, items(next..next + count)) } next += count; late.wait(16.0); all.wait(16.0); format!("insert {count} at {at}") }
                 7 => { held = true; let (m, k) = (3 + r.below(9), r.below(3)); let seen = before.as_ref().map(|b| b.0.clone()); for l in [mine, theirs] { l.retain(|i| i.id % m != k || Some(i.id.to_string()) == seen) } late.wait(16.0); all.wait(16.0); format!("remove {k} mod {m}") }
                 8 => { let (at, words) = (r.below(n), r.below(200)); held = seen(&late).iter().all(|s| s.0 != mine.signals()[at].peek().id.to_string()); for l in [mine, theirs] { l.signals()[at].update(|i| i.words = words) } late.wait(16.0); all.wait(16.0); format!("edit {at}") }
@@ -207,7 +207,7 @@ fn the_end_asks_for_more_once() {
 #[test]
 fn a_dragged_scroll_bar_stays_with_the_pointer() {
     let (mut h, _) = feed(List::from(items(0..5000)), false);
-    let thumb = |h: &Harness| h.last.as_ref().unwrap().frame.cmds.iter().flat_map(|c| c.items.iter().map(move |i| (c.y, i))).filter_map(|(y, i)| match i { Paint::Box { rect, .. } if rect.x > 280.0 && rect.w <= 8.0 => Some(y + rect.y), _ => None }).last().unwrap();
+    let thumb = |h: &Harness| h.last.as_ref().unwrap().frame.cmds.iter().flat_map(|c| c.items.iter().map(move |i| (c.y, i))).filter_map(|(y, i)| match i { Paint::Box { rect, .. } if rect.x > 280.0 && rect.w <= 8.0 => Some(y + rect.y), _ => None }).next_back().unwrap();
     let start = thumb(&h);
     let at = |y: f32| Event::Move { id: 0, x: 295.0, y, touch: false };
     h.send(at(10.0));

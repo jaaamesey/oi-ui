@@ -18,6 +18,9 @@ struct Host {
     /// Lies over the canvas and takes the input.
     pad: dom::HtmlElement,
     mirror: dom::HtmlElement,
+    /// Holds what's in the mirror, and moves it all at once when it scrolls. Where that is, and what's in it is placed from there.
+    moved: dom::HtmlElement,
+    shift: (f32, f32),
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
     /// What had focus when the finger went down, and where it last came up.
@@ -40,7 +43,7 @@ impl Screen {
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.map_err(|_| "no graphics adapter".to_string())?;
         let (device, queue) = adapter.request_device(&Default::default()).await.map_err(|e| e.to_string())?;
         // Phones take the device back from tabs in the background.
-        device.set_device_lost_callback(|_, _| { host(|h| h.screen = None); reopen() });
+        device.set_device_lost_callback(|_, _| if host(|h| h.screen.take().is_some()) == Some(true) { reopen() });
         let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("no compatible canvas format")?;
         config.format = config.format.remove_srgb_suffix();
         config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -116,17 +119,19 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     body.append_child(&canvas).unwrap();
     let style = document().create_element("style").unwrap();
     // What's selected is drawn on the canvas.
-    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
+    style.set_text_content(Some("[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
     body.append_child(&style).unwrap();
     let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none");
     for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
     body.append_child(&pad).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:clip;pointer-events:none");
     body.append_child(&mirror).unwrap();
+    let moved = make("div", "position:absolute;left:0;top:0");
+    mirror.append_child(&moved).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, mirror, moved, shift: (0.0, 0.0), nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
     listen();
     frame(now());
     Ok(())
@@ -410,6 +415,9 @@ fn listen() {
     on(&mirror, "focusout", |e: dom::FocusEvent| if !SYNCING.with(Cell::get) && e.related_target().is_none() && document().has_focus().unwrap_or(true) { send(Event::Blur) });
 
     on(&document(), "visibilitychange", |_: dom::Event| reopen());
+    // Browsers can hold on to the graphics of a page that's gone, and a refresh then has to start next to it.
+    on(&window(), "pagehide", |_: dom::Event| { host(|h| if let Some(s) = h.screen.take() { s.gpu.device().destroy() }); });
+    on(&window(), "pageshow", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
         host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
@@ -484,7 +492,8 @@ fn frame(t: f64) {
         // Describing every step of a movement would cost more than drawing it.
         // A wheel moves in steps, each of which looks like the last.
         let wheeling = t - h.wheeled < 120.0;
-        if !(moving || wheeling) || t - h.synced.0 > 150.0 { h.sync(t) }
+        // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
+        if !(moving || wheeling) || !wheeling && !h.stage.is_scrolling() && t - h.synced.0 > 150.0 { h.sync(t) }
         if moving { return schedule() }
         if wheeling { after(130) }
         // Idle, apart from a blinking caret.
@@ -562,13 +571,33 @@ impl Host {
         if !self.whole { now.retain(|n| n.role == Role::TextField) }
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
         self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
-        let mut at = self.mirror.first_child();
-        for n in now {
+        self.follow(&now);
+        let mut at = self.moved.first_child();
+        for mut n in now {
+            n.rect.x -= self.shift.0;
+            n.rect.y -= self.shift.1;
             let (e, old) = self.nodes.entry(n.id).or_insert_with(|| (create(&n), None));
             // Only elements out of order move, so the focused one stays focused.
-            if at.as_ref() == Some(e.as_ref()) { at = e.next_sibling() } else { self.mirror.insert_before(e, at.as_ref()).unwrap(); }
+            // Not worth touching the page for what's only rounding.
+            if let Some(o) = old && [o.rect.x - n.rect.x, o.rect.y - n.rect.y, o.rect.w - n.rect.w, o.rect.h - n.rect.h].iter().all(|d| d.abs() < 0.05) { n.rect = o.rect }
+            if at.as_ref() == Some(e.as_ref()) { at = e.next_sibling() } else { self.moved.insert_before(e, at.as_ref()).unwrap(); }
             if old.as_ref() != Some(&n) { describe(e, &n, old.as_ref()); *old = Some(n) }
         }
+    }
+
+    /// Goes along with whatever most of it did, so that scrolling moves one element rather than all of them.
+    fn follow(&mut self, now: &[Node]) {
+        let mut ways: BTreeMap<(i32, i32), (usize, (f32, f32))> = BTreeMap::new();
+        let near = |s: (f32, f32)| (libm::roundf(s.0 * 8.0) as i32, libm::roundf(s.1 * 8.0) as i32);
+        for n in now {
+            let Some((_, Some(old))) = self.nodes.get(&n.id) else { continue };
+            let to = (n.rect.x - old.rect.x, n.rect.y - old.rect.y);
+            ways.entry(near(to)).or_insert((0, to)).0 += 1;
+        }
+        let still = ways.get(&near(self.shift)).map_or(0, |w| w.0);
+        let Some((_, to)) = ways.into_values().max_by_key(|w| w.0).filter(|w| w.0 > still) else { return };
+        self.shift = to;
+        for (k, v) in [("left", to.0), ("top", to.1)] { self.moved.style().set_property(k, &format!("{v}px")).unwrap() }
     }
 
     fn sync_focus(&self) {
@@ -602,7 +631,6 @@ fn create(n: &Node) -> dom::HtmlElement {
         Role::Text | Role::None => ("span", ""),
     };
     let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
-    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none").unwrap();
     e.set_attribute("data-oi", &n.id.to_string()).unwrap();
     if !role.is_empty() { e.set_attribute("role", role).unwrap() }
     if n.role == Role::TextField {
@@ -619,9 +647,9 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     let shrink = |n: &Node| n.field.as_ref().map_or(1.0, |f| (f.size / 16.0).min(1.0));
     let k = shrink(n);
     let sides = |n: &Node| [("left", n.rect.x), ("top", n.rect.y), ("width", n.rect.w / shrink(n)), ("height", n.rect.h / shrink(n))];
-    let before = old.map(sides);
-    for (i, (k, v)) in sides(n).into_iter().enumerate() {
-        if before.is_none_or(|b| b[i].1 != v) { e.style().set_property(k, &format!("{v}px")).unwrap() }
+    match old.map(sides) {
+        Some(b) => for ((k, v), (_, was)) in sides(n).into_iter().zip(b) { if v != was { e.style().set_property(k, &format!("{v}px")).unwrap() } },
+        None => e.style().set_css_text(&sides(n).iter().map(|(k, v)| format!("{k}:{v}px;")).chain(e.get_attribute("style")).collect::<alloc::string::String>()),
     }
     if old.is_none_or(|o| o.label != n.label) {
         match n.role {
@@ -641,8 +669,8 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         for (k, v) in all { e.style().set_property(k, &v).unwrap() }
         e.set_scroll_left(libm::roundf(f.shift / k) as i32);
     }
-    if let Some(c) = n.checked { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
-    if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); }
+    if let Some(c) = n.checked.filter(|_| old.is_none_or(|o| o.checked != n.checked)) { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
+    if n.disabled != old.is_some_and(|o| o.disabled) { if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); } }
     if let (Some(v), Some(i)) = (&n.value, input_of(e)) { put(i, v) }
 }
 

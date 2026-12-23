@@ -9,16 +9,17 @@ pub struct Post { pub id: usize, pub liked: bool }
 /// The ones from `from` up, as they'd come from a server.
 pub fn posts(from: usize, count: usize) -> Vec<Post> { (from..from + count).map(|id| Post { id, liked: false }).collect() }
 
-const PEOPLE: [&str; 6] = ["Ada", "Νίκος", "Ольга", "Sam", "Zoë", "Tariq"];
+const PEOPLE: [&str; 6] = ["Mario", "Λουίτζι", "Дейзи", "Koopa", "Toad", "Lena"];
+/// All from the Super Mario Bros. film of 1993, some of it translated.
 const SAID: [&str; 8] = [
-    "The train was late again, but the light over the river made up for it.",
-    "Has anyone got a good recipe for plum jam? Ours never sets.",
-    "Καλημέρα! Σήμερα ο ήλιος βγήκε νωρίς και η θάλασσα είναι ήσυχη.",
-    "Сегодня шёл снег, и весь город стал тише.",
-    "Second-hand bookshops should count as public infrastructure.",
-    "Three things I learned today: glass is a solid, herons are patient, and I still can't whistle.",
-    "It works! Two days, one missing semicolon.",
-    "Đường phố hôm nay đông vui quá, ai cũng mặc áo mới.",
+    "Nothing's impossible, Mario. Improbable, unlikely, but never impossible.",
+    "Do you know what I love about mud? It's clean and it's dirty at the same time.",
+    "Μάριο, έχω ένα προαίσθημα. Έχω το προαίσθημα πως δεν είμαστε πια στο Μπρούκλιν.",
+    "Доверься грибу!",
+    "Right now, on Miraculous World, this guy just found out he was in another dimension.",
+    "Uh, I'm a vegetarian. I don't eat anything with a face.",
+    "Mario Brothers Plumbing. No leak too small.",
+    "Thợ sửa ống nước à? Báo động, có thợ sửa ống nước!",
 ];
 /// Numbers that look random but are always the same for a post.
 fn mix(id: usize, salt: usize) -> usize { let x = (id as u64 ^ ((salt as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15); ((x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 33) as usize }

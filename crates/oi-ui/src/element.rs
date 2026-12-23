@@ -203,14 +203,14 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
     CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved.0; core::mem::replace(&mut k.out, saved.1) })
 }
 
-pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
+pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = Style(props.0.into_boxed_slice());
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -236,7 +236,7 @@ impl El {
         let f = self.style.fallback()?;
         (self.suspended() > 0.0).then(|| self.cover.get_or_init(|| {
             let props = Props::default().align(Val::Is(Align::Center)).justify(Val::Is(Align::Center));
-            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), move || f.place()))
+            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), Box::new(move || f.place())))
         }).clone())
     }
     /// What there is to see inside: the children, or what stands in for them.
@@ -244,7 +244,9 @@ impl El {
 }
 
 /// Adds an element where the current component is building.
-pub fn el(kind: Kind, mut props: Props, kids: impl FnOnce() + 'static) {
+pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) { add(kind, props, Box::new(kids)) }
+/// Not generic, or there'd be a copy of it for every tag in an app.
+fn add(kind: Kind, mut props: Props, kids: Box<dyn FnOnce()>) {
     let Place { parent, set } = place();
     // Said last, so it goes ahead of what the element says itself.
     if let Some((a, len)) = set {

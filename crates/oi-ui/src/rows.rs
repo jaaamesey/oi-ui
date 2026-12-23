@@ -5,7 +5,26 @@
 //! scroller holds on to and goes outwards, asking each row how big it is, until the view and as much again
 //! either side are full. A row that was built stays until it's further away than that, and the app hasn't
 //! written to anything in it.
-use crate::{paint::SLACK, animate::clocks, element::*, layout::{Axis, Skip, px}, list::{Each, Row}, reactive::*, scroll};
+//!
+//! What makes no sense doesn't compile: a size for each row when a row is two things, a size both ways, forgetting
+//! rows that are all kept, or asking for the end of something that doesn't scroll.
+//! ```compile_fail
+//! oi_ui::ui! { A() = <v>for i in 0..9 h=8 { <v /> <v /> }</> }
+//! ```
+//! ```compile_fail
+//! oi_ui::ui! { A() = <v>for i in 0..9 h=8 w=8 { <v /> }</> }
+//! ```
+//! ```compile_fail
+//! oi_ui::ui! { A() = <v>for i in 0..9 eager forget { <v /> }</> }
+//! ```
+//! ```compile_fail
+//! oi_ui::ui! { A() = <v onNearEnd={|| ()} /> }
+//! ```
+//! ```
+//! use oi_ui::prelude::*;
+//! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget { <v label="{i}" /> }</> }
+//! ```
+use crate::{animate::clocks, element::*, layout::{Axis, Skip, px}, list::{Each, Row}, reactive::*, scroll};
 use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, OnceCell, RefCell}, cmp::Ordering, ops::Range};
 
@@ -20,7 +39,8 @@ impl<T, K> Copy for Source<T, K> {}
 struct Items<T: 'static, K> { rows: Vec<Row<T>>, keys: Vec<K> }
 
 /// A size the loop gives its rows, and where that puts them.
-struct Set<T: 'static> { axis: Axis, of: Signal<Rc<dyn Fn(&T) -> Len>>, known: Signal<Known> }
+type Of<T> = Rc<dyn Fn(&T) -> Len>;
+struct Set<T: 'static> { axis: Axis, of: Signal<Of<T>>, known: Signal<Known> }
 impl<T> Clone for Set<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for Set<T> {}
 /// All the same, or where each one starts and the last ends.
@@ -63,8 +83,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     /// `w=`, for rows side by side.
     pub fn w(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self { self.set(Axis::X, each, of) }
     fn set(self, axis: Axis, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
-        if self.set.is_some() { warn("a `for` takes `h` or `w`, whichever way its rows go, not both".into()); return self }
-        let (items, of) = (self.items, Rc::new(of) as Rc<dyn Fn(&T) -> Len>);
+        let (items, of) = (self.items, Rc::new(of) as Of<T>);
         let size = of.clone();
         let known = Signal::named("set", move || {
             let (items, mut end) = (items.it(), 0.0);
@@ -86,8 +105,8 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         let set = self.set.filter(|s| s.axis == axis);
         if self.set.is_some() && set.is_none() { warn(alloc::format!("a `for` in a {} sets how {} its rows are, but it's {} they go one after another", if axis == Axis::X { "row" } else { "column" }, if axis == Axis::X { "tall" } else { "wide" }, if axis == Axis::X { "sideways" } else { "down" })) }
         let list = Rc::new(Rows { scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0) });
-        let mut own = Own { list: list.clone(), home, place, source: self, build, seen: None, kept: BTreeMap::new(), moved: true, forget, known: None };
-        let own = { own.place.set = None; RefCell::new(own) };
+        let items = Box::new(Loop { source: self, build, seen: Rc::new(Items { rows: Vec::new(), keys: Vec::new() }) });
+        let own = RefCell::new(Own { list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None });
         let built = Signal::memo("rows", move |was| own.borrow_mut().solve(was));
         let _ = list.built.set(built);
         if let Some(to) = reveal {
@@ -230,26 +249,78 @@ impl Rows {
     }
 }
 
-struct Kept<T: 'static> { scope: Scope, kids: Vec<Child>, item: Signal<T>, owned: bool }
-/// What only the loop itself needs.
-struct Own<T: 'static, K: 'static, B> {
-    list: Rc<Rows>, home: Scope, place: Place, source: Source<T, K>, build: B, seen: Option<Rc<Items<T, K>>>,
-    kept: BTreeMap<usize, Kept<T>>, /** Whether that's other rows than last time. */ moved: bool, forget: Box<dyn Fn() -> bool>, /** As it was last time. */ known: Option<Rc<Known>>,
+struct Kept { scope: Scope, kids: Vec<Child>, /** The signal that says what the item is. */ item: Id, owned: bool }
+/// What became of the rows there were: how many there are now, how many are as they were at the start and the end, and where the others went.
+struct Moves { new: usize, head: usize, tail: usize, to: BTreeMap<usize, usize> }
+/// All that depends on what the items are. An app has many loops, and whatever isn't in here is only compiled once for all of them.
+trait Ask {
+    /// Takes up a new set of items, if there's one.
+    fn next(&mut self) -> Option<Moves>;
+    fn share_a_key(&self, i: usize, j: usize) -> bool;
+    fn make(&self, i: usize, home: &Scope, place: Place) -> Kept;
+    /// Brings a row up to date with item `i`. False if it can't be.
+    fn keep(&self, i: usize, row: &Kept) -> bool;
+}
+struct Loop<T: 'static, K: 'static, B> { source: Source<T, K>, build: B, seen: Rc<Items<T, K>> }
+impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) + 'static> Ask for Loop<T, K, B> {
+    fn next(&mut self) -> Option<Moves> {
+        let items = self.source.items.it();
+        if Rc::ptr_eq(&self.seen, &items) { return None }
+        let old = core::mem::replace(&mut self.seen, items);
+        let (old, new) = (&old.keys, &self.seen.keys);
+        let (head, tail) = shared(old, new, |a, b| a.cmp(b) == Ordering::Equal);
+        Some(Moves { new: new.len(), head, tail, to: matching(head..old.len() - tail, head..new.len() - tail, &|a, b| old[a].cmp(&old[b]), &|a, b| old[a].cmp(&new[b])) })
+    }
+    fn share_a_key(&self, i: usize, j: usize) -> bool { self.seen.keys[i].cmp(&self.seen.keys[j]) == Ordering::Equal }
+    fn make(&self, i: usize, home: &Scope, mut place: Place) -> Kept {
+        let scope = home.run(Scope::row);
+        let (item, owned) = match &self.seen.rows[i] { Row::Item(s) => (*s, false), Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
+        place.set = self.source.set.map(|s| (s.axis, s.of.peek())).map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
+        let kids = collect(place, || scope.run(|| (self.build)(item)));
+        Kept { scope, kids, item: item.id, owned }
+    }
+    fn keep(&self, i: usize, row: &Kept) -> bool {
+        match &self.seen.rows[i] { Row::Item(s) => !row.owned && s.id == row.item, Row::Value(v) => { if row.owned { Signal::from_id(row.item).sync(v.clone()) } row.owned } }
+    }
+}
+/// Where each of the rows `was` went among the rows `now`, if anywhere. Of any that share a key, only the first can be found.
+fn matching(was: Range<usize>, now: Range<usize>, order: &dyn Fn(usize, usize) -> Ordering, find: &dyn Fn(usize, usize) -> Ordering) -> BTreeMap<usize, usize> {
+    let mut to = BTreeMap::new();
+    if was.is_empty() || now.is_empty() { return to }
+    let mut was = sorted(was.collect(), order);
+    was.dedup_by(|b, a| order(*a, *b) == Ordering::Equal);
+    for i in now { if let Ok(at) = was.binary_search_by(|a| find(*a, i)) { to.entry(was[at]).or_insert(i); } }
+    to
 }
 
-impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) + 'static> Own<T, K, B> {
+/// A merge sort. The one in `core` is 10 KB of wasm, and this only runs when a list has been rearranged.
+fn sorted(mut all: Vec<usize>, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
+    let (n, mut run) = (all.len(), 1);
+    while run < n {
+        let mut next = Vec::with_capacity(n);
+        for pair in all.chunks(run * 2) {
+            let (mut a, mut b) = pair.split_at(run.min(pair.len()));
+            while let (Some(x), Some(y)) = (a.first(), b.first()) { let from = if order(*y, *x) == Ordering::Less { &mut b } else { &mut a }; next.push(from[0]); *from = &from[1..] }
+            next.extend_from_slice(a);
+            next.extend_from_slice(b);
+        }
+        (all, run) = (next, run * 2);
+    }
+    all
+}
+
+/// What only the loop itself needs.
+struct Own {
+    list: Rc<Rows>, home: Scope, place: Place, items: Box<dyn Ask>, /** How many rows there are. */ n: usize,
+    kept: BTreeMap<usize, Kept>, /** Whether that's other rows than last time. */ moved: bool, forget: Box<dyn Fn() -> bool>, /** As it was last time. */ known: Option<Rc<Known>>,
+}
+
+impl Own {
     fn build(&mut self, i: usize) {
         if !self.kept.contains_key(&i) {
-            let items = self.seen.clone().unwrap();
             // Only looked for among a screenful or so, or it would be most of the work.
-            if self.kept.len() < 200 && self.kept.keys().any(|j| items.keys[*j].cmp(&items.keys[i]) == Ordering::Equal) { warn("two rows of a `for` share a key, so either may end up with the other's state".into()) }
-            let scope = self.home.run(Scope::row);
-            let (item, owned) = match &items.rows[i] { Row::Item(s) => (*s, false), Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
-            let mut place = self.place.clone();
-            place.set = self.source.set.map(|s| (s.axis, s.of.peek())).map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
-            let build = &self.build;
-            let kids = collect(place, || scope.run(|| build(item)));
-            self.kept.insert(i, Kept { scope, kids, item, owned });
+            if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) { warn("two rows of a `for` share a key, so either may end up with the other's state".into()) }
+            self.kept.insert(i, self.items.make(i, &self.home, self.place.clone()));
             self.moved = true;
         }
     }
@@ -265,47 +336,39 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
         size
     }
 
-    /// Takes up a new set of items: rows go with their keys, and so does the one the scroller holds on to.
-    fn follow(&mut self, items: Rc<Items<T, K>>) {
-        let new = &items.keys;
-        let none = Vec::new();
-        let old = self.seen.as_ref().map_or(&none, |s| &s.keys);
-        let (head, tail) = shared(old, new, |a, b| a.cmp(b) == Ordering::Equal);
-        let (was, now) = (head..old.len() - tail, head..new.len() - tail);
-        let mut gone: BTreeMap<&K, usize> = was.clone().rev().map(|i| (&old[i], i)).collect();
-        let mut to = BTreeMap::new();
-        if !gone.is_empty() { for i in now.clone() { if let Some(from) = gone.remove(&new[i]) { to.insert(from, i); } } }
-        let shift = |i: usize| if i < head { Some(i) } else if i >= was.end { Some(i + new.len() - old.len()) } else { to.get(&i).copied() };
+    /// Goes along with a new set of items: rows go with their keys, and so does the one the scroller holds on to.
+    fn follow(&mut self, moves: Moves) {
+        let Moves { new, head, tail, to } = moves;
+        let old = core::mem::replace(&mut self.n, new);
+        let was = head..old - tail;
+        let shift = |i: usize| if i < head { Some(i) } else if i >= was.end { Some(i + new - old) } else { to.get(&i).copied() };
         // A row that's gone leaves its place to the next that isn't, which stays where it was.
         let gap = self.list.home.upgrade().map_or(0.0, |h| h.gap() as f64);
         if let Some(s) = scroll::around(&self.list.home, self.list.axis) {
             let before = |i| self.known.as_ref().map_or_else(|| self.list.sizes.borrow().before(i), |k| k.before(i, gap));
             scroll::repin(&s, &self.list, |i| {
-                let next = (i..old.len()).find_map(|j| Some((j, shift(j)?))).or_else(|| (0..i).rev().find_map(|j| Some((j, shift(j)?))));
+                let next = (i..old).find_map(|j| Some((j, shift(j)?))).or_else(|| (0..i).rev().find_map(|j| Some((j, shift(j)?))));
                 next.map_or((0, 0.0), |(j, to)| (to, if j == i { 0.0 } else { before(j) - before(i) }))
             })
         }
         self.known = self.list.known.map(Signal::it);
         if self.list.known.is_none() {
             let sizes = &mut *self.list.sizes.borrow_mut();
-            let mut middle = alloc::vec![f32::NAN; now.len()];
+            let mut middle = alloc::vec![f32::NAN; new - tail - head];
             for (from, i) in &to { middle[i - head] = sizes.all[*from] }
             let mut all = core::mem::take(&mut sizes.all);
             all.splice(was.clone(), middle);
             *sizes = Sizes::new(all);
         }
         for (i, k) in core::mem::take(&mut self.kept) {
-            let kept = shift(i).filter(|i| match &items.rows[*i] { Row::Item(s) => !k.owned && *s == k.item, Row::Value(v) => { if k.owned { k.item.sync(v.clone()) } k.owned } });
-            if let Some(i) = kept { self.kept.insert(i, k); } else { k.scope.dispose() }
+            if let Some(i) = shift(i).filter(|i| self.items.keep(*i, &k)) { self.kept.insert(i, k); } else { k.scope.dispose() }
         }
         self.moved = true;
-        self.seen = Some(items);
     }
 
     fn solve(&mut self, was: Option<&Built>) -> Option<Built> {
-        let items = self.source.items.it();
-        if !self.seen.as_ref().is_some_and(|s| Rc::ptr_eq(s, &items)) { self.follow(items) }
-        let n = self.seen.as_ref().unwrap().rows.len();
+        if let Some(moves) = self.items.next() { self.follow(moves) }
+        let n = self.n;
         let home = self.list.home.upgrade()?;
         let (a, gap) = (self.list.axis, home.gap() as f64);
         if let Some(s) = scroll::around(&self.list.home, a) { scroll::enlist(&s, &self.list) }
@@ -314,9 +377,9 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or((0, 0.0));
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
-            // Both ways at once, a screen more on every side would be nine of them. So only what can show: rows are always
-            // there before they're drawn, and the rest is for screen readers.
-            let (more, keep) = if scroller.scrolls(a.other()) { (SLACK, view / 2.0) } else { (view, view * 2.0) };
+            // Both ways at once, a screen more on every side would be nine of them. So only what shows, and a
+            // shadow's reach: rows are always there before they're drawn, and the rest is for screen readers.
+            let (more, keep) = if scroller.scrolls(a.other()) { (16.0, view / 2.0) } else { (view, view * 2.0) };
             while to < n && (y < view + more || to == at) { y += self.size(to, gap); to += 1 }
             y = -past;
             while from > 0 && y > -more { from -= 1; y -= self.size(from, gap) }
@@ -350,4 +413,20 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
 fn holding(home: &Rc<El>) -> Vec<Rc<El>> {
     let up = |e: &Rc<El>| core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).find(|e| e.parent.upgrade().is_some_and(|p| Rc::ptr_eq(&p, home)));
     clocks().held.borrow().iter().filter_map(up).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rows_are_found_again_by_key() {
+        for n in [0usize, 1, 2, 3, 7, 64, 501] {
+            let old: Vec<usize> = (0..n).map(|i| i * 7919 % 211).collect();
+            let new: Vec<usize> = (0..n + 3).map(|i| i * 104_729 % 307).collect();
+            let got = matching(0..n, 0..n + 3, &|a, b| old[a].cmp(&old[b]), &|a, b| old[a].cmp(&new[b]));
+            let mut want = BTreeMap::new();
+            for (i, k) in new.iter().enumerate() { if let Some(at) = old.iter().position(|o| o == k) { want.entry(at).or_insert(i); } }
+            assert_eq!(got, want, "{n}");
+        }
+    }
 }

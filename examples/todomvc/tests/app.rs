@@ -272,3 +272,21 @@ fn scroll_bars_stay_for_pointers() {
     h.send(Move { id: 0, x: 5.0, y: 300.0, touch: false });
     assert!(bar(&mut h));
 }
+
+#[test]
+fn a_flick_doesnt_stumble_as_the_finger_lifts() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let top = |h: &Harness| h.get("todos").rect.y;
+    h.send(Down { id: 1, x: 200.0, y: 600.0, touch: true, shift: false });
+    // At 120 frames a second, lifting most of a frame after the last move.
+    for i in 1..=12 { h.wait(8.0); h.send(Move { id: 1, x: 200.0, y: 600.0 - 32.0 * i as f32, touch: true }) }
+    h.wait(1.0);
+    let before = top(&h);
+    h.now += 7.0;
+    h.send(Up { id: 1, x: 200.0, y: 216.0, touch: true });
+    h.now += 1.0;
+    h.stage.draw(h.now);
+    let moved = before - top(&h);
+    assert!((24.0..40.0).contains(&moved), "it was going 32 a frame, then {moved}");
+}

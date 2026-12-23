@@ -16,7 +16,7 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 - **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here, and frames also arrived 2 to 4× later, on a software GPU.
 - **It starts slower**: about 2× their CPU, and 2 to 3× as long until something shows. The adapter request alone took 150 ms here, in software.
 - Memory, page and GPU process together: 3 to 5% less than theirs at 1000 todos, 12% more at 100.
-- The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui builds and lays out every row too, but only paints and describes those near the screen.
+- The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui only builds the rows near the screen. The figures below are from before it did, when it built and laid out every row.
 
 ## 1000 todos
 
@@ -103,4 +103,4 @@ What describing the interface to keyboards and screen readers costs, with 1000 t
 | switch filter | 7.0 ms | 0.5 ms |
 | scroll for a second | 88 ms | 49 ms |
 
-While things move it's brought up to date seven times a second rather than every frame.
+While things move it's brought up to date seven times a second rather than every frame, and while something scrolls, not until it stops: at 120 frames a second even that often could be seen. The scrolling figure is from before that.

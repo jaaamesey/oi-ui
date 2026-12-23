@@ -13,9 +13,9 @@ const CHECK: &str = "M5 12.5 L10 17.5 L19 7.5";
 
 ui! {
     /// A whole screen: scrolls, stays clear of notches, and holds a centred column no wider than `width`.
-    Page(width = 150, gap = 6) =
+    Page(width = 150, gap = 6, on_near_end: On = || {}) =
         safe := Window::signal().it().insets()
-        <v scroll h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
+        <v scroll onNearEnd={on_near_end} h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
             <v w=fill max_w={width} place=center gap={gap}>{children}</>
         </>
 

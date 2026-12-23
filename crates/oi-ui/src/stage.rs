@@ -1,6 +1,6 @@
 //! Runs an app: input in, frames out. Hosts are thin adapters around this.
 use crate::{Signal, Str, animate::{self, Clocks, Grabbed, clocks}, element::*, input, layout::{Axis, val}, paint::{self, Rect}, reactive::*, rows::Rows, scroll::{self, Fling}, theme::{Palette, Radii, Type}, window::Window};
-use alloc::{collections::BTreeSet, format, rc::{Rc, Weak}, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, format, rc::{Rc, Weak}, string::String, vec::Vec};
 use core::{cell::RefCell, ops::Range};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +85,7 @@ impl Stage {
                 provide(Signal::named("palette", move || if window.it().dark { Palette::dark() } else { Palette::light() }));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
-                make(Kind::V, false, Props::default(), Weak::new(), move || app(window))
+                make(Kind::V, false, Props::default(), Weak::new(), Box::new(move || app(window)))
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
@@ -108,6 +108,9 @@ impl Stage {
         clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
     }
 
+    /// Whether a finger is scrolling something, or it's still gliding.
+    #[cfg(any(target_family = "wasm", feature = "headless"))]
+    pub fn is_scrolling(&self) -> bool { self.fling.is_some() }
     /// Lets go of whatever is held down, for when the host missed it ending.
     pub fn release(&mut self, now: f64) { if let Some(p) = &self.press { let id = p.id; self.event(Event::Cancel { id }, now) } }
     /// Forgets what's on screen, so the next frame draws all of it.

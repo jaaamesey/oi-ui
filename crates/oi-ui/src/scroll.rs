@@ -23,7 +23,7 @@ impl Scroller {
 /// Every loop that starts above the view has a pin: its last row that does. The lowest of those, which is the
 /// last pin, says where the view is. The others say which of their rows are near.
 #[derive(Clone, Default)]
-struct Spot { at: f64, pins: Rc<Vec<Pin>>, /** Something inside that row that starts in view, and how far into the row it was. If that moves, what grew was above it. */ inner: Option<(Weak<El>, f64)> }
+struct Spot { at: f64, pins: Rc<Vec<Pin>>, /** Something in that row, or the next, that starts in view, and how far into the row it was. If that moves, what grew was above it. */ inner: Option<(Weak<El>, f64)> }
 impl PartialEq for Spot { fn eq(&self, o: &Self) -> bool { self.at == o.at && Rc::ptr_eq(&self.pins, &o.pins) } }
 struct Pin { list: Weak<Rows>, row: Cell<usize>, past: Cell<f64> }
 
@@ -94,20 +94,24 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
 fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
     let mut spot = Spot { at: to, ..Default::default() };
     if to > 0.0 {
-        let mut pins: Vec<_> = s.along(el, a).filter_map(|l| l.at(to, el).map(|(row, top)| (top, Pin { list: Rc::downgrade(&l), row: Cell::new(row), past: Cell::new(to - top) }))).collect();
-        pins.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((top, pin)) = pins.last() { spot.inner = pin.list.upgrade().and_then(|l| within(l.elements(pin.row.get()), el, a, *top, to)) }
+        let mut pins: Vec<(f64, Pin)> = Vec::new();
+        for l in s.along(el, a) {
+            let Some((row, top)) = l.at(to, el) else { continue };
+            pins.insert(pins.partition_point(|p| p.0 <= top), (top, Pin { list: Rc::downgrade(&l), row: Cell::new(row), past: Cell::new(to - top) }));
+        }
+        if let Some((top, pin)) = pins.last() { let row = pin.row.get(); spot.inner = pin.list.upgrade().and_then(|l| within(l.elements(row), el, a, *top, to).or_else(|| within(l.elements(row + 1), el, a, *top, to))) }
         spot.pins = Rc::new(pins.into_iter().map(|p| p.1).collect());
     }
     spot
 }
-/// The first thing in a row that starts in view, going down through whatever reaches into it from above.
+/// The first thing in a row that starts in view, going down through whatever reaches into it from above. None if all that
+/// shows is the space at the row's end: then it's the next one that shouldn't move.
 fn within(mut els: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Option<(Weak<El>, f64)> {
     let mut found = None;
     for _ in 0..16 {
         let at: Vec<_> = els.iter().filter(|e| e.in_flow()).filter_map(|e| Some((place_in(e, el, a)?, e))).collect();
         if let Some((y, e)) = at.iter().find(|e| e.0 >= to) { return Some((Rc::downgrade(e), y - top)) }
-        let Some((y, e)) = at.into_iter().filter(|(y, e)| y + e.size(a) as f64 > to).max_by(|x, y| (x.0 + x.1.size(a) as f64).total_cmp(&(y.0 + y.1.size(a) as f64))) else { break };
+        let Some((y, e)) = at.into_iter().filter(|(y, e)| y + e.size(a) as f64 > to).max_by(|x, y| (x.0 + x.1.size(a) as f64).total_cmp(&(y.0 + y.1.size(a) as f64))) else { if !els.is_empty() { found = None } break };
         found = Some((Rc::downgrade(e), y - top));
         els = e.shown().0.to_vec();
     }
@@ -285,6 +289,8 @@ impl Fling {
         })
     }
     pub fn release(&mut self, now: f64) {
+        // The finger went on moving until it lifted, unseen. Starting the glide only now would show as a stumble.
+        let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         untrack(|| for (i, a) in self.ways() {
             let v = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1[i] - a.1[i]) / (now - a.0), _ => 0.0 };
@@ -294,7 +300,7 @@ impl Fling {
             self.shown[i] = self.raw[i];
         });
         self.held = false;
-        self.last = now;
+        self.last = from;
     }
     /// Moves one frame on. False once it has settled.
     pub fn step(&mut self, now: f64) -> bool {
@@ -324,8 +330,10 @@ impl Fling {
             *raw = if next.abs() < 0.3 || next * x < 0.0 { edge } else { edge + next };
             *raw != edge
         } else {
-            let decay = libm::pow(0.998, dt);
-            *raw += *velocity * (decay - 1.0) / libm::log(0.998);
+            // The natural logarithm of 0.998, which is what's left of the speed after a millisecond.
+            const SLOWING: f64 = -0.002002002670673079;
+            let decay = libm::exp(SLOWING * dt);
+            *raw += *velocity * (decay - 1.0) / SLOWING;
             *velocity *= decay;
             *raw != raw.clamp(0.0, max) || velocity.abs() > 0.02
         }

@@ -109,6 +109,19 @@ try {
   await count(page.getByRole("checkbox"), 2);
   await page.reload();
   await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
+  await shot(page, "web-refreshed");
+  // A page lets its graphics go as it leaves, and gets them back if it's returned to.
+  await page.evaluate(() => { dispatchEvent(new Event("pagehide")); dispatchEvent(new Event("pageshow")) });
+  await page.waitForTimeout(700);
+  await page.keyboard.type("Back again");
+  await shot(page, "web-returned");
+  // A refresh can break off the first fetch of the app, so it tries again.
+  let broken = 0;
+  await page.route("**/app_bg.wasm", (r) => broken++ ? r.continue() : r.abort());
+  await page.reload();
+  await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
+  assert.equal(broken, 2);
+  await page.unroute("**/app_bg.wasm");
 
   // Pictures: all three kinds, seen by the page's own eyes.
   const pictures = await open({ viewport: { width: 900, height: 1100 }, deviceScaleFactor: 1 }, gallery, "Pictures");
@@ -308,7 +321,13 @@ try {
   const [from, [x, y]] = [await top(), await phone.centre(phone.page.getByRole("textbox"))];
   const touch = (type, dy) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y: y - dy }] });
   await touch("touchStart", 0);
-  for (let i = 1; i <= 8; i++) { await touch("touchMove", i * 10); await phone.page.waitForTimeout(16) }
+  for (let i = 1; i <= 20; i++) {
+    // Describing it all to screen readers costs frames, so that waits until it stops.
+    if (i === 4) await phone.page.evaluate(() => { window.told = 0; new MutationObserver((m) => window.told += m.length).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-oi"] }) });
+    await touch("touchMove", i * 4);
+    await phone.page.waitForTimeout(16);
+  }
+  assert.equal(await phone.page.evaluate(() => window.told), 0, "the mirror is left alone while scrolling");
   await touch("touchEnd");
   await until(async () => (await top()) < from - 40, "it scrolls");
   assert.equal(await phone.page.evaluate(() => document.activeElement.tagName), "BODY");

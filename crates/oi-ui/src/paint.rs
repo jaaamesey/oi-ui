@@ -154,7 +154,7 @@ pub struct Hit { pub el: Rc<El>, pub rect: Rect, pub clip: Rect }
 pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit> }
 
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
-pub(crate) const SLACK: f64 = 64.0;
+const SLACK: f64 = 64.0;
 
 struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, out: &'a mut Frame }
 

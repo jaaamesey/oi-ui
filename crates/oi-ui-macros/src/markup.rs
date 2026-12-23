@@ -78,10 +78,13 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 
     let builtin = TAGS.contains(&tag.as_str());
     let mut props = TokenStream::new();
+    let (mut scrolls, mut near_end) = (false, None);
     while !t.punct(">") && !t.punct("/>") {
         if t.done() { return Err(fail(name.span(), "this tag is never closed")) }
         let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop, `>` or `/>`"))?;
         let mut prop = snake(&raw);
+        scrolls |= prop == "scroll";
+        if prop == "on_near_end" { near_end = Some(prop.span()) }
         let v = if builtin {
             if tag == "stroke" && prop == "align" { prop = Ident::new("edge", prop.span()) }
             if tag == "img" && prop == "alt" { prop = Ident::new("label", prop.span()) }
@@ -93,6 +96,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     }
 
     if builtin {
+        if let Some(at) = near_end && !scrolls { return Err(fail(at, "`onNearEnd` goes on what scrolls, next to `scroll`")) }
         if tag == "textarea" { props.extend(quote!(.multiline(::oi_ui::element::Val::Is(true)))) }
         let kind = format_ident!("{}", { let mut c = if tag == "textarea" { "input".into() } else { tag.clone() }; c[..1].make_ascii_uppercase(); c }, span = name.span());
         let kids = if t.eat("/>") { TokenStream::new() } else {
@@ -285,11 +289,16 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let mut uses = of;
     let (mut key, mut sizes, mut single, mut eager, mut forget) = (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
+    let (mut said, mut forgets) = (Vec::<String>::new(), None);
     while !t.at_brace() {
         let name = t.ident().map_err(|_| fail(t.span(), "expected `{`"))?;
         let word = name.to_string();
         if !OPTIONS.contains(&word.as_str()) { return Err(fail(name.span(), "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager` and `forget`")) }
         let flag = word == "eager" || word == "forget";
+        if said.contains(&word) { return Err(fail(name.span(), &format!("`{word}` is already there"))) }
+        if said.iter().any(|s| matches!((&word[..], &s[..]), ("h", "w") | ("w", "h"))) { return Err(fail(name.span(), "rows only go one way, so give `h` if that's down or `w` if it's sideways, not both")) }
+        said.push(word.clone());
+        if word == "forget" { forgets = Some(name.span()) }
         if flag && !t.punct("=") { *if word == "eager" { &mut eager } else { &mut forget } = quote!(true); continue }
         if !t.eat("=") { return Err(fail(name.span(), &format!("write `{word}=..`"))) }
         let v = match t.group('{') { Some(mut g) => g.rest(), None => t.until(|t| t.at_brace() || option(t)) };
@@ -302,6 +311,7 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         single = Some(name.clone());
         sizes.extend(quote_spanned!(name.span()=> .#name(#own, #[allow(unused_variables)] move |#item| ::core::convert::Into::into(#v))));
     }
+    if let (Some(at), "true", "true") = (forgets, &*eager.to_string(), &*forget.to_string()) { return Err(fail(at, "an `eager` loop keeps every row, so there's nothing to forget")) }
     let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| #key)#sizes);
     let source = hooks.before(source);
     let source = scope.hoist(&Tokens::new(uses), &source).map_or(source, |n| n.into_token_stream());
