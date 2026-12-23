@@ -30,6 +30,9 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     while t.punct("#") { attrs.extend([t.next().unwrap(), t.next().unwrap()]) }
     if !t.at_definition() { return Err(fail(t.span(), "expected a component (`Name =`) or a hook (`use_name(..) -> Type =`)")) }
     let name = t.ident()?;
+    // Without it, calling one would hand it values, and make it again whenever they changed.
+    let named = name.to_string();
+    if !named.starts_with(char::is_uppercase) && !named.starts_with("use_") { return Err(fail(name.span(), &format!("hooks start with `use_`, so `ui!` can tell them from plain functions: `use_{named}`"))) }
     let params = match t.group('(') { Some(g) => self::params(g)?, None => Vec::new() };
     let ret = if t.eat("->") { Some(t.until(|t| t.punct("="))) } else { None };
     t.expect("=")?;

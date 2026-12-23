@@ -55,7 +55,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Name your own hooks `use_..`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
+**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 

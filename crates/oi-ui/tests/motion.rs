@@ -60,3 +60,15 @@ fn hooks_work_where_theyre_used() {
     h.wait(400.0);
     for s in ["at 100", "half 100", "shown 100 left 0", "there", "dot 2"] { has(&h, s) }
 }
+
+mod own {
+    use super::*;
+    /// An app's own function, which happens to be called what one of ours is.
+    fn ease(t: f32) -> f32 { t * t }
+    ui! { Curve(t = 0.5) = <text>"curve {ease(t) * 100.0:.0}"</> }
+    #[test]
+    fn a_function_of_the_same_name_is_left_alone() {
+        let h = Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Curve::props()));
+        assert!(h.find("curve 25").is_some());
+    }
+}

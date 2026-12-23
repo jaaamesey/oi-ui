@@ -301,8 +301,14 @@ fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
     let Expr::Call(c) = e else { return None };
     let Expr::Path(p) = &*c.func else { return None };
     let last = &p.path.segments.last()?.ident;
-    let ours = p.path.get_ident().is_some_and(|n| scope.get(n).is_none());
-    if !is_hook(&last.to_string()) || !ours && !last.to_string().starts_with("use_") { return None }
+    // Ours have plain names, so an app's own `ease(t)` is told apart by what it takes.
+    let ours = p.path.get_ident().is_some_and(|n| scope.get(n).is_none()) && match &*last.to_string() {
+        "ease" | "storage" => c.args.len() == 2,
+        "ease_from" => c.args.len() == 3,
+        "ctx" => c.args.len() == 1 && matches!(&c.args[0], Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase))),
+        _ => false,
+    };
+    if !ours && !last.to_string().starts_with("use_") { return None }
     if last == "ctx" { let ty = &c.args; return Some(quote_spanned!(last.span()=> ::oi_ui::reactive::ctx::<#ty>())) }
     let (f, args) = (&c.func, c.args.iter().map(|a| handle(a.clone(), scope)));
     Some(quote_spanned!(f.span()=> #f(#(#args),*)))
@@ -327,8 +333,8 @@ impl VisitMut for Hoist {
     fn visit_expr_mut(&mut self, e: &mut Expr) {
         if let Some(call) = hook(e, &self.scope) {
             let args = crate::parse::Tokens::new(e.to_token_stream());
-            if self.later { self.error = Some(fail(e.span(), "hooks can't be called in here, because it runs later; give it a name first: `x := ..`")) }
-            else if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) { self.error = Some(fail(n.span(), "a hook can't use this, because hooks are called once, before the rest of the expression")) }
+            if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) { self.error = Some(fail(e.span(), &format!("hooks are called once, before the rest of the expression, so this one can't use `{n}`; put it in a component that takes `{n}`"))) }
+            else if self.later { self.error = Some(fail(e.span(), "hooks can't be called in here, because it runs later; give it a name first: `x := ..`")) }
             thread_local!(static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
             let n = MADE.with(|m| m.replace(m.get() + 1));
             let name = Ident::new(&format!("__hook{n}"), e.span());
@@ -338,7 +344,7 @@ impl VisitMut for Hoist {
             return;
         }
         match e {
-            Expr::Closure(c) => self.later(|s| s.visit_expr_mut(&mut c.body)),
+            Expr::Closure(c) => { let names = c.inputs.iter().flat_map(bindings).collect(); self.within(names, |s| s.later(|s| s.visit_expr_mut(&mut c.body))) }
             Expr::Async(a) => self.later(|s| s.visit_block_mut(&mut a.block)),
             Expr::If(i) => {
                 self.visit_expr_mut(&mut i.cond);
