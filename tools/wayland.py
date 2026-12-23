@@ -106,6 +106,9 @@ class Desktop:
         return p
 
     def close(self):
+        # Let go of the desktop before it goes, as pywayland otherwise trips over what's left.
+        self.pointer.destroy(); self.input.destroy()
+        self.wl.roundtrip(); self.wl.disconnect()
         for p in reversed(self.running):
             if p.poll() is None: p.terminate()
         for p in self.running:
@@ -285,4 +288,8 @@ def main():
     finally: d.close()
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()
+    # Python tears the bindings down in any order, which can crash long after everything's done.
+    sys.stdout.flush()
+    os._exit(0)
