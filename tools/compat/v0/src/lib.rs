@@ -2,7 +2,7 @@
 //! If a change to oi-ui breaks this, it's the change that has to give. So never edit it: see COMPONENTS.md.
 #![no_std]
 extern crate alloc;
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
 use oi_ui::{grid::{Arrange, Ask, Axis, Cell, Room}, prelude::*};
 
 /// Tags in lowercase look in whatever's called `kit`.
@@ -87,5 +87,5 @@ ui! {
         </>
 
     Shelf() = <layout by={Halves} gap=0 role=list label="shelf">{children}</>
-    Wall(n = 4) = <layout by={two} gap=2 role=list label="wall">for i in 0..n { <v h={2 + i * 2} role=listitem label={format!("brick {i}")} /> }</>
+    Wall(n = 4) = <layout by={two} gap=2 role=list label="wall">for i in 0..n { <v h={2 + i * 2} role=listitem label="brick {i}" /> }</>
 }

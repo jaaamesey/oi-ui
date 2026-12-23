@@ -284,7 +284,7 @@ impl Gpu {
                     let (from, sweep) = if *sweep < 0.0 { (from + sweep, -sweep) } else { (*from, *sweep) };
                     if sweep > 0.0 { out.push(Quad { rect: [q.x * scale, q.y * scale, q.w * scale, q.h * scale], uv: [from, sweep, 0.0, 0.0], color: paint(*color), shape: [0.0, (line * scale).max(1.0), 0.0, 2.0], extra: [base.extra[0], -1.0, 0.0, 0.0], ..base }) }
                 }
-                Item::Backdrop { rect, r, squircle, .. } => if let Some(b) = behind {
+                Item::Backdrop { rect, r, glass, squircle, .. } => if let Some(b) = behind {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
@@ -292,7 +292,7 @@ impl Gpu {
                     // The part of what was blurred that's right behind it.
                     let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]];
                     let uv = [b.uv[0] + (x - b.rect[0]) * k[0], b.uv[1] + (y - b.rect[1]) * k[1], w * k[0], h * k[1]];
-                    out.push(Quad { rect: [x, y, w, h], uv, color: [1.0, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), 0.0, 0.0, corner], extra: [base.extra[0], 0.0, b.extra[2], 0.0], ..base })
+                    out.push(Quad { rect: [x, y, w, h], uv, color: [scale, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), glass * scale, 0.0, corner], extra: [base.extra[0], 0.0, b.extra[2], 0.0], ..base })
                 },
                 Item::Text { text, x, y, color, inks } => {
                     let color = paint(*color);

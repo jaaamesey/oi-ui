@@ -29,10 +29,13 @@ ui! {
         held := false
         under: f32 := 0.0
         t := ease(if held { under } else if value { 1.0 } else { 0.0 }, if held { at_once() } else { motion.lively })
-        size := ease(if pressed { 7.0 } else if value { 6.0 } else { 4.5 }, motion.quick)
+        made := ctx(Material)
+        // Held, it turns into a drop of glass, unless nothing's made of that here.
+        glass := if made.depth > 0.0 { ease(pressed, motion.quick) } else { 0.0 }
+        size := ease(if pressed { 7.5 } else if value { 6.0 } else { 4.5 }, motion.quick)
         on := t.clamp(0.0, 1.0)
 
-        <h w=13 h=8 r=full bg={pal.surface_high.mix(pal.primary, on)} opacity={if disabled { 0.4 } else { 1.0 }}
+        <h w=13 h=8 r=full bg={linear(115, [pal.surface_high.mix(pal.primary, on), pal.surface_high.mix(pal.accent, on)])} opacity={if disabled { 0.4 } else { 1.0 }}
             role=switch label={label} checked={value} disabled={disabled} hover={hovered} press={pressed} focusRing={ring}
             onClick={|| { value = !value; on_change() }}
             axis=x onDrag={|d| if d.moved {
@@ -43,8 +46,8 @@ ui! {
                 if d.done && to != value { value = to; on_change() }
             }}>
             <stroke w=0.5 color={pal.edge_strong.alpha(1.0 - on)} />
-            <h w={size} h={size} r=full justify=center dx={4.0 + 5.0 * t - size / 2.0} bg={pal.edge_strong.mix(pal.on_primary, on)}>
-                <icon path={TICK} size=4 stroke=3 color={pal.primary.alpha(on)} />
+            <h w={size} h={size} r=full justify=center dx={4.0 + 5.0 * t - size / 2.0} glass={glass * made.depth * 0.5} bg={pal.edge_strong.mix(pal.on_primary, on).alpha(1.0 - glass * 0.8)}>
+                <icon path={TICK} size=4 stroke=3 color={pal.primary.alpha(on * (1.0 - glass))} />
                 <fill color={if value { pal.primary.alpha(wash) } else { pal.surface.alpha(wash) }} />
             </>
             <FocusRing on={ring} />

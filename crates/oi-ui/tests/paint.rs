@@ -22,6 +22,7 @@ ui! {
                 <fill color="#00000000" />
             </>
             <v h=0><v w=6 h=6 r=full bg="#00ff00" dx={x} dy={x} /></>
+            <v h=0><v w=30 h=16 dx=55 dy=2 r=6 glass=3 squircle /></>
             <v h=0><v w=40 h=20 dx=20 dy=20 r=5 backdropBlur=3 bg="#ffffff66" shadow=2><v w=4 h=4 bg="#000000" dx={x} /></></>
             <v h=0><v w=20 h=20 dx=70 dy=50 blur={if on { 2.0 } else { 0.0 }} opacity=0.8><v w=20 h=10 bg="#222222" /><v w=5 h=5 backdropBlur=1 bg="#ffff0055" /></></>
             <v h=0 w=20 dx=70 dy=5><v scroll h=20><v h=60 bg={linear(180, [RED, BLUE])} blur=2 /></></>

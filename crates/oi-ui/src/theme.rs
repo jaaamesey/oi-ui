@@ -112,6 +112,8 @@ macro_rules! tokens {
 tokens!(/// Colours by role. `on_x` is what's readable on top of `x`.
     Palette: Color {
         primary, on_primary, primary_soft, on_primary_soft,
+        // What `primary` runs into where something is filled with both. The same as `primary` makes it flat.
+        accent,
         background, surface, surface_low, surface_high, on_surface, on_surface_dim, on_surface_faint,
         edge, edge_strong, danger, on_danger, danger_soft, shadow,
         // Turned around, for what floats over everything. And what everything else is dimmed with under a dialog.
@@ -122,45 +124,37 @@ impl Palette {
     pub fn light() -> Self {
         let c = Color::rgb;
         Palette {
-            primary: c(0x4f5bd5), on_primary: c(0xffffff), primary_soft: c(0xe2e4ff), on_primary_soft: c(0x232c86),
-            background: c(0xf4f3fa), surface: c(0xffffff), surface_low: c(0xf8f7fc), surface_high: c(0xebeaf3),
-            on_surface: c(0x1b1b22), on_surface_dim: c(0x5c5b69), on_surface_faint: c(0x737282),
-            edge: c(0xe3e1ec), edge_strong: c(0x7d7c8c), danger: c(0xb3261e), on_danger: c(0xffffff), danger_soft: c(0xfbe4e1), shadow: c(0x1c1a3a),
-            inverse: c(0x2f2f38), on_inverse: c(0xf3f1fa), scrim: Color::hex(0x14132452),
+            primary: c(0x3a45ff), on_primary: c(0xffffff), accent: c(0x0070d2), primary_soft: c(0xe7ebff), on_primary_soft: c(0x1d2a9e),
+            background: c(0xf5f5f3), surface: c(0xffffff), surface_low: c(0xfafaf8), surface_high: c(0xececea),
+            on_surface: c(0x151517), on_surface_dim: c(0x5d5d63), on_surface_faint: c(0x6b6b72),
+            edge: c(0xe5e5e1), edge_strong: c(0x84848a), danger: c(0xcf2a3d), on_danger: c(0xffffff), danger_soft: c(0xfde7e8), shadow: c(0x0d0f2b),
+            inverse: c(0x1c1c20), on_inverse: c(0xf5f5f3), scrim: Color::hex(0x0e0e1238),
         }
     }
     pub fn dark() -> Self {
         let c = Color::rgb;
         Palette {
-            primary: c(0xbdc2ff), on_primary: c(0x1a2378), primary_soft: c(0x353d8f), on_primary_soft: c(0xe0e1ff),
-            background: c(0x111117), surface: c(0x1c1c24), surface_low: c(0x18181f), surface_high: c(0x2a2a35),
-            on_surface: c(0xe6e4ee), on_surface_dim: c(0xaeacbb), on_surface_faint: c(0x8f8d9d),
-            edge: c(0x30303c), edge_strong: c(0x918f9f), danger: c(0xffb4ab), on_danger: c(0x5c1410), danger_soft: c(0x4a2320), shadow: c(0x000000),
-            inverse: c(0xe6e4ee), on_inverse: c(0x2a2a33), scrim: Color::hex(0x00000080),
+            primary: c(0x8796ff), on_primary: c(0x0b0d2a), accent: c(0x5cc3ff), primary_soft: c(0x262b55), on_primary_soft: c(0xcdd4ff),
+            background: c(0x0b0b0d), surface: c(0x151518), surface_low: c(0x101013), surface_high: c(0x242429),
+            on_surface: c(0xf0f0ee), on_surface_dim: c(0xa9a9b0), on_surface_faint: c(0x8f8f97),
+            edge: c(0x29292e), edge_strong: c(0x8a8a92), danger: c(0xff8f8f), on_danger: c(0x3d0610), danger_soft: c(0x42161c), shadow: c(0x000000),
+            inverse: c(0xf0f0ee), on_inverse: c(0x1c1c20), scrim: Color::hex(0x00000080),
         }
     }
 }
 impl Palette {
-    /// The same light and dark, but of the hue of another colour, and as colourful: `Palette::dark().around("#0a7d55")`.
-    /// What says danger stays.
+    /// The same, but of the hue of another colour, and as colourful: `Palette::dark().around("#0a7d55")`. Greys and what
+    /// says danger stay.
     pub fn around(self, brand: Color) -> Self {
         let polar = |c: Color| { let [l, a, b, _] = Color { a: 1.0, ..c }.lab(); (l, libm::hypotf(a, b), libm::atan2f(b, a)) };
         let ((_, c0, h0), (_, c1, h1)) = (polar(Self::light().primary), polar(brand));
-        let turn = |c: Color, most: f32| {
+        let turn = |c: Color| {
             let (l, chroma, h) = polar(c);
-            let (chroma, h) = ((chroma * c1 / c0).min(chroma.max(most)), h + h1 - h0);
+            let (chroma, h) = (chroma * (c1 / c0).min(1.0), h + h1 - h0);
             let [r, g, b, _] = Color::of_lab([l, chroma * libm::cosf(h), chroma * libm::sinf(h), 1.0]).map(|v| v as f32 / 255.0);
             Color { r, g, b, a: c.a }
         };
-        // Greys never get more colourful than they are.
-        let (vivid, grey) = (|c| turn(c, 0.25), |c| turn(c, 0.0));
-        Palette {
-            primary: vivid(self.primary), on_primary: vivid(self.on_primary), primary_soft: vivid(self.primary_soft), on_primary_soft: vivid(self.on_primary_soft),
-            background: grey(self.background), surface: grey(self.surface), surface_low: grey(self.surface_low), surface_high: grey(self.surface_high),
-            on_surface: grey(self.on_surface), on_surface_dim: grey(self.on_surface_dim), on_surface_faint: grey(self.on_surface_faint),
-            edge: grey(self.edge), edge_strong: grey(self.edge_strong), shadow: grey(self.shadow), inverse: grey(self.inverse), on_inverse: grey(self.on_inverse), scrim: grey(self.scrim),
-            ..self
-        }
+        Palette { primary: turn(self.primary), on_primary: turn(self.on_primary), accent: turn(self.accent), primary_soft: turn(self.primary_soft), on_primary_soft: turn(self.on_primary_soft), ..self }
     }
 }
 impl Default for Palette { fn default() -> Self { Self::light() } }

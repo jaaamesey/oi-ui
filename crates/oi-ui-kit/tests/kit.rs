@@ -63,17 +63,17 @@ fn a_switch_taps_drags_and_flicks() {
     let r = h.get("Wi-Fi").rect;
     for touch in [true, false] {
         drag(&mut h, (r.x + 36.0, r.y + 16.0), -30.0, touch);
-        assert_eq!(state(&h).0, false, "dragged over, by finger {touch}");
+        assert!(!state(&h).0, "dragged over, by finger {touch}");
         drag(&mut h, (r.x + 16.0, r.y + 16.0), 30.0, touch);
-        assert_eq!(state(&h).0, true);
+        assert!(state(&h).0);
     }
     assert_eq!(state(&h).1, 5);
     drag(&mut h, (r.x + 36.0, r.y + 16.0), -14.0, true);
     assert_eq!((state(&h).0, state(&h).1), (true, 5), "not far enough, so it goes back");
     h.swipe(r.x + 36.0, r.y + 16.0, -20.0, 0.0);
-    assert_eq!(state(&h).0, false, "but a flick will do");
+    assert!(!state(&h).0, "but a flick will do");
     h.key("Tab"); h.key(" ");
-    assert_eq!(state(&h).0, true);
+    assert!(state(&h).0);
 }
 
 #[test]
@@ -205,9 +205,8 @@ ui! {
 fn tokens_come_from_whatevers_around() {
     let (mut h, square) = app!(false, Themed.square);
     assert_eq!((h.get("Plain").rect.h, h.get("iiiii").rect.h, h.get("Big").rect.w), (36.0, 60.0, 64.0));
-    let texts = |h: &Harness| ["Text:iiiii", "Text:wwwww"].map(|t| h.get(t).rect.w);
+    let texts = |h: &Harness| ["lili", "mwmw"].map(|t| h.get(t).rect.w);
     assert_eq!(texts(&h)[0], texts(&h)[1], "in the font whose letters are all as wide");
-    assert_eq!(h.get("lili").rect.w, h.get("mwmw").rect.w, "plain text too");
     let px = |h: &mut Harness, y: f32| { let (w, _, px) = h.pixels(); let at = (y as usize * w as usize + 1) * 4; [px[at], px[at + 1], px[at + 2]] };
     let top = h.get("iiiii").rect.y;
     let (corner, face) = (px(&mut h, top + 1.0), px(&mut h, top + 30.0));

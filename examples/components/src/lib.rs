@@ -11,12 +11,12 @@ ui! {
     App(window: Window) =
         saved := false
         deleting := false
-        brand := "Indigo"
+        brand := "Cobalt"
         dark := window.dark
         mono := false
         round := 1.0
         dense := 1.0
-        colour := match &*brand { "Moss" => 0x4a7c2f, "Rust" => 0xb0522a, "Plum" => 0x8a3f8f, _ => 0x4f5bd5 }
+        colour := match &*brand { "Moss" => 0x4a7c2f, "Rust" => 0xb0522a, "Plum" => 0x8a3f8f, _ => 0x3a45ff }
         <provide
             {if dark { Palette::dark() } else { Palette::light() }.around(Color::rgb(colour))}
             {Radii::default().scaled(round)}
@@ -53,7 +53,7 @@ ui! {
     /// Everything above comes from tokens, so this changes all of it.
     Theme(brand: Str, dark: bool, mono: bool, round: f32, dense: f32) =
         <Group title="Theme">
-            <segments names={["Indigo", "Moss", "Rust", "Plum"]} value={brand} label="Colour" />
+            <segments names={["Cobalt", "Moss", "Rust", "Plum"]} value={brand} label="Colour" />
             <h wrap gap=2><chip label="Dark" on={dark} /><chip label="Monospace" on={mono} /></>
             <v><text style=label>"Roundness"</><slider value={round} max=2 step=0.1 label="Roundness" /></>
             <v><text style=label>"Size"</><slider value={dense} min=0.8 max=1.3 step=0.05 label="Size" /></>
@@ -145,15 +145,24 @@ ui! {
             <expand title="What to bring"><text style=label color=on_surface_dim>"Water, a hat, and shoes that don't mind mud."</></>
         </>
 
+    /// A lens to drag about.
     Effects() =
         turn := ease_from(0.0, 1.0, turning(9000))
-        <v r=xl h=46 clip bg={linear(120, ["#5b4bd6", "#b04a9c", "#f0a35e"])}>
-            <v w=24 h=24 r=full dx={14.0 + 10.0 * sway(turn)} dy=6 bg={radial(["#ffe9b8", "#ffb86b00"])} />
-            <v dx=6 dy=2 w=60 h=18 r=lg pad=4 justify=center backdropBlur=4 bg="#ffffff33" ink="#ffffff">
-                <text style=title>"Glass"</>
-                <text style=label>"What's behind is blurred"</>
-                <stroke w=0.25 color="#ffffff55" />
-            </>
+        x := 12.0
+        y := 14.0
+        from := (0.0, 0.0)
+        held := false
+        size := ease(if held { 1.0 } else { 0.0 }, spring(400, 0.4))
+        <v r=xl squircle h=64 clip bg={linear(120, ["#1b2cff", "#0a7ce0", "#7ad7f0"])} ink="#ffffff">
+            <v h=0><v w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=10 bg={radial(["#fff3d6", "#ffd08a00"])} /></>
+            <v h=0><v pad=6><text style=display>"Bend me"</><text style=label>"Drag the glass. It bends what's behind it, blue more than red, as a real lens does."</></></>
+            <v h=0><v w={34.0 + size * 4.0} h={24.0 + size * 3.0} dx={x - size * 2.0} dy={y - size * 1.5} r=10 glass=6 shadow=3 role=slider label="Lens"
+                onDrag={|d| {
+                    if !held { from = (x, y) }
+                    held = !d.done;
+                    x = (from.0 + d.dx.0).clamp(-10.0, 90.0);
+                    y = (from.1 + d.dy.0).clamp(-8.0, 46.0)
+                }} /></>
         </>
 }
 /// Back and forth.

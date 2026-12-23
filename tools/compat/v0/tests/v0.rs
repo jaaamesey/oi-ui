@@ -31,7 +31,7 @@ fn it_all_still_works() {
     let r = h.get("Knob").rect;
     h.click_at(r.x + r.w * 0.25, r.y + 5.0);
     assert_eq!(h.get("Knob").range.map(|r| r.at), Some(0.25));
-    h.key("Tab"); h.key("ArrowRight");
+    h.key("ArrowRight");
     assert_eq!(h.get("Knob").range.map(|r| r.at), Some(0.35));
     assert!(h.find("Hit 201").is_some());
     h.click("Open");

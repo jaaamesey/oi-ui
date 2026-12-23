@@ -29,14 +29,16 @@ ui! {
         face := match look { Look::Filled => pal.primary, Look::Soft => pal.primary_soft, _ => Color::CLEAR }
         ink := match look { Look::Filled => pal.on_primary, Look::Soft => pal.on_primary_soft, Look::Danger => pal.danger, Look::Outline => pal.on_surface, _ => pal.on_surface_dim }
         // A filled face mixes towards its ink; a clear one takes a faint wash of it.
-        shown := if face.a == 0.0 { ink.alpha(wash) } else { face.mix(ink, wash) }
+        shown := if look == Look::Filled { filled(&pal, 115.0, wash) } else if face.a == 0.0 { ink.alpha(wash).into() } else { face.mix(ink, wash).into() }
         sizes := ctx(Sizes)
         radii := ctx(Radii)
         round := ease(corner(if pressed { radii.sm } else { radii.full }, sizes.control), motion.lively)
 
         <h r={round} px={sizes.pad} py=1 min_h={sizes.control} justify=center gap={sizes.gap} bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
+            shadow={if look == Look::Filled && !disabled { 0.75 + wash * 3.0 } else { 0.0 }} shadowColor={pal.primary}
             role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
             {children}
+            if look == Look::Filled { <stroke color={Color::rgb(0xffffff).alpha(0.16)} w={sizes.line} /> }
             if look == Look::Outline { <stroke color={pal.edge_strong.alpha(0.6)} w={sizes.line} /> }
             <FocusRing on={ring} />
         </>

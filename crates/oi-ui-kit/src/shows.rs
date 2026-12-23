@@ -51,9 +51,9 @@ ui! {
     /// Things that belong together.
     Card(look: Frame = Frame::Raised, pad: f32 = ctx(Sizes).card, gap: f32 = ctx(Sizes).card_gap) =
         pal := ctx(Palette)
-        <v r=xl pad={pad} gap={gap} bg={match look { Frame::Flat => pal.surface_high, Frame::Outline => Color::CLEAR, _ => pal.surface }} shadow={if look == Frame::Raised { 0.75 } else { 0.0 }}>
+        <v r=xl squircle pad={pad} gap={gap} bg={match look { Frame::Flat => pal.surface_high, Frame::Outline => Color::CLEAR, _ => pal.surface }} shadow={if look == Frame::Raised { 1.0 } else { 0.0 }}>
             {children}
-            if look == Frame::Outline { <stroke color=edge w={ctx(Sizes).line} /> }
+            if look != Frame::Flat { <stroke color=edge w={ctx(Sizes).line} /> }
         </>
 
     /// A word or number about something.
@@ -70,7 +70,7 @@ ui! {
         motion := ctx(Motions)
         t := ease(value.clamp(0.0, 1.0), motion.smooth)
         <h gap=1 h=1.5 w=fill role=progress label={label} range={(value, 0, 1)}>
-            <v w={fr(t)} min_w=1.5 h=fill r=full bg=primary />
+            <v w={fr(t)} min_w=1.5 h=fill r=full bg={filled(&ctx(Palette), 90.0, 0.0)} />
             <v w={fr((1.0 - t).max(0.0))} h=fill r=full bg=primary_soft />
         </>
     /// The same, round.

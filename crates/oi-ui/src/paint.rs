@@ -40,8 +40,8 @@ pub enum Item {
     Gradient { rect: Rect, r: f32, colors: Gradient, squircle: bool },
     /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
     Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Color },
-    /// What's behind the element, blurred. `blur` is how far it spreads, as in CSS.
-    Backdrop { rect: Rect, r: f32, blur: f32, squircle: bool },
+    /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
+    Backdrop { rect: Rect, r: f32, blur: f32, glass: f32, squircle: bool },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
@@ -67,7 +67,7 @@ impl El {
     /// What this element draws itself, if anything.
     fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
         let s = &self.style;
-        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some();
+        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some();
         draws.then(|| self.painted())
     }
 
@@ -86,13 +86,16 @@ impl El {
         let squircle = val(s.squircle(), false);
         let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle };
         if let Some(depth) = s.shadow().map(|v| v.get().0).filter(|d| *d > 0.0) {
-            let color = crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow;
-            // One tight contact shadow and one wide, soft one.
-            for (dy, blur, a) in [(depth * 0.5, depth * 1.5, 0.10), (depth * 2.0, depth * 7.0, 0.10)] {
-                out.push(Item::Box { rect: full().at(0.0, dy), r: self.radius(), color: color.alpha(a), stroke: 0.0, blur, squircle });
+            // With a colour of its own it's a glow. Without, there's a hint of where it touches, and a wide, soft one that's smaller
+            // than what casts it, so that it only shows below.
+            let glow = s.shadow_color().map(Val::get);
+            let color = glow.unwrap_or_else(|| crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow);
+            for (dy, blur, a, by) in [(depth * 0.5, depth * 1.5, 0.05, 0.0), (depth * 4.0, depth * 12.0, if glow.is_some() { 0.45 } else { 0.10 }, -depth * 1.5)] {
+                if glow.is_none() || by < 0.0 { out.push(Item::Box { rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy), r: (self.radius() + by).max(0.0), color: color.alpha(a), stroke: 0.0, blur, squircle }) }
             }
         }
-        if let Some(b) = s.backdrop_blur().map(|b| px(b.get())).filter(|b| *b > 0.0) { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: b, squircle }) }
+        let (blur, glass) = (px(val(s.backdrop_blur(), Len::U(0.0))), px(val(s.glass(), Len::U(0.0))).max(0.0));
+        if blur > 0.0 || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: blur.max(0.25), glass, squircle }) }
         match s.bg().map(Val::get) {
             Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
             Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, squircle }),

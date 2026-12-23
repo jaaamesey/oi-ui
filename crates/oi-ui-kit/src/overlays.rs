@@ -15,10 +15,11 @@ ui! {
         motion := ctx(Motions)
         shown := ease(open, motion.smooth)
         t := shown.clamp(0.0, 1.0)
+        made := ctx(Material)
         pal := ctx(Palette)
         if open || shown > 0.0 {
-            <layer align=center justify=center pad=4 inert={!open} backdropBlur={t * 1.5} bg={pal.scrim.alpha(t)} ink=on_surface onDismiss={|| open = false}>
-                <v role=dialog label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl bg=surface shadow=4 opacity={t} dy={(1.0 - shown) * 6.0}>
+            <layer align=center justify=center pad=4 inert={!open} bg={pal.scrim.alpha(t)} ink=on_surface onDismiss={|| open = false}>
+                <v role=dialog squircle glass={made.depth * t} label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl backdropBlur={made.blur * 3.0} bg={pal.surface.alpha(made.tint * 1.25)} shadow=4 opacity={t} dy={(1.0 - shown) * 6.0}>
                     if !title.is_empty() { <text role=heading style=title>{title}</> }
                     {children}
                 </>
@@ -29,13 +30,13 @@ ui! {
     Menu(open: bool, label: Str = "", wide = false) =
         motion := ctx(Motions)
         shown := ease(open, motion.quick)
+        made := ctx(Material)
         // Its items close it through this.
         opened := Opened(open)
         effect(|| if !opened.0 { open = false })
         if open || shown > 0.0 {
-            <layer at=below align={if wide { stretch } else { start }} min_w=36 inert={!open} opacity={shown.clamp(0.0, 1.0)} dy={(shown - 1.0) * 2.0} r=lg bg=surface ink=on_surface shadow=3 onDismiss={|| open = false}>
+            <layer at=below align={if wide { stretch } else { start }} min_w=36 inert={!open} opacity={shown.clamp(0.0, 1.0)} dy={(shown - 1.0) * 2.0} r=lg squircle glass={made.depth * shown} backdropBlur={made.blur} bg={ctx(Palette).surface.alpha(made.tint)} ink=on_surface shadow=3 onDismiss={|| open = false}>
                 <v scroll w=fill pad=1.5 role=menu label={label} arrows><provide {opened}>{children}</></>
-                <stroke color=edge />
             </>
         }
     MenuItem(on_click: On = || {}, on = false, danger = false, disabled = false) =

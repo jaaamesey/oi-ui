@@ -66,7 +66,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 `space.h` has one circular case: inside a `fill`, next to wrapping text, in a column whose width comes from its content. The height is then treated as unbounded, and a warning says how to fix it. [Randomised tests](crates/oi-ui/tests/random.rs) check that layout doesn't depend on evaluation order. Effects can still loop by writing to signals they read; those are stopped with a warning.
 
-**Design tokens** come from context. `bg=surface` reads `Palette`, `r=xl` reads `Radii` and `style=label` reads `Type`, from the nearest `<provide>`. `Motions` holds the springs, and the kit's `Sizes` holds heights, padding and outlines:
+**Design tokens** come from context. `bg=surface` reads `Palette`, `r=xl` reads `Radii` and `style=label` reads `Type`, from the nearest `<provide>`. `Motions` holds the springs, and the kit's `Sizes` holds heights, padding and outlines, and its `Material` how much glass there is (`Material::plain()` for none):
 
 ```rust
 use oi_ui_kit::prelude::*;
@@ -107,7 +107,7 @@ ui! { Wall() = <layout by={masonry} gap=4><v h=20 /><v h=8 /><v h=10 /></> }
 
 The kit has one for any number of columns: `<layout by={masonry(60)}>`.
 
-**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it.
+**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends light by Snell's law around its edges, splits it a little into colours and catches it on the rim. `shadow=2` lifts something up, and glows with a `shadowColor`.
 
 **Layers.** `<layer>` draws over everything: the whole window, or next to what it's in with `at=below`. `onDismiss` makes it keep the focus until Escape or a press outside.
 

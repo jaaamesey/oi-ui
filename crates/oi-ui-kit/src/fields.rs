@@ -30,7 +30,7 @@ ui! {
                 k.take();
                 go(to)
             }}>
-            <v w={fr(t)} min_w=1 h=4 r=sm bg=primary />
+            <v w={fr(t)} min_w=1 h=4 r=sm bg={filled(&ctx(Palette), 90.0, 0.0)} />
             <h w=4 h=fill justify=center>
                 <v w={thumb} h={if ring { 11.0 } else { 9.0 + thumb * 1.0 }} r=full bg=primary><FocusRing on={ring} /></>
             </>

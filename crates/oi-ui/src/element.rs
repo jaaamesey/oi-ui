@@ -202,9 +202,11 @@ props! { {
     align: Align, justify: Align, place: Align, wrap: bool, scroll: Scroll, clip: bool,
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
-    bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
+    bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
     // Blurs what's inside, and what's behind.
     blur: Len, backdrop_blur: Len,
+    // Makes a lens this thick of it, that bends what's behind around its edges.
+    glass: Len,
     // How far round a stroke starts and how much of the way it goes, in turns.
     from: Num, sweep: Num,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,

@@ -4,7 +4,7 @@ struct Quad {
     @location(1) uv: vec4f,          // atlas texels, or fractions of a picture, or where a gradient or an arc goes
     @location(2) color: vec4f,       // straight alpha
     @location(3) clip: vec4f,        // rounded clip shape
-    @location(4) shape: vec4f,       // radius, stroke width, blur, corner exponent (0 = atlas mask)
+    @location(4) shape: vec4f,       // radius, stroke width (of what's behind: how thick the glass is), blur, corner exponent (0 = atlas mask)
     @location(5) bounds: vec4f,      // plain clip rectangle: left, top, right, bottom
     @location(6) extra: vec4f,       // clip radius, whether the mask has its own colours (-1 for an arc), picture number, gradient (below 0 goes outwards)
 }
@@ -59,6 +59,44 @@ fn arc(p: vec2f, rect: vec4f, line: f32, from_: f32, sweep: f32) -> f32 {
     return min(distance(q, r * vec2f(sin(ends.x), -cos(ends.x))), distance(q, r * vec2f(sin(ends.y), -cos(ends.y)))) - line * 0.5;
 }
 
+// Where a ray straight down through the glass comes out, from where it went in: Snell's law on a surface tilted by `slope`
+// towards `out`. Always inwards, so all that's needed is right behind.
+fn bend(out_: vec2f, slope: f32, depth: f32, index: f32) -> vec2f {
+    let ray = refract(vec3f(0.0, 0.0, -1.0), normalize(vec3f(out_ * slope, 1.0)), 1.0 / index);
+    return ray.xy / max(-ray.z, 0.1) * depth;
+}
+// What's behind, through a slab with rounded edges. It's flat in the middle, and rises from its rim as a superellipse, which
+// meets the flat part without a visible line.
+fn glass(o: Out) -> vec3f {
+    let thick = o.shape.y;
+    let rim = min(thick * 2.0, min(o.rect.z, o.rect.w) * 0.5);
+    let e = vec2f(0.75, 0.0);
+    let at = max(-rounded(o.p, o.rect, o.shape.x, o.shape.w), 0.0);
+    var out_ = vec2f(rounded(o.p + e.xy, o.rect, o.shape.x, o.shape.w) - rounded(o.p - e.xy, o.rect, o.shape.x, o.shape.w),
+        rounded(o.p + e.yx, o.rect, o.shape.x, o.shape.w) - rounded(o.p - e.yx, o.rect, o.shape.x, o.shape.w));
+    out_ = out_ / max(length(out_), 1e-4);
+    let x = clamp(at / rim, 0.015, 1.0);
+    let left = pow(1.0 - x, 4.0);
+    let height = pow(1.0 - left, 0.25);
+    let slope = pow(1.0 - x, 3.0) * pow(1.0 - left, -0.75) * thick / rim;
+    let depth = (height + 0.9) * thick;
+    // Blue bends more than red.
+    var c: vec3f;
+    for (var i = 0; i < 3; i++) {
+        let p = o.p + bend(out_, slope, depth, 1.46 + 0.05 * f32(i));
+        c[i] = textureSampleLevel(colors, smooth_, o.uv.xy + clamp((p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw, 0.0)[i];
+    }
+    c = max(mix(vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), c, 1.3), vec3f(0.0));
+    // Light from the top left, caught by the edge facing it and, having gone through, by the one opposite.
+    let px = o.color.x;
+    let facing = dot(out_, vec2f(-0.5, -0.866));
+    let lit = pow(abs(facing), 1.5) * select(0.6, 1.0, facing > 0.0);
+    let line = 1.0 - smoothstep(0.4 * px, 1.6 * px, at);
+    let sheen = exp(-at / (0.22 * thick)) * lit * 0.22;
+    c *= 1.0 - 0.10 * exp(-at / (0.35 * thick)) * (1.0 - lit);
+    return mix(c, vec3f(1.0), clamp(line * (0.12 + 0.68 * lit) + sheen, 0.0, 1.0));
+}
+
 @fragment fn fs(o: Out) -> @location(0) vec4f {
     if (o.p.x < o.bounds.x || o.p.y < o.bounds.y || o.p.x > o.bounds.z || o.p.y > o.bounds.w) { discard; }
     var a: f32;
@@ -67,7 +105,7 @@ fn arc(p: vec2f, rect: vec4f, line: f32, from_: f32, sweep: f32) -> f32 {
     } else {
         var d = rounded(o.p, o.rect, o.shape.x, o.shape.w);
         if (o.extra.y < 0.0) { d = arc(o.p, o.rect, o.shape.y, o.uv.x, o.uv.y); }
-        else if (o.shape.y > 0.0) { d = abs(d + o.shape.y * 0.5) - o.shape.y * 0.5; }
+        else if (o.shape.y > 0.0 && o.extra.z == 0.0) { d = abs(d + o.shape.y * 0.5) - o.shape.y * 0.5; }
         if (o.shape.z > 0.0) {
             // A Gaussian edge, by a logistic approximation of its integral.
             a = 1.0 / (1.0 + exp(d * 3.4 / o.shape.z));
@@ -76,6 +114,7 @@ fn arc(p: vec2f, rect: vec4f, line: f32, from_: f32, sweep: f32) -> f32 {
     if (o.extra.x > 0.0) { a *= clamp(0.5 - rounded(o.p, o.clip, o.extra.x, 2.0), 0.0, 1.0); }
     a *= o.color.a;
     if (o.extra.y > 0.0) { return textureLoad(colors, vec2i(floor(o.texel)), 0) * a; }
+    if (o.extra.z > 0.0 && o.shape.y > 0.0) { return vec4f(glass(o), 1.0) * a; }
     if (o.extra.z > 0.0) { return textureSampleLevel(colors, smooth_, o.uv.xy + clamp((o.p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw, 0.0) * a; }
     if (o.extra.w != 0.0) {
         let along = select(length((o.p - o.uv.xy) * o.uv.zw), dot(o.p - o.uv.xy, o.uv.zw), o.extra.w > 0.0);
