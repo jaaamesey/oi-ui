@@ -12,58 +12,60 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 
 - **It downloads about 1 MB gzipped, against 11 KB (Solid) and 71 KB (React).** 150 of that is fonts; most of the rest is text shaping and font parsing.
 - Toggling takes the least work at either size. Typing, adding and deleting are close between all three, and at 100 todos the DOM apps are a little ahead.
-- **Scrolling costs more**: about 3× their main-thread work at 100 todos, 15% more at 1000. That's roughly 6 ms a frame here.
+- **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here.
 - **It starts slower**: about 2× their CPU. The adapter request alone took 150 ms here, in software.
-- Memory, page and GPU process together: 3 to 6% less than theirs at 1000 todos, 18% more at 100.
+- Memory, page and GPU process together: 3 to 5% less than theirs at 1000 todos, 12% more at 100.
 - The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui builds and lays out every row too, but only paints and describes those near the screen.
 
 ## 1000 todos
+
 | 1000 todos | oi | solid | react |
 |---|---:|---:|---:|
-| start ms | 173.1 | 83.8 | 125.4 |
-| start cpu ms | 136.1 | 67.5 | 55.3 |
-| type a letter ms | 3.8 | 3.3 | 3.9 |
-| type a letter cpu ms | 5.8 | 4.6 | 5.2 |
-| add a todo ms | 15.7 | 10.5 | 11.6 |
-| add a todo cpu ms | 12.9 | 13.7 | 9.9 |
-| toggle one ms | 6.8 | 9.6 | 13.3 |
-| toggle one cpu ms | 7.0 | 29.4 | 30.0 |
-| toggle all ms | 15.9 | 48.5 | 79.7 |
-| toggle all cpu ms | 12.4 | 193.4 | 218.3 |
-| delete one ms | 11.8 | 24.1 | 18.3 |
-| delete one cpu ms | 13.2 | 28.0 | 20.3 |
-| switch filter ms | 5.4 | 8.6 | 8.5 |
-| switch filter cpu ms | 6.6 | 13.4 | 12.6 |
-| scroll 30 frames ms | 74.5 | 44.9 | 46.9 |
-| scroll 30 frames cpu ms | 204.4 | 177.0 | 174.2 |
-| JS heap MB | 4.0 | 8.1 | 7.9 |
-| wasm memory MB | 21.4 | – | – |
-| page process MB | 57.3 | 77.2 | 72.0 |
-| GPU process MB | 74.3 | 62.6 | 63.0 |
+| start ms | 263.3 | 88.0 | 140.3 |
+| start cpu ms | 120.2 | 65.2 | 58.9 |
+| type a letter ms | 5.9 | 3.7 | 3.3 |
+| type a letter cpu ms | 5.9 | 4.1 | 5.2 |
+| add a todo ms | 9.4 | 16.3 | 8.0 |
+| add a todo cpu ms | 12.4 | 12.9 | 10.1 |
+| toggle one ms | 6.5 | 13.8 | 11.7 |
+| toggle one cpu ms | 6.2 | 26.3 | 27.5 |
+| toggle all ms | 14.4 | 42.3 | 74.2 |
+| toggle all cpu ms | 9.4 | 167.8 | 190.3 |
+| delete one ms | 14.7 | 19.5 | 14.9 |
+| delete one cpu ms | 12.2 | 22.2 | 18.1 |
+| switch filter ms | 5.4 | 8.2 | 7.3 |
+| switch filter cpu ms | 6.2 | 11.7 | 10.7 |
+| scroll 30 frames ms | 104.4 | 34.6 | 44.5 |
+| scroll 30 frames cpu ms | 186.9 | 131.3 | 144.3 |
+| JS heap MB | 4.1 | 8.2 | 7.9 |
+| wasm memory MB | 21.8 | – | – |
+| page process MB | 57.5 | 72.6 | 70.3 |
+| GPU process MB | 71.3 | 63.4 | 62.8 |
 
 ## 100 todos
+
 | 100 todos | oi | solid | react |
 |---|---:|---:|---:|
-| start ms | 198.6 | 53.8 | 68.5 |
-| start cpu ms | 58.0 | 30.0 | 26.0 |
-| type a letter ms | 3.9 | 2.8 | 3.1 |
-| type a letter cpu ms | 6.3 | 3.5 | 3.8 |
-| add a todo ms | 10.3 | 8.9 | 9.8 |
-| add a todo cpu ms | 9.8 | 6.6 | 7.7 |
-| toggle one ms | 3.4 | 6.3 | 7.9 |
-| toggle one cpu ms | 4.1 | 15.0 | 13.4 |
-| toggle all ms | 7.9 | 21.3 | 17.1 |
-| toggle all cpu ms | 5.2 | 40.3 | 43.0 |
-| delete one ms | 13.0 | 12.3 | 8.5 |
-| delete one cpu ms | 10.5 | 8.0 | 8.7 |
-| switch filter ms | 2.0 | 1.8 | 2.6 |
-| switch filter cpu ms | 3.0 | 3.5 | 4.4 |
-| scroll 30 frames ms | 78.0 | 42.1 | 42.2 |
-| scroll 30 frames cpu ms | 181.2 | 64.0 | 75.5 |
-| JS heap MB | 4.0 | 4.2 | 4.9 |
+| start ms | 222.9 | 65.8 | 93.9 |
+| start cpu ms | 56.9 | 28.6 | 25.7 |
+| type a letter ms | 6.0 | 2.5 | 3.1 |
+| type a letter cpu ms | 6.0 | 3.2 | 3.7 |
+| add a todo ms | 5.5 | 9.5 | 4.4 |
+| add a todo cpu ms | 8.9 | 6.2 | 7.3 |
+| toggle one ms | 5.1 | 10.6 | 8.8 |
+| toggle one cpu ms | 4.8 | 15.4 | 13.8 |
+| toggle all ms | 7.1 | 16.9 | 16.4 |
+| toggle all cpu ms | 5.5 | 32.8 | 38.8 |
+| delete one ms | 15.3 | 11.4 | 11.0 |
+| delete one cpu ms | 10.8 | 7.7 | 7.0 |
+| switch filter ms | 3.4 | 1.9 | 1.9 |
+| switch filter cpu ms | 3.5 | 3.7 | 3.6 |
+| scroll 30 frames ms | 93.7 | 41.1 | 24.7 |
+| scroll 30 frames cpu ms | 177.2 | 60.0 | 67.1 |
+| JS heap MB | 4.1 | 4.2 | 4.8 |
 | wasm memory MB | 4.2 | – | – |
-| page process MB | 38.9 | 34.5 | 35.5 |
-| GPU process MB | 77.1 | 63.5 | 63.4 |
+| page process MB | 39.2 | 34.9 | 35.5 |
+| GPU process MB | 71.4 | 63.6 | 63.5 |
 
 ## Without a browser
 
@@ -72,15 +74,15 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ```
 1000 todos
                           ms  computations   allocations
-start                 37.049         16652        213285
-type a letter          0.056             3            66
-move the mouse         0.003             0             6
-toggle one             1.410           115          3195
-scroll one frame       0.110            15           139
-resize                 3.531          5133         14773
-toggle all             6.850          4329         16041
-filter                 1.186            12          2479
-memory               25269.1 KiB, 25.3 a row
+start                 46.783         16641        212080
+type a letter          0.083             3            64
+move the mouse         0.005             0             6
+toggle one             2.086           113          3194
+scroll one frame       0.177            15           136
+resize                 5.350          5124         14691
+toggle all             4.861          2671          9995
+filter                 1.760            13          2479
+memory               25161.2 KiB, 25.2 a row
 ```
 
 Typing, hovering and scrolling cost the same with 100 todos as with 1000.
