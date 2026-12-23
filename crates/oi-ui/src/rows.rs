@@ -105,20 +105,20 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         let set = self.set.filter(|s| s.axis == axis);
         if self.set.is_some() && set.is_none() { warn(alloc::format!("a `for` in a {} sets how {} its rows are, but it's {} they go one after another", if axis == Axis::X { "row" } else { "column" }, if axis == Axis::X { "tall" } else { "wide" }, if axis == Axis::X { "sideways" } else { "down" })) }
         let tiles = (parent.kind == Kind::Grid).then(|| Box::new(Tiles { turn: OnceCell::new(), across: OnceCell::new(), whole: Signal::new(false), odd: Cell::new(false), rows: RefCell::default() }));
-        let list = Rc::new(Rows { tiles, scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0) });
+        let list = Rc::new(Rows { tiles, scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0), fresh: Cell::new(0) });
         let items = Box::new(Loop { source: self, build, seen: Rc::new(Items { rows: Vec::new(), keys: Vec::new() }) });
         let own = Rc::new(RefCell::new(Own { list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None, solved: false, middle: 0..0, stayed: BTreeSet::new(), down: None, guess: 0.0 }));
         if let Some(t) = &list.tiles {
             let (own, all) = (own.clone(), Rc::downgrade(&list));
             // Which item is in which row is settled before any of them is built, as their widths go by it.
             let _ = t.turn.set(Signal::memo("turn", move |was: Option<&(u32, usize)>| { let mut o = own.borrow_mut(); (o.turn() || was.is_none()).then(|| (was.map_or(0, |w| w.0 + 1), o.n)) }));
-            let _ = t.across.set(Signal::memo("across", move |_| Some(all.upgrade().and_then(|l| l.place_across()).map(Rc::new))));
+            let _ = t.across.set(Signal::memo("across", move |_| Some(all.upgrade().and_then(|l| l.place_across()).map(Rc::new))).rescaled());
         }
         let all = list.clone();
         let built = Signal::memo("rows", move |was| {
             let across = all.tiles.as_ref().and_then(|t| { t.turn.get().unwrap().it(); all.across() });
             own.borrow_mut().solve(was, across)
-        });
+        }).rescaled();
         let _ = list.built.set(built);
         if let Some(to) = reveal {
             let list = list.clone();
@@ -205,6 +205,8 @@ pub struct Rows {
     known: Option<Signal<Known>>,
     /// Rows wanted for some other reason than being in view.
     also: Signal<Range<usize>>,
+    /// When there last were rows that hadn't been there, or fewer.
+    pub(crate) fresh: Cell<u64>,
     /// How many of those Tab has gone through without finding anything.
     pub(crate) tried: Cell<usize>,
 }
@@ -236,7 +238,11 @@ impl Rows {
     pub(crate) fn row(&self, e: &El) -> Option<usize> { let t = self.tiles.as_ref()?; t.turn.get()?.it(); t.rows.borrow().get(&e.id).copied() }
     /// Whether one of its rows turned out to need them all.
     pub(crate) fn is_odd(&self) -> bool { self.scope.is_live() && self.tiles.as_ref().is_some_and(|t| t.odd.get() && !*t.whole.peek()) }
-    pub(crate) fn give_in(&self) { if let Some(t) = &self.tiles { t.whole.set(true) } }
+    pub(crate) fn give_in(&self) {
+        let Some(t) = &self.tiles else { return };
+        if self.len() > 200 { warn("every row of a `for` in a grid is built, as one of them says its own `col`, `row` or span, or isn't a single element".into()) }
+        t.whole.set(true)
+    }
     fn place_across(&self) -> Option<Across> {
         let (t, home) = (self.tiles.as_ref()?, self.home.upgrade()?);
         let n = t.turn.get()?.it().1;
@@ -487,6 +493,7 @@ impl Own {
         let Moves { new, head, tail, to } = moves;
         let old = core::mem::replace(&mut self.n, new);
         let was = head..old - tail;
+        if new != old || new > head + tail + to.len() { self.list.fresh.set(writes()) }
         let shift = |i: usize| if i < head { Some(i) } else if i >= was.end { Some(i + new - old) } else { to.get(&i).copied() };
         // A row that's gone leaves its place to the next that isn't, which stays where it was.
         let gap = self.list.home.upgrade().map_or(0.0, |h| h.gap() as f64);

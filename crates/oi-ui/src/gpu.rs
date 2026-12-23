@@ -34,6 +34,7 @@ enum Mask {
 #[derive(Clone, Copy)]
 struct Spot { x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, colored: bool, /** How far inside a letter's field goes. */ deep: f32 }
 
+/// Sizes to begin with. They double if a frame needs more.
 const ATLAS: u32 = 2048;
 const COLORS: u32 = 1024;
 /// How many steps a gradient has, and how many there can be in a frame.
@@ -42,6 +43,9 @@ const RAMPS: u32 = 64;
 /// Textures drawn on the way to a frame count from here. Below are pictures.
 const SHEETS: u32 = 1 << 20;
 
+/// What small pictures are kept in: masks, those with colours, and gradients.
+#[derive(Clone, Copy, PartialEq)]
+enum Full { Atlas, Colors, Ramps }
 /// What a frame comes to, in order.
 enum Op {
     Region([u32; 4]),
@@ -118,6 +122,8 @@ pub struct Gpu {
     format: wgpu::TextureFormat,
     pub target: Option<wgpu::Texture>,
     masks: BTreeMap<Mask, Spot>,
+    /// What had no room for something.
+    full: Option<Full>,
     shelf: (u32, u32, u32), color_shelf: (u32, u32, u32),
     sampler: wgpu::Sampler,
     /// Pictures, each a texture of its own.
@@ -146,7 +152,7 @@ impl Gpu {
         let ramps = Self::texture(&device, (STEPS, RAMPS), wgpu::TextureFormat::Rgba8Unorm);
         let bind = Self::bind(&device, &layout, &screen, &atlas, &colors.create_view(&Default::default()), &sampler, &ramps);
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, step, lens: None, mask: None, pose: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
+        Gpu { device, queue, pipeline, step, lens: None, mask: None, pose: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), full: None, sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
@@ -209,6 +215,27 @@ impl Gpu {
         })
     }
     fn binding(&self, colors: &wgpu::TextureView) -> wgpu::BindGroup { Self::bind(&self.device, &self.layout, &self.screen, &self.atlas, colors, &self.sampler, &self.ramps) }
+    fn rebind(&mut self) { self.bind = self.binding(&self.colors.create_view(&Default::default())) }
+    /// Empties what ran full. If even that wasn't enough for one frame it gets twice as large, until it can't.
+    fn make_room(&mut self, what: Full, larger: bool) -> bool {
+        let most = self.device.limits().max_texture_dimension_2d;
+        let t = match what { Full::Atlas => &self.atlas, Full::Colors => &self.colors, Full::Ramps => &self.ramps };
+        if larger {
+            if t.height() * 2 > most { return false }
+            let t = Self::texture(&self.device, (if what == Full::Ramps { STEPS } else { t.width() * 2 }, t.height() * 2), t.format());
+            match what { Full::Atlas => self.atlas = t, Full::Colors => self.colors = t, Full::Ramps => self.ramps = t }
+            // These were made with the old one.
+            self.sheets.clear();
+            self.pictures.clear();
+            self.rebind();
+        }
+        match what {
+            Full::Ramps => self.gradients.clear(),
+            Full::Atlas => { self.masks.retain(|_, s| s.colored); self.shelf = (0, 0, 0) }
+            Full::Colors => { self.masks.retain(|_, s| !s.colored); self.color_shelf = (0, 0, 0) }
+        }
+        true
+    }
     /// A texture to draw on during this frame, by number. They're kept for the next one.
     fn sheet(&mut self, w: u32, h: u32) -> usize {
         if let Some(i) = self.sheets.iter().position(|s| (!s.used || s.free) && (s.texture.width(), s.texture.height()) == (w, h)) { (self.sheets[i].used, self.sheets[i].free) = (true, false); return i }
@@ -221,7 +248,7 @@ impl Gpu {
     fn ramp(&mut self, g: &Gradient) -> Option<usize> {
         if let Some(i) = self.gradients.iter().position(|o| o.stops == g.stops) { return Some(i) }
         let i = self.gradients.len();
-        if i == RAMPS as usize { return None }
+        if i == self.ramps.height() as usize { self.full = Some(Full::Ramps); return None }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.ramps, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: i as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
             g.ramp(STEPS as usize).as_flattened(), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(STEPS * 4), rows_per_image: None },
@@ -324,12 +351,12 @@ impl Gpu {
         let Some(Picture { mask: m, colored, deep }) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colored: false, deep: 0.0 }; self.masks.insert(key, s); return Some(s) };
         if colored && self.colors.width() == 1 {
             self.colors = Self::texture(&self.device, (COLORS, COLORS), wgpu::TextureFormat::Rgba8Unorm);
-            self.bind = self.binding(&self.colors.create_view(&Default::default()));
+            self.rebind();
         }
-        let (atlas, shelf, size, bytes) = if colored { (&self.colors, &mut self.color_shelf, COLORS, 4) } else { (&self.atlas, &mut self.shelf, ATLAS, 1) };
+        let (atlas, shelf, size, bytes) = if colored { (&self.colors, &mut self.color_shelf, self.colors.width(), 4) } else { (&self.atlas, &mut self.shelf, self.atlas.width(), 1) };
         let (mut x, mut y, mut tall) = *shelf;
         if x + m.w + 1 > size { (x, y, tall) = (0, y + tall + 1, 0) }
-        if x + m.w + 1 > size || y + m.h + 1 > size { return None }
+        if x + m.w + 1 > size || y + m.h + 1 > size { self.full = Some(if colored { Full::Colors } else { Full::Atlas }); return None }
         *shelf = (x + m.w + 1, y, tall.max(m.h));
         if m.w > 0 && m.h > 0 {
             self.queue.write_texture(
@@ -382,7 +409,7 @@ impl Gpu {
         self.spot(key, || text::draw(&Placed { turn: turn / 512.0, ..*g }, size, (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0), part))
     }
 
-    /// Turns one element's items into device-pixel quads. False if the atlas ran out.
+    /// Turns one element's items into device-pixel quads. False if something ran `full`.
     fn encode(&mut self, c: &Cmd, scale: f32, behind: &[Quad], out: &mut Vec<Quad>) -> bool {
         let snap = |v: f32| libm::roundf(v * scale);
         let clip = c.clip;
@@ -540,17 +567,20 @@ impl Backend for Gpu {
         }
         if !self.pictures.is_empty() { let held = image::held(); self.pictures.retain(|id, _| held.contains(id)) }
         let (mut quads, mut ops) = (Vec::new(), Vec::new());
-        for retry in [false, true] {
+        let mut emptied = Vec::new();
+        let mut last = false;
+        loop {
             quads.clear();
             ops.clear();
             for s in &mut self.sheets { (s.used, s.free) = (false, false) }
             self.drops.clear();
-            let fits = frame.damage.iter().all(|d| self.region(frame, d, scale, (width, height), &mut quads, &mut ops));
-            if fits || retry { break }
-            // Start the atlases over with just what this frame needs.
-            self.masks.clear();
-            self.gradients.clear();
-            (self.shelf, self.color_shelf) = ((0, 0, 0), (0, 0, 0));
+            self.full = None;
+            let fits = frame.damage.iter().all(|d| self.region(frame, d, (width, height), &mut quads, &mut ops, last));
+            let Some(what) = self.full.filter(|_| !fits && !last) else { break };
+            // Then there's only what this frame needs in it.
+            last = !self.make_room(what, emptied.contains(&what));
+            if last { crate::reactive::warn("something is too large to draw, or there's too much of it at once".into()) }
+            emptied.push(what);
         }
         // The steps of blurs go after what's drawn with them.
         let all = quads.len();
@@ -577,8 +607,9 @@ impl Backend for Gpu {
 }
 
 impl Gpu {
-    /// Encodes everything there is in one damaged region. False if an atlas ran out.
-    fn region(&mut self, frame: &Drawn, d: &Rect, scale: f32, (width, height): (u32, u32), quads: &mut Vec<Quad>, ops: &mut Vec<Op>) -> bool {
+    /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
+    fn region(&mut self, frame: &Drawn, d: &Rect, (width, height): (u32, u32), quads: &mut Vec<Quad>, ops: &mut Vec<Op>, anyway: bool) -> bool {
+        let scale = frame.window.scale;
         // Device pixels, no further than the edges.
         let pixels = |d: Rect| {
             let (x, y) = (libm::floorf(d.x * scale).max(0.0) as u32, libm::floorf(d.y * scale).max(0.0) as u32);
@@ -718,7 +749,7 @@ impl Gpu {
             }
             // A few pixels more, as a frame's edge is a pixel's.
             if let Some((_, since)) = &mut last { since.push(c.bounds.grow(1.0)) }
-            if !self.encode(c, scale, &behind, quads) { return false }
+            if !self.encode(c, scale, &behind, quads) && !anyway { return false }
         }
         flush(quads, ops, &mut from);
         true

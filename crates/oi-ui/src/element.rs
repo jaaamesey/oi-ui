@@ -207,7 +207,8 @@ macro_rules! props {
         pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h)),* }
         /// One bit for each prop.
         #[allow(non_camel_case_types)]
-        enum Bit { $($name,)* $($large,)* $($handler),* }
+        enum Bit { $($name,)* $($large,)* $($handler,)* End }
+        const _: () = assert!(Bit::End as u32 <= u128::BITS, "more props than bits");
         impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
         $(impl Takes<{ hash(stringify!($handler)) }, $h> for Props { type Prop = $h; })*
         /// Collects props while an element is written.

@@ -19,7 +19,16 @@ pub struct Edit {
 }
 /// Undo and redo, for hosts without a native text input.
 #[derive(Default)]
-struct History { past: Vec<(Str, usize)>, future: Vec<(Str, usize)>, /** The value as we left it. If the app changed it since, there's nothing to go back to. */ left: Str, /** Whether the last change was typing, which is undone a word at a time. */ typing: bool }
+struct History {
+    past: Vec<Step>, future: Vec<Step>,
+    /// The value as we left it. If the app changed it since, there's nothing to go back to.
+    left: Str,
+    /// Where typing goes on, which is undone a word at a time. Not if the caret has been elsewhere.
+    typing: Option<usize>,
+}
+/// What was put somewhere and what for, and where the caret was before and after.
+struct Step { at: usize, old: Str, new: Str, carets: (usize, usize) }
+impl History { const MOST: usize = 1000; }
 
 impl Edit {
     pub(crate) fn new(at: Option<Signal<(usize, usize)>>) -> Self { Edit { at: at.unwrap_or_else(|| Signal::new((0, 0))), shift: Signal::new(0.0), goal: Cell::new(None), marked: Signal::new((0, 0)), history: Default::default(), set: RefCell::new(None) } }
@@ -58,8 +67,14 @@ impl El {
             let mut h = edit.history.borrow_mut();
             if h.left != old { *h = History::default() }
             let typing = r.is_empty() && text.chars().count() == 1 && !text.starts_with([' ', '\n']);
-            if !(typing && h.typing) { h.past.push((old.clone(), edit.at.peek().1)) }
-            h.typing = typing;
+            let end = r.start + text.len();
+            let goes_on = typing && h.typing == Some(r.start);
+            match h.past.last_mut() {
+                Some(s) if goes_on => (s.new, s.carets.1) = (format!("{}{text}", s.new).into(), end),
+                _ => h.past.push(Step { at: r.start, old: old[r.clone()].into(), new: text.into(), carets: (edit.at.peek().1, end) }),
+            }
+            if h.past.len() > History::MOST { h.past.remove(0); }
+            h.typing = typing.then_some(end);
             h.future.clear();
             h.left = new.clone();
         }
@@ -84,9 +99,12 @@ impl El {
         let (old, at) = (self.text_value(), edit.at.peek().1);
         let mut h = edit.history.borrow_mut();
         if h.left != old { *h = History::default() }
-        let Some((text, to)) = (if redo { h.future.pop() } else { h.past.pop() }) else { return };
-        if redo { h.past.push((old, at)) } else { h.future.push((old, at)) }
-        (h.left, h.typing) = (text.clone(), false);
+        let Some(mut s) = (if redo { h.future.pop() } else { h.past.pop() }) else { return };
+        let (from, by) = if redo { (&s.old, &s.new) } else { (&s.new, &s.old) };
+        let text: Str = format!("{}{by}{}", &old[..s.at], &old[s.at + from.len()..]).into();
+        let to = if redo { s.carets.1 } else { s.carets.0 };
+        if redo { s.carets.0 = at; h.past.push(s) } else { s.carets.1 = at; h.future.push(s) }
+        (h.left, h.typing) = (text.clone(), None);
         drop(h);
         value.set(text);
         edit.select(to, to);
