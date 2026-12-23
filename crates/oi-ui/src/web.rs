@@ -2,7 +2,7 @@
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
 use crate::{Font, Signal, Str, coasting::Coasting, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
-use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
@@ -80,8 +80,13 @@ fn store() -> Option<dom::Storage> { window().local_storage().ok().flatten() }
 pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::into) }
 pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
 
+/// A picture the browser has decoded.
+pub use web_sys::ImageBitmap as Bitmap;
+
 /// Runs an app over the whole page. `launch!` calls this.
-pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) { open(fonts, Box::new(app)) }
+/// Not generic, so that an app doesn't compile all this again.
+pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
     font::install(fonts);
     text::use_system(text::System { advance, draw });
     // Whatever is needed from the start travels alongside the graphics device.
@@ -97,7 +102,7 @@ pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
     });
 }
 
-async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String> {
+async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let make = |tag: &str, style: &str| {
         let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
         e.set_attribute("style", style).unwrap();

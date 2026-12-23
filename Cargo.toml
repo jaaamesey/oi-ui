@@ -8,6 +8,9 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/jaaamesey/oi-ui"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oi_outline)"] }
+
 [workspace.lints.clippy]
 # Matters of taste, and patterns `ui!` writes on purpose.
 large_enum_variant = "allow"
