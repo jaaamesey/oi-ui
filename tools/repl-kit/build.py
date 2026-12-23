@@ -139,10 +139,10 @@ def macro_code():
     return dir / "target/wasm32-wasip1/release/oi_ui_macros.wasm"
 
 def outlining(command):
-    """As cargo's stand-in for rustc: after oi-ui itself, compiles its outline, which passes for it but knows no graphics or browser.
-    Then the kit, once with each."""
-    done = subprocess.run(command, close_fds=False).returncode
-    if done or "wasm32v1-none" not in command or command[command.index("--crate-name") + 1] not in ("oi_ui", "oi_ui_kit"): sys.exit(done)
+    """As cargo's stand-in for rustc: before oi-ui itself, compiles its outline, which passes for it but knows no graphics or browser.
+    Then the kit, once with each. The outline goes first because cargo starts on the kit as soon as it hears of oi-ui's metadata."""
+    def real(): sys.exit(subprocess.run(command, close_fds=False).returncode)
+    if "wasm32v1-none" not in command or command[command.index("--crate-name") + 1] not in ("oi_ui", "oi_ui_kit"): real()
     out, rest = [], iter(command)
     for a in rest:
         if a == "--extern":
@@ -152,13 +152,14 @@ def outlining(command):
         elif a == "--out-dir": out += [a, next(rest) + "/outline"]
         elif a.startswith("--emit="): out.append("--emit=metadata,link")  # Without `link` it leaves out the insides of generic functions.
         elif not a.startswith(("--json", "--error-format", "--diagnostic-width")): out.append(a)
-    sys.exit(subprocess.run([*out, "--cfg=oi_outline", "-Zembed-metadata=yes", "-Awarnings"], env={k: v for k, v in os.environ.items() if "MAKEFLAGS" not in k}).returncode)
+    done = subprocess.run([*out, "--cfg=oi_outline", "-Zembed-metadata=yes", "-Awarnings"], env={k: v for k, v in os.environ.items() if "MAKEFLAGS" not in k}).returncode
+    if done: sys.exit(done)
+    real()
 
 def host():
     """oi-ui as a running program that others can be placed into. Returns the files each crate was compiled to."""
     stage = WORK / "host"
     env = {**os.environ, "CARGO_TARGET_DIR": str(stage), "RUSTC_WRAPPER": str(Path(__file__).resolve()), "OI_RUSTC_HASH": "_RNv" + HASHES[0].decode().removesuffix("7___rustc"),
-           "CARGO_BUILD_PIPELINING": "false",  # The kit's outline needs oi-ui's to be there.
            "CARGO_PROFILE_RELEASE_LTO": "false", "CARGO_PROFILE_RELEASE_STRIP": "false"}
     def build(*link):
         out = run("cargo", f"+{NIGHTLY}", "rustc", "-q", "--message-format=json-render-diagnostics",
