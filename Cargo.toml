@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/*", "tools/repl-kit/host", "tools/repl-kit/unpack"]
+members = ["crates/*", "examples/*", "tools/repl-kit/host", "tools/repl-kit/unpack", "tools/compat/v0"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ new_without_default = "allow"
 
 [workspace.dependencies]
 oi-ui = { path = "crates/oi-ui" }
+oi-ui-kit = { path = "crates/oi-ui-kit" }
 stats_alloc = "0.1.10"
 
 [profile.release]

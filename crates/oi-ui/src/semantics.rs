@@ -7,7 +7,7 @@ use alloc::{rc::Rc, string::String, vec::Vec};
 pub struct Node { pub id: u32, pub role: Role, pub label: Str, pub value: Option<Str>, pub checked: Option<bool>, pub expanded: Option<bool>, pub range: Option<Range>, /** Whether Tab stops here. */ pub stop: bool, pub disabled: bool, pub focused: bool, pub rect: Rect, pub selection: (usize, usize), pub field: Option<Field> }
 /// How a text field's text is set, in logical pixels, so a native one can lie exactly over it.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Field { pub size: f32, pub weight: f32, pub tracking: f32, pub mono: bool, /** Of a line. */ pub height: f32, pub pad: [f32; 4], pub multiline: bool, pub wraps: bool, /** Whether it's for code, which nobody should correct. */ pub code: bool, /** How far it has moved left. */ pub shift: f32 }
+pub struct Field { pub size: f32, pub weight: f32, pub tracking: f32, pub font: &'static str, /** Of a line. */ pub height: f32, pub pad: [f32; 4], pub multiline: bool, pub wraps: bool, /** Whether it's for code, which nobody should correct. */ pub code: bool, /** How far it has moved left. */ pub shift: f32 }
 
 fn role(el: &El) -> Role {
     match el.style.role() {
@@ -65,7 +65,7 @@ fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
         selection: el.edit.as_ref().map_or((0, 0), |e| *e.at.peek()),
         field: el.edit.as_ref().map(|_| {
             let (style, scale) = (el.text_style(), crate::text::scale());
-            Field { size: style.size * scale, weight: style.weight, tracking: style.tracking * scale, mono: style.mono, height: style.line * scale, pad: el.pad(), multiline: el.multiline(), wraps: el.wraps_text(), code: el.style.indent().is_some(), shift: el.shift() }
+            Field { size: style.size * scale, weight: style.weight, tracking: style.tracking * scale, font: style.font, height: style.line * scale, pad: el.pad(), multiline: el.multiline(), wraps: el.wraps_text(), code: el.style.indent().is_some(), shift: el.shift() }
         }),
     }
 }

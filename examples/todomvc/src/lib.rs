@@ -2,7 +2,7 @@
 #![no_std]
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Todo { pub title: Str, pub done: bool }

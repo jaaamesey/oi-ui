@@ -1,0 +1,119 @@
+//! What holds things and says how they are.
+use crate::{DOWN, UP, buttons::*, sizes::*};
+use alloc::vec::Vec;
+use oi_ui::{grid::{Arrange, Ask, Axis, Cell, Kid, Room}, prelude::*};
+
+/// How a card stands out from what it's on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum Frame { Raised, Flat, Outline }
+
+/// As much of what's inside as `part` says, from the top.
+struct Part(f32);
+impl Arrange for Part {
+    fn place(&self, ask: &Ask) -> Vec<Cell> {
+        let size = |k: &Kid| match (ask.axis, ask.room) { (Axis::X, Room::Of(w)) => w, (Axis::X, _) => k.most(), _ => k.most() * self.0.max(0.0) };
+        ask.kids.iter().map(|k| Cell::new(0.0, size(k))).collect()
+    }
+}
+
+/// Columns no narrower than `min`, each child going where there's least above it: `<layout by={masonry(60)} gap=4>`.
+pub fn masonry(min: impl Into<Num>) -> Masonry { Masonry(min.into().0) }
+#[derive(Clone, Copy, PartialEq)]
+pub struct Masonry(f32);
+impl Arrange for Masonry {
+    fn settled(&self, axis: Axis, room: bool) -> bool { axis == Axis::X && room }
+    fn place(&self, ask: &Ask) -> Vec<Cell> {
+        let x = ask.axis == Axis::X;
+        let (n, w) = if x { ask.room } else { Room::Of(ask.width) }.columns(self.0, ask.gap, ask.kids);
+        if x { return (0..ask.kids.len()).map(|i| Cell::new((i % n) as f32 * (w + ask.gap), w)).collect() }
+        let mut ends = alloc::vec![0.0; n];
+        ask.kids.iter().map(|k| {
+            let c = (1..n).fold(0, |c, i| if ends[i] < ends[c] { i } else { c });
+            let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
+            ends[c] += cell.size + ask.gap;
+            cell
+        }).collect()
+    }
+}
+
+ui! {
+    /// A whole screen: scrolls, stays clear of notches, and holds a centred column no wider than `width`.
+    Page(width = 150, gap = 6, on_near_end: On = || {}) =
+        safe := ctx(Window).insets()
+        <v scroll onNearEnd={on_near_end} h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
+            <v w=fill max_w={width} place=center gap={gap}>{children}</>
+        </>
+
+    /// A hairline between things in a column.
+    Divider() = <v h=hairline bg=edge />
+
+    /// Things that belong together.
+    Card(look: Frame = Frame::Raised, pad: f32 = ctx(Sizes).card, gap: f32 = ctx(Sizes).card_gap) =
+        pal := ctx(Palette)
+        <v r=xl pad={pad} gap={gap} bg={match look { Frame::Flat => pal.surface_high, Frame::Outline => Color::CLEAR, _ => pal.surface }} shadow={if look == Frame::Raised { 0.75 } else { 0.0 }}>
+            {children}
+            if look == Frame::Outline { <stroke color=edge w={ctx(Sizes).line} /> }
+        </>
+
+    /// A word or number about something.
+    Badge(text: Str, look: Look = Look::Soft) =
+        pal := ctx(Palette)
+        <h h=5 min_w=5 px=1.75 r=full justify=center place=center
+            bg={match look { Look::Filled => pal.primary, Look::Danger => pal.danger, Look::Soft => pal.primary_soft, _ => pal.surface_high }}
+            ink={match look { Look::Filled => pal.on_primary, Look::Danger => pal.on_danger, Look::Soft => pal.on_primary_soft, _ => pal.on_surface_dim }}>
+            <text style=caption nowrap>{text}</>
+        </>
+
+    /// How far along something is, from 0 to 1.
+    Progress(value: f32, label: Str = "Progress") =
+        motion := ctx(Motions)
+        t := ease(value.clamp(0.0, 1.0), motion.smooth)
+        <h gap=1 h=1.5 w=fill role=progress label={label} range={(value, 0, 1)}>
+            <v w={fr(t)} min_w=1.5 h=fill r=full bg=primary />
+            <v w={fr((1.0 - t).max(0.0))} h=fill r=full bg=primary_soft />
+        </>
+    /// The same, round.
+    Dial(value: f32, label: Str = "Progress", size = 12) =
+        motion := ctx(Motions)
+        pal := ctx(Palette)
+        t := ease(value.clamp(0.0, 1.0), motion.smooth)
+        // What the round ends take up, so they don't touch.
+        gap := if t > 0.0 && t < 1.0 { 0.06 } else { 0.0 }
+        <v w={size} h={size} role=progress label={label} range={(value, 0, 1)}>
+            <stroke w=1 from={t + gap} sweep={(1.0 - t - gap * 2.0).max(0.0)} color={pal.primary_soft} />
+            <stroke w=1 from=0 sweep={t} color={pal.primary} />
+            <h w=fill h=fill justify=center>{children}</>
+        </>
+    /// For when nobody knows how far along it is.
+    Spinner(size = 8, label: Str = "Loading") =
+        turn := ease_from(0.0, 1.0, turning(1100))
+        long := 0.45 + 0.3 * (0.5 - f32::abs((turn * 0.7) % 1.0 - 0.5))
+        <v w={size} h={size} role=progress label={label}><stroke w={size as f32 * 0.1} from={turn % 1.0} sweep={long} color=primary /></>
+
+    /// A row that does something, with a title and maybe more under it. What's inside goes at its end.
+    Entry(title: Str, detail: Str = "", on = false, on_click: On = || {}) =
+        pal := ctx(Palette)
+        (hovered, pressed, ring, wash) := use_feel(false)
+        <h px={ctx(Sizes).pad} py={ctx(Sizes).gap + 0.5} min_h={ctx(Sizes).control + 5.0} gap={ctx(Sizes).pad} r=lg bg={if on { pal.primary_soft.mix(pal.on_surface, wash * 0.6) } else { pal.on_surface.alpha(wash * 0.6) }}
+            role=button label="{title} {detail}" onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            <v w=fill><text>{title}</> if !detail.is_empty() { <text style=label color=on_surface_dim>{detail}</> }</>
+            {children}
+            <FocusRing on={ring} />
+        </>
+
+    /// A title that shows and hides what's inside.
+    Expand(title: Str, open = false) =
+        pal := ctx(Palette)
+        motion := ctx(Motions)
+        (hovered, pressed, ring, wash) := use_feel(false)
+        t := ease(open, motion.smooth)
+        <v>
+            <h min_h={ctx(Sizes).control + 3.0} px={ctx(Sizes).pad} gap={ctx(Sizes).gap} r=md bg={pal.on_surface.alpha(wash * 0.6)} role=button label={title} expanded={open} onClick={|| open = !open} hover={hovered} press={pressed} focusRing={ring}>
+                <text w=fill style=label>{title}</>
+                <icon path={if open { UP } else { DOWN }} size={ctx(Sizes).icon} stroke=2 color=on_surface_dim />
+                <FocusRing on={ring} />
+            </>
+            if open || t > 0.0 { <layout by={Part(t)} clip opacity={t.clamp(0.0, 1.0)}><v place=start px={ctx(Sizes).pad} pt=1 pb={ctx(Sizes).pad} gap={ctx(Sizes).gap + 1.0}>{children}</></> }
+        </>
+}

@@ -1,0 +1,82 @@
+//! What lies over the rest. `open` is a signal of yours: they're there while it's true, and set it to false themselves.
+use crate::{buttons::*, sizes::*};
+use oi_ui::prelude::*;
+
+/// Whether the menu around something is open.
+#[derive(Clone, PartialEq, Default)]
+struct Opened(bool);
+
+/// After pointing at something for a moment, it comes up. Moving off is quicker.
+fn lingering() -> Motion { Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) / 150.0).max(0.0))) }
+
+ui! {
+    /// A question in the middle of the window, that has to be answered first.
+    Dialog(open: bool, title: Str = "", width = 100) =
+        motion := ctx(Motions)
+        shown := ease(open, motion.smooth)
+        t := shown.clamp(0.0, 1.0)
+        pal := ctx(Palette)
+        if open || shown > 0.0 {
+            <layer align=center justify=center pad=4 inert={!open} backdropBlur={t * 1.5} bg={pal.scrim.alpha(t)} ink=on_surface onDismiss={|| open = false}>
+                <v role=dialog label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl bg=surface shadow=4 opacity={t} dy={(1.0 - shown) * 6.0}>
+                    if !title.is_empty() { <text role=heading style=title>{title}</> }
+                    {children}
+                </>
+            </>
+        }
+
+    /// Goes inside what opens it, and next to that on the screen. `wide` makes it as wide, at least.
+    Menu(open: bool, label: Str = "", wide = false) =
+        motion := ctx(Motions)
+        shown := ease(open, motion.quick)
+        // Its items close it through this.
+        opened := Opened(open)
+        effect(|| if !opened.0 { open = false })
+        if open || shown > 0.0 {
+            <layer at=below align={if wide { stretch } else { start }} min_w=36 inert={!open} opacity={shown.clamp(0.0, 1.0)} dy={(shown - 1.0) * 2.0} r=lg bg=surface ink=on_surface shadow=3 onDismiss={|| open = false}>
+                <v scroll w=fill pad=1.5 role=menu label={label} arrows><provide {opened}>{children}</></>
+                <stroke color=edge />
+            </>
+        }
+    MenuItem(on_click: On = || {}, on = false, danger = false, disabled = false) =
+        pal := ctx(Palette)
+        opened := ctx(Opened)
+        (hovered, pressed, ring, wash) := use_feel(disabled)
+        ink := if danger { pal.danger } else { pal.on_surface }
+        <h px={ctx(Sizes).pad - 1.0} min_h={ctx(Sizes).control + 1.0} gap={ctx(Sizes).gap + 1.0} r=md style=label bg={if on { pal.primary_soft.mix(ink, wash) } else { ink.alpha(if ring { 0.1 } else { wash }) }} ink={ink} opacity={if disabled { 0.4 } else { 1.0 }}
+            role=menuitem disabled={disabled} onClick={|| { opened = Opened(false); on_click() }} hover={hovered} press={pressed} focusRing={ring}>
+            {children}
+        </>
+
+    /// Says more about what's inside, when that's pointed at for a while.
+    Tip(text: Str) =
+        over := false
+        shown := ease(over, if over { lingering() } else { Motion::from(120) })
+        <v align=start hover={over}>
+            {children}
+            if over || shown > 0.0 {
+                <layer at=above align=center inert max_w=70 px=2.5 py=1.5 r=sm bg=inverse ink=on_inverse opacity={shown}><text role=tooltip style=caption>{text}</></>
+            }
+        </>
+
+    /// Says something for a while without getting in the way. What's inside goes next to it, such as a button to undo.
+    Toast(open: bool, text: Str, ms = 4000) =
+        motion := ctx(Motions)
+        shown := ease(open, motion.lively)
+        safe := ctx(Window).insets()
+        // The last time it opened, so that opening again starts the wait over.
+        time := 0
+        effect(|| if open {
+            let now = *time.peek() + 1;
+            time = now;
+            after(ms, || if *time.peek() == now { open = false })
+        })
+        if open || shown > 0.0 {
+            <layer align=center justify=end pad=4 pb={6.0 + safe[3]}>
+                <h max_w=140 min_h=12 px=4.5 py=2 gap=3 r=md bg=inverse ink=on_inverse shadow=3 opacity={shown.clamp(0.0, 1.0)} dy={(1.0 - shown) * 8.0}>
+                    <text role=status style=label>{text}</>
+                    {children}
+                </>
+            </>
+        }
+}

@@ -43,7 +43,8 @@ export async function loadRustc({ packs, read, limits, ...kernelOptions }) {
       }
       fs.mkdirp(`/${path.slice(0, path.lastIndexOf("/"))}`);
       fs.writeFile(`/${path}`, file);
-      if (path.endsWith("liboi_ui.rmeta")) externs.push("--extern", `oi_ui=/${path}`);
+      const ours = path.match(/lib(oi_ui|oi_ui_kit)\.rmeta$/);
+      if (ours) externs.push("--extern", `${ours[1]}=/${path}`);
     }
   });
   const [rustc] = await Promise.all([compiling, ...filling]);

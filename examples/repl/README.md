@@ -27,7 +27,7 @@ Known limitations:
 
 - Images from other sites only load if those sites allow it (CORS or `Cross-Origin-Resource-Policy`).
 - An infinite loop may freeze the page.
-- Only the `oi_ui`, `core` and `alloc` crates are available.
+- Only the `oi_ui`, `oi_ui_kit`, `core` and `alloc` crates are available.
 
 ## Credits
 

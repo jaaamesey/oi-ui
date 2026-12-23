@@ -1,9 +1,22 @@
-//! Layouts as functions. `<grid>` is one of them, and anything that implements `Arrange` is another:
+//! Layouts as functions. `<grid>` is one of them, and yours is another. Two columns, each child in the shorter one:
 //!
-//!   <grid cols={(48, fill)} gap=4>..</>
-//!   <layout by={Masonry { cols: 3 }} gap=4>..</>
+//!   fn masonry(ask: &Ask) -> Vec<Cell> {
+//!       let w = (ask.width - ask.gap) / 2.0;
+//!       if ask.axis == Axis::X { return ask.kids.iter().map(|_| Cell::new(0.0, w)).collect() }
+//!       let mut ends = [0.0; 2];
+//!       ask.kids.iter().map(|k| {
+//!           let c = (ends[1] < ends[0]) as usize;
+//!           let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
+//!           ends[c] += cell.size + ask.gap;
+//!           cell
+//!       }).collect()
+//!   }
 //!
-//! A layout is asked for one axis at a time, widths first, as in the rest of `layout.rs`. All lengths are in units.
+//!   <layout by={masonry} gap=4>..</>
+//!
+//! It runs with everything else's layout, in the same single pass, so nothing's measured twice or a frame late. It's asked
+//! for one axis at a time, widths first, as in the rest of `layout.rs`. All lengths are in units. A layout that has more to
+//! say than where things go implements `Arrange` itself.
 pub use crate::layout::Axis;
 use crate::{element::{El, Len, Num}, layout::{px, val}, window::Window};
 use alloc::{rc::Rc, vec::Vec};
@@ -19,10 +32,12 @@ pub trait Arrange: 'static {
     fn settled(&self, axis: Axis, room: bool) -> bool { let _ = (axis, room); false }
 }
 
+impl<F: Fn(&Ask) -> Vec<Cell> + 'static> Arrange for F { fn place(&self, ask: &Ask) -> Vec<Cell> { self(ask) } }
+
 pub struct Ask<'a> {
     pub axis: Axis,
     pub room: Room,
-    /// How wide everything together turned out, which is known by the time heights are asked for.
+    /// How wide everything together is: what there's room for at first, and by the time heights are asked for, how it turned out.
     pub width: f32,
     pub gap: f32,
     pub kids: &'a [Kid<'a>],
@@ -30,7 +45,16 @@ pub struct Ask<'a> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Room { /** As little as there can be without cutting anything. */ Least, /** As much as anything could use. */ Most, /** This much. */ Of(f32) }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub struct Cell { pub at: f32, pub size: f32 }
+pub struct Cell {
+    pub at: f32, pub size: f32,
+    /// Heights are known only after widths. So a height's cell may still say where it starts from the left, instead of what
+    /// was said along with the widths.
+    pub x: Option<f32>,
+}
+impl Cell {
+    pub fn new(at: f32, size: f32) -> Self { Cell { at, size, x: None } }
+    pub fn across(self, x: f32) -> Self { Cell { x: Some(x), ..self } }
+}
 
 /// A child, as a layout sees it.
 pub struct Kid<'a> { pub(crate) el: &'a Rc<El>, pub(crate) axis: Axis, size: OnceCell<f32> }
@@ -40,6 +64,8 @@ impl<'a> Kid<'a> {
     pub fn least(&self) -> f32 { if self.axis == Axis::X { self.el.min_w() / Window::unit() } else { self.most() } }
     /// What it'd like to be. A height is for the width it was given.
     pub fn most(&self) -> f32 { *self.size.get_or_init(|| if self.axis == Axis::X { self.el.max_w() } else { self.el.nat_h() } / Window::unit()) }
+    /// How wide it turned out, once heights are asked for.
+    pub fn width(&self) -> f32 { self.el.w() / Window::unit() }
     /// `col` or `row`, counted from 0, if it says.
     pub fn at(&self) -> Option<usize> { self.at_on(self.axis) }
     /// `colSpan` or `rowSpan`.
@@ -70,6 +96,18 @@ pub fn at_least(min: impl Into<Len>) -> Tracks { Tracks::AtLeast(min.into()) }
 pub fn each(size: impl Into<Len>) -> Tracks { size.into().into() }
 /// A share of what's left: `fr(2)` gets twice what a `fill` does.
 pub fn fr(share: impl Into<Num>) -> Len { Len::Fill(share.into().0) }
+
+impl Room {
+    /// How many columns no narrower than `min` fit, and how wide each is then.
+    pub fn columns(self, min: f32, gap: f32, kids: &[Kid]) -> (usize, f32) {
+        let of = |n: usize, w: f32| (n, ((w - gap * (n - 1) as f32) / n as f32).max(0.0));
+        match self {
+            Room::Of(w) => of((((w + gap + 1e-3) / (min + gap).max(0.1)) as usize).max(1), w),
+            Room::Least => (1, kids.iter().map(Kid::least).fold(min, f32::max)),
+            Room::Most => (kids.len().max(1), kids.iter().map(Kid::most).fold(min, f32::max)),
+        }
+    }
+}
 
 pub(crate) struct Grid { pub cols: Tracks, pub rows: Tracks }
 
@@ -175,6 +213,6 @@ impl Arrange for Grid {
             starts.push((at, at + size));
             at += size + gap;
         }
-        tiles.iter().map(|t| { let (from, n) = on(t); let at = starts[from].0; Cell { at, size: starts[from + n - 1].1 - at } }).collect()
+        tiles.iter().map(|t| { let (from, n) = on(t); let at = starts[from].0; Cell::new(at, starts[from + n - 1].1 - at) }).collect()
     }
 }

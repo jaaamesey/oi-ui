@@ -9,6 +9,7 @@ fn code(h: &Harness) -> Str { h.get("Code editor").value.unwrap() }
 #[test]
 fn links_carry_code_there_and_back() {
     for text in ["", "a", "fn main() {}\n", repl::EXAMPLES[1].1, "日本語 🎉"] { assert_eq!(repl::share::read(repl::share::write(text.into())).as_deref(), Some(text)) }
+    assert_eq!(&*repl::updated("use oi_ui::prelude::*;\noi".into()), "use oi_ui_kit::prelude::*;\noi", "from before the kit was a crate");
     for bad in ["", "code=", "code=!!!!", "code=AAAA", "/active", "code=é"] { let _ = repl::share::read(bad.into()); }
     let bomb = repl::share::write("a".repeat(2 << 20).into());
     assert_eq!(repl::share::read(bomb), None, "a short link can't unpack to megabytes");
@@ -95,7 +96,7 @@ fn saving_tidies_and_runs() {
 #[test]
 fn tidy_code_stays_as_it_is() {
     let tidy = |s: &str| repl::tidy::tidy(s, 0).map(|t| t.0);
-    let own = [include_str!("../src/lib.rs"), include_str!("../src/tidy.rs"), include_str!("../src/rust.rs"), include_str!("../../todomvc/src/lib.rs"), include_str!("../../gallery/src/lib.rs"), include_str!("../../../crates/oi-ui/src/kit.rs")];
+    let own = [include_str!("../src/lib.rs"), include_str!("../src/tidy.rs"), include_str!("../src/rust.rs"), include_str!("../../todomvc/src/lib.rs"), include_str!("../../gallery/src/lib.rs"), include_str!("../../../crates/oi-ui-kit/src/fields.rs"), include_str!("../../../crates/oi-ui-kit/src/overlays.rs")];
     for s in own { let once = tidy(s).expect("brackets match"); assert_eq!(tidy(&once).unwrap(), once, "tidying twice changes nothing more") }
     for (name, s) in repl::EXAMPLES {
         assert_eq!(tidy(s).as_deref(), Some(s), "{name}");

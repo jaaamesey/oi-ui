@@ -263,7 +263,7 @@ impl El {
     pub(crate) fn along(&self) -> Axis { if self.kind == Kind::H { X } else { Y } }
     /// Whether what's inside can move along `a`. Left to itself that's the way it grows, which for a row that wraps is down.
     pub(crate) fn scrolls(&self, a: Axis) -> bool {
-        self.scroll.is_some() && match val(self.style.scroll(), Scroll::Off) { Scroll::Off => false, Scroll::Both => true, Scroll::Along => a == if self.wraps() { Y } else { self.along() } }
+        self.scroll.is_some() && match val(self.style.scroll(), Scroll::Off) { Scroll::Off => false, Scroll::Both => true, Scroll::Only(only) => a == only, Scroll::Along => a == if self.wraps() { Y } else { self.along() } }
     }
     /// What a list here moves in, if style alone says how much of it shows and that nothing's place or width depends on
     /// every row: then only those near the view need to exist.
@@ -527,14 +527,14 @@ impl El {
         let kids: Vec<_> = all.iter().filter(|k| k.in_flow()).map(|k| Kid::new(k, axis)).collect();
         let room = if let Room::Of(v) = room { Room::Of(v / unit) } else { room };
         let mut placed = self.arranger().place(&Ask { axis, room, width: width / unit, gap: self.gap() / unit, kids: &kids }).into_iter();
-        all.iter().map(|k| if k.in_flow() { placed.next().map_or(Tile::default(), |c| Tile { at: c.at * unit, size: (c.size * unit).max(0.0) }) } else { Tile::default() }).collect()
+        all.iter().map(|k| if k.in_flow() { placed.next().map_or(Tile::default(), |c| Tile { at: c.at * unit, size: (c.size * unit).max(0.0), x: c.x.map(|x| x * unit) }) } else { Tile::default() }).collect()
     }
     fn compute_cells_x(self: &Rc<Self>) -> Vec<Tile> { let w = self.inner_w(); self.arranged(X, Room::Of(w), w) }
     fn compute_cells_y(self: &Rc<Self>) -> Vec<Tile> { self.arranged(Y, if self.scrolls(Y) { Room::Most } else { Room::Of(self.inner_h()) }, self.inner_w()) }
     fn compute_cell_positions(self: &Rc<Self>) -> Placed {
         let ([left, top, ..], xs, ys, kids) = (self.pad(), self.cells_x(), self.cells_y(), self.children().0);
         let within = |k: &Rc<El>, a: Axis, cell: Tile| cell.at + match k.cell_align(a, self) { Align::Center => (cell.size - k.size(a)) / 2.0, Align::End => cell.size - k.size(a), _ => 0.0 };
-        let at = kids.iter().enumerate().map(|(i, k)| if k.in_flow() { ((left + within(k, X, xs[i])) as f64, (top + within(k, Y, ys[i])) as f64) } else { (0.0, 0.0) }).collect();
+        let at = kids.iter().enumerate().map(|(i, k)| if k.in_flow() { ((left + within(k, X, Tile { at: ys[i].x.unwrap_or(xs[i].at), ..xs[i] })) as f64, (top + within(k, Y, ys[i])) as f64) } else { (0.0, 0.0) }).collect();
         Placed { at, end: (top + ends(&ys)) as f64 }
     }
 
@@ -587,8 +587,10 @@ impl El {
     }
 
     /// Text style: this element's, or the nearest container's, with `size` and `weight` applied.
-    pub(crate) fn text_style(&self) -> crate::theme::TextStyle {
-        let up = || self.parent.upgrade().map_or_else(crate::theme::body, |p| p.text_style());
+    pub(crate) fn text_style(&self) -> crate::theme::TextStyle { self.text_style_for(self.scope) }
+    /// Where no container says, it's the `body` of the `Type` around the text itself.
+    fn text_style_for(&self, text: crate::reactive::Scope) -> crate::theme::TextStyle {
+        let up = || self.parent.upgrade().map_or_else(|| text.run(crate::reactive::ctx::<crate::theme::Type>).it().body, |p| p.text_style_for(text));
         let mut style = self.style.style().map_or_else(up, Val::get);
         if self.kind == Kind::Icon { return style }
         if let Some(v) = self.style.size() { style.line *= v.get().0 / style.size; style.size = v.get().0 }

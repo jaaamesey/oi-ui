@@ -1,4 +1,4 @@
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 
 oi_ui::launch!(App);
 

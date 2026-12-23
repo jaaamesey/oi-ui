@@ -47,6 +47,7 @@ pub fn handle(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 /// A prop's `Val`: fixed when nothing in it can change.
 fn value(e: Expr, scope: &Scope) -> TokenStream {
     let (e, uses) = rewrite::expression(e, scope);
+    let e = rewrite::item(e);
     let span = e.span();
     uses.before(if uses.reads || (uses.calls && !is_text(&e)) { quote_spanned!(span=> ::oi_ui::element::Val::of(move || ::core::convert::Into::into(#e))) }
     else { quote_spanned!(span=> ::oi_ui::element::Val::Is(::core::convert::Into::into(#e))) })
@@ -70,13 +71,18 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     if tag == "provide" {
         let mut v = Tokens::new(t.until(|t| t.punct(">")));
         t.expect(">")?;
-        if let Some(g) = v.group('{') { v = g }
-        let h = rewrite::signal(syn::parse2(v.rest())?, scope);
+        let mut given = Vec::new();
+        let mut give = |t: TokenStream| { let mut e = syn::parse2(t)?; rewrite::hexes(&mut e); given.push(rewrite::signal(e, scope)); syn::Result::Ok(()) };
+        let mut some = false;
+        while let Some(mut g) = v.group('{') { some = true; give(g.rest())? }
+        if !some { give(v.rest())? } else if !v.done() { return Err(fail(v.span(), "expected `>`, or something else to provide in `{}`")) }
         let kids = close(t, scope, &name)?;
-        return Ok(quote!(::oi_ui::element::provide_to(#h, move || { #kids });));
+        return Ok(quote!(::oi_ui::element::provide_to(|| { #(::oi_ui::reactive::provide(#given);)* }, move || { #kids });));
     }
 
     let builtin = TAGS.contains(&tag.as_str());
+    // Lowercase tags beyond the primitives come from whichever `kit` is in scope.
+    let path = if tag.starts_with(char::is_lowercase) { let n = camel(&name); quote!(kit::#n) } else { path.to_token_stream() };
     let mut props = TokenStream::new();
     let (mut scrolls, mut near_end) = (false, None);
     while !t.punct(">") && !t.punct("/>") {
@@ -90,7 +96,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             if tag == "img" && prop == "alt" { prop = Ident::new("label", prop.span()) }
             builtin_value(t, scope, &prop)?
         } else if t.eat("=") {
-            component_value(t, scope)?
+            component_value(t, scope, &path, &prop)?
         } else if scope.get(&prop).is_some() { quote!(#prop) } else { quote!(true) };
         props.extend(quote_spanned!(prop.span()=> .#prop(#v)));
     }
@@ -117,13 +123,6 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, move || { #kids });));
     }
 
-    // Lowercase tags beyond the primitives are the default component set.
-    let path = if tag.starts_with(char::is_lowercase) {
-        let mut n = String::new();
-        for part in tag.split('_') { n.push_str(&part[..1].to_uppercase()); n.push_str(&part[1..]) }
-        let n = Ident::new(&n, name.span());
-        quote!(::oi_ui::kit::#n)
-    } else { path.to_token_stream() };
     if !t.eat("/>") {
         t.expect(">")?;
         let kids = close(t, scope, &name)?;
@@ -138,19 +137,38 @@ fn close(t: &mut Tokens, scope: &Scope, name: &Ident) -> syn::Result<TokenStream
     Ok(kids)
 }
 
-fn component_value(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
+/// Words the library itself knows, in `element::kw`. Any other is one of the prop's own: `look=soft` is `Look::Soft`.
+const WORDS: [&str; 39] = [
+    "fit", "fill", "hairline", "start", "center", "end", "stretch", "between", "both", "cover", "contain", "inside", "middle", "outside", "regular", "medium", "bold",
+    "button", "checkbox", "radio", "heading", "list", "listitem", "decoration", "switch", "slider", "tab", "menu", "menuitem", "dialog", "tooltip", "progress", "status",
+    "above", "below", "before", "after", "x", "y",
+];
+/// FNV-1a.
+pub fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
+fn word(i: &Ident, of: &TokenStream, prop: &Ident) -> TokenStream {
+    if WORDS.contains(&i.to_string().as_str()) { return quote!(::oi_ui::element::kw::#i) }
+    let (n, h) = (camel(i), hash(&prop.to_string()));
+    quote_spanned!(i.span()=> <<#of as ::oi_ui::element::Takes<#h, _>>::Prop>::#n)
+}
+fn camel(i: &Ident) -> Ident {
+    let mut n = String::new();
+    for part in i.to_string().split('_').filter(|p| !p.is_empty()) { n.push_str(&part[..1].to_uppercase()); n.push_str(&part[1..]) }
+    Ident::new(&n, i.span())
+}
+
+fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident) -> syn::Result<TokenStream> {
     if let Some(mut g) = t.group('{') {
         if g.punct("<") { return handle(&mut g, scope) }
         let mut e = syn::parse2(g.rest())?;
-        rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
-        return Ok(rewrite::handle(e, scope))
+        rewrite::words(&mut e, scope, &|i| syn::parse2(word(i, of, prop)).unwrap());
+        return Ok(rewrite::prop(e, scope, of, hash(&prop.to_string())))
     }
     if let Some(s) = string(t) { return Ok(rewrite::handle(interpolate(&[Part::Text(s)])?, scope)) }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
         Some(TokenTree::Literal(l)) => Ok(quote!(#minus #l)),
         Some(TokenTree::Ident(i)) if i == "true" || i == "false" => Ok(quote!(#i)),
-        Some(TokenTree::Ident(i)) => Ok(quote!(::oi_ui::element::kw::#i)),
+        Some(TokenTree::Ident(i)) => Ok(word(&i, of, prop)),
         t => Err(fail(t.map_or(Span::call_site(), |t| t.span()), "expected a value; wrap expressions in `{}`")),
     }
 }
@@ -164,12 +182,14 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     let tokens = tokens.map(|t| Ident::new(t, Span::call_site()));
     if !t.eat("=") { return Ok(is(quote!(::core::convert::Into::into(true)))) }
     if let Some(mut g) = t.group('{') {
-        if p.starts_with("on_") || BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
+        if p.starts_with("on_") { return Ok(rewrite::prop(syn::parse2(g.rest())?, scope, &quote!(::oi_ui::element::Props), hash(&p))) }
+        if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
         let mut e = syn::parse2(g.rest())?;
         let Some(tokens) = tokens else {
             rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
             return Ok(value(e, scope))
         };
+        if colour { rewrite::hexes(&mut e) }
         let used = core::cell::Cell::new(false);
         rewrite::words(&mut e, scope, &|i| { used.set(true); let key = i.to_string(); syn::parse_quote!(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()) });
         let v = value(e, scope);
@@ -177,9 +197,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     }
     if let Some(s) = string(t) {
         if !colour { return Ok(value(interpolate(&[Part::Text(s)])?, scope)) }
-        let digits = s.value().strip_prefix('#').map(|d| if d.len() == 6 { format!("{d}ff") } else { d.to_string() });
-        let hex = digits.filter(|d| d.len() == 8).and_then(|d| u32::from_str_radix(&d, 16).ok());
-        let hex = hex.ok_or_else(|| fail(s.span(), "colours are `#rrggbb` or `#rrggbbaa`"))?;
+        let hex = rewrite::hex(&s).ok_or_else(|| fail(s.span(), "colours are `#rrggbb` or `#rrggbbaa`"))?;
         return Ok(is(quote!(::core::convert::Into::into(::oi_ui::Color::hex(#hex)))));
     }
     let minus = t.eat("-").then(|| quote!(-));
@@ -193,7 +211,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             if i == "true" || i == "false" { return Ok(is(quote!(::core::convert::Into::into(#i)))) }
             let Some(tokens) = tokens else {
                 let i = if p == "edge" && i == "center" { Ident::new("middle", i.span()) } else { i };
-                return Ok(is(quote!(::oi_ui::element::kw::#i)));
+                return Ok(is(quote!(::core::convert::Into::into(::oi_ui::element::kw::#i))));
             };
             let key = i.to_string();
             Ok(quote!({

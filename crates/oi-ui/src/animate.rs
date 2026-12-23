@@ -1,16 +1,24 @@
 //! Motion as derived state: an eased signal follows its target, and only asks for frames while moving.
-use crate::{Color, theme::Paint, element::{El, Num}, layout::Axis, reactive::Signal, window::Live};
+use crate::{Color, theme::Paint, element::{El, Num}, layout::Axis, reactive::{Scope, Signal}, window::Live};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
+type Alarm = (f64, Scope, alloc::boxed::Box<dyn FnOnce()>);
 /// Signals a stage shares with everything on it.
-pub(crate) struct Clocks { pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)>, /** The scroll bar last taken hold of. */ pub grabbed: Signal<Grabbed>, /** What has focus, is pressed or is pointed at. The rows those are in stay. */ pub held: RefCell<Vec<Rc<El>>>, /** Counts fonts arriving. */ pub fonts: Signal<u32>, /** And pictures. */ pub images: Signal<u32> }
+pub(crate) struct Clocks { /** What happens later, and when. */ pub alarms: RefCell<Vec<Alarm>>, pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)>, /** The scroll bar last taken hold of. */ pub grabbed: Signal<Grabbed>, /** What has focus, is pressed or is pointed at. The rows those are in stay. */ pub held: RefCell<Vec<Rc<El>>>, /** Counts fonts arriving. */ pub fonts: Signal<u32>, /** And pictures. */ pub images: Signal<u32> }
 /// Whose scroll bar it was, when that was taken hold of or let go, and which. While it's held it stays where the pointer put it, however much turns out to be in the list.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Grabbed { pub id: u32, pub since: f64, pub on: bool, pub axis: Axis, pub at: f64 }
 local!(static CLOCKS: RefCell<Option<Rc<Clocks>>> = RefCell::new(None));
 pub(crate) fn install(c: Clocks) { CLOCKS.with(|k| *k.borrow_mut() = Some(Rc::new(c))) }
 pub(crate) fn clocks() -> Rc<Clocks> { CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running") }
+
+/// Runs something once, `ms` from now, unless what asked for it is gone by then.
+pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
+    let (clocks, scope) = (clocks(), Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"));
+    let at = *clocks.now.peek() + ms.into().0 as f64;
+    clocks.alarms.borrow_mut().push((at, scope, alloc::boxed::Box::new(f)));
+}
 
 pub trait Lerp: Clone + PartialEq + 'static { fn lerp(&self, to: &Self, t: f32) -> Self; }
 impl Lerp for f32 { fn lerp(&self, to: &f32, t: f32) -> f32 { self + (to - self) * t } }
@@ -56,6 +64,13 @@ pub fn over(ms: impl Into<Num>, curve: impl Fn(f32) -> f32 + 'static) -> Motion 
 /// Is there straight away, as for what's under a finger: `ease(x, if held { at_once() } else { spring(300, 0) })`.
 pub fn at_once() -> Motion { Motion(Rc::new(|_| None), Some((2, 0.0, 0.0))) }
 
+/// Goes the whole way every `ms`, and then on from there, for as long as it's on screen: `ease_from(0.0, 1.0, turning(900))`
+/// is how many times it has gone round.
+pub fn turning(ms: impl Into<Num>) -> Motion {
+    let ms = ms.into().0.max(1.0);
+    Motion(Rc::new(move |now| Some(now / ms)), Some((3, ms, 0.0)))
+}
+
 /// A spring that takes about `ms` to arrive. `bounce` is how much it overshoots: 0 for not at all, up to 1.
 pub fn spring(ms: impl Into<Num>, bounce: impl Into<Num>) -> Motion {
     let (ms, bounce) = (ms.into().0, bounce.into().0.clamp(0.0, 0.95));
@@ -91,6 +106,10 @@ fn follow<T: Lerp>(from: Option<T>, target: Signal<T>, motion: Signal<Motion>) -
         let now = *clock.now.peek();
         let mut state = state.borrow_mut();
         let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
+        if *legs.last().map_or(&*from, |l| &l.to) != to {
+            // One that never got going leaves nothing behind.
+            if legs.last().is_some_and(|l| l.since == now) { legs.pop(); }
+        }
         if *legs.last().map_or(&*from, |l| &l.to) != to { legs.push(Leg { to: to.clone(), since: now, motion: (*motion.peek()).clone() }) }
         if Live::reduced_motion() { (*from, *legs) = (to.clone(), Vec::new()); return to }
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));

@@ -80,6 +80,8 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
             None => quote!(let #n: #ty = self.#n.unwrap();),
         }
     });
+    // The type is said twice, as only then may it be private.
+    let takes = params.iter().filter(|p| p.kind != Kind::Ui).map(|p| { let (h, ty) = (markup::hash(&p.name.to_string()), &p.ty); quote!(impl ::oi_ui::element::Takes<#h, #ty> for #name<#(#on),*> { type Prop = #ty; }) });
     let children = Ident::new("children", Span::call_site());
     Ok(quote! {
         #attrs #[allow(non_upper_case_globals)]
@@ -90,6 +92,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
             #(#setters)*
             pub fn children(self, v: ::oi_ui::element::Ui) -> Self { Self { __children: Some(v), ..self } }
         }
+        #(#takes)*
         impl ::oi_ui::element::Component for #name<#(#on),*> {
             #[allow(unused_variables)]
             fn build(self) {

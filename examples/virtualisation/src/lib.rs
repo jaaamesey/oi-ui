@@ -2,7 +2,7 @@
 #![no_std]
 extern crate alloc;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq)]
 pub struct Post { pub id: usize, pub liked: bool }

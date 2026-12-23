@@ -60,6 +60,9 @@ pub fn bindings(pat: &Pat) -> Vec<Ident> {
     f.0
 }
 
+/// What's taken out of a list is a copy: `names[i]`.
+pub fn item(e: Expr) -> Expr { if matches!(&e, Expr::Index(i) if !matches!(*i.index, Expr::Range(_))) { parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#e)) } else { e } }
+
 fn name(e: &Expr) -> Option<&Ident> { if let Expr::Path(p) = e { p.path.get_ident() } else { None } }
 
 impl Rewriter {
@@ -119,7 +122,7 @@ impl VisitMut for Rewriter {
                 strings(&mut a.right);
                 let typed = is_typed(&a.right);
                 self.visit_expr_mut(&mut a.right);
-                let right = &a.right;
+                let right = item((*a.right).clone());
                 let right = if typed { quote!(::core::convert::Into::into(#right)) } else { quote!(#right) };
                 match self.place(&a.left) {
                     Some(s) => *e = parse_quote_spanned!(a.left.span()=> { let __v = #right; #s.set(__v) }),
@@ -276,6 +279,24 @@ pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
     }
 }
 
+/// `#rrggbb` or `#rrggbbaa` as a number.
+pub fn hex(s: &LitStr) -> Option<u32> {
+    let s = s.value();
+    let d = s.strip_prefix('#').filter(|d| matches!(d.len(), 6 | 8))?;
+    u32::from_str_radix(d, 16).ok().map(|v| if d.len() == 6 { v << 8 | 255 } else { v })
+}
+/// Makes colours of all strings that look like one: `linear(90, ["#ff0000", "#0000ff"])`.
+pub fn hexes(e: &mut Expr) {
+    struct Hexes;
+    impl VisitMut for Hexes {
+        fn visit_expr_mut(&mut self, e: &mut Expr) {
+            if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e && let Some(v) = hex(s) { *e = parse_quote_spanned!(s.span()=> ::oi_ui::Color::hex(#v)) }
+            visit_mut::visit_expr_mut(self, e);
+        }
+    }
+    Hexes.visit_expr_mut(e);
+}
+
 pub enum Part { Text(LitStr), Expr(Expr) }
 
 /// Joins text and `{expressions}` into one `Str` expression, before signals are rewritten.
@@ -340,7 +361,9 @@ fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
     };
     if !ours && !last.to_string().starts_with("use_") { return None }
     if last == "ctx" { let ty = &c.args; return Some(quote_spanned!(last.span()=> ::oi_ui::reactive::ctx::<#ty>())) }
-    let (f, args) = (&c.func, c.args.iter().map(|a| handle(a.clone(), scope)));
+    // How to move is the last thing they take. What's ahead of that may be fixed, but still has to be a signal.
+    let values = if last.to_string().starts_with("ease") { c.args.len() - 1 } else { 0 };
+    let (f, args) = (&c.func, c.args.iter().enumerate().map(|(i, a)| pass(a.clone(), scope, i < values)));
     Some(quote_spanned!(f.span()=> #f(#(#args),*)))
 }
 
@@ -462,7 +485,15 @@ fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
         return quote!(::oi_ui::element::On::#make(#c));
     }
     let (e, uses) = expression(e, scope);
+    let e = item(e);
     uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else if wrap { quote!(::oi_ui::Signal::new(#e)) } else { e.into_token_stream() })
+}
+
+/// Like `handle`, for a prop of `of` by the name that hashes to `prop`. A closure learns what it's given from that.
+pub fn prop(e: Expr, scope: &Scope, of: &TokenStream, prop: u64) -> TokenStream {
+    if !matches!(&e, Expr::Closure(c) if c.inputs.len() == 1) { return handle(e, scope) }
+    let c = expression(e, scope).0;
+    quote!(<<#of as ::oi_ui::element::Takes<#prop, _>>::Prop>::with(#c))
 }
 
 /// The right side of `:=`.
@@ -470,6 +501,7 @@ pub fn declaration(e: Expr, scope: &Scope) -> TokenStream {
     if let Some(h) = hook(&e, scope) { return h }
     let list = matches!(e, Expr::Array(_));
     let (e, uses) = expression(e, scope);
+    let e = item(e);
     let e = if list { quote!(::oi_ui::List::from(#e)) } else { e.into_token_stream() };
     uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else { quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e)) })
 }

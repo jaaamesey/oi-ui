@@ -139,11 +139,11 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
 
 /// Gives the page a font of ours, so carets and handles in its fields fall where the drawn letters are.
 fn share_font(ix: usize) {
-    let Some((data, covers, mono)) = font::ready(ix) else { return };
+    let Some((data, covers, name)) = font::ready(ix) else { return };
     let of = dom::FontFaceDescriptors::new();
     of.set_weight("100 900");
     of.set_unicode_range(&covers);
-    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(if mono { "oi-mono" } else { "oi" }, data, &of) { let _ = document().fonts().add(&f); }
+    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(&if name.is_empty() { "oi".into() } else { format!("oi-{name}") }, data, &of) { let _ = document().fonts().add(&f); }
 }
 
 /// Gets whatever text and pictures have asked for since last time.
@@ -667,7 +667,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         // One line sits in the middle by itself.
         let (top, bottom, height) = if f.multiline { (top, bottom, format!("{}px", f.height / k)) } else { (0.0, 0.0, "normal".into()) };
         let all = [
-            ("font", format!("{} {}px/{height} {}", f.weight, f.size / k, if f.mono { "oi-mono,oi,monospace" } else { "oi,sans-serif" })), ("letter-spacing", format!("{}px", f.tracking / k)),
+            ("font", format!("{} {}px/{height} {}", f.weight, f.size / k, match f.font { "" => "oi,sans-serif".into(), "mono" => "oi-mono,oi,monospace".into(), n => format!("'oi-{n}',oi,sans-serif") })), ("letter-spacing", format!("{}px", f.tracking / k)),
             ("padding", format!("{top}px {right}px {bottom}px {left}px")), ("transform", if k < 1.0 { format!("scale({k})") } else { "none".into() }), ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
         ];
         for (k, v) in all { e.style().set_property(k, &v).unwrap() }

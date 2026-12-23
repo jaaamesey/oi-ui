@@ -1,8 +1,8 @@
 //! Write oi-ui in the browser: an editor, a compiler, and what you made next to it.
 #![no_std]
 extern crate alloc;
-use alloc::vec::Vec;
-use oi_ui::prelude::*;
+use alloc::{format, vec::Vec};
+use oi_ui_kit::prelude::*;
 
 mod compiler;
 mod rust;
@@ -36,10 +36,20 @@ const INDENT: &str = "M4 5 V19 M8 12 H20 M15 7 L20 12 L15 17";
 fn example(tab: Str) -> &'static str { EXAMPLES.iter().find(|e| tab == e.0).map_or("", |e| e.1) }
 fn tabs(shared: bool) -> Vec<Str> { EXAMPLES.iter().map(|e| e.0).chain(shared.then_some(SHARED)).map(Str::from).collect() }
 
+/// Components were in `oi_ui` itself once. Code from then goes on working.
+pub fn updated(code: Str) -> Str { if code.contains("oi_ui_kit") { code } else { code.replace("use oi_ui::prelude::*;", "use oi_ui_kit::prelude::*;").into() } }
+fn update_saved() {
+    for tab in tabs(true) {
+        let key = format!("code/{tab}");
+        if let Some(old) = storage::load(&key) { let new = updated(old.clone()); if new != old { storage::save(&key, &new) } }
+    }
+}
+
 oi_ui::launch!(App);
 
 ui! {
     App(window: Window) =
+        effect(|| update_saved())
         tab := storage("tab", "Counter")
         source := storage("code/{tab}", example(tab))
         followed := storage("link", "")
@@ -78,7 +88,7 @@ ui! {
         // A link opens in a tab of its own, once. After that, what was changed since is what counts.
         effect(|| if window.route != followed {
             followed = window.route;
-            if let Some(code) = share::read(window.route) { storage::save("code/{SHARED}", &code); tab = SHARED; source = code; run() }
+            if let Some(code) = share::read(window.route).map(updated) { storage::save("code/{SHARED}", &code); tab = SHARED; source = code; run() }
         })
         // The examples come ready built, so they can start by themselves.
         effect(|| if source == example(tab) { built = source; start(false) })

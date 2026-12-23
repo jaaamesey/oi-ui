@@ -1,0 +1,29 @@
+[package]
+name = "components"
+description = "Every component of oi-ui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "components-agent"
+path = "src/agent.rs"
+required-features = ["headless"]
+
+[[bin]]
+name = "components"
+path = "src/main.rs"
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+oi-ui-kit.workspace = true
+
+[lints]
+workspace = true

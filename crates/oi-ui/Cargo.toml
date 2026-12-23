@@ -47,5 +47,9 @@ web-sys = { version = "0.3", default-features = false, features = [
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }
 
+# Its tests press buttons, and the README has one.
+[dev-dependencies]
+oi-ui-kit = { path = "../oi-ui-kit" }
+
 [lints]
 workspace = true

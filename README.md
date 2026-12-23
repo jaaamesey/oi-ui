@@ -6,7 +6,7 @@ A Rust UI library that renders with WebGPU instead of the DOM. State, layout and
 It's `no_std` and at an early stage. Try it in the [browser REPL](https://jaaamesey.github.io/oi-ui/repl/), or see the [TodoMVC example](examples/todomvc/src/lib.rs).
 
 ```rust
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 oi_ui::launch!(App); // defines `main` for native and web
 
 ui! {
@@ -25,6 +25,8 @@ ui! {
 |---|---|
 | `crates/oi-ui` | the library |
 | `crates/oi-ui-macros` | `ui!` |
+| `crates/oi-ui-kit` | components: buttons, switches, sliders, fields, menus, dialogs and more |
+| `examples/components` | all of them, with their tokens to play with |
 | `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
 | `examples/gallery` | image loading |
 | `examples/virtualisation` | a feed of 100,000 posts and a spreadsheet, scrolled hard |
@@ -49,14 +51,14 @@ This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `w
 Tests:
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless
 ```
 
 ## How it works
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
+**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
@@ -64,11 +66,56 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 `space.h` has one circular case: inside a `fill`, next to wrapping text, in a column whose width comes from its content. The height is then treated as unbounded, and a warning says how to fix it. [Randomised tests](crates/oi-ui/tests/random.rs) check that layout doesn't depend on evaluation order. Effects can still loop by writing to signals they read; those are stopped with a warning.
 
-**Design tokens** come from context. `bg=surface` reads `Palette`, `r=xl` reads `Radii` and `style=label` reads `Type`, from the nearest `<provide>`. If you define your own `Palette`, names resolve to its fields, so typos are compile errors.
+**Design tokens** come from context. `bg=surface` reads `Palette`, `r=xl` reads `Radii` and `style=label` reads `Type`, from the nearest `<provide>`. `Motions` holds the springs, and the kit's `Sizes` holds heights, padding and outlines:
+
+```rust
+use oi_ui_kit::prelude::*;
+ui! {
+    Branded() =
+        <provide {Palette::light().around("#0a7d55")} {Type::default().font("Lora")} {Radii::default().scaled(0.5)} {Sizes { control: 11.0, ..Sizes::default() }}>
+            <btn>"Green, square and tall"</>
+        </>
+}
+```
+
+If you define your own `Palette`, names resolve to its fields, so typos are compile errors.
 
 **Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work.
 
-**Components** in [`kit.rs`](crates/oi-ui/src/kit.rs) are written with the same `ui!` macro, so you can copy and modify them.
+**Grids.** `<grid cols={(48, fill, fit)} gap=4>`, or `cols=3`, or `cols={at_least(60)}` for as many as fit. Children go in order, or where `col`, `row`, `colSpan` and `rowSpan` say.
+
+**Your own layouts** are functions, and run in the same single pass as the built-in ones. This is masonry with two columns:
+
+```rust
+use oi_ui::{grid::{Ask, Axis, Cell}, prelude::*};
+
+/// Asked for widths first, then for heights. Each child goes in the shorter column.
+fn masonry(ask: &Ask) -> Vec<Cell> {
+    let w = (ask.width - ask.gap) / 2.0;
+    if ask.axis == Axis::X { return ask.kids.iter().map(|_| Cell::new(0.0, w)).collect() }
+    let mut ends = [0.0; 2];
+    ask.kids.iter().map(|kid| {
+        let c = if ends[1] < ends[0] { 1 } else { 0 };
+        let cell = Cell::new(ends[c], kid.most()).across(c as f32 * (w + ask.gap));
+        ends[c] += cell.size + ask.gap;
+        cell
+    }).collect()
+}
+
+ui! { Wall() = <layout by={masonry} gap=4><v h=20 /><v h=8 /><v h=10 /></> }
+```
+
+The kit has one for any number of columns: `<layout by={masonry(60)}>`.
+
+**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it.
+
+**Layers.** `<layer>` draws over everything: the whole window, or next to what it's in with `at=below`. `onDismiss` makes it keep the focus until Escape or a press outside.
+
+**Gestures and keys.** `onDrag={|d| ..}` says how far and how fast, and with `axis=x` leaves scrolling the other way alone. `onKey={|k| ..}` gets keys while focused. `arrows` on a container lets the arrow keys go through what's in it.
+
+**Timers.** `after(500, || ..)` runs something later, unless what asked for it is gone.
+
+**Components** in [`oi-ui-kit`](crates/oi-ui-kit/src) are written with the same `ui!` macro, so you can copy and modify them, or [write your own library](COMPONENTS.md).
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
@@ -79,6 +126,7 @@ oi_ui::launch!(App, fonts: [
     Font::Static(include_bytes!("body.ttf")),                        // inside the app
     Font::Eager { from: "fonts/title.ttf", covers: font::LATIN },    // fetched at the start
     Font::Lazy { from: "fonts/latin.ttf.gz", covers: font::LATIN },  // fetched when first used
+    Font::Named("Lora", &Font::Static(include_bytes!("lora.ttf"))), // for text styles that ask for it
 ]);
 ```
 
@@ -170,7 +218,7 @@ tools/wayland.py check
 
 - Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
 - No scroll snapping, sticky headers, multi-touch or rich text input.
-- No timers, menus, popovers or app-wide shortcuts. Nothing can be drawn over a `foreign` element.
+- No app-wide shortcuts. Rows in a custom layout are all built, not only those near the screen. Nothing can be drawn over a `foreign` element.
 - No [reactive SVG](sloproadmap/inline-svg.md).
 - Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
 - A panic stops the app, and the message only appears in the console.

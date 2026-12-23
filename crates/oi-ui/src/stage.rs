@@ -87,10 +87,11 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
+            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
             crate::image::forget();
             crate::task::forget();
             let root = Scope::new().run(|| {
+                provide(window);
                 provide(Signal::named("palette", move || if window.it().dark { Palette::dark() } else { Palette::light() }));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
@@ -113,9 +114,11 @@ impl Stage {
 
     /// Whether anything on screen could differ from the last frame.
     pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
-    /// When to draw next if nothing else happens: the caret's blink.
+    /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
-        clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
+        let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
+        let alarm = clocks().alarms.borrow().iter().filter(|a| a.1.is_live()).map(|a| a.0).reduce(f64::min);
+        blink.into_iter().chain(alarm).reduce(f64::min)
     }
 
     /// Whether a finger is scrolling something, or it's still gliding.
@@ -141,6 +144,8 @@ impl Stage {
             self.now = now;
             let clock = clocks();
             if !catch_up(now) { clock.now.set(now) }
+            let due: Vec<_> = clock.alarms.borrow_mut().extract_if(.., |a| a.0 <= now || !a.1.is_live()).collect();
+            for (_, scope, f) in due { if scope.is_live() { batch(|| scope.run(f)) } }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
             if *clock.blink.peek() != lit { quietly(|| clock.blink.set(lit)) }
             if let Some(p) = &mut self.press && !p.scrolling && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0) {

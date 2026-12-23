@@ -15,7 +15,7 @@ impl Color {
     pub const fn hex(v: u32) -> Self {
         Color { r: (v >> 24) as f32 / 255.0, g: (v >> 16 & 255) as f32 / 255.0, b: (v >> 8 & 255) as f32 / 255.0, a: (v & 255) as f32 / 255.0 }
     }
-    const fn rgb(v: u32) -> Self { Self::hex(v << 8 | 255) }
+    pub const fn rgb(v: u32) -> Self { Self::hex(v << 8 | 255) }
     pub fn alpha(self, a: impl Into<Num>) -> Self { Color { a: self.a * a.into().0, ..self } }
     /// `other` laid over this colour at strength `t`. Used for hover and press states.
     pub fn mix(self, o: Color, t: impl Into<Num>) -> Self {
@@ -85,7 +85,6 @@ impl Gradient {
     }
 }
 /// https://bottosson.github.io/posts/oklab/, with the alpha multiplied in.
-#[cfg(not(oi_outline))]
 impl Color {
     fn lab(self) -> [f32; 4] {
         let line = |v: f32| if v <= 0.04045 { v / 12.92 } else { libm::powf((v + 0.055) / 1.055, 2.4) };
@@ -114,7 +113,9 @@ tokens!(/// Colours by role. `on_x` is what's readable on top of `x`.
     Palette: Color {
         primary, on_primary, primary_soft, on_primary_soft,
         background, surface, surface_low, surface_high, on_surface, on_surface_dim, on_surface_faint,
-        edge, edge_strong, danger, danger_soft, shadow,
+        edge, edge_strong, danger, on_danger, danger_soft, shadow,
+        // Turned around, for what floats over everything. And what everything else is dimmed with under a dialog.
+        inverse, on_inverse, scrim,
     });
 
 impl Palette {
@@ -124,7 +125,8 @@ impl Palette {
             primary: c(0x4f5bd5), on_primary: c(0xffffff), primary_soft: c(0xe2e4ff), on_primary_soft: c(0x232c86),
             background: c(0xf4f3fa), surface: c(0xffffff), surface_low: c(0xf8f7fc), surface_high: c(0xebeaf3),
             on_surface: c(0x1b1b22), on_surface_dim: c(0x5c5b69), on_surface_faint: c(0x737282),
-            edge: c(0xe3e1ec), edge_strong: c(0x7d7c8c), danger: c(0xb3261e), danger_soft: c(0xfbe4e1), shadow: c(0x1c1a3a),
+            edge: c(0xe3e1ec), edge_strong: c(0x7d7c8c), danger: c(0xb3261e), on_danger: c(0xffffff), danger_soft: c(0xfbe4e1), shadow: c(0x1c1a3a),
+            inverse: c(0x2f2f38), on_inverse: c(0xf3f1fa), scrim: Color::hex(0x14132452),
         }
     }
     pub fn dark() -> Self {
@@ -133,16 +135,44 @@ impl Palette {
             primary: c(0xbdc2ff), on_primary: c(0x1a2378), primary_soft: c(0x353d8f), on_primary_soft: c(0xe0e1ff),
             background: c(0x111117), surface: c(0x1c1c24), surface_low: c(0x18181f), surface_high: c(0x2a2a35),
             on_surface: c(0xe6e4ee), on_surface_dim: c(0xaeacbb), on_surface_faint: c(0x8f8d9d),
-            edge: c(0x30303c), edge_strong: c(0x918f9f), danger: c(0xffb4ab), danger_soft: c(0x4a2320), shadow: c(0x000000),
+            edge: c(0x30303c), edge_strong: c(0x918f9f), danger: c(0xffb4ab), on_danger: c(0x5c1410), danger_soft: c(0x4a2320), shadow: c(0x000000),
+            inverse: c(0xe6e4ee), on_inverse: c(0x2a2a33), scrim: Color::hex(0x00000080),
+        }
+    }
+}
+impl Palette {
+    /// The same light and dark, but of the hue of another colour, and as colourful: `Palette::dark().around("#0a7d55")`.
+    /// What says danger stays.
+    pub fn around(self, brand: Color) -> Self {
+        let polar = |c: Color| { let [l, a, b, _] = Color { a: 1.0, ..c }.lab(); (l, libm::hypotf(a, b), libm::atan2f(b, a)) };
+        let ((_, c0, h0), (_, c1, h1)) = (polar(Self::light().primary), polar(brand));
+        let turn = |c: Color, most: f32| {
+            let (l, chroma, h) = polar(c);
+            let (chroma, h) = ((chroma * c1 / c0).min(chroma.max(most)), h + h1 - h0);
+            let [r, g, b, _] = Color::of_lab([l, chroma * libm::cosf(h), chroma * libm::sinf(h), 1.0]).map(|v| v as f32 / 255.0);
+            Color { r, g, b, a: c.a }
+        };
+        // Greys never get more colourful than they are.
+        let (vivid, grey) = (|c| turn(c, 0.25), |c| turn(c, 0.0));
+        Palette {
+            primary: vivid(self.primary), on_primary: vivid(self.on_primary), primary_soft: vivid(self.primary_soft), on_primary_soft: vivid(self.on_primary_soft),
+            background: grey(self.background), surface: grey(self.surface), surface_low: grey(self.surface_low), surface_high: grey(self.surface_high),
+            on_surface: grey(self.on_surface), on_surface_dim: grey(self.on_surface_dim), on_surface_faint: grey(self.on_surface_faint),
+            edge: grey(self.edge), edge_strong: grey(self.edge_strong), shadow: grey(self.shadow), inverse: grey(self.inverse), on_inverse: grey(self.on_inverse), scrim: grey(self.scrim),
+            ..self
         }
     }
 }
 impl Default for Palette { fn default() -> Self { Self::light() } }
 
 tokens!(/// Corner radii.
-    Radii: Len { none, sm, md, lg, xl, full });
+    Radii: Len { none, xs, sm, md, lg, xl, full });
+impl Radii {
+    /// All of them rounder or less so. By 0 everything is square.
+    pub fn scaled(self, by: f32) -> Self { let s = |l| if let Len::U(v) = l { Len::U(v * by) } else { l }; Radii { none: s(self.none), xs: s(self.xs), sm: s(self.sm), md: s(self.md), lg: s(self.lg), xl: s(self.xl), full: s(self.full) } }
+}
 impl Default for Radii {
-    fn default() -> Self { let u = Len::U; Radii { none: u(0.0), sm: u(2.0), md: u(3.0), lg: u(4.0), xl: u(7.0), full: u(999.0) } }
+    fn default() -> Self { let u = Len::U; Radii { none: u(0.0), xs: u(1.0), sm: u(2.0), md: u(3.0), lg: u(4.0), xl: u(7.0), full: u(999.0) } }
 }
 
 /// Ways to move, by what for. Something small that answers a finger is `quick`; what comes and goes, or changes size, is
@@ -151,20 +181,31 @@ impl Default for Radii {
 pub struct Motions { pub quick: Motion, pub smooth: Motion, pub lively: Motion }
 impl Default for Motions { fn default() -> Self { Motions { quick: spring(260, 0), smooth: spring(420, 0), lively: spring(420, 0.35) } } }
 
-/// Size, line height and tracking in units, so 4 is 1rem. `mono` is for code: every letter as wide as the next.
+/// Size, line height and tracking in units, so 4 is 1rem. `font` is one of the names in the app's
+/// list of fonts, `"mono"` which is always there for code, or nothing for the usual ones.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct TextStyle { pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32, pub mono: bool }
+pub struct TextStyle { pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32, pub font: &'static str }
 
 tokens!(/// Text styles.
     Type: TextStyle { display, headline, title, body, label, caption, code });
-pub(crate) const fn body() -> TextStyle { style(4.0, 6.0, 400.0, 0.0) }
-const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking, mono: false } }
+const fn body() -> TextStyle { style(4.0, 6.0, 400.0, 0.0) }
+const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking, font: "" } }
+impl Type {
+    fn each(mut self, f: impl Fn(&mut TextStyle)) -> Self {
+        for s in [&mut self.display, &mut self.headline, &mut self.title, &mut self.body, &mut self.label, &mut self.caption, &mut self.code] { f(s) }
+        self
+    }
+    /// All in another font, by its name in the app's list, but for what has one of its own.
+    pub fn font(self, name: &'static str) -> Self { self.each(|s| if s.font.is_empty() { s.font = name }) }
+    /// All of them bigger or smaller.
+    pub fn scaled(self, by: f32) -> Self { self.each(|s| (s.size, s.line, s.tracking) = (s.size * by, s.line * by, s.tracking * by)) }
+}
 impl Default for Type {
     fn default() -> Self {
         Type {
             display: style(11.0, 13.0, 600.0, -0.25), headline: style(7.0, 9.0, 600.0, -0.1), title: style(5.0, 7.0, 600.0, 0.0),
             body: body(), label: style(3.5, 5.0, 500.0, 0.02), caption: style(3.0, 4.0, 500.0, 0.05),
-            code: TextStyle { mono: true, ..style(3.5, 5.5, 400.0, 0.0) },
+            code: TextStyle { font: "mono", ..style(3.5, 5.5, 400.0, 0.0) },
         }
     }
 }

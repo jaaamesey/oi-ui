@@ -139,13 +139,15 @@ def macro_code():
     return dir / "target/wasm32-wasip1/release/oi_ui_macros.wasm"
 
 def outlining(command):
-    """As cargo's stand-in for rustc: after oi-ui itself, compiles its outline, which passes for it but knows no graphics or browser."""
+    """As cargo's stand-in for rustc: after oi-ui itself, compiles its outline, which passes for it but knows no graphics or browser.
+    Then the kit, once with each."""
     done = subprocess.run(command, close_fds=False).returncode
-    if done or not {"--crate-name", "oi_ui", "wasm32v1-none"} <= set(command): sys.exit(done)
+    if done or "wasm32v1-none" not in command or command[command.index("--crate-name") + 1] not in ("oi_ui", "oi_ui_kit"): sys.exit(done)
     out, rest = [], iter(command)
     for a in rest:
         if a == "--extern":
             crate = next(rest)
+            if crate.startswith("oi_ui="): crate = re.sub(r"/(?=[^/]+$)", "/outline/", crate)
             if not re.match(r"(\w+:)?(wgpu|web_sys|js_sys|wasm_bindgen|bytemuck|dlmalloc)", crate): out += [a, crate]
         elif a == "--out-dir": out += [a, next(rest) + "/outline"]
         elif a.startswith("--emit="): out.append("--emit=metadata,link")  # Without `link` it leaves out the insides of generic functions.
@@ -156,6 +158,7 @@ def host():
     """oi-ui as a running program that others can be placed into. Returns the files each crate was compiled to."""
     stage = WORK / "host"
     env = {**os.environ, "CARGO_TARGET_DIR": str(stage), "RUSTC_WRAPPER": str(Path(__file__).resolve()), "OI_RUSTC_HASH": "_RNv" + HASHES[0].decode().removesuffix("7___rustc"),
+           "CARGO_BUILD_PIPELINING": "false",  # The kit's outline needs oi-ui's to be there.
            "CARGO_PROFILE_RELEASE_LTO": "false", "CARGO_PROFILE_RELEASE_STRIP": "false"}
     def build(*link):
         out = run("cargo", f"+{NIGHTLY}", "rustc", "-q", "--message-format=json-render-diagnostics",
@@ -202,9 +205,8 @@ def main(examples):
 
     made = host()
     def metadata(crate): return next(f for f in made[crate] if f.suffix == ".rmeta")
-    oi = metadata("oi_ui")
     known = [("crates/" + metadata(c).name, readable(metadata(c).read_bytes())) for c in ("smallvec", "ttf_parser", "libm", "core_maths")]
-    known.append(("crates/liboi_ui.rmeta", readable((oi.parent / "outline" / oi.name).read_bytes())))
+    for c in ("oi_ui", "oi_ui_kit"): known.append((f"crates/lib{c}.rmeta", readable((metadata(c).parent / "outline" / metadata(c).name).read_bytes())))
     native = next(f for f in made["oi_ui_macros"] if f.suffix == ".so")
     known.append((f"crates/{native.name[3:-3]}.wasm", macro(native, macro_code())))
     lib = "lib/rustlib/wasm32v1-none/lib"

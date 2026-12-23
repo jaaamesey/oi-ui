@@ -7,7 +7,7 @@ fn show(fonts: &[Font], ui: impl Fn() + 'static) -> Harness { Harness::slow(Wind
 /// Somewhere to shape text, with every font it asks for.
 fn shaped(text: &str) -> Shaped {
     let mut h = show(font::ENGLISH, || ());
-    let style = |weight| TextStyle { size: 4.0, line: 6.0, weight, tracking: 0.0, mono: false };
+    let style = |weight| TextStyle { size: 4.0, line: 6.0, weight, tracking: 0.0, font: "" };
     for _ in 0..4 { let s = shape(text, style(400.0)); if !s.pending { return s } h.arrive(); }
     panic!("{text:?} never got its fonts")
 }
@@ -29,7 +29,7 @@ fn both_shapers_agree() {
         let _h = show(font::ENGLISH, || ());
         for t in &texts {
             let fonts = vec![0; t.chars().count()];
-            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, tracking: 0.0, mono: false });
+            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, tracking: 0.0, font: "" });
             let (mut pen, small) = (0, glyphs(&small));
             let full = full.shape(t, &fonts, weight).1;
             assert_eq!(small.len(), full.len());
@@ -164,7 +164,7 @@ fn a_lost_font_shows_boxes() {
     h.arrive();
     assert!(!font::loading());
     // The library's own list still has these letters.
-    assert_eq!(glyphs(&shape("ABC", TextStyle { size: 4.0, line: 6.0, weight: 400.0, tracking: 0.0, mono: false })).len(), 3);
+    assert_eq!(glyphs(&shape("ABC", TextStyle { size: 4.0, line: 6.0, weight: 400.0, tracking: 0.0, font: "" })).len(), 3);
 }
 
 #[test]

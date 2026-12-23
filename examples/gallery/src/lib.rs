@@ -1,7 +1,7 @@
 //! JPEG, PNG and SVG in every shape of box.
 #![no_std]
 extern crate alloc;
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 
 const PHOTOS: [(&str, &str); 3] = [("Dawn", "pictures/dawn.jpg"), ("Noon", "pictures/noon.jpg"), ("Dusk", "pictures/dusk.jpg")];
 

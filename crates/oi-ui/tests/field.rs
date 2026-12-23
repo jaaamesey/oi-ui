@@ -151,7 +151,7 @@ fn edits_match_a_fresh_start() {
         sel.set((next(n + 1), next(n + 1)));
         h.text(["x", "\n", "", "yy\nz", "\n\n", "wide"][next(6)]);
         let (field, text) = (h.get("Code"), value.peek().clone());
-        let fresh = oi_ui::text::shape(&text, TextStyle { mono: true, ..Type::default().code });
+        let fresh = oi_ui::text::shape(&text, TextStyle { font: "mono", ..Type::default().code });
         assert_eq!(field.rect.h, fresh.height, "{text:?}");
         let caret = h.stage.caret().unwrap();
         let at = sel.peek().1;

@@ -520,6 +520,7 @@ impl<T> Copy for Signal<T> {}
 impl<T> PartialEq for Signal<T> { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
 
 impl<T> From<T> for Signal<T> { fn from(v: T) -> Self { Signal::new(v) } }
+impl From<i32> for Signal<f32> { fn from(v: i32) -> Self { Signal::new(v as f32) } }
 impl From<i32> for Signal<Num> { fn from(v: i32) -> Self { Signal::new(v.into()) } }
 impl From<f64> for Signal<Num> { fn from(v: f64) -> Self { Signal::new(v.into()) } }
 impl From<&str> for Signal<Str> { fn from(v: &str) -> Self { Signal::new(v.into()) } }

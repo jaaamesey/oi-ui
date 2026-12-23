@@ -127,7 +127,7 @@ impl Context {
     fn cut(&mut self, font: u16, weight: u16, data: impl FnOnce() -> &'static [u8]) -> Option<&mut Cut> {
         self.cuts.entry((font, weight)).or_insert_with(|| Cut::new(data(), weight)).as_mut()
     }
-    fn pick(&mut self, c: char, weight: u16, mono: bool) -> Pick { font::pick(c, mono, |ix, data| self.cut(ix, weight, || data).is_some_and(|k| k.glyph(c).is_some())) }
+    fn pick(&mut self, c: char, weight: u16, font: &str) -> Pick { font::pick(c, font, |ix, data| self.cut(ix, weight, || data).is_some_and(|k| k.glyph(c).is_some())) }
 
     /// Right to left or not, and the glyphs, from the full shaper.
     fn full(&mut self, text: &str, fonts: &[u16], weight: u16) -> (bool, Vec<Full>) {
@@ -147,7 +147,7 @@ impl Context {
 }
 
 /// Text as it's being put together.
-struct Setter<'a> { cx: &'a mut Context, text: &'a str, line: Line, soon: bool, mono: bool, gaps: f32, /** Font and glyph just before, to kern against. */ last: Option<(u16, u16)> }
+struct Setter<'a> { cx: &'a mut Context, text: &'a str, line: Line, soon: bool, font: &'static str, gaps: f32, /** Font and glyph just before, to kern against. */ last: Option<(u16, u16)> }
 
 impl Setter<'_> {
     fn push(&mut self, at: usize, font: u16, level: u8, advance: f32) {
@@ -176,7 +176,7 @@ impl Setter<'_> {
         // Tabs and odd spaces are as wide as a space.
         let shown = if is_space(c) && c != '\u{3000}' { ' ' } else { c };
         let weight = self.line.weight;
-        let picked = picked.unwrap_or_else(|| self.cx.pick(shown, weight, self.mono));
+        let picked = picked.unwrap_or_else(|| self.cx.pick(shown, weight, self.font));
         match picked {
             Pick::Font(f) => {
                 let cut = self.cx.cut(f, weight, || font::data(f)).unwrap();
@@ -230,7 +230,7 @@ impl Setter<'_> {
             if skip > i || c == '\n' { return NO_FONT }
             // Marks go with the letter they sit on.
             if before != NO_FONT && (is_mark(c) || is_ignorable(c)) && (is_ignorable(c) || self.cx.cut(before, weight, || font::data(before)).is_some_and(|k| k.glyph(c).is_some())) { return before }
-            before = match self.cx.pick(if is_space(c) { ' ' } else { c }, weight, self.mono) { Pick::Font(f) => f, p => { self.soon |= matches!(p, Pick::Soon); NO_FONT } };
+            before = match self.cx.pick(if is_space(c) { ' ' } else { c }, weight, self.font) { Pick::Font(f) => f, p => { self.soon |= matches!(p, Pick::Soon); NO_FONT } };
             before
         }).collect();
         let (rtl, glyphs) = self.cx.full(self.text, &fonts, weight);
@@ -304,10 +304,11 @@ fn paragraph(text: &str, style: TextStyle, pending: &mut bool) -> Line {
     let weight = libm::roundf(style.weight).clamp(1.0, 1000.0) as u16;
     let mut line = CONTEXT.with(|c| {
         let cx = &mut *c.borrow_mut();
-        let (up, down) = cx.cut(0, weight, || font::data(0)).map_or((1.069, 0.293), |k| (k.face.ascender() as f32 / k.em, -k.face.descender() as f32 / k.em));
+        let base = font::first(style.font);
+        let (up, down) = cx.cut(base, weight, || font::data(base)).map_or((1.069, 0.293), |k| (k.face.ascender() as f32 / k.em, -k.face.descender() as f32 / k.em));
         let baseline = (height - (up + down) * px) / 2.0 + up * px;
         let line = Line { clusters: Vec::with_capacity(text.len()), glyphs: Vec::with_capacity(text.len()), end: text.len() as u32, px, weight, rtl: false, mixed: false, height, baseline, min: 0.0, width: 0.0, spaces: 0.0 };
-        let mut s = Setter { cx, text, line, soon: false, mono: style.mono, gaps: style.tracking * scale, last: None };
+        let mut s = Setter { cx, text, line, soon: false, font: style.font, gaps: style.tracking * scale, last: None };
         // Emoji may hold characters that would need shaping anywhere else.
         let mut plain = 0;
         let full = text.char_indices().any(|(i, c)| { if i >= plain { plain = i + emoji(&text[i..]) } i >= plain && needs_shaper(c) });

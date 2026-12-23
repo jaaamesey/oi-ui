@@ -1,6 +1,7 @@
 //! Long lists: which rows exist, that it can't be told from what's on screen, and what they remember.
 #![cfg(feature = "headless")]
-use oi_ui::{element::{Role, component}, headless::Harness, paint::{Item as Paint, Rect}, prelude::*, reactive::{effect, warnings}, semantics::{Node, semantics}, stage::Event};
+use oi_ui::{element::{Role, component}, headless::Harness, paint::{Item as Paint, Rect}, reactive::{effect, warnings}, semantics::{Node, semantics}, stage::Event};
+use oi_ui_kit::prelude::*;
 use std::{cell::RefCell, collections::BTreeMap};
 
 struct Random(u64);

@@ -240,7 +240,8 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let s = &el.style;
     w.inert |= val(s.inert(), false);
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
-    if (el.in_flow() || el.layer) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
+    // What's around the things on a layer that fills the window is only something if pressing it is.
+    if (el.in_flow() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
     let kids = el.children().0;
     if kids.is_empty() { return }

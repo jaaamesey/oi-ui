@@ -2,7 +2,7 @@
 
 - `./target/debug/agent help` drives TodoMVC headlessly. `see` prints what's on screen by name, `tree` the elements, `why #ID.PROP` where a size came from, `shot F.png` a picture. Look at the picture.
 - What a host does (keys, clipboard, trackpad, scale, screen readers) is quickest seen in a real window: `cargo build -p todomvc && tools/wayland.py todomvc 800x700@2 'type Hi' see 'shot F.png'` takes 2 s. Prefer it to the browser unless the change is in `web.rs`. `tools/wayland.py check` tests it all in 25 s; its `help` says what it needs. Python must be the system's (3.12 here).
-- Tests: `cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless`. Native pictures need a Vulkan driver (`mesa-vulkan-drivers`).
+- Tests: `cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless`. Native pictures need a Vulkan driver (`mesa-vulkan-drivers`).
 - Native comes first; the web is where we started because it's the hardest. What any native host needs goes in `native.rs`, not `headless.rs` or `wayland.rs`.
 - Browser: `./build-web.sh && ./build-web.sh gallery && ./build-web.sh virtualisation && node tools/browser.mjs shots`. It needs Playwright, and Xvfb on Linux: headless Chromium shows software WebGPU as blank.
 - CI has no tests that depend on how fast the machine is: a flaky test is a bug, so fix it or take it out. That leaves out `tools/wayland.py check` and `tools/browser.mjs`. Run them yourself before merging, above all when `wayland.rs` or `web.rs` changed.
@@ -12,4 +12,6 @@
 - Layout must stay single-pass. A property may only read ones earlier in the order at the top of `layout.rs`.
 - Global signals belong to the stage (`Clocks` in `animate.rs`). One made lazily belongs to whichever node asked first, and dies with it.
 - Markup must never look worse than unoptimised React markup. We own the DSL and every layer, so where Rust shows through (clones, wrappers, long paths, ceremony), fix the DSL or the library, not the example.
+- Components go in `crates/oi-ui-kit`, which may only use what `COMPONENTS.md` promises everyone. Their looks come from tokens, never from numbers that an app can't change.
+- `tools/compat` is what others wrote for older versions. Never edit it: if it breaks, fix the library.
 - The formatting is deliberate and dense; `cargo fmt` is off.

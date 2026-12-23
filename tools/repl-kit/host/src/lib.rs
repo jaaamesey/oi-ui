@@ -1,7 +1,7 @@
 //! What a program written in the REPL runs in: all of oi-ui, ready built, and a loader for the program.
 #![no_std]
 extern crate alloc;
-pub use oi_ui;
+pub use {oi_ui, oi_ui_kit};
 pub mod place;
 
 #[cfg(target_family = "wasm")]

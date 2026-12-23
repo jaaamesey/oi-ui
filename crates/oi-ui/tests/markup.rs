@@ -1,6 +1,7 @@
 //! What `ui!` does to plain-looking expressions.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, prelude::*};
+use oi_ui::headless::Harness;
+use oi_ui_kit::prelude::*;
 
 const PLACE: &str = "there";
 fn plain(on: bool) -> &'static str { if on { "plain" } else { "" } }

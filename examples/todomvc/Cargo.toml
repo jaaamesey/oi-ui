@@ -28,6 +28,7 @@ headless = ["oi-ui/headless", "dep:stats_alloc"]
 
 [dependencies]
 oi-ui.workspace = true
+oi-ui-kit.workspace = true
 # For the benchmark.
 stats_alloc = { workspace = true, optional = true }
 

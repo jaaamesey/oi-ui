@@ -27,6 +27,7 @@ impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
 pub struct Num(pub f32);
 impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.fmt(f) } }
 impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
+impl From<usize> for Num { fn from(v: usize) -> Self { Num(v as f32) } }
 impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
 impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
 impl PartialEq<i32> for Num { fn eq(&self, o: &i32) -> bool { self.0 == *o as f32 } }
@@ -40,13 +41,22 @@ macro_rules! arithmetic {
         impl core::ops::$op for Num { type Output = Num; fn $f(self, o: Num) -> Num { Num(self.0 $sign o.0) } }
     )* };
 }
+impl Num {
+    pub fn max(self, o: impl Into<Num>) -> Num { Num(self.0.max(o.into().0)) }
+    pub fn min(self, o: impl Into<Num>) -> Num { Num(self.0.min(o.into().0)) }
+    pub fn clamp(self, from: impl Into<Num>, to: impl Into<Num>) -> Num { self.max(from).min(to) }
+    pub fn abs(self) -> Num { Num(self.0.abs()) }
+}
+impl From<Num> for f32 { fn from(n: Num) -> f32 { n.0 } }
+impl core::ops::Neg for Num { type Output = Num; fn neg(self) -> Num { Num(-self.0) } }
 arithmetic! { Add add +, Sub sub -, Mul mul *, Div div / }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Start, Center, End, Stretch, Between }
-/// Whether what's inside can move: the way the container grows, or any way.
+/// Whether what's inside can move: the way the container grows, one way, or any.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scroll { Off, Along, Both }
+pub enum Scroll { Off, Along, Only(Axis), Both }
+impl From<Axis> for Scroll { fn from(a: Axis) -> Self { Scroll::Only(a) } }
 impl From<bool> for Scroll { fn from(on: bool) -> Self { if on { Scroll::Along } else { Scroll::Off } } }
 /// Which side of the edge a stroke sits on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,7 +110,6 @@ impl Key {
 #[allow(non_upper_case_globals)]
 pub mod kw {
     use super::*;
-    use crate::kit::Look;
     pub const fit: Len = Len::Fit;
     pub const fill: Len = Len::Fill(1.0);
     pub const hairline: Len = Len::Hairline;
@@ -141,10 +150,6 @@ pub mod kw {
     pub const y: Axis = Axis::Y;
     /// Nothing a screen reader should mention.
     pub const decoration: Role = Role::None;
-    pub const filled: Look = Look::Filled;
-    pub const soft: Look = Look::Soft;
-    pub const plain: Look = Look::Plain;
-    pub const danger: Look = Look::Danger;
 }
 
 /// A callback prop. Copy, like everything else a component touches.
@@ -177,6 +182,7 @@ macro_rules! props {
         #[allow(non_camel_case_types)]
         enum Bit { $($name,)* $($handler),* }
         impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
+        $(impl Takes<{ hash(stringify!($handler)) }, $h> for Props { type Prop = $h; })*
         /// Collects props while an element is written.
         impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
         impl Style {
@@ -337,6 +343,11 @@ fn add(kind: Kind, mut props: Props, kids: Box<dyn FnOnce()>) {
 }
 
 pub trait Component { fn build(self); }
+/// What type a component's prop has, by a hash of the prop's name, so that `look=soft` finds `Look::Soft`.
+#[doc(hidden)]
+pub trait Takes<const PROP: u64, T> { type Prop; }
+/// FNV-1a. `ui!` has the same.
+const fn hash(s: &str) -> u64 { let (s, mut i, mut h) = (s.as_bytes(), 0, 0xcbf29ce484222325u64); while i < s.len() { h = (h ^ s[i] as u64).wrapping_mul(0x100000001b3); i += 1 } h }
 /// Lets an app that has no use for the window leave it out. One that has it as a prop uses that instead.
 pub trait NoWindow: Sized { fn window(self, _: Signal<crate::prelude::Window>) -> Self { self } }
 impl<T: Component> NoWindow for T {}
@@ -351,7 +362,7 @@ impl IntoChild for Option<Ui> { fn place(self) { if let Some(u) = self { u.place
 impl<T: core::fmt::Display> IntoChild for Signal<T> { fn place(self) { text(Val::of(move || format_args!("{}", self.it()).into())) } }
 
 /// Runs `kids` with `T` provided to everything inside.
-pub fn provide_to<T: 'static>(value: Signal<T>, kids: impl FnOnce()) { Scope::new().run(|| { provide(value); kids() }) }
+pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) { Scope::new().run(|| { values(); kids() }) }
 
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {

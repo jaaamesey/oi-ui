@@ -600,6 +600,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "compat-v0"
+version = "0.1.0"
+dependencies = [
+ "oi-ui",
+]
+
+[[package]]
+name = "components"
+version = "0.1.0"
+dependencies = [
+ "oi-ui",
+ "oi-ui-kit",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -975,6 +990,7 @@ name = "gallery"
 version = "0.1.0"
 dependencies = [
  "oi-ui",
+ "oi-ui-kit",
 ]
 
 [[package]]
@@ -1728,6 +1744,7 @@ dependencies = [
  "flate2",
  "js-sys",
  "libm",
+ "oi-ui-kit",
  "oi-ui-macros",
  "oi-ui-shaper",
  "png 0.18.1",
@@ -1744,6 +1761,13 @@ dependencies = [
  "winit",
  "zbus",
  "zune-jpeg",
+]
+
+[[package]]
+name = "oi-ui-kit"
+version = "0.1.0"
+dependencies = [
+ "oi-ui",
 ]
 
 [[package]]
@@ -2147,6 +2171,7 @@ dependencies = [
  "js-sys",
  "miniz_oxide 0.8.9",
  "oi-ui",
+ "oi-ui-kit",
  "wasm-bindgen",
 ]
 
@@ -2156,6 +2181,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "oi-ui",
+ "oi-ui-kit",
  "wasm-bindgen",
 ]
 
@@ -2754,6 +2780,7 @@ name = "todomvc"
 version = "0.1.0"
 dependencies = [
  "oi-ui",
+ "oi-ui-kit",
  "stats_alloc",
 ]
 
@@ -2955,6 +2982,7 @@ name = "virtualisation"
 version = "0.1.0"
 dependencies = [
  "oi-ui",
+ "oi-ui-kit",
  "stats_alloc",
 ]
 

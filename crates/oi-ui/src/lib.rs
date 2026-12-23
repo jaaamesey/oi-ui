@@ -3,8 +3,6 @@
 extern crate alloc;
 #[cfg(not(target_family = "wasm"))]
 extern crate std;
-// Lets `ui!` work inside this crate too, where the default components are written with it.
-extern crate self as oi_ui;
 
 /// Per-thread state with `std`, plain statics on single-threaded wasm. Anything else needs `std`.
 #[cfg(not(target_family = "wasm"))]
@@ -42,7 +40,6 @@ pub mod image;
 pub mod grid;
 mod indent;
 mod input;
-pub mod kit;
 mod layout;
 pub mod list;
 pub mod paint;
@@ -79,7 +76,7 @@ pub use theme::Color;
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
-    pub use crate::{animate::{Motion, at_once, ease, ease_from, over, spring}, element::{Align, Drag, Key, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
+    pub use crate::{animate::{Motion, after, at_once, ease, ease_from, over, spring, turning}, element::{Align, Drag, Key, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, image::Src, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Motions, Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at}, window::Window};
 }
 

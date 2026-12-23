@@ -1,0 +1,16 @@
+[package]
+name = "oi-ui-kit"
+description = "Components for oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+
+[lints]
+workspace = true
