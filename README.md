@@ -53,6 +53,18 @@ The build needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`; `wasm-
 
 **Text** is unhinted, greyscale and positioned to a quarter pixel, as on macOS.
 
+**Fonts** need no setup. English is built in; Greek, Cyrillic, Arabic, Japanese and so on are fetched when some text first needs them, and so is the shaper that joined-up scripts take. Emoji, and scripts we have no font for, are drawn by the browser. To choose for yourself:
+
+```rust,ignore
+oi_ui::launch!(App, fonts: [
+    Font::Static(include_bytes!("body.ttf")),                        // inside the app
+    Font::Eager { from: "fonts/title.ttf", covers: font::LATIN },    // fetched at the start
+    Font::Lazy { from: "fonts/latin.ttf.gz", covers: font::LATIN },  // fetched when first used
+]);
+```
+
+**Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, once: later arrivals never bring it back. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
+
 **Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side.
 
 ## Seeing what it does
@@ -69,11 +81,11 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 
 - Not yet run on an iPhone.
 - Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
-- Images.
+- Images are next. [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.
-- Emoji and scripts beyond Latin, Greek and Cyrillic: no fonts for them, so they show as boxes.
-- Async and suspense, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
+- Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words. Native builds show boxes for them.
+- `await` in declarations, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.
 - WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.

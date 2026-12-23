@@ -1,11 +1,8 @@
 //! The wgpu renderer: one pipeline, one instanced draw per damaged region, into a texture that keeps
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
-use crate::{Str, paint::{Cmd, Item}, stage::Drawn, theme::Color};
+use crate::{Str, paint::{Cmd, Item}, raster::Path, stage::Drawn, text::{self, Picture}, theme::Color};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
-use parley::PositionedLayoutItem;
-use skrifa::{FontRef, GlyphId, MetadataProvider, instance::Size, outline::{DrawSettings, OutlinePen}, raw::types::F2Dot14};
-use zeno::{Command, PathBuilder};
 
 pub trait Backend {
     /// Draws one frame. Only `damage` may differ from the last one.
@@ -18,14 +15,15 @@ struct Quad { rect: [f32; 4], uv: [f32; 4], color: [f32; 4], clip: [f32; 4], sha
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 enum Mask {
-    /// Font, glyph, size and quarter-pixel offset.
-    Glyph { font: u64, index: u32, glyph: u32, size: u32, coords: Vec<i16>, sub: u8 },
+    /// `sub` is the quarter-pixel offset.
+    Glyph { font: u16, weight: u16, id: u32, size: u32, sub: u8 },
     Icon { path: Str, size: u32, stroke: u32 },
 }
 #[derive(Clone, Copy)]
-struct Spot { x: u32, y: u32, w: u32, h: u32, left: i32, top: i32 }
+struct Spot { x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, colored: bool }
 
 const ATLAS: u32 = 2048;
+const COLORS: u32 = 1024;
 
 pub struct Gpu {
     device: wgpu::Device,
@@ -34,11 +32,13 @@ pub struct Gpu {
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
     atlas: wgpu::Texture,
+    /// Glyphs with colours of their own.
+    colors: wgpu::Texture,
     quads: wgpu::Buffer,
     format: wgpu::TextureFormat,
     pub target: Option<wgpu::Texture>,
     masks: BTreeMap<Mask, Spot>,
-    shelf: (u32, u32, u32),
+    shelf: (u32, u32, u32), color_shelf: (u32, u32, u32),
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
 }
@@ -66,44 +66,57 @@ impl Gpu {
             cache: None,
         });
         let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None,
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
-            ],
-        });
+        let atlas = Self::texture(&device, ATLAS, wgpu::TextureFormat::R8Unorm);
+        // Only grows once there's an emoji to put in it.
+        let colors = Self::texture(&device, 1, wgpu::TextureFormat::Rgba8Unorm);
+        let bind = Self::bind(&device, &pipeline, &screen, &atlas, &colors);
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, bind, screen, atlas, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), stats: (0, 0) }
+        Gpu { device, queue, pipeline, bind, screen, atlas, colors, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
 
+    fn texture(device: &wgpu::Device, size: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None,
+        })
+    }
+    fn bind(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, screen: &wgpu::Buffer, atlas: &wgpu::Texture, colors: &wgpu::Texture) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&colors.create_view(&Default::default())) },
+            ],
+        })
+    }
     fn buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * size_of::<Quad>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
     }
 
-    /// Finds a mask in the atlas, drawing it there first if needed. `None` means the atlas is full.
-    fn spot(&mut self, key: Mask, make: impl FnOnce() -> Option<(Vec<u8>, zeno::Placement)>) -> Option<Spot> {
+    /// Finds a mask in its atlas, drawing it there first if needed. `None` means the atlas is full.
+    fn spot(&mut self, key: Mask, make: impl FnOnce() -> Option<Picture>) -> Option<Spot> {
         if let Some(s) = self.masks.get(&key) { return Some(*s) }
-        let Some((data, p)) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 }; self.masks.insert(key, s); return Some(s) };
-        let (mut x, mut y, mut tall) = self.shelf;
-        if x + p.width + 1 > ATLAS { (x, y, tall) = (0, y + tall + 1, 0) }
-        if y + p.height + 1 > ATLAS { return None }
-        self.shelf = (x + p.width + 1, y, tall.max(p.height));
-        if p.width > 0 && p.height > 0 {
+        let Some(Picture { mask: m, colored }) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colored: false }; self.masks.insert(key, s); return Some(s) };
+        if colored && self.colors.width() == 1 {
+            self.colors = Self::texture(&self.device, COLORS, wgpu::TextureFormat::Rgba8Unorm);
+            self.bind = Self::bind(&self.device, &self.pipeline, &self.screen, &self.atlas, &self.colors);
+        }
+        let (atlas, shelf, size, bytes) = if colored { (&self.colors, &mut self.color_shelf, COLORS, 4) } else { (&self.atlas, &mut self.shelf, ATLAS, 1) };
+        let (mut x, mut y, mut tall) = *shelf;
+        if x + m.w + 1 > size { (x, y, tall) = (0, y + tall + 1, 0) }
+        if x + m.w + 1 > size || y + m.h + 1 > size { return None }
+        *shelf = (x + m.w + 1, y, tall.max(m.h));
+        if m.w > 0 && m.h > 0 {
             self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &self.atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                &data, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.width), rows_per_image: None },
-                wgpu::Extent3d { width: p.width, height: p.height, depth_or_array_layers: 1 },
+                wgpu::TexelCopyTextureInfo { texture: atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                &m.data, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(m.w * bytes), rows_per_image: None },
+                wgpu::Extent3d { width: m.w, height: m.h, depth_or_array_layers: 1 },
             );
         }
-        let s = Spot { x, y, w: p.width, h: p.height, left: p.left, top: p.top };
+        let s = Spot { x, y, w: m.w, h: m.h, left: m.left, top: m.top, colored };
         self.masks.insert(key, s);
         Some(s)
     }
@@ -141,42 +154,29 @@ impl Gpu {
                 }
                 Item::Text { text, x, y, color } => {
                     let color = paint(*color);
-                    for line in text.layout.lines() {
-                        for run in line.items() {
-                            let PositionedLayoutItem::GlyphRun(run) = run else { continue };
-                            let (font, size) = (run.run().font().clone(), run.run().font_size() * scale);
-                            let coords: Vec<i16> = run.run().normalized_coords().iter().map(|c| c.to_bits()).collect();
-                            for g in run.positioned_glyphs() {
-                                let (gx, gy) = ((c.x + x + g.x) * scale, snap(c.y + y + g.y));
-                                let quarter = libm::roundf(gx * 4.0) as i32;
-                                let (px, sub) = (quarter.div_euclid(4), quarter.rem_euclid(4) as u8);
-                                let key = Mask::Glyph { font: font.data.id(), index: font.index, glyph: g.id, size: size.to_bits(), coords: coords.clone(), sub };
-                                let spot = self.spot(key, || {
-                                    let f = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
-                                    let mut pen = Pen(Vec::new());
-                                    let coords: Vec<F2Dot14> = coords.iter().map(|c| F2Dot14::from_bits(*c)).collect();
-                                    f.outline_glyphs().get(GlyphId::new(g.id))?.draw(DrawSettings::unhinted(Size::new(size), &coords[..]), &mut pen).ok()?;
-                                    let mut mask = zeno::Mask::new(&pen.0[..]);
-                                    let shift = (sub as f32 / 4.0, 0.0);
-                                    Some(mask.offset(shift).render_offset(shift).render())
-                                });
-                                let Some(s) = spot else { return false };
-                                if s.w > 0 { out.push(Quad { rect: [(px + s.left) as f32, gy + s.top as f32, s.w as f32, s.h as f32], uv: [s.x as f32, s.y as f32, s.w as f32, s.h as f32], color, ..base }) }
-                            }
-                        }
-                    }
+                    let mut fits = true;
+                    text.glyphs(|g| {
+                        if !fits { return }
+                        let (gx, gy) = ((c.x + x + g.x) * scale, snap(c.y + y + g.y));
+                        let quarter = libm::roundf(gx * 4.0) as i32;
+                        let (px, sub) = (quarter.div_euclid(4), quarter.rem_euclid(4) as u8);
+                        let size = g.px * scale;
+                        let spot = self.spot(Mask::Glyph { font: g.font, weight: g.weight, id: g.id, size: size.to_bits(), sub }, || text::draw(&g, size, sub as f32 / 4.0));
+                        let Some(s) = spot else { fits = false; return };
+                        if s.w > 0 { out.push(s.quad((px + s.left) as f32, gy + s.top as f32, color, base)) }
+                    });
+                    if !fits { return false }
                 }
                 Item::Icon { path, x, y, size, stroke, color } => {
                     let px = size * scale;
                     let spot = self.spot(Mask::Icon { path: path.clone(), size: px.to_bits(), stroke: stroke.to_bits() }, || {
                         // Icon paths are drawn in the usual 24-unit box.
-                        let mut m = zeno::Mask::new(&**path);
-                        m.transform(Some(zeno::Transform::scale(px / 24.0, px / 24.0)));
-                        if *stroke > 0.0 { m.style(zeno::Style::Stroke(zeno::Stroke { width: *stroke, start_cap: zeno::Cap::Round, end_cap: zeno::Cap::Round, join: zeno::Join::Round, ..Default::default() })); }
-                        Some(m.render())
+                        let k = px / 24.0;
+                        let p = Path::svg(path, k);
+                        Some(Picture { mask: if *stroke > 0.0 { p.stroke(stroke * k) } else { p.fill() }?, colored: false })
                     });
                     let Some(s) = spot else { return false };
-                    if s.w > 0 { out.push(Quad { rect: [snap(c.x + x) + s.left as f32, snap(c.y + y) + s.top as f32, s.w as f32, s.h as f32], uv: [s.x as f32, s.y as f32, s.w as f32, s.h as f32], color: paint(*color), ..base }) }
+                    if s.w > 0 { out.push(s.quad(snap(c.x + x) + s.left as f32, snap(c.y + y) + s.top as f32, paint(*color), base)) }
                 }
             }
         }
@@ -184,14 +184,11 @@ impl Gpu {
     }
 }
 
-/// Glyph outlines, on their way to the rasteriser. Fonts count up from the baseline, masks count down.
-struct Pen(Vec<Command>);
-impl OutlinePen for Pen {
-    fn move_to(&mut self, x: f32, y: f32) { self.0.move_to((x, -y)); }
-    fn line_to(&mut self, x: f32, y: f32) { self.0.line_to((x, -y)); }
-    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) { self.0.quad_to((cx, -cy), (x, -y)); }
-    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) { self.0.curve_to((ax, -ay), (bx, -by), (x, -y)); }
-    fn close(&mut self) { self.0.close(); }
+impl Spot {
+    fn quad(&self, x: f32, y: f32, color: [f32; 4], base: Quad) -> Quad {
+        let (w, h) = (self.w as f32, self.h as f32);
+        Quad { rect: [x, y, w, h], uv: [self.x as f32, self.y as f32, w, h], color, extra: [base.extra[0], self.colored as u8 as f32, 0.0, 0.0], ..base }
+    }
 }
 
 impl Backend for Gpu {
@@ -226,7 +223,7 @@ impl Backend for Gpu {
             if fits || retry { break }
             // Start the atlas over with just what this frame needs.
             self.masks.clear();
-            self.shelf = (0, 0, 0);
+            (self.shelf, self.color_shelf) = ((0, 0, 0), (0, 0, 0));
         }
         if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 { self.quads = Self::buffer(&self.device, quads.len().next_power_of_two()) }
         self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));

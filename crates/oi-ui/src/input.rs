@@ -1,8 +1,7 @@
 //! Text editing and scrolling: state that lives on elements.
-use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, theme::{Color, Palette}};
+use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, word_around, word_from}, theme::{Color, Palette}};
 use alloc::{format, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, RefCell}, ops::Range};
-use parley::{Affinity, Cursor as Caret, Selection};
 
 /// Caret and selection of one text field, as byte offsets into its value.
 pub struct Edit { pub anchor: Signal<usize>, pub focus: Signal<usize>, shift: Cell<f32> }
@@ -41,27 +40,19 @@ impl El {
     /// Editing keys, for hosts without a native text input. Returns whether the key was used.
     pub(crate) fn edit_key(self: &Rc<Self>, key: &str, shift: bool, word: bool) -> bool {
         let Some(edit) = &self.edit else { return false };
-        let layout = self.shaped().layout.clone();
-        let caret = |at| Caret::from_byte_index(&*layout, at, Affinity::Downstream);
-        let now = Selection::new(caret(*edit.anchor.peek()), caret(*edit.focus.peek()));
-        let set = |s: Selection| edit.select(s.anchor().index(), s.focus().index());
+        let (s, text, at, from) = (self.shaped(), self.text_value(), *edit.focus.peek(), *edit.anchor.peek());
+        let go = |to: usize| edit.select(if shift { from } else { to }, to);
         match key {
-            "ArrowLeft" if word => set(now.previous_visual_word(&layout, shift)),
-            "ArrowRight" if word => set(now.next_visual_word(&layout, shift)),
-            "ArrowLeft" => set(now.previous_visual(&layout, shift)),
-            "ArrowRight" => set(now.next_visual(&layout, shift)),
-            "Home" => set(now.line_start(&layout, shift)),
-            "End" => set(now.line_end(&layout, shift)),
-            "a" if word => edit.select(0, self.text_value().len()),
+            "ArrowLeft" | "ArrowRight" if word => go(word_from(&text, at, (key == "ArrowRight") != s.rtl())),
+            // Letting go of a selection leaves the caret at that end of it.
+            "ArrowLeft" | "ArrowRight" if at != from && !shift => { let (a, b) = (from.min(at), from.max(at)); go(if (key == "ArrowLeft") == (s.x_of(a) <= s.x_of(b)) { a } else { b }) }
+            "ArrowLeft" | "ArrowRight" => go(s.step(at, key == "ArrowRight", true)),
+            "Home" => go(0),
+            "End" => go(text.len()),
+            "a" if word => edit.select(0, text.len()),
             "Backspace" | "Delete" => {
-                if now.is_collapsed() {
-                    set(match (key, word) {
-                        ("Backspace", false) => now.previous_visual(&layout, true),
-                        ("Backspace", true) => now.previous_visual_word(&layout, true),
-                        (_, false) => now.next_visual(&layout, true),
-                        (_, true) => now.next_visual_word(&layout, true),
-                    })
-                }
+                let on = key == "Delete";
+                if at == from { edit.select(at, if word { word_from(&text, at, on) } else { s.step(at, on, false) }) }
                 self.insert("")
             }
             _ => return false,
@@ -69,15 +60,16 @@ impl El {
         true
     }
 
+    /// Where a field's text starts: against the right if it reads that way and there's room.
+    fn text_start(self: &Rc<Self>, s: &Shaped, room: f32) -> f32 { if s.rtl() { (room - s.max - 2.0).max(0.0) } else { 0.0 } }
+    fn room(self: &Rc<Self>) -> f32 { let p = self.pad(); (self.w() - p[0] - p[2]).max(0.0) }
+
     /// Text offset under a point in the element's own coordinates.
     pub(crate) fn offset_at(self: &Rc<Self>, x: f32) -> usize {
-        let shift = self.edit.as_ref().map_or(0.0, |e| e.shift.get());
-        Caret::from_point(&*self.shaped().layout, x - self.pad()[0] + shift, 1.0).index()
+        let (s, shift) = (self.shaped(), self.edit.as_ref().map_or(0.0, |e| e.shift.get()));
+        s.at_x(x - self.pad()[0] + shift - self.text_start(&s, self.room()))
     }
-    pub(crate) fn word_at(self: &Rc<Self>, x: f32) -> Range<usize> {
-        let shift = self.edit.as_ref().map_or(0.0, |e| e.shift.get());
-        Selection::word_from_point(&*self.shaped().layout, x - self.pad()[0] + shift, 1.0).text_range()
-    }
+    pub(crate) fn word_at(self: &Rc<Self>, x: f32) -> Range<usize> { word_around(&self.text_value(), self.offset_at(x)) }
 
     pub(crate) fn paint_input(self: &Rc<Self>, out: &mut Vec<Item>, left: f32, top: f32, color: Color) {
         let edit = self.edit.as_ref().unwrap();
@@ -85,18 +77,20 @@ impl El {
         let focused = focused().it().is_some_and(|f| f == self.id);
         let empty = self.style.value().is_none_or(|v| v.it().is_empty());
         let palette = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it();
-        let room = (self.w() - left - self.pad()[2]).max(0.0);
-        let end = self.shaped().layout.text_len();
-        let caret = |at: usize| Caret::from_byte_index(&*s.layout, at.min(end), Affinity::Downstream).geometry(&s.layout, 1.5).x0 as f32;
+        let room = self.room();
+        let caret = |at: usize| s.x_of(at);
+        let left = left + self.text_start(&s, room);
+        let edge = self.pad()[0];
         let (from, to) = (edit.anchor.get(), edit.focus.get());
         // Scroll the text just enough to keep the caret inside.
         let at = caret(to);
         let shift = if focused { edit.shift.get().clamp((at + 2.0 - room).max(0.0), at.max(0.0)) } else { 0.0 }.min((s.max + 2.0 - room).max(0.0));
         edit.shift.set(shift);
         // Room for the caret either side, and for tall glyphs.
-        out.push(Item::Clip(Rect::new(left - 2.0, 0.0, room + 4.0, self.h())));
+        out.push(Item::Clip(Rect::new(edge - 2.0, 0.0, room + 4.0, self.h())));
         if focused && from != to {
-            let (a, b) = (caret(from.min(to)), caret(from.max(to)));
+            let (a, b) = (caret(from), caret(to));
+            let (a, b) = (a.min(b), a.max(b));
             let rect = Rect::new(left + a - shift, top, b - a, s.height);
             out.push(Item::Box { rect, r: 3.0, color: palette.primary.alpha(0.25), stroke: 0.0, blur: 0.0, squircle: false });
         }
@@ -154,13 +148,8 @@ pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> bool {
 }
 /// Takes hold of a scroll bar, or lets go.
 pub(crate) fn grab_bar(el: &Rc<El>, on: bool) { shown(el); clocks().grabbed.set((el.id, *clocks().now.peek(), on)) }
-pub(crate) fn drag_bar(el: &Rc<El>, by: f32) {
-    let (Some(s), Some((_, _, ratio))) = (el.scroll, thumb(el, 0.0)) else { return };
-    s.set((*s.peek() + by * ratio).clamp(0.0, scroll_max(el)))
-}
-
 /// Finger scrolling with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
-pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
+pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f32, last: f64, /** How far the content goes for each pixel of the finger, which is more than one by the scroll bar. */ ratio: f32, /** Where the finger has been lately: when, and how far it had pulled. */ trail: Vec<(f64, f32)> }
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
 const TRAIL_MS: f64 = 80.0;
@@ -170,14 +159,14 @@ fn unband(shown: f32, view: f32) -> f32 { (1.0 / (1.0 - (shown / view).min(0.99)
 
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
-        let mut f = Fling { el, held: true, raw: 0.0, velocity: 0.0, last: 0.0, trail: Vec::new() };
+        let mut f = Fling { el, held: true, raw: 0.0, velocity: 0.0, last: 0.0, ratio: 1.0, trail: Vec::new() };
         f.catch();
         f
     }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
         SCROLLING.with(|s| s.set(self.el.id));
-        (self.held, self.velocity) = (true, 0.0);
+        (self.held, self.velocity, self.ratio) = (true, 0.0, 1.0);
         self.trail.clear();
         let (at, max, view) = (self.el.scroll.map_or(0.0, |s| *s.peek()), scroll_max(&self.el), self.el.h());
         self.raw = if at < 0.0 { -unband(-at, view) } else if at > max { max + unband(at - max, view) } else { at };
@@ -190,9 +179,16 @@ impl Fling {
         let (max, view) = (scroll_max(&self.el), self.el.h());
         self.show(if self.raw < 0.0 { -band(-self.raw, view) } else if self.raw > max { max + band(self.raw - max, view) } else { self.raw });
     }
+    /// The same by the scroll bar: further for each pixel, and never past an edge.
+    pub fn drag_bar(&mut self, by: f32, now: f64) {
+        self.ratio = thumb(&self.el, 0.0).map_or(1.0, |t| t.2);
+        self.drag((self.raw + by * self.ratio).clamp(0.0, scroll_max(&self.el)) - self.raw, now)
+    }
     pub fn release(&mut self, now: f64) {
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         self.velocity = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1 - a.1) / (now - a.0) as f32, _ => 0.0 };
+        // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
+        self.velocity /= self.ratio;
         self.held = false;
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());
@@ -246,8 +242,7 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: f32) -> bool {
 pub(crate) fn reveal(el: &Rc<El>) {
     let (mut y, mut at) = (0.0, el.clone());
     while let Some(p) = at.parent.upgrade() {
-        p.children();
-        y += p.positions()[at.index.get()].1;
+        y += at.offset().1;
         if let Some(s) = p.scroll {
             let old = s.peek().clamp(0.0, scroll_max(&p));
             let new = old.clamp((y + el.h() - p.h()).max(0.0), y.max(0.0));

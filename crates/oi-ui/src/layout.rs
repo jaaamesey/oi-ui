@@ -21,11 +21,11 @@ use alloc::{rc::Rc, vec::Vec};
 use core::cell::Cell;
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 14]);
-impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 14]) } }
+pub struct Slots([Cell<Id>; 15]);
+impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 15]) } }
 #[derive(Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint }
+pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended }
 
 #[derive(Clone)]
 pub struct Kids(pub Rc<Vec<Rc<El>>>);
@@ -95,6 +95,8 @@ impl El {
         pub(crate) shaped -> Rc<Shaped> = shaped compute_shaped);
     property!(/// The text, broken into lines at the final width.
         pub(crate) lines -> Rc<Shaped> = lines compute_lines);
+    property!(/// 1 while the `fallback` shows instead of what's inside.
+        pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
 
     // Only values that combine something are stored. The rest follow directly from style or a neighbour.
@@ -136,6 +138,28 @@ impl El {
         all.iter().find(|p| p.0 == name).map(|p| self.slots.0[p.1 as usize].get()).filter(|id| *id != Id::NONE)
     }
 
+    /// Where this is in its parent.
+    pub(crate) fn offset(self: &Rc<Self>) -> (f32, f32) {
+        let Some(p) = self.parent.upgrade().filter(|_| !self.covers) else { return (0.0, 0.0) };
+        p.children();
+        p.positions()[self.index.get()]
+    }
+
+    /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
+    fn waits(self: &Rc<Self>) -> bool {
+        val(self.style.waiting(), false) || match self.kind {
+            Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
+            Kind::Text | Kind::Input => self.shaped().pending,
+            _ => self.children().0.iter().any(|k| k.style.fallback().is_none() && k.waits()),
+        }
+    }
+    /// Once there's been something to show it stays: whatever is late after that leaves a gap of its own.
+    fn compute_suspended(self: &Rc<Self>) -> f32 {
+        if !self.settled.get() && self.waits() { return 1.0 }
+        self.settled.set(true);
+        0.0
+    }
+
     fn compute_children(self: &Rc<Self>) -> Kids {
         fn flatten(c: &Child, out: &mut Vec<Rc<El>>) {
             match c { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| flatten(c, out)) }
@@ -146,7 +170,7 @@ impl El {
     }
 
     /// Strokes and fills follow their container's shape and take no part in layout.
-    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) }
+    pub fn in_flow(&self) -> bool { !matches!(self.kind, Kind::Fill | Kind::Stroke) && !self.covers }
     fn flow(self: &Rc<Self>) -> Vec<Rc<El>> { self.children().0.iter().filter(|c| c.in_flow()).cloned().collect() }
 
     /// Left, top, right, bottom.
@@ -186,6 +210,7 @@ impl El {
     /// Whether this size comes from above rather than from content. Decided by style alone.
     fn definite(&self, a: Axis) -> bool {
         let Some(p) = self.parent.upgrade() else { return true };
+        if self.covers { return p.definite(a) }
         let main = (p.kind == Kind::H) == (a == X);
         match self.len(a) {
             Len::U(_) | Len::Hairline => true,
@@ -408,7 +433,7 @@ impl El {
     fn compute_lines(self: &Rc<Self>) -> Shaped {
         let s = self.shaped();
         // The width came from this text unless a parent decided it; one line stays one line either way.
-        if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { (*s).clone() } else { s.broken(self.inner_w()) }
+        if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { if s.rtl() && self.kind == Kind::Text { s.broken(self.inner_w().max(s.max)) } else { (*s).clone() } } else { s.broken(self.inner_w()) }
     }
 }
 

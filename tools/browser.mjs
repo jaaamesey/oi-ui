@@ -86,6 +86,25 @@ try {
   await page.reload();
   await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
 
+  // Other scripts are fetched when some text needs them, and not before.
+  const world = await open({ viewport: { width: 390, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  const fetched = [];
+  world.page.on("request", (r) => fetched.push(r.url().split("/").pop()));
+  const add = async (t) => { await world.page.keyboard.insertText(t); await world.page.keyboard.press("Enter"); await count(world.page.getByText(t, { exact: true }), 1); await world.page.waitForTimeout(300); await world.page.waitForLoadState("networkidle") };
+  await click(world.page.getByRole("textbox"));
+  await add("Plain English, café & all");
+  assert.deepEqual(fetched, []);
+  await add("Party 🎉 👨‍👩‍👧 🇸🇪 👍🏽 ❤️");
+  assert.deepEqual(fetched, [], "emoji come from the system");
+  await add("牛乳を買って、駅で友達に会う");
+  assert(fetched.includes("index.gz") && fetched.length < 12 && !fetched.includes("shaper.wasm"), `${fetched}`);
+  await add("اشترِ الحليب والخبز من السوق");
+  assert(fetched.includes("shaper.wasm") && fetched.includes("arabic.ttf.gz"), `${fetched}`);
+  await add("नमस्ते दुनिया 한국어 ภาษาไทย שלום ✓");
+  await until(() => world.page.evaluate(() => !window.oi("fonts").includes("loading")), "every font arrives");
+  await shot(world.page, "web-scripts");
+  console.log("fetched", fetched.length, "files for Japanese and Arabic");
+
   const phone = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, colorScheme: "dark" });
   const tap = async (l) => phone.page.touchscreen.tap(...(await phone.centre(l)));
   // A phone opens its keyboard when a tap lands on a real field and the page lets it through. Nothing may

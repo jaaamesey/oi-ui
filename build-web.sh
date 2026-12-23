@@ -12,4 +12,13 @@ if command -v wasm-opt >/dev/null; then
   wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals "$out/app_bg.wasm" -o "$out/app_bg.wasm"
 fi
 cp "examples/$name/web/index.html" "$out/"
+# Only fetched when some text needs them: the full shaper, and fonts beyond English.
+cargo build -p oi-ui-shaper --lib --release --target wasm32v1-none
+cp target/wasm32v1-none/release/oi_ui_shaper.wasm "$out/shaper.wasm"
+if command -v wasm-opt >/dev/null; then
+  wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals "$out/shaper.wasm" -o "$out/shaper.wasm"
+fi
+rm -rf "$out/fonts"
+cp -r crates/oi-ui/fonts/web "$out/fonts"
+cp crates/oi-ui/fonts/OFL.txt "$out/fonts/"
 echo "$out: $(wc -c < "$out/app_bg.wasm") bytes of wasm, $(gzip -9c "$out/app_bg.wasm" | wc -c) gzipped"

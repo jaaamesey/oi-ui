@@ -113,11 +113,13 @@ props! { {
     bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
     edge: Edge, path: Str, stroke: Num, placeholder: Str,
-    role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
+    waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
     // Interaction state, bound to a signal rather than reported through events.
     hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>,
+    // Stands in for what's inside, in the same place, until that has everything it needs to show.
+    fallback: Ui,
 } }
 
 pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>) }
@@ -142,6 +144,11 @@ pub struct El {
     pub(crate) scope: Scope,
     pub(crate) slots: Slots,
     pub(crate) edit: Option<crate::input::Edit>,
+    /// The `fallback`, once it has been needed, and whether that's over.
+    cover: OnceCell<Rc<El>>,
+    pub(crate) settled: Cell<bool>,
+    /// Whether this is a fallback, laid over its container.
+    pub(crate) covers: bool,
     /// Scroll offset, as a signal like any other.
     pub scroll: Option<Signal<f32>>,
 }
@@ -159,14 +166,14 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
     CURSOR.with(|k| { let mut k = k.borrow_mut(); k.parent = saved.0; core::mem::replace(&mut k.out, saved.1) })
 }
 
-pub(crate) fn make(kind: Kind, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
+pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
     let edit = (kind == Kind::Input).then(crate::input::Edit::new);
     let style = Style(props.0.into_boxed_slice());
     let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll,
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -186,10 +193,23 @@ impl El {
     }
 }
 
+impl El {
+    /// The fallback, while it's what shows.
+    pub(crate) fn cover(self: &Rc<Self>) -> Option<Rc<El>> {
+        let f = self.style.fallback()?;
+        (self.suspended() > 0.0).then(|| self.cover.get_or_init(|| {
+            let props = Props::default().align(Val::Is(Align::Center)).justify(Val::Is(Align::Center));
+            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), move || f.place()))
+        }).clone())
+    }
+    /// What there is to see inside: the children, or what stands in for them.
+    pub(crate) fn shown(self: &Rc<Self>) -> Kids { self.cover().map_or_else(|| self.children(), |c| Kids(Rc::new(alloc::vec![c]))) }
+}
+
 /// Adds an element where the current component is building.
 pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
     let parent = CURSOR.with(|k| k.borrow().parent.clone());
-    push(Child::El(make(kind, props, parent, kids)));
+    push(Child::El(make(kind, false, props, parent, kids)));
 }
 
 pub trait Component { fn build(self); }

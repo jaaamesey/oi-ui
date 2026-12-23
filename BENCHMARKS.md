@@ -10,7 +10,7 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 
 ## In short
 
-- **It downloads about 1 MB gzipped, against 11 KB (Solid) and 71 KB (React).** 150 of that is fonts; most of the rest is text shaping and font parsing.
+- **It downloads about 360 KB gzipped, against 11 KB (Solid) and 71 KB (React).** Some 40 of that is the English font. The first Arabic adds about 570 KB, the first Japanese sentence a few hundred.
 - Toggling takes the least work at either size. At 1000 todos deleting and filtering do too, and typing and adding are close.
 - **At 100 todos typing and deleting take about 1.5 to 2× the DOM apps' CPU**, a few milliseconds more.
 - **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here, and frames also arrived 2 to 4× later, on a software GPU.
@@ -75,15 +75,15 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ```
 1000 todos
                           ms  computations   allocations
-start                 45.285         16668        178568
-type a letter          0.158             5            75
-move the mouse         0.006             0             6
-toggle one             2.535           113          3194
-scroll one frame       0.212            15           149
-resize                 9.645          5152         14795
-toggle all             7.026          2671          9773
-filter                 3.526            13          2481
-memory               22146.5 KiB, 22.1 a row
+start                 22.025         16668        167500
+type a letter          0.068             5            64
+move the mouse         0.003             0             6
+toggle one             1.171           113          3180
+scroll one frame       0.105            15           149
+resize                 3.353          5152         14715
+toggle all             2.890          2671          9744
+filter                 1.300            13          2481
+memory               19249.4 KiB, 19.2 a row
 ```
 
 Typing, hovering and scrolling cost the same with 100 todos as with 1000.

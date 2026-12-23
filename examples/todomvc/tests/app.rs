@@ -124,6 +124,19 @@ fn the_scroll_bar_can_be_dragged() {
         h.send(Up { id: 1, x: 300.0, y: 5000.0, touch });
         h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
     }
+    // Letting go of the bar mid-flick keeps the list going for a while. With a mouse it stays put.
+    for (touch, rest) in [(true, 200.0), (false, 0.0)] {
+        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+        h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
+        h.wait(rest);
+        for i in 1..=6 { h.wait(16.0); h.send(Move { id: 1, x: 394.0, y: 12.0 + i as f32 * 10.0, touch }) }
+        h.send(Up { id: 1, x: 394.0, y: 72.0, touch });
+        let at = top(&h);
+        h.wait(1500.0);
+        // The glide a finger at that speed (10px every 16ms) gets anywhere: speed / -ln(0.998).
+        if touch { assert!((at - top(&h) - 312.0).abs() < 25.0, "{}", at - top(&h)) } else { assert_eq!(top(&h), at) }
+        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
+    }
     // A finger that moves straight away scrolls the usual way.
     h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
     let at = top(&h);

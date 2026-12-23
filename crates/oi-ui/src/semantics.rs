@@ -23,7 +23,7 @@ fn text_in(el: &Rc<El>, out: &mut String) {
         if !out.is_empty() { out.push(' ') }
         out.push_str(&val(el.style.label(), "".into()));
     }
-    el.children().0.iter().for_each(|c| text_in(c, out))
+    el.shown().0.iter().for_each(|c| text_in(c, out))
 }
 
 /// Everything there is, on screen or not.
@@ -70,6 +70,7 @@ fn visit(stage: &Stage, el: &Rc<El>, rect: Rect, view: Option<Rect>, out: &mut V
         // These speak for everything inside them.
         if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading) { return }
     }
+    if let Some(c) = el.cover() { return visit(stage, &c, rect, view, out) }
     let up = crate::input::scroll_offset(el);
     let (kids, at) = (el.children().0, el.positions());
     let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &at, v.y - rect.y + up, v.bottom() - rect.y + up));

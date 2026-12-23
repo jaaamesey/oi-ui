@@ -40,7 +40,7 @@ impl Item {
             Item::Clip(rect) => *rect,
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
-            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.layout.width(), text.height).grow(4.0),
+            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * 0.25),
             Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
         }
     }
@@ -89,12 +89,12 @@ impl El {
                 let strike = val(s.strike(), Num(0.0)).0;
                 if strike > 0.0 {
                     // The line crosses each line of text in turn as `strike` goes from 0 to 1.
-                    let mut left_to_draw = strike * lines.layout.lines().map(|l| l.metrics().advance).sum::<f32>();
-                    for l in lines.layout.lines() {
-                        let m = l.metrics();
-                        let w = left_to_draw.min(m.advance).max(0.0);
-                        out.push(fill(Rect::new(left, top + m.baseline - m.line_height * 0.21, w, 1.5), 0.0, color));
-                        left_to_draw -= m.advance;
+                    let mut left_to_draw = strike * lines.lines().map(|l| l.1).sum::<f32>();
+                    for (x, width, baseline) in lines.lines() {
+                        let w = left_to_draw.min(width).max(0.0);
+                        let x = if lines.rtl() { x + width - w } else { x };
+                        out.push(fill(Rect::new(left + x, top + baseline - lines.line_height() * 0.21, w, 1.5), 0.0, color));
+                        left_to_draw -= width;
                     }
                 }
             }
@@ -154,6 +154,7 @@ fn visit(el: &Rc<El>, mut w: Walk) {
     let rect = Rect::new(w.x, w.y, el.w(), el.h());
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
     if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
+    if let Some(c) = el.cover() { return visit(&c, w) }
     let kids = el.children().0;
     if kids.is_empty() { return }
     let mut clip = w.clip;

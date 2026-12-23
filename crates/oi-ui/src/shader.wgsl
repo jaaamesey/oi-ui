@@ -6,7 +6,7 @@ struct Quad {
     @location(3) clip: vec4f,        // rounded clip shape
     @location(4) shape: vec4f,       // radius, stroke width, blur, corner exponent (0 = atlas mask)
     @location(5) bounds: vec4f,      // plain clip rectangle: left, top, right, bottom
-    @location(6) extra: vec4f,       // clip radius
+    @location(6) extra: vec4f,       // clip radius, whether the mask has its own colours
 }
 struct Out {
     @builtin(position) pos: vec4f,
@@ -21,6 +21,7 @@ struct Out {
 }
 @group(0) @binding(0) var<uniform> screen: vec4f;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var colors: texture_2d<f32>;
 
 @vertex fn vs(@builtin(vertex_index) i: u32, q: Quad) -> Out {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u));
@@ -47,7 +48,7 @@ fn rounded(p: vec2f, rect: vec4f, r: f32, n: f32) -> f32 {
     if (o.p.x < o.bounds.x || o.p.y < o.bounds.y || o.p.x > o.bounds.z || o.p.y > o.bounds.w) { discard; }
     var a: f32;
     if (o.shape.w == 0.0) {
-        a = textureLoad(atlas, vec2i(floor(o.texel)), 0).r;
+        a = select(textureLoad(atlas, vec2i(floor(o.texel)), 0).r, 1.0, o.extra.y > 0.0);
     } else {
         var d = rounded(o.p, o.rect, o.shape.x, o.shape.w);
         if (o.shape.y > 0.0) { d = abs(d + o.shape.y * 0.5) - o.shape.y * 0.5; }
@@ -58,5 +59,6 @@ fn rounded(p: vec2f, rect: vec4f, r: f32, n: f32) -> f32 {
     }
     if (o.extra.x > 0.0) { a *= clamp(0.5 - rounded(o.p, o.clip, o.extra.x, 2.0), 0.0, 1.0); }
     a *= o.color.a;
+    if (o.extra.y > 0.0) { let c = textureLoad(colors, vec2i(floor(o.texel)), 0); return vec4f(c.rgb * c.a, c.a) * a; }
     return vec4f(o.color.rgb * a, a);
 }

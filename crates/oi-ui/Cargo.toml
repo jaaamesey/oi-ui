@@ -8,19 +8,21 @@ repository.workspace = true
 
 [features]
 # Only for native hosts: thread-local runtime, PNG capture, the agent CLI.
-headless = ["wgpu/std", "wgpu/vulkan", "wgpu/metal", "wgpu/dx12", "dep:png", "dep:pollster"]
+headless = ["wgpu/std", "wgpu/vulkan", "wgpu/metal", "wgpu/dx12", "dep:flate2", "dep:png", "dep:pollster"]
 
 [dependencies]
 oi-ui-macros = { path = "../oi-ui-macros" }
 bytemuck = { version = "1", features = ["derive"] }
 libm = "0.2"
-parley = { version = "0.14", default-features = false, features = ["libm"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["no-std-float", "opentype-layout", "variable-fonts"] }
 smallvec = { version = "1", default-features = false, features = ["union"] }
-skrifa = { version = "0.50", default-features = false, features = ["libm"] }
-zeno = { version = "0.3.3", default-features = false, features = ["eval", "libm"] }
 wgpu = { version = "31", default-features = false, features = ["wgsl"] }
+flate2 = { version = "1", optional = true }
 png = { version = "0.18", optional = true }
 pollster = { version = "0.4", optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+oi-ui-shaper = { path = "../oi-ui-shaper" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 dlmalloc = { version = "0.2", features = ["global"] }
@@ -29,7 +31,7 @@ js-sys = { version = "0.3", default-features = false }
 wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
 web-sys = { version = "0.3", default-features = false, features = [
-  "AddEventListenerOptions", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
+  "AddEventListenerOptions", "CanvasRenderingContext2d", "ImageData", "ReadableStream", "ReadableWritablePair", "Response", "TextMetrics", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
   "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }

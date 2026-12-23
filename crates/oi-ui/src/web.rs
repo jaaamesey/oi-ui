@@ -1,10 +1,11 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Signal, Str, element::{Cursor, Role}, gpu::{Backend, Gpu}, paint::Rect, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, window::Window};
-use alloc::{collections::BTreeMap, format, string::{String, ToString}};
+use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
 
 struct Host {
@@ -71,7 +72,12 @@ pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::i
 pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
 
 /// Runs an app over the whole page. `launch!` calls this.
-pub fn run(app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+    font::install(fonts);
+    text::use_system(text::System { advance, draw });
+    // Whatever is needed from the start travels alongside the graphics device.
+    fetch_wanted();
+    for ix in 0..fonts.len() { share_font(ix) }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(why) = start(app).await {
             let p = document().create_element("p").unwrap();
@@ -90,10 +96,13 @@ async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String>
     };
     let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
-    fonts();
     let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
     body.append_child(&canvas).unwrap();
+    let style = document().create_element("style").unwrap();
+    // What's selected is drawn on the canvas.
+    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
+    body.append_child(&style).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
@@ -105,17 +114,118 @@ async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String>
     Ok(())
 }
 
-/// Gives the page our fonts, so carets and handles in its fields fall where the drawn letters are.
-fn fonts() {
-    for (name, data) in crate::text::FONTS {
-        let of = dom::FontFaceDescriptors::new();
-        of.set_weight("100 900");
-        if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(name, data, &of) { let _ = document().fonts().add(&f); }
+/// Gives the page a font of ours, so carets and handles in its fields fall where the drawn letters are.
+fn share_font(ix: usize) {
+    let Some((data, covers)) = font::ready(ix) else { return };
+    let of = dom::FontFaceDescriptors::new();
+    of.set_weight("100 900");
+    of.set_unicode_range(&covers);
+    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors("oi", data, &of) { let _ = document().fonts().add(&f); }
+}
+
+/// Gets whatever text has asked for since last time.
+fn fetch_wanted() {
+    for (what, from) in font::wanted() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut got = None;
+            // Networks come and go.
+            for pause in [500, 3000, 0] {
+                got = fetch(&from).await.ok();
+                if got.is_some() || pause == 0 { break }
+                let wait = js_sys::Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, pause); });
+                let _ = JsFuture::from(wait).await;
+            }
+            if let (Want::Shaper, Some(data)) = (what, &got) {
+                match Module::load(data).await { Ok(m) => { SHAPER.with(|s| *s.borrow_mut() = Some(m)); got = Some(Vec::new()) } Err(_) => got = None }
+            }
+            font::deliver(what, got);
+            if let Want::Font(ix) = what { share_font(ix) }
+            frame(now());
+        });
     }
-    let style = document().create_element("style").unwrap();
-    // What's selected is drawn on the canvas.
-    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
-    document().document_element().unwrap().append_child(&style).unwrap();
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = DecompressionStream)]
+    type Unzip;
+    #[wasm_bindgen(constructor, js_class = "DecompressionStream")]
+    fn new(format: &str) -> Unzip;
+}
+
+async fn fetch(from: &str) -> Result<Vec<u8>, JsValue> {
+    let answer: dom::Response = JsFuture::from(window().fetch_with_str(from)).await?.unchecked_into();
+    if !answer.ok() { return Err(JsValue::NULL) }
+    let data = js_sys::Uint8Array::new(&JsFuture::from(answer.array_buffer()?).await?).to_vec();
+    if !data.starts_with(&[0x1f, 0x8b]) { return Ok(data) }
+    // Zipped as a file rather than by the server, so it's small wherever it's hosted.
+    let zipped = dom::Response::new_with_opt_u8_array(Some(&mut data.clone()))?.body().ok_or(JsValue::NULL)?;
+    let plain = zipped.pipe_through(Unzip::new("gzip").unchecked_ref());
+    let plain = dom::Response::new_with_opt_readable_stream(Some(&plain))?.array_buffer()?;
+    Ok(js_sys::Uint8Array::new(&JsFuture::from(plain).await?).to_vec())
+}
+
+/// `oi-ui-shaper`, as a wasm module of its own. Numbers go in and out through its memory.
+struct Module { memory: js_sys::WebAssembly::Memory, input: js_sys::Function, font: js_sys::Function, shape: js_sys::Function, output: js_sys::Function }
+local!(static SHAPER: RefCell<Option<Module>> = RefCell::new(None));
+
+impl Module {
+    async fn load(data: &[u8]) -> Result<Self, JsValue> {
+        let made = JsFuture::from(js_sys::WebAssembly::instantiate_buffer(data, &js_sys::Object::new())).await?;
+        let exports = js_sys::Reflect::get(&js_sys::Reflect::get(&made, &"instance".into())?, &"exports".into())?;
+        let get = |name: &str| js_sys::Reflect::get(&exports, &name.into());
+        Ok(Module { memory: get("memory")?.unchecked_into(), input: get("input")?.unchecked_into(), font: get("font")?.unchecked_into(), shape: get("shape")?.unchecked_into(), output: get("output")?.unchecked_into() })
+    }
+    fn bytes(&self, at: JsValue, len: usize) -> js_sys::Uint8Array { js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at.as_f64().unwrap_or(0.0) as u32, len as u32) }
+    fn give(&self, data: &[u8]) -> Option<()> {
+        let at = self.input.call1(&JsValue::NULL, &(data.len() as u32).into()).ok()?;
+        self.bytes(at, data.len()).copy_from(data);
+        Some(())
+    }
+}
+pub(crate) fn shaper_font(ix: u16, data: &[u8]) { SHAPER.with(|s| s.borrow().as_ref().and_then(|m| { m.give(data)?; m.font.call1(&JsValue::NULL, &ix.into()).ok() })); }
+pub(crate) fn shape(text: &str, fonts: &[u16], weight: f32) -> (bool, Vec<Full>) {
+    SHAPER.with(|s| s.borrow().as_ref().and_then(|m| {
+        let mut input = text.as_bytes().to_vec();
+        input.extend(fonts.iter().flat_map(|f| f.to_le_bytes()));
+        m.give(&input)?;
+        let n = m.shape.call2(&JsValue::NULL, &(text.len() as u32).into(), &weight.into()).ok()?.as_f64()? as i32;
+        let out = m.bytes(m.output.call0(&JsValue::NULL).ok()?, n.unsigned_abs() as usize * size_of::<Full>()).to_vec();
+        let glyph = |g: &[u8]| { let v = |i: usize| i32::from_le_bytes([g[i * 4], g[i * 4 + 1], g[i * 4 + 2], g[i * 4 + 3]]); Full { font: v(0), id: v(1), at: v(2), level: v(3), advance: v(4), x: v(5), y: v(6) } };
+        Some((n < 0, out.chunks_exact(size_of::<Full>()).map(glyph).collect()))
+    })).unwrap_or_default()
+}
+
+local!(static SKETCH: RefCell<Option<dom::CanvasRenderingContext2d>> = RefCell::new(None));
+/// A scratch canvas, for what only the browser can draw.
+fn sketch<R>(f: impl FnOnce(&dom::CanvasRenderingContext2d) -> Option<R>) -> Option<R> {
+    SKETCH.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.is_none() {
+            let canvas: dom::HtmlCanvasElement = document().create_element("canvas").ok()?.unchecked_into();
+            let often = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&often, &"willReadFrequently".into(), &true.into());
+            *s = Some(canvas.get_context_with_context_options("2d", &often).ok()??.unchecked_into());
+        }
+        f(s.as_ref()?)
+    })
+}
+const SYSTEM_FONTS: &str = "\"Apple Color Emoji\",\"Segoe UI Emoji\",\"Noto Color Emoji\",system-ui,sans-serif";
+fn advance(s: &str) -> Option<f32> { sketch(|c| { c.set_font(&format!("100px {SYSTEM_FONTS}")); Some(c.measure_text(s).ok()?.width() as f32 / 100.0) }) }
+fn draw(s: &str, px: f32, weight: u16, width: f32) -> Option<Mask> {
+    sketch(|c| {
+        let (w, h, base) = (libm::ceilf(width + px * 0.2) as u32, libm::ceilf(px * 1.6) as u32, libm::ceilf(px * 1.2));
+        let canvas = c.canvas()?;
+        // Setting the size clears it, and everything set on it.
+        canvas.set_width(w);
+        canvas.set_height(h);
+        c.set_font(&format!("{weight} {px}px {SYSTEM_FONTS}"));
+        c.set_text_align("center");
+        let left = libm::floorf(px * 0.1);
+        c.fill_text(s, (left + width / 2.0) as f64, base as f64).ok()?;
+        let data = c.get_image_data(0.0, 0.0, w as f64, h as f64).ok()?.data().0;
+        Some(Mask { left: -left as i32, top: -base as i32, w, h, data })
+    })
 }
 
 fn media(query: &str) -> Option<dom::MediaQueryList> { window().match_media(query).ok().flatten() }
@@ -267,6 +377,7 @@ fn send(e: Event) {
         if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() { h.sync(now()) } else { h.sync_focus() }
         if h.stage.is_dirty() { schedule() }
     });
+    fetch_wanted();
 }
 
 fn schedule() {
@@ -288,6 +399,7 @@ fn frame(t: f64) {
             let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| { if host(|h| h.stage.next_wake().is_some()) == Some(true) { schedule() } }).unchecked_ref(), wait);
         }
     });
+    fetch_wanted();
 }
 
 impl Host {
@@ -383,7 +495,7 @@ fn create(n: &Node) -> dom::HtmlElement {
     if !role.is_empty() { e.set_attribute("role", role).unwrap() }
     if n.role == Role::TextField {
         if media("(pointer: coarse)").is_some_and(|m| m.matches()) { for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] { e.style().set_property(k, v).unwrap() } }
-        for (k, v) in [("type", "text"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() }
+        for (k, v) in [("type", "text"), ("dir", "auto"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() }
     }
     e
 }
@@ -402,9 +514,8 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         }
     }
     if let Some(f) = n.field.as_ref().filter(|_| old.is_none_or(|o| o.field != n.field)) {
-        let names: String = crate::text::FONTS.iter().map(|(n, _)| format!("\"{n}\",")).collect();
         // Phones zoom in on fields with text smaller than 16px.
-        let all = [("font", format!("{} {}px {names}sans-serif", f.weight, f.size.max(16.0))), ("letter-spacing", format!("{}px", f.tracking)), ("padding", format!("0 {}px 0 {}px", f.right, f.left))];
+        let all = [("font", format!("{} {}px oi,sans-serif", f.weight, f.size.max(16.0))), ("letter-spacing", format!("{}px", f.tracking)), ("padding", format!("0 {}px 0 {}px", f.right, f.left))];
         for (k, v) in all { e.style().set_property(k, &v).unwrap() }
     }
     if let Some(c) = n.checked { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
@@ -422,6 +533,7 @@ pub fn oi(command: &str) -> String {
             "see" => crate::debug::semantics(&h.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
             "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "took the graphics device away; it should come back by itself".into() }
+            "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
             "stats" => format!("{}, last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
             _ => "tree · see · why #ID.PROP · stats · lose".into(),
         }

@@ -1,0 +1,20 @@
+[package]
+name = "oi-ui-shaper"
+description = "Text shaping for scripts whose letters join, stack or run right to left. Loaded by oi-ui when some text needs it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+harfrust = { version = "0.16", default-features = false, features = ["libm"] }
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+dlmalloc = { version = "0.2", features = ["global"] }
+
+[lints]
+workspace = true

@@ -56,6 +56,8 @@ fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 &&
 const TAGS: [&str; 7] = ["v", "h", "text", "input", "icon", "fill", "stroke"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 5] = ["value", "hover", "press", "focus", "focus_ring"];
+/// Props that take markup.
+const MARKUP: [&str; 1] = ["fallback"];
 
 pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let open = t.span();
@@ -148,7 +150,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     let colour = matches!(p.as_str(), "color" | "bg" | "ink" | "border_color");
     if !t.eat("=") { return Ok(is(quote!(true))) }
     if let Some(mut g) = t.group('{') {
-        if p.starts_with("on_") || BOUND.contains(&p.as_str()) { return handle(&mut g, scope) }
+        if p.starts_with("on_") || BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
         return Ok(value(syn::parse2(g.rest())?, scope));
     }
     if let Some(s) = string(t) {

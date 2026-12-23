@@ -32,17 +32,19 @@ impl<T> Local<T> {
 pub mod animate;
 pub mod debug;
 pub mod element;
+pub mod font;
 pub mod gpu;
 mod input;
 pub mod kit;
 mod layout;
 pub mod list;
 pub mod paint;
+pub mod raster;
 pub mod reactive;
 pub mod semantics;
 pub mod stage;
 mod str;
-mod text;
+pub mod text;
 pub mod theme;
 pub mod window;
 
@@ -51,6 +53,7 @@ pub mod headless;
 #[cfg(target_family = "wasm")]
 pub mod web;
 
+pub use font::Font;
 pub use list::List;
 pub use oi_ui_macros::ui;
 pub use reactive::Signal;
@@ -68,12 +71,17 @@ pub mod prelude {
 pub use element::component as __component;
 
 /// Makes this crate a runnable web app whose root is `$app`, which takes `window: Window`.
+///
+/// English comes built in and other scripts are fetched when needed. `launch!(App, fonts: [...])` puts
+/// your own `Font`s first, in place of the built-in one.
 #[macro_export]
 macro_rules! launch {
-    ($app:ident) => {
+    ($app:ident) => { $crate::launch!(@ $app, $crate::font::ENGLISH); };
+    ($app:ident, fonts: [$($font:expr),* $(,)?]) => { $crate::launch!(@ $app, &[$($font),*]); };
+    (@ $app:ident, $fonts:expr) => {
         #[cfg(target_family = "wasm")]
         #[unsafe(no_mangle)]
-        pub extern "C" fn oi_main() { $crate::web::run(|window| $crate::__component($app::props().window(window))) }
+        pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| $crate::__component($app::props().window(window))) }
     };
 }
 

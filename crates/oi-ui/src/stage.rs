@@ -53,12 +53,12 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)) });
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)), fonts: Signal::new(0) });
             let root = Scope::new().run(|| {
                 provide(Signal::new(Palette::default()));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
-                make(Kind::V, Props::default(), Weak::new(), move || app(window))
+                make(Kind::V, false, Props::default(), Weak::new(), move || app(window))
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
@@ -102,7 +102,7 @@ impl Stage {
                 b.held = true;
                 p.target = None;
                 for e in &p.path { write(e.style.press(), false) }
-                self.fling = None;
+                self.fling = Some(Fling::grab(b.el.clone()));
                 input::grab_bar(&b.el, true);
             }
             if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
@@ -203,6 +203,7 @@ impl Stage {
                 let bar = path.iter().find(|e| self.rect_of(e).is_some_and(|r| input::on_bar(e, x - r.x, y - r.y, touch))).cloned();
                 if let Some(el) = &bar && !touch {
                     input::grab_bar(el, true);
+                    self.fling = Some(Fling::grab(el.clone()));
                     let bar = Some(Bar { el: el.clone(), since: self.now, held: true });
                     self.press = Some(Press { id, touch, y, last_y: y, target: None, path, selecting: false, scrolling: false, bar });
                     return
@@ -236,7 +237,7 @@ impl Stage {
                 if !touch { let path = self.path_at(x, y); self.hover(path) }
                 let now = self.now;
                 let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
-                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { input::drag_bar(&b.el, y - p.last_y); p.last_y = y; return }
+                if p.bar.as_ref().is_some_and(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(y - p.last_y, now) } p.last_y = y; return }
                 if p.touch && !p.scrolling && (y - p.y).abs() > 8.0 && let Some(el) = p.path.iter().find(|e| e.scroll.is_some() && input::scroll_max(e) > 0.0) {
                     // The finger is scrolling, so it's no longer pressing anything.
                     if self.fling.is_none() { self.fling = Some(Fling::grab(el.clone())) }
@@ -254,7 +255,12 @@ impl Stage {
             Event::Up { id, x, y, touch } => {
                 let Some(p) = self.press.take_if(|p| p.id == id) else { return };
                 for e in &p.path { write(e.style.press(), false) }
-                if let Some(b) = p.bar.filter(|b| b.held) { return input::grab_bar(&b.el, false) }
+                if let Some(b) = p.bar.filter(|b| b.held) {
+                    input::grab_bar(&b.el, false);
+                    // A finger can throw the bar. A mouse puts it down.
+                    if touch && let Some(f) = &mut self.fling { f.release(self.now) } else { self.fling = None }
+                    return
+                }
                 if let Some(f) = &mut self.fling { f.release(self.now); return }
                 let path = self.path_at(x, y);
                 if touch {
@@ -340,7 +346,7 @@ impl Stage {
 
     /// Every element, parents first.
     pub fn elements(&self) -> Vec<Rc<El>> {
-        fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { out.push(e.clone()); e.children().0.iter().for_each(|c| go(c, out)) }
+        fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { out.push(e.clone()); e.shown().0.iter().for_each(|c| go(c, out)) }
         let mut out = Vec::new();
         go(&self.root, &mut out);
         out
@@ -352,8 +358,7 @@ impl Stage {
     pub fn locate(&self, el: &Rc<El>) -> Rect {
         let (mut r, mut at) = (Rect::new(0.0, 0.0, el.w(), el.h()), el.clone());
         while let Some(p) = at.parent.upgrade() {
-            p.children();
-            let (x, y) = p.positions()[at.index.get()];
+            let (x, y) = at.offset();
             r = r.at(x, y - input::scroll_offset(&p));
             at = p;
         }
