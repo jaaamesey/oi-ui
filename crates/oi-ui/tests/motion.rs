@@ -121,15 +121,21 @@ ui! {
         x := ease(if on { 60 } else { 20 }, over(100, |t| t))
         <v w={t.between(10, 20)} h={t.between(2, 3.5)} bg={t.between("#000000", "#ffffff")} label="box" role=button onClick={|| on = !on} />
         <v w={x} h=1 label="whole" role=button onClick={|| ()} />
+        <v w={on.ease(10, 30, over(100, |t| t))} h=1 bg={on.ease("#000000", Color::rgb(0xff0000), 100)} label="short" role=button onClick={|| ()} />
+        <v w={(!on).ease(5, 9, 100) * 2} h=1 label="not" role=button onClick={|| ()} />
 }
 #[test]
 fn things_go_between_two_values() {
     let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, |_| oi_ui::element::component(Ways::props().on(Signal::new(false))));
     let size = |h: &Harness, n: &str| { let r = h.get(n).rect; (r.w, r.h) };
     assert_eq!((size(&h, "box"), size(&h, "whole").0), ((40.0, 8.0), 80.0));
+    assert_eq!((size(&h, "short").0, size(&h, "not").0), (40.0, 72.0));
     h.click("box");
+    h.wait(50.0);
+    assert!((41.0..119.0).contains(&size(&h, "short").0));
     h.wait(1000.0);
     assert_eq!((size(&h, "box"), size(&h, "whole").0), ((80.0, 14.0), 240.0));
+    assert_eq!((size(&h, "short").0, size(&h, "not").0), (120.0, 40.0));
     assert_eq!(0.5.between(6, 2), Num(4.0));
     assert_eq!(Num(1.5).between(0, 10), Num(15.0));
 }

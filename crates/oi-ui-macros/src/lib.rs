@@ -94,7 +94,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         }
         #(#takes)*
         impl ::oi_ui::element::Component for #name<#(#on),*> {
-            #[allow(unused_variables)]
+            #[allow(unused_variables, clippy::clone_on_copy)] // What's read is copied out, whatever it is.
             fn build(self) {
                 #(#unpack)*
                 let #children = self.__children.unwrap_or_else(|| ::oi_ui::element::Ui::new(|| ()));

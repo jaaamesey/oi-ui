@@ -38,7 +38,7 @@ Rust has no stable ABI, so everything is compiled together, and compatibility is
 - Components: `Name::props()`, a method per prop, `children`. A prop with a default can be added without breaking anyone.
 - State: `Signal`, `:=`, `effect`, `ctx`, `<provide>`, `use_` hooks.
 - Tokens: the names in `Palette`, `Radii`, `Type` and `Motions`. More may be added, so start from `..Palette::light()`.
-- Motion: `ease`, `ease_from`, `between`, `Motion::new`, `spring`, `turning`, `after`.
+- Motion: `ease`, `ease_from`, `between`, `.ease`, `Motion::new`, `spring`, `turning`, `after`.
 - Transitions: `enter`, `leave`, `shared`, `on`, `t`, `flight`, `keep`, `motion`, `pose`, and `Pose` and `Area`.
 - Layout: `Arrange`, `Ask`, `Kid`, `Room` and `Cell`.
 - Input: `onDrag`, `onPull`, `onHold`, `onMenu`, `onKey`, `snap`, `snapped`, `<layer>`, roles, `range`, `expanded`.

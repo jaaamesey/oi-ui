@@ -384,6 +384,12 @@ impl Hoist {
 }
 impl VisitMut for Hoist {
     fn visit_expr_mut(&mut self, e: &mut Expr) {
+        // `on.ease(0, 60, 300)` is short for `ease(on, 300).between(0, 60)`.
+        if let Expr::MethodCall(m) = e && m.method == "ease" && m.args.len() == 3 {
+            let on = if let Expr::Paren(p) = &*m.receiver { &p.expr } else { &m.receiver };
+            let (name, from, to, motion) = (&m.method, &m.args[0], &m.args[1], &m.args[2]);
+            *e = parse_quote_spanned!(name.span()=> #name(#on, #motion).between(#from, #to))
+        }
         if let Some(call) = hook(e, &self.scope) {
             let args = crate::parse::Tokens::new(e.to_token_stream());
             if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) { self.error = Some(fail(e.span(), &format!("hooks are called once, before the rest of the expression, so this one can't use `{n}`; put it in a component that takes `{n}`"))) }
