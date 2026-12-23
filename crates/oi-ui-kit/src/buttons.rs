@@ -35,7 +35,7 @@ ui! {
         round := ease(corner(if pressed { radii.sm } else { radii.full }, sizes.control), motion.lively)
 
         <h r={round} px={sizes.pad} py=1 min_h={sizes.control} justify=center gap={sizes.gap} bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
-            shadow={if look == Look::Filled && !disabled { 0.75 + wash * 3.0 } else { 0.0 }} shadowColor={pal.primary}
+            shadow={if look == Look::Filled && !disabled { 0.5 + wash * 2.0 } else { 0.0 }} shadowColor={pal.primary.alpha(0.55)}
             role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
             {children}
             if look == Look::Filled { <stroke color={Color::rgb(0xffffff).alpha(0.16)} w={sizes.line} /> }

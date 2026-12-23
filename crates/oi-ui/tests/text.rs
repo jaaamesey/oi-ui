@@ -1,13 +1,13 @@
 //! Text: shaping, breaking, direction, and fonts that arrive late.
 #![cfg(feature = "headless")]
-use oi_ui::{font::{self, Font}, headless::Harness, prelude::*, text::{Placed, SYSTEM, Shaped, shape, word_around, word_from}};
+use oi_ui::{font::{self, Font}, headless::Harness, prelude::*, text::{Placed, SYSTEM, Set, Shaped, Wrap, shape, word_around, word_from}};
 use oi_ui_shaper::Shaper;
 
 fn show(fonts: &[Font], ui: impl Fn() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, fonts, move |_| ui()) }
 /// Somewhere to shape text, with every font it asks for.
 fn shaped(text: &str) -> Shaped {
     let mut h = show(font::ENGLISH, || ());
-    let style = |weight| TextStyle { size: 4.0, line: 6.0, weight, tracking: 0.0, font: "" };
+    let style = |weight| TextStyle { weight, ..TextStyle::DEFAULT };
     for _ in 0..4 { let s = shape(text, style(400.0)); if !s.pending { return s } h.arrive(); }
     panic!("{text:?} never got its fonts")
 }
@@ -28,10 +28,10 @@ fn both_shapers_agree() {
     for weight in [400.0, 500.0, 640.0, 700.0] {
         let _h = show(font::ENGLISH, || ());
         for t in &texts {
-            let fonts = vec![0; t.chars().count()];
-            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, tracking: 0.0, font: "" });
+            let fonts = vec![[0; 2]; t.chars().count()];
+            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, ..TextStyle::DEFAULT });
             let (mut pen, small) = (0, glyphs(&small));
-            let full = full.shape(t, &fonts, weight).1;
+            let full = full.shape(t, &fonts, &format!("wght={weight} |")).1;
             assert_eq!(small.len(), full.len());
             // At 1000 pixels an em, a pixel is a font unit. Each rounds a little differently, so an error may not add up.
             for (i, (a, b)) in small.iter().zip(&full).enumerate() {
@@ -164,7 +164,7 @@ fn a_lost_font_shows_boxes() {
     h.arrive();
     assert!(!font::loading());
     // The library's own list still has these letters.
-    assert_eq!(glyphs(&shape("ABC", TextStyle { size: 4.0, line: 6.0, weight: 400.0, tracking: 0.0, font: "" })).len(), 3);
+    assert_eq!(glyphs(&shape("ABC", TextStyle::DEFAULT)).len(), 3);
 }
 
 #[test]
@@ -214,4 +214,107 @@ fn a_fallback_waits_for_every_font_at_once() {
     oi_ui::image::deliver(pictures[0].ix, None);
     h.wait(20.0);
     assert!(!waiting(&h) && h.find("日本").is_some());
+}
+
+fn laid(text: &str, width: f32, how: Set) -> Vec<(f32, f32)> { shaped(text).set(width, how).lines().map(|l| (l.0, l.1)).collect() }
+const PROSE: &str = "In the beginning there was only a small plumber, his taller brother, and a very large number of pipes to look into a";
+
+#[test]
+fn balanced_lines_are_as_long_as_each_other() {
+    let _h = show(font::ENGLISH, || ());
+    let spread = |wrap| { let w: Vec<f32> = laid(PROSE, 330.0, Set { wrap, ..Set::default() }).iter().map(|l| l.1).collect(); (w.len(), w.iter().fold(0.0, |a: f32, b| a.max(*b)) - w.iter().fold(1e9, |a: f32, b| a.min(*b))) };
+    let (plain, balanced) = (spread(Wrap::On), spread(Wrap::Balance));
+    assert!(plain.0 == balanced.0 && balanced.1 < plain.1 / 2.0, "{plain:?} {balanced:?}");
+}
+
+#[test]
+fn pretty_text_ends_in_more_than_a_word() {
+    let _h = show(font::ENGLISH, || ());
+    let mut short = 0;
+    for w in 200..400 {
+        let lines = laid(PROSE, w as f32, Set { wrap: Wrap::Pretty, ..Set::default() });
+        assert!(lines.iter().all(|l| l.1 <= w as f32 + 0.1), "{w}: {lines:?}");
+        short += (lines.last().unwrap().1 < w as f32 * 0.2) as usize;
+    }
+    let greedy = (200..400).filter(|w| laid(PROSE, *w as f32, Set::default()).last().unwrap().1 < *w as f32 * 0.2).count();
+    assert!(greedy > 20 && short == 0, "{greedy} {short}");
+}
+
+#[test]
+fn justified_lines_reach_both_edges() {
+    let _h = show(font::ENGLISH, || ());
+    let s = shaped(PROSE).set(300.0, Set { align: Align::Stretch, ..Set::default() });
+    let mut ends = vec![0.0f32; s.row_count()];
+    let step = s.line_height();
+    s.glyphs(|g| { let r = (g.y / step) as usize; ends[r] = ends[r].max(g.x) });
+    assert!(ends[..ends.len() - 1].iter().all(|e| *e > 285.0) && ends[ends.len() - 1] < 285.0, "{ends:?}");
+}
+
+#[test]
+fn lines_hang_where_they_are_aligned() {
+    let _h = show(font::ENGLISH, || ());
+    let l = laid("one two\nthree", 200.0, Set { align: Align::Center, ..Set::default() });
+    assert!(l.iter().all(|l| (l.0 * 2.0 + l.1 - 200.0).abs() < 0.1), "{l:?}");
+    let l = laid("one two\nthree", 200.0, Set { align: Align::End, ..Set::default() });
+    assert!(l.iter().all(|l| (l.0 + l.1 - 200.0).abs() < 0.1), "{l:?}");
+}
+
+#[test]
+fn soft_hyphens_show_only_where_a_line_breaks() {
+    let _h = show(font::ENGLISH, || ());
+    let n = |w: f32| { let s = shaped("extra\u{ad}ordinary").broken(w); (s.row_count(), glyphs(&s).len()) };
+    assert_eq!((n(1000.0), n(90.0)), ((1, 13), (2, 14)));
+}
+
+ui! {
+    Short() = <h w=30><text lines=1 w=fill>"much too long for that"</></>
+    Two() = <v w=30><text lines=2>"much too long for that, and for a second line as well"</></>
+    Mixed() = <text>"plain "<text weight=bold>"bold"</>" and "<text size=8>"big"</></>
+    Along(turn: f32) = <text path={circle(20.0, 5.0)} from={turn}>"round"</>
+    Cap() = <v><text trim>"Hxg"</></>
+    Digits() = <v align=start><text features="tnum">"111"</><text features="tnum">"888"</><text>"111"</><text>"888"</></>
+}
+
+#[test]
+fn text_past_its_last_line_is_dots() {
+    let h = show(font::ENGLISH, || oi_ui::element::component(Short::props()));
+    let r = h.get("Text:much").rect;
+    assert!(r.w <= 120.0 && r.h == 24.0, "{r:?}");
+    let h = show(font::ENGLISH, || oi_ui::element::component(Two::props()));
+    assert_eq!(h.get("Text:much").rect.h, 48.0);
+}
+
+#[test]
+fn parts_of_a_text_read_as_one() {
+    let h = show(font::ENGLISH, || oi_ui::element::component(Mixed::props()));
+    let whole = h.get("Text:plain bold and big").rect;
+    let plain = shaped("plain bold and big").max;
+    assert!(whole.w > plain + 10.0 && whole.h == 24.0, "{whole:?} {plain}");
+}
+
+#[test]
+fn a_path_turns_its_letters() {
+    let turn = oi_ui::Signal::new(0.0f32);
+    let mut h = show(font::ENGLISH, move || oi_ui::element::component(Along::props().turn(turn)));
+    let r = h.get("Text:round").rect;
+    // The far side of the circle, and nothing beyond.
+    assert!((r.h - 180.0).abs() < 1.0, "{r:?}");
+    let before = h.pixels().2;
+    turn.set(0.25);
+    h.wait(50.0);
+    assert!(before != h.pixels().2);
+}
+
+#[test]
+fn trimmed_text_is_as_tall_as_its_capitals() {
+    let h = show(font::ENGLISH, || oi_ui::element::component(Cap::props()));
+    let r = h.get("Text:Hxg").rect;
+    assert!((r.h - 16.0 * 0.714).abs() < 0.5, "{r:?}");
+}
+
+#[test]
+fn features_need_no_shaper() {
+    let h = show(font::ENGLISH, || oi_ui::element::component(Digits::props()));
+    let w: Vec<f32> = oi_ui::semantics::semantics(&h.stage).iter().filter(|n| n.role == oi_ui::element::Role::Text).map(|n| n.rect.w).collect();
+    assert_eq!(w[0], w[1]);
 }

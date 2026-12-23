@@ -35,6 +35,7 @@ ui! {
                 <Showing />
                 <Rows />
                 <Effects />
+                <Lettering />
             </>
         </>
         <dialog open={deleting} title="Delete this trip?">
@@ -145,6 +146,30 @@ ui! {
             <expand title="What to bring"><text style=label color=on_surface_dim>"Water, a hat, and shoes that don't mind mud."</></>
         </>
 
+    /// What text can do.
+    Lettering() =
+        turn := ease_from(0.0, 1.0, turning(20000))
+        on := false
+        drawn := ease(if on { 1.0 } else { 0.0 }, 300)
+        <Group title="Type">
+            <text wrap=balance style=headline color={linear(100, ["#3a45ff", "#c0389e", "#ff7a3d"])}>"Headings whose lines come out much the same length"</>
+            <text wrap=pretty align=stretch color=on_surface_dim>
+                "Text to read has its breaks chosen "<text weight=bold color=on_surface>"over the whole para\u{ad}graph"</>", so its edge is even and its last line isn't a "
+                <text slant=12>"single"</>" "<text underline color=primary>"word"</>". Long words may hy\u{ad}phen\u{ad}ate."
+            </>
+            <text lines=1 color=on_surface_faint>"Too long for one line, so it ends in an ellipsis rather than running off the edge"</>
+            <h gap=4 align=center>
+                <v w=27 h=27 align=center justify=center>
+                    <v h=0 w=0 align=start><v dx={-13.5} dy={-13.5}><text path={circle(11.0, 2.5)} from={turn} weight=bold size=2.9 tracking=0.34>"ROUND AND ROUND IT GOES • "</></></>
+                    <text style=headline trim stroke=0.22>"oi"</>
+                </>
+                <v gap=1>
+                    <text features="tnum" style=title>"1,111.10"</><text features="tnum" style=title>"9,898.48"</>
+                    <v onClick={|| on = !on}><text style=label strike={drawn}>"Cross this off"</></>
+                </>
+            </>
+        </>
+
     /// A lens to drag about.
     Effects() =
         turn := ease_from(0.0, 1.0, turning(9000))
@@ -154,8 +179,9 @@ ui! {
         held := false
         size := ease(if held { 1.0 } else { 0.0 }, spring(400, 0.4))
         <v r=xl squircle h=64 clip bg={linear(120, ["#1b2cff", "#0a7ce0", "#7ad7f0"])} ink="#ffffff">
-            <v h=0><v w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=10 bg={radial(["#fff3d6", "#ffd08a00"])} /></>
+            <v h=0><v w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=22 bg={radial(["#fff3d6", "#ffd08a00"])} /></>
             <v h=0><v pad=6><text style=display>"Bend me"</><text style=label>"Drag the glass. It bends what's behind it, blue more than red, as a real lens does."</></></>
+            <v h=0 align=center dy=33><text size=30 leading=28 weight=800 tracking={-1.0} glass=3>"9:41"</></>
             <v h=0><v w={34.0 + size * 4.0} h={24.0 + size * 3.0} dx={x - size * 2.0} dy={y - size * 1.5} r=10 glass=6 shadow=3 role=slider label="Lens"
                 onDrag={|d| {
                     if !held { from = (x, y) }

@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::Rows, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -258,7 +258,7 @@ impl El {
     fn natural(&self, a: Axis, content: impl FnOnce() -> f32) -> f32 {
         self.limit(a, content())
     }
-    pub(crate) fn wraps(&self) -> bool { self.kind == Kind::H && val(self.style.wrap(), false) }
+    pub(crate) fn wraps(&self) -> bool { self.kind == Kind::H && val(self.style.wrap(), Wrap::Off) != Wrap::Off }
     /// Which way children go.
     pub(crate) fn along(&self) -> Axis { if self.kind == Kind::H { X } else { Y } }
     /// Whether what's inside can move along `a`. Left to itself that's the way it grows, which for a row that wraps is down.
@@ -339,7 +339,7 @@ impl El {
     fn bends(self: &Rc<Self>) -> bool {
         match self.kind {
             Kind::Input => self.wraps_text(),
-            Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
+            Kind::Text => !val(self.style.nowrap(), false) && self.style.path().is_none() && { let s = self.shaped(); s.min < s.max },
             Kind::Img => true,
             // Which row something is in can depend on how many columns fit.
             Kind::Grid => true,
@@ -372,6 +372,9 @@ impl El {
                 let stacked = self.kind == Kind::V || (narrow && self.wraps());
                 if stacked { self.flow().iter().map(width).fold(0.0, f32::max) } else { self.total(width) }
             }
+            Kind::Text if self.style.path().is_some() => self.track().w,
+            // What's cut off can be cut shorter.
+            Kind::Text if narrow && val(self.style.lines(), Num(0.0)).0 == 1.0 => 0.0,
             Kind::Text if narrow && !val(self.style.nowrap(), false) => self.shaped().min,
             Kind::Text => self.shaped().max,
             Kind::Input => if narrow { 0.0 } else { 48.0 * Window::unit() },
@@ -593,21 +596,54 @@ impl El {
         let up = || self.parent.upgrade().map_or_else(|| text.run(crate::reactive::ctx::<crate::theme::Type>).it().body, |p| p.text_style_for(text));
         let mut style = self.style.style().map_or_else(up, Val::get);
         if self.kind == Kind::Icon { return style }
-        if let Some(v) = self.style.size() { style.line *= v.get().0 / style.size; style.size = v.get().0 }
-        if let Some(v) = self.style.weight() { style.weight = v.get().0 }
+        self.style.restyle(&mut style);
         style
     }
     /// Whether this is a field that breaks its text into lines, rather than scrolling along them.
     pub(crate) fn wraps_text(&self) -> bool { self.multiline() && !val(self.style.nowrap(), false) }
     pub(crate) fn multiline(&self) -> bool { self.edit.is_some() && val(self.style.multiline(), false) }
     fn compute_shaped(self: &Rc<Self>) -> Shaped {
-        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => shape(&val(self.style.label(), "".into()), self.text_style()) }
+        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => {
+            let (text, base) = (val(self.style.label(), "".into()), self.text_style());
+            let Some(parts) = self.style.spans().map(Val::get) else { return shape(&text, base) };
+            let mut end = 0;
+            let parts: Vec<_> = parts.iter().map(|p| { end += p.text.get().len(); let mut s = p.style.style().map_or(base, Val::get); p.style.restyle(&mut s); (end, s) }).collect();
+            spans(&text, base, &parts)
+        } }
     }
+    /// What text stands on.
+    fn track(&self) -> Track { Track::new(&val(self.style.path(), "".into()), Window::unit(), val(self.style.from(), Num(0.0)).0, val(self.style.align(), Align::Start)) }
     fn compute_lines(self: &Rc<Self>) -> Shaped {
         let s = self.shaped();
-        if self.wraps_text() { return s.squeezed(self.inner_w()) }
+        if self.wraps_text() { return s.set(self.inner_w(), Set { anywhere: true, ..Set::default() }) }
+        if self.kind == Kind::Text {
+            let style = &self.style;
+            if style.path().is_some() { return (*s).clone().along(Rc::new(self.track())) }
+            if style.wrap().is_some() || style.align().is_some() || style.lines().is_some() || style.trim().is_some() {
+                let how = Set {
+                    wrap: if val(style.nowrap(), false) { Wrap::Off } else { val(style.wrap(), Wrap::On) },
+                    align: val(style.align(), Align::Start), lines: val(style.lines(), Num(0.0)).0.max(0.0) as usize, anywhere: false,
+                };
+                let s = if how.lines > 0 { (*s).clone().with_dots(self.text_style()) } else { (*s).clone() }.set(self.inner_w(), how);
+                return if val(style.trim(), false) { s.trimmed() } else { s }
+            }
+        }
         // The width came from this text unless a parent decided it; one line stays one line either way.
         if self.kind == Kind::Input || val(self.style.nowrap(), false) || s.min >= s.max || s.max <= self.inner_w() { if s.rtl() && self.kind == Kind::Text { s.broken(self.inner_w().max(s.max)) } else { (*s).clone() } } else { s.broken(self.inner_w()) }
+    }
+}
+
+impl crate::element::Style {
+    /// Applies whatever is said about text on its own.
+    fn restyle(&self, s: &mut crate::theme::TextStyle) {
+        if let Some(v) = self.size() { let v = v.get().0; (s.line, s.tracking, s.size) = (s.line * v / s.size, s.tracking * v / s.size, v) }
+        if let Some(v) = self.weight() { s.weight = v.get().0 }
+        if let Some(v) = self.leading() { s.line = v.get().0 }
+        if let Some(v) = self.tracking() { s.tracking = v.get().0 }
+        if let Some(v) = self.width() { s.width = v.get().0 }
+        if let Some(v) = self.slant() { s.slant = v.get().0 }
+        if let Some(v) = self.font() { s.font = crate::text::keep(&v.get()) }
+        if let Some(v) = self.features() { s.features = crate::text::keep(&v.get()) }
     }
 }
 

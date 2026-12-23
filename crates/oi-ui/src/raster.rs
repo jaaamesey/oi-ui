@@ -13,6 +13,7 @@ pub struct Path { lines: Vec<(Point, Point)>, start: Point, at: Point }
 impl Path {
     pub fn move_to(&mut self, p: Point) { (self.start, self.at) = (p, p) }
     pub fn line_to(&mut self, p: Point) { self.lines.push((self.at, p)); self.at = p }
+    pub fn lines(&self) -> &[(Point, Point)] { &self.lines }
     pub fn close(&mut self) { if self.at != self.start { self.line_to(self.start) } }
     pub fn quad_to(&mut self, c: Point, p: Point) {
         let a = self.at;
@@ -157,6 +158,75 @@ impl Path {
             ((half - d + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
         }).collect();
         Some(Mask { left, top, w: w as u32, h: h as u32, data })
+    }
+}
+
+impl Mask {
+    /// How far inside each pixel is and which way is out, in four bytes: 16 bits in 64ths of a pixel, then x and y.
+    /// Also how far in it gets. From the coverage, as the outlines of a letter may overlap.
+    pub fn field(&self) -> (Mask, f32) {
+        const PAD: usize = 2;
+        let (w, h) = (self.w as usize + 2 * PAD, self.h as usize + 2 * PAD);
+        const FAR: f32 = 1e10;
+        let (mut out_, mut in_) = (alloc::vec![FAR; w * h], alloc::vec![0.0f32; w * h]);
+        for (i, c) in self.data.iter().enumerate() {
+            let at = (i / self.w as usize + PAD) * w + i % self.w as usize + PAD;
+            // An edge pixel is as far from the edge as it's covered.
+            let d = 0.5 - *c as f32 / 255.0;
+            (out_[at], in_[at]) = match c { 0 => (FAR, 0.0), 255 => (0.0, FAR), _ => (d.max(0.0) * d.max(0.0), d.min(0.0) * d.min(0.0)) };
+        }
+        for g in [&mut out_, &mut in_] { spread(g, w, h) }
+        let far: Vec<f32> = out_.iter().zip(&in_).map(|(o, i)| libm::sqrtf(*i) - libm::sqrtf(*o)).collect();
+        let deep = far.iter().fold(0.0, |a: f32, b| a.max(*b));
+        // Smoothed, so that where the two sides of a stroke meet it's round rather than a crease.
+        let (mut soft, by) = (far.clone(), libm::roundf(deep * 0.3).max(1.0) as isize);
+        for (lines, step, n) in [(h, 1, w), (w, w, h)] {
+            for _ in 0..2 {
+                let was = soft.clone();
+                for line in 0..lines {
+                    let first = if step == 1 { line * w } else { line };
+                    let at = |i: isize| was[first + i.clamp(0, n as isize - 1) as usize * step];
+                    let mut sum: f32 = (-by..=by).map(at).sum();
+                    for i in 0..n as isize { soft[first + i as usize * step] = sum / (2 * by + 1) as f32; sum += at(i + by + 1) - at(i - by) }
+                }
+            }
+        }
+        let mut data = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let of = |x: usize, y: usize| soft[y.min(h - 1) * w + x.min(w - 1)];
+                let (dx, dy) = ((of(x.saturating_sub(1), y) - of(x + 1, y)) / 2.0, (of(x, y.saturating_sub(1)) - of(x, y + 1)) / 2.0);
+                data.extend(((far[y * w + x] * 64.0).clamp(-32000.0, 32000.0) as i16).wrapping_add(i16::MIN).to_be_bytes());
+                data.extend([dx, dy].map(|v| ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 255.0 + 0.5) as u8));
+            }
+        }
+        (Mask { left: self.left - PAD as i32, top: self.top - PAD as i32, w: w as u32 * 4, h: h as u32, data }, deep)
+    }
+}
+/// Squared distances to the nearest zero, rows then columns: each is the lowest of the parabolas standing on the others.
+/// Felzenszwalb and Huttenlocher.
+fn spread(g: &mut [f32], w: usize, h: usize) {
+    for (lines, step, n) in [(h, 1, w), (w, w, h)] {
+        let (mut on, mut from, mut f) = (alloc::vec![0usize; n], alloc::vec![0.0f32; n + 1], alloc::vec![0.0f32; n]);
+        for line in 0..lines {
+            let first = if step == 1 { line * w } else { line };
+            for (i, f) in f.iter_mut().enumerate() { *f = g[first + i * step] }
+            let mut k = 0;
+            (on[0], from[0], from[1]) = (0, f32::NEG_INFINITY, f32::INFINITY);
+            for q in 1..n {
+                let meet = |p: usize| ((f[q] - f[p]) / (q - p) as f32 + (q + p) as f32) / 2.0;
+                while k > 0 && meet(on[k]) <= from[k] { k -= 1 }
+                let s = meet(on[k]);
+                if s > from[k] { k += 1 }
+                (on[k], from[k], from[k + 1]) = (q, if k > 0 { s } else { f32::NEG_INFINITY }, f32::INFINITY);
+            }
+            let mut k = 0;
+            for i in 0..n {
+                while from[k + 1] < i as f32 { k += 1 }
+                let d = i as f32 - on[k] as f32;
+                g[first + i * step] = d * d + f[on[k]];
+            }
+        }
     }
 }
 

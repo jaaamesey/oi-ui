@@ -29,6 +29,10 @@ impl Color {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Paint { Flat(Color), Gradient(Gradient) }
 impl From<Color> for Paint { fn from(c: Color) -> Self { Paint::Flat(c) } }
+impl Paint {
+    /// Its colour, or the first of them.
+    pub fn first(&self) -> Color { match self { Paint::Flat(c) => *c, Paint::Gradient(g) => g.stops.first().map_or(Color::CLEAR, |s| s.0) } }
+}
 impl Default for Paint { fn default() -> Self { Paint::Flat(Color::CLEAR) } }
 
 /// Colours from one place to another, each with how far along it is from 0 to 1. In between they're mixed the way eyes
@@ -178,12 +182,23 @@ impl Default for Motions { fn default() -> Self { Motions { quick: spring(260, 0
 /// Size, line height and tracking in units, so 4 is 1rem. `font` is one of the names in the app's
 /// list of fonts, `"mono"` which is always there for code, or nothing for the usual ones.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct TextStyle { pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32, pub font: &'static str }
+pub struct TextStyle {
+    pub size: f32, pub line: f32, pub weight: f32, pub tracking: f32, pub font: &'static str,
+    /// How wide the letters are, in percent, if the font can change that. 0 leaves it to the font.
+    pub width: f32,
+    /// How many degrees they lean. A font that can't is slanted.
+    pub slant: f32,
+    /// The size to draw them for, in pixels, where a font has shapes for more than one. 0 is the size they are.
+    pub optical: f32,
+    /// OpenType features: `"tnum ss01 cv05=2 -liga"`.
+    pub features: &'static str,
+}
+impl TextStyle { pub const DEFAULT: TextStyle = style(4.0, 6.0, 400.0, 0.0); }
+impl Default for TextStyle { fn default() -> Self { Self::DEFAULT } }
 
 tokens!(/// Text styles.
     Type: TextStyle { display, headline, title, body, label, caption, code });
-const fn body() -> TextStyle { style(4.0, 6.0, 400.0, 0.0) }
-const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking, font: "" } }
+const fn style(size: f32, line: f32, weight: f32, tracking: f32) -> TextStyle { TextStyle { size, line, weight, tracking, font: "", width: 0.0, slant: 0.0, optical: 0.0, features: "" } }
 impl Type {
     fn each(mut self, f: impl Fn(&mut TextStyle)) -> Self {
         for s in [&mut self.display, &mut self.headline, &mut self.title, &mut self.body, &mut self.label, &mut self.caption, &mut self.code] { f(s) }
@@ -198,7 +213,7 @@ impl Default for Type {
     fn default() -> Self {
         Type {
             display: style(11.0, 13.0, 600.0, -0.25), headline: style(7.0, 9.0, 600.0, -0.1), title: style(5.0, 7.0, 600.0, 0.0),
-            body: body(), label: style(3.5, 5.0, 500.0, 0.02), caption: style(3.0, 4.0, 500.0, 0.05),
+            body: TextStyle::DEFAULT, label: style(3.5, 5.0, 500.0, 0.02), caption: style(3.0, 4.0, 500.0, 0.05),
             code: TextStyle { font: "mono", ..style(3.5, 5.5, 400.0, 0.0) },
         }
     }

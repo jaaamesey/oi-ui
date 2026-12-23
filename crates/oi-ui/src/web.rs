@@ -259,12 +259,12 @@ impl Module {
     }
 }
 pub(crate) fn shaper_font(ix: u16, data: &[u8]) { SHAPER.with(|s| s.borrow().as_ref().and_then(|m| { m.give(data)?; m.font.call1(&JsValue::NULL, &ix.into()).ok() })); }
-pub(crate) fn shape(text: &str, fonts: &[u16], weight: f32) -> (bool, Vec<Full>) {
+pub(crate) fn shape(text: &str, fonts: &[[u16; 2]], makes: &str) -> (bool, Vec<Full>) {
     SHAPER.with(|s| s.borrow().as_ref().and_then(|m| {
-        let mut input = text.as_bytes().to_vec();
-        input.extend(fonts.iter().flat_map(|f| f.to_le_bytes()));
+        let mut input = [text, makes].concat().into_bytes();
+        input.extend(fonts.iter().flatten().flat_map(|f| f.to_le_bytes()));
         m.give(&input)?;
-        let n = m.shape.call2(&JsValue::NULL, &(text.len() as u32).into(), &weight.into()).ok()?.as_f64()? as i32;
+        let n = m.shape.call2(&JsValue::NULL, &(text.len() as u32).into(), &(makes.len() as u32).into()).ok()?.as_f64()? as i32;
         let out = m.bytes(m.output.call0(&JsValue::NULL).ok()?, n.unsigned_abs() as usize * size_of::<Full>()).to_vec();
         let glyph = |g: &[u8]| { let v = |i: usize| i32::from_le_bytes([g[i * 4], g[i * 4 + 1], g[i * 4 + 2], g[i * 4 + 3]]); Full { font: v(0), id: v(1), at: v(2), level: v(3), advance: v(4), x: v(5), y: v(6) } };
         Some((n < 0, out.chunks_exact(size_of::<Full>()).map(glyph).collect()))

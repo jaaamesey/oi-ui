@@ -55,6 +55,8 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
 const TAGS: [&str; 12] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
+/// What part of a text can say.
+const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 6] = ["value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
@@ -109,14 +111,47 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             t.expect(">")?;
             if tag == "text" {
                 let mut parts = Vec::new();
+                // Ones inside it are parts with a style of their own.
+                let (mut spans, mut spanned) = (Vec::new(), false);
+                let plain = |parts: &mut Vec<Part>, spans: &mut Vec<TokenStream>| {
+                    if parts.is_empty() { return syn::Result::Ok(()) }
+                    let v = value(interpolate(&core::mem::take(parts))?, scope);
+                    spans.push(quote!(::oi_ui::element::span(#v, <::oi_ui::element::Props as ::core::default::Default>::default())));
+                    Ok(())
+                };
                 while !t.punct("</") {
+                    if t.punct("<") && matches!(t.peek(1), Some(TokenTree::Ident(i)) if i == "text") {
+                        plain(&mut parts, &mut spans)?;
+                        spanned = true;
+                        t.next(); t.next();
+                        let mut props = TokenStream::new();
+                        while !t.punct(">") {
+                            let prop = snake(&t.ident().map_err(|_| fail(t.span(), "expected a prop or `>`"))?);
+                            if !SPAN.contains(&prop.to_string().as_str()) { return Err(fail(prop.span(), &format!("part of a text can only have a look of its own: {}", SPAN.join(", ")))) }
+                            let v = builtin_value(t, scope, &prop)?;
+                            props.extend(quote_spanned!(prop.span()=> .#prop(#v)));
+                        }
+                        t.expect(">")?;
+                        let mut inner = Vec::new();
+                        while !t.punct("</") {
+                            if let Some(s) = string(t) { inner.push(Part::Text(s)) }
+                            else if let Some(mut g) = t.group('{') { inner.push(Part::Expr(syn::parse2(g.rest())?)) }
+                            else { return Err(fail(t.span(), "part of a text holds strings and `{values}`")) }
+                        }
+                        t.expect("</>")?;
+                        let v = value(interpolate(&inner)?, scope);
+                        spans.push(quote!(::oi_ui::element::span(#v, <::oi_ui::element::Props as ::core::default::Default>::default() #props)));
+                        continue
+                    }
                     if let Some(s) = string(t) { parts.push(Part::Text(s)) }
                     else if let Some(mut g) = t.group('{') { parts.push(Part::Expr(syn::parse2(g.rest())?)) }
-                    else { return Err(fail(t.span(), "`text` holds strings and `{values}`; use `v` or `h` to hold tags")) }
+                    else { return Err(fail(t.span(), "`text` holds strings, `{values}` and `<text>` with another style; use `v` or `h` to hold tags")) }
                 }
                 t.expect("</>")?;
-                let v = value(interpolate(&parts)?, scope);
-                props.extend(quote!(.label(#v)));
+                if spanned { plain(&mut parts, &mut spans)?; props.extend(quote!(.parts([#(#spans),*]))) } else {
+                    let v = value(interpolate(&parts)?, scope);
+                    props.extend(quote!(.label(#v)));
+                }
                 TokenStream::new()
             } else { close(t, scope, &name)? }
         };

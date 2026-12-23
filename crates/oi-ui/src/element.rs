@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, Paint, TextStyle}, window::Window};
+use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -29,6 +29,8 @@ impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) ->
 impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
 impl From<usize> for Num { fn from(v: usize) -> Self { Num(v as f32) } }
 impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
+/// A bare prop: all the way.
+impl From<bool> for Num { fn from(v: bool) -> Self { Num(v as u8 as f32) } }
 impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
 impl PartialEq<i32> for Num { fn eq(&self, o: &i32) -> bool { self.0 == *o as f32 } }
 impl PartialEq<f64> for Num { fn eq(&self, o: &f64) -> bool { self.0 == *o as f32 } }
@@ -119,6 +121,8 @@ pub mod kw {
     pub const stretch: Align = Align::Stretch;
     pub const between: Align = Align::Between;
     pub const both: Scroll = Scroll::Both;
+    pub const balance: Wrap = Wrap::Balance;
+    pub const pretty: Wrap = Wrap::Pretty;
     pub const cover: Fit = Fit::Cover;
     pub const contain: Fit = Fit::Contain;
     pub const inside: Edge = Edge::Inside;
@@ -199,7 +203,7 @@ pub struct Style(Box<[Prop]>, u128);
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
-    align: Align, justify: Align, place: Align, wrap: bool, scroll: Scroll, clip: bool,
+    align: Align, justify: Align, place: Align, wrap: Wrap, scroll: Scroll, clip: bool,
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
     bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
@@ -209,7 +213,11 @@ props! { {
     glass: Len,
     // How far round a stroke starts and how much of the way it goes, in turns.
     from: Num, sweep: Num,
-    color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
+    color: Paint, style: TextStyle, size: Num, weight: Num, strike: Num, underline: Num, nowrap: bool,
+    // The rest of a text's style, each like the `TextStyle` field of its name.
+    leading: Num, tracking: Num, font: Str, width: Num, slant: Num, features: Str,
+    // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
+    lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
@@ -289,7 +297,7 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
-    let style = { let bits = props.0.iter().fold(0, |b, p| b | p.bit()); Style(props.0.into_boxed_slice(), bits) };
+    let style = props.done();
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
     let (kind, layer) = if kind == Kind::Layer { (Kind::V, true) } else { (kind, false) };
@@ -354,6 +362,20 @@ const fn hash(s: &str) -> u64 { let (s, mut i, mut h) = (s.as_bytes(), 0, 0xcbf2
 pub trait NoWindow: Sized { fn window(self, _: Signal<crate::prelude::Window>) -> Self { self } }
 impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
+
+/// Part of a text, and how it differs from the rest.
+pub struct Span { pub text: Val<Str>, pub style: Style }
+pub type Spans = Rc<[Span]>;
+pub fn span(text: Val<Str>, props: Props) -> Span { Span { text, style: props.done() } }
+impl Props {
+    fn done(self) -> Style { let bits = self.0.iter().fold(0, |b, p| b | p.bit()); Style(self.0.into_boxed_slice(), bits) }
+    /// What a text says, in parts.
+    pub fn parts<const N: usize>(self, parts: [Span; N]) -> Self {
+        let parts: Spans = Rc::from(parts);
+        let all = parts.clone();
+        self.label(Val::of(move || all.iter().map(|p| p.text.get()).fold(alloc::string::String::new(), |s, t| s + &t).into())).spans(Val::Is(parts))
+    }
+}
 
 pub fn text(f: Val<Str>) { el(Kind::Text, Props::default().label(f), || ()) }
 

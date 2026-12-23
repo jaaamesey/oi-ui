@@ -47,7 +47,7 @@ fn build(n: &Node) {
     if stretch { p = p.place(Val::Is(Align::Stretch)) }
     if max { p = p.max_w(Val::Is(Len::U(30.0))) }
     if min { p = p.min_w(Val::Is(Len::U(10.0))) }
-    if wrap && n.kind == Kind::H { p = p.wrap(Val::Is(true)) }
+    if wrap && n.kind == Kind::H { p = p.wrap(Val::Is(true.into())) }
     if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(if wrap && n.kind == Kind::V { Scroll::Both } else { Scroll::Along })) }
     let p = tracks(p, n, n.asks * 5 + n.kids.len() as u64 * 3 + gap as u64);
     let (around, asks) = (space(), n.asks);
@@ -134,7 +134,7 @@ fn live(n: &Node, k: &Rc<Vec<Signal<u64>>>, at: usize) {
     if start { p = p.align(Val::Is(Align::Start)) }
     if fades { let own = knob(2); p = p.opacity(Val::of(move || Num((own() % 3) as f32 / 2.0))) }
     if moves { let own = knob(2); p = p.dx(Val::of(move || Len::U((own() % 5) as f32))) }
-    if wrap && n.kind == Kind::H { let own = knob(2); p = p.wrap(Val::of(move || own() % 2 == 0)) }
+    if wrap && n.kind == Kind::H { let own = knob(2); p = p.wrap(Val::of(move || (own() % 2 == 0).into())) }
     if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(Scroll::Along)) }
     let p = tracks(p, n, n.asks * 5 + n.kids.len() as u64 * 3 + gap as u64);
     let own = knob(3);

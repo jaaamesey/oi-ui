@@ -31,7 +31,7 @@ impl Edit {
     fn range(&self) -> Range<usize> { let (a, b) = self.at.get(); a.min(b)..a.max(b) }
     pub(crate) fn shape(&self, text: Str, style: TextStyle) -> Shaped {
         let (mut set, scale) = (self.set.borrow_mut(), scale());
-        let s = reshape(&text, style, set.as_ref().filter(|s| (s.1, s.2) == (style, scale)).map(|s| (&*s.0, &s.3)));
+        let s = reshape(&text, style, &[], set.as_ref().filter(|s| (s.1, s.2) == (style, scale)).map(|s| (&*s.0, &s.3)));
         *set = Some((text, style, scale, s.clone()));
         s
     }
@@ -212,9 +212,9 @@ impl El {
         }
         if empty {
             let hint = crate::text::shape(&val(self.style.placeholder(), "".into()), self.text_style());
-            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint, inks: Rc::new([]) });
+            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint.into(), stroke: 0.0, inks: Rc::new([]) });
         } else {
-            out.push(Item::Text { text: (*s).clone(), x: left, y: top, color, inks: self.inks() });
+            out.push(Item::Text { text: (*s).clone(), x: left, y: top, color: color.into(), stroke: 0.0, inks: self.inks() });
         }
         for (r, color) in val(self.style.marks(), Rc::new([])).iter() {
             let r = r.start.min(s.end())..r.end.min(s.end());

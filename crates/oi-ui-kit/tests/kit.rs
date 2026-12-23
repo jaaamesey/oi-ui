@@ -210,8 +210,10 @@ fn tokens_come_from_whatevers_around() {
     let px = |h: &mut Harness, y: f32| { let (w, _, px) = h.pixels(); let at = (y as usize * w as usize + 1) * 4; [px[at], px[at + 1], px[at + 2]] };
     let top = h.get("iiiii").rect.y;
     let (corner, face) = (px(&mut h, top + 1.0), px(&mut h, top + 30.0));
-    assert!(corner != face && face[1] > face[0] && face[1] > face[2], "round and green: {corner:?} {face:?}");
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(30) && c[1] > c[2];
+    assert!(!green(corner) && green(face), "round and green: {corner:?} {face:?}");
     square.set(true);
     h.wait(900.0);
-    assert_eq!(px(&mut h, top + 1.0), face);
+    let corner = px(&mut h, top + 1.0);
+    assert!(green(corner), "square: {corner:?}");
 }

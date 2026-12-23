@@ -225,7 +225,7 @@ mod emoji {
     }
     fn picture((data, shaper): &(&'static [u8], core::cell::RefCell<Shaper>), s: &str, px: f32, width: f32) -> Option<Mask> {
         // Flags and families are ligatures.
-        let id = shaper.borrow_mut().shape(s, &alloc::vec![0; s.chars().count()], 400.0).1.first()?.id;
+        let id = shaper.borrow_mut().shape(s, &alloc::vec![[0; 2]; s.chars().count()], "wght=400 |").1.first()?.id;
         let face = ttf_parser::Face::parse(data, 0).ok()?;
         let image = face.glyph_raster_image(ttf_parser::GlyphId(id as u16), u16::MAX)?;
         let mut d = png::Decoder::new(std::io::Cursor::new(image.data));

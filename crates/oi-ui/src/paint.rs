@@ -41,12 +41,14 @@ pub enum Item {
     /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
     Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Color },
     /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
-    Backdrop { rect: Rect, r: f32, blur: f32, glass: f32, squircle: bool },
+    /// Or through letters, whose text starts at the corner of `rect`.
+    Backdrop { rect: Rect, r: f32, blur: f32, glass: f32, squircle: bool, letters: Option<Shaped> },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
-    Text { text: Shaped, x: f32, y: f32, color: Color, inks: Inks },
-    Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
+    /// Only the outline of its letters if there's a `stroke`.
+    Text { text: Shaped, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
+    Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Paint },
     /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
     Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, squircle: bool },
 }
@@ -57,7 +59,7 @@ impl Item {
             Item::Clip(rect) | Item::Image { rect, .. } | Item::Gradient { rect, .. } | Item::Arc { rect, .. } | Item::Backdrop { rect, .. } => *rect,
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
-            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * 0.25),
+            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * if text.curved() { 1.0 } else { 0.25 }),
             Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
         }
     }
@@ -77,6 +79,13 @@ impl El {
         self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
     }
     pub(crate) fn inks(&self) -> Inks { val(self.style.inks(), Rc::new([])) }
+    /// The colours of the parts of a text that have one.
+    fn span_inks(&self, color: Color) -> Inks {
+        let Some(parts) = self.style.spans() else { return self.inks() };
+        let (mut at, mut out) = (0, Vec::new());
+        for p in parts.get().iter() { out.push((at, p.style.color().map_or(color, |c| c.get().first()))); at += p.text.get().len() }
+        out.into()
+    }
     pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
 
     pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
@@ -95,7 +104,12 @@ impl El {
             }
         }
         let (blur, glass) = (px(val(s.backdrop_blur(), Len::U(0.0))), px(val(s.glass(), Len::U(0.0))).max(0.0));
-        if blur > 0.0 || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: blur.max(0.25), glass, squircle }) }
+        if self.kind == Kind::Text && glass > 0.0 {
+            let ([left, top, ..], text) = (self.pad(), (*self.lines()).clone());
+            // As far as letters may stick out.
+            let rect = Rect::new(left, top, text.width(), text.height);
+            out.push(Item::Backdrop { rect, r: 0.0, blur: blur.max(0.25), glass, squircle, letters: Some(text) })
+        } else if blur > 0.0 || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: blur.max(0.25), glass, squircle, letters: None }) }
         match s.bg().map(Val::get) {
             Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
             Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, squircle }),
@@ -116,27 +130,38 @@ impl El {
             out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, squircle });
         }
         let [left, top, ..] = self.pad();
-        let color = || val(s.color(), self.ink());
+        let paint = || val(s.color(), self.ink().into());
+        let color = || paint().first();
         match self.kind {
             Kind::Text => {
                 let lines = self.lines();
-                let color = color();
-                out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color, inks: self.inks() });
-                let strike = val(s.strike(), Num(0.0)).0;
-                if strike > 0.0 {
-                    // The line crosses each line of text in turn as `strike` goes from 0 to 1.
-                    let mut left_to_draw = strike * lines.lines().map(|l| l.1).sum::<f32>();
-                    for (x, width, baseline) in lines.lines() {
-                        let w = left_to_draw.min(width).max(0.0);
+                let stroke = px(Len::U(val(s.stroke(), Num(0.0)).0));
+                let (paint, color) = (paint(), color());
+                // Letters of glass are only tinted if there's a colour.
+                if s.glass().is_none() || s.color().is_some() { out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color: paint, stroke, inks: self.span_inks(color) }) }
+                let mut under = |part: Range<usize>, share: f32, y: f32, thick: f32, color: Color| {
+                    let parts = lines.stretches(part);
+                    // The line crosses each line of text in turn.
+                    let mut to_go = share * parts.iter().map(|p| p.1).sum::<f32>();
+                    for (x, width, baseline) in parts {
+                        let w = to_go.min(width).max(0.0);
                         let x = if lines.rtl() { x + width - w } else { x };
-                        out.push(fill(Rect::new(left + x, top + baseline - lines.line_height() * 0.21, w, 1.5), 0.0, color));
-                        left_to_draw -= width;
+                        if w > 0.0 { out.push(fill(Rect::new(left + x, top + baseline + y, w, thick), 0.0, color)) }
+                        to_go -= width;
                     }
-                }
+                };
+                let ((below, thick), middle) = (lines.under(), -lines.line_height() * 0.21);
+                let mut lined = |s: &Style, part: Range<usize>, color: Color| for (share, y, thick) in [(s.underline(), below, thick.max(1.0)), (s.strike(), middle, 1.5)] {
+                    let share = val(share, Num(0.0)).0;
+                    if share > 0.0 && !lines.curved() { under(part.clone(), share, y, thick, color) }
+                };
+                lined(s, 0..usize::MAX, color);
+                let mut end = 0;
+                if let Some(parts) = s.spans() { for p in parts.get().iter() { let from = end; end += p.text.get().len(); lined(&p.style, from..end, p.style.color().map_or(color, |c| c.get().first())) } }
             }
             Kind::Input => self.paint_input(&mut out, left, top, color()),
             Kind::Icon => out.push(Item::Icon {
-                path: val(s.path(), "".into()), x: left, y: top, size: self.icon_size(), stroke: val(s.stroke(), Num(0.0)).0, color: color(),
+                path: val(s.path(), "".into()), x: left, y: top, size: self.icon_size(), stroke: val(s.stroke(), Num(0.0)).0, color: paint(),
             }),
             // A layer borrows its container's shape.
             Kind::Fill | Kind::Stroke => if let Some(p) = self.parent.upgrade() {
