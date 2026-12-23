@@ -17,8 +17,8 @@ jobs:
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}", restore-keys: check- }
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-noto-color-emoji
-      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
-      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless -- -D warnings
+      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,repl/headless
+      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless,repl/headless -- -D warnings
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}" }
@@ -32,7 +32,7 @@ jobs:
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}", restore-keys: window- }
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers sway grim wtype wl-clipboard dbus at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil libwayland-bin libwayland-dev wayland-protocols fonts-noto-color-emoji
-      - run: cargo build --workspace --bins --features todomvc/headless,gallery/headless
+      - run: cargo build --workspace --bins --features todomvc/headless,gallery/headless,repl/headless
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}" }

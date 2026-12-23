@@ -155,7 +155,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 if tokens.clone().into_iter().next().is_some_and(|t| t.to_string() == "await") {
                     let Pat::Ident(name) = &pat else { return Err(fail(pat.span(), "an awaited value goes in one name")) };
                     if !component { return Err(fail(pat.span(), "hooks can't `await`; do it in the component and pass the value")) }
-                    let work = rewrite::awaited(syn::parse2(tokens.into_iter().skip(1).collect())?, scope);
+                    let work = rewrite::expression(syn::parse2(tokens.into_iter().skip(1).collect())?, scope).0;
                     let task = format_ident!("__{}", name.ident);
                     out.extend(quote!(
                         let #task = ::oi_ui::task::start(move || true #(&& #needs.it().is_some())*, move || #work);

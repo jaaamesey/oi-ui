@@ -65,6 +65,7 @@ pub mod web;
 
 pub use font::Font;
 pub use list::List;
+pub use paint::{Inks, Marks};
 pub use oi_ui_macros::ui;
 pub use reactive::Signal;
 pub use str::Str;
@@ -72,7 +73,7 @@ pub use theme::Color;
 
 /// Everything an app needs in scope.
 pub mod prelude {
-    pub use crate::{Color, List, Signal, Str, ui, storage};
+    pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, ui, storage::{self, use_storage}};
     pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
 }
@@ -92,10 +93,10 @@ macro_rules! launch {
     (@ $app:ident, $fonts:expr) => {
         #[cfg(target_family = "wasm")]
         #[unsafe(no_mangle)]
-        pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| $crate::__component($app::props().window(window))) }
+        pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
         /// Opens the app in a window, until that's closed.
         #[cfg(not(target_family = "wasm"))]
-        pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| $crate::__component($app::props().window(window))) }
+        pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
     };
 }
 
@@ -106,13 +107,43 @@ fn log(message: &str) {
     std::eprintln!("oi-ui: {message}");
 }
 
+local!(static COPIED: core::cell::RefCell<Option<Str>> = core::cell::RefCell::new(None));
+/// Puts text on the clipboard. Browsers only allow it in answer to a click or a key.
+pub fn copy(text: impl Into<Str>) { COPIED.with(|c| *c.borrow_mut() = Some(text.into())) }
+/// What to put there, for hosts.
+pub(crate) fn copied() -> Option<Str> { COPIED.with(|c| c.borrow_mut().take()) }
+
+local!(static INSERTED: core::cell::RefCell<alloc::vec::Vec<Str>> = core::cell::RefCell::new(alloc::vec::Vec::new()));
+/// Types into whichever text field has focus, over what's selected. For keys drawn on the screen.
+pub fn insert(text: impl Into<Str>) { INSERTED.with(|c| c.borrow_mut().push(text.into())) }
+pub(crate) fn inserted() -> alloc::vec::Vec<Str> { INSERTED.with(|c| c.take()) }
+
 /// Small values that outlive the app. The browser's local storage on the web, and a file
 /// each in the user's data folder for an app with a window. Tests keep them in memory.
 pub mod storage {
     #[cfg(not(target_family = "wasm"))]
-    pub use crate::native::{load, save};
+    use crate::native as host;
     #[cfg(target_family = "wasm")]
-    pub use crate::web::{load, save};
+    use crate::web as host;
+    use crate::{Signal, Str, reactive::effect};
+    use core::cell::RefCell;
+
+    pub fn load(key: impl AsRef<str>) -> Option<Str> { host::load(key.as_ref()) }
+    pub fn save(key: impl AsRef<str>, value: impl AsRef<str>) { host::save(key.as_ref(), value.as_ref()) }
+    pub fn forget(key: impl AsRef<str>) { host::forget(key.as_ref()) }
+
+    /// Text that's kept under `key`, and starts as `default`. When the key changes it goes over to what's kept there.
+    pub fn use_storage(key: impl Into<Signal<Str>>, default: impl Into<Signal<Str>>) -> Signal<Str> {
+        let (key, default) = (key.into(), default.into());
+        let kept = move || load(&*key.peek()).unwrap_or_else(|| (*default.peek()).clone());
+        let (value, last) = (Signal::new(kept()), RefCell::new(key.peek()));
+        effect(move || {
+            let key = key.it();
+            if last.replace(key.clone()) != key { value.set(kept()) }
+            if value.it() == default.peek() { forget(&*key) } else { save(&*key, &*value.peek()) }
+        });
+        value
+    }
 }
 
 /// The README's example has to compile.

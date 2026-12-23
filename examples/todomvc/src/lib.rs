@@ -25,7 +25,7 @@ fn load() -> List<Todo> {
 }
 fn save(todos: &[Todo]) {
     let lines: Vec<String> = todos.iter().map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title)).collect();
-    storage::save("todos", &lines.join("\n"))
+    storage::save("todos", lines.join("\n"))
 }
 fn next_id(todos: List<Todo>) -> u32 { todos.snapshot().iter().map(|t| t.id + 1).max().unwrap_or(0) }
 
@@ -133,7 +133,7 @@ ui! {
                 <text w=fill style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
                 if roomy { <Filters show onShow /> }
                 <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
-                    <btn look={Look::Plain} disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
+                    <btn look=plain disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
                 </>
             </>
             if !roomy { <v place=center><Filters show onShow /></> }

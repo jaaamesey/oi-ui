@@ -462,6 +462,7 @@ impl<T> From<T> for Signal<T> { fn from(v: T) -> Self { Signal::new(v) } }
 impl From<i32> for Signal<Num> { fn from(v: i32) -> Self { Signal::new(v.into()) } }
 impl From<f64> for Signal<Num> { fn from(v: f64) -> Self { Signal::new(v.into()) } }
 impl From<&str> for Signal<Str> { fn from(v: &str) -> Self { Signal::new(v.into()) } }
+impl<T, const N: usize> From<[T; N]> for Signal<Vec<T>> { fn from(v: [T; N]) -> Self { Signal::new(v.into()) } }
 impl From<Signal<&'static str>> for Signal<Str> { fn from(v: Signal<&'static str>) -> Self { Signal::named("text", move || (*v.it()).into()) } }
 
 impl<T: 'static> Signal<T> {
@@ -510,6 +511,8 @@ impl<T: 'static> Signal<T> {
             let lenses = r.node(self.id).paths().iter().map(|p| (p.1, State::Dirty)).collect();
             r.stale(lenses);
         });
+        #[cfg(target_family = "wasm")]
+        crate::web::changed();
         flush();
     }
 

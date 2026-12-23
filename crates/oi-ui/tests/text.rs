@@ -7,7 +7,7 @@ fn show(fonts: &[Font], ui: impl Fn() + 'static) -> Harness { Harness::slow(Wind
 /// Somewhere to shape text, with every font it asks for.
 fn shaped(text: &str) -> Shaped {
     let mut h = show(font::ENGLISH, || ());
-    let style = |weight| TextStyle { size: 4.0, line: 6.0, weight, tracking: 0.0 };
+    let style = |weight| TextStyle { size: 4.0, line: 6.0, weight, tracking: 0.0, mono: false };
     for _ in 0..4 { let s = shape(text, style(400.0)); if !s.pending { return s } h.arrive(); }
     panic!("{text:?} never got its fonts")
 }
@@ -29,7 +29,7 @@ fn both_shapers_agree() {
         let _h = show(font::ENGLISH, || ());
         for t in &texts {
             let fonts = vec![0; t.chars().count()];
-            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, tracking: 0.0 });
+            let small = shape(t, TextStyle { size: 250.0, line: 300.0, weight, tracking: 0.0, mono: false });
             let (mut pen, small) = (0, glyphs(&small));
             let full = full.shape(t, &fonts, weight).1;
             assert_eq!(small.len(), full.len());
@@ -84,7 +84,7 @@ fn arabic_reads_from_the_right() {
     assert!(s.x_of(0) > s.x_of(end), "it starts at the right");
     assert!(s.step(4, false, true) > 4, "left is onwards");
     assert_eq!(s.step(4, true, false), 6, "deleting forward goes by reading order");
-    for at in [0, 4, 11, end] { assert_eq!(s.at_x(s.x_of(at)), at) }
+    for at in [0, 4, 11, end] { assert_eq!(s.at_x(0, s.x_of(at)), at) }
     // Letters join: the same letter differs by where it stands.
     let beh = glyphs(&shaped("ببب"));
     assert!(beh.iter().any(|g| g.id != beh[0].id));
@@ -150,7 +150,7 @@ fn a_lost_font_shows_boxes() {
     h.arrive();
     assert!(!font::loading());
     // The library's own list still has these letters.
-    assert_eq!(glyphs(&shape("ABC", TextStyle { size: 4.0, line: 6.0, weight: 400.0, tracking: 0.0 })).len(), 3);
+    assert_eq!(glyphs(&shape("ABC", TextStyle { size: 4.0, line: 6.0, weight: 400.0, tracking: 0.0, mono: false })).len(), 3);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 // Serves a built example and drives it in headless Chromium with software WebGPU.
 // Checks what headless Rust can't: real text input, focus, the accessibility mirror and the canvas itself.
 // Usage: node tools/browser.mjs [outdir] [url]
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { launch, serve } from "./serve.mjs";
@@ -15,9 +16,10 @@ const seen = new Set();
 
 // The page's mirror catches up once things stop moving, so this waits for it.
 async function until(check, what) {
-  for (let i = 0; i < 40; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
+  for (let i = 0; i < 120; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
   assert.fail(what);
 }
+const click_ = (page, at) => page.mouse.click(...at);
 const count = (l, n) => until(async () => (await l.count()) === n, `expected ${n} of ${l}`);
 
 // A canvas can be blank while everything around it works, so every picture must differ from the last.
@@ -34,8 +36,9 @@ async function shot(page, name) {
   seen.add(key);
 }
 
-async function open(options, at = url, ready = "TextField") {
+async function open(options, at = url, ready = "TextField", prepare = () => {}) {
   const page = await (await browser.newContext(options)).newPage();
+  await prepare(page);
   await page.addInitScript(() => {
     const focus = HTMLElement.prototype.focus;
     window.focused = 0;
@@ -139,6 +142,57 @@ try {
   assert(close_(await at(compass.x + compass.width / 2, compass.y + compass.height / 2), [255, 255, 255, 255]), "the SVG's hub is white");
   await pictures.page.close();
 
+  // The REPL, with stand-ins for the compiler and for what it makes. Not everything that's tested has one yet.
+  if (process.argv[3] || !existsSync("dist/repl")) console.log("no REPL here, so not testing it");
+  else for (const small of [false, true]) {
+    const stub = async (page) => {
+      await page.route("**/compiler.js", (r) => r.fulfill({ contentType: "text/javascript", body: `export async function compile(source, tell) {
+        tell({ stage: "Fetching", done: 1, total: 2 });
+        await new Promise((ok) => setTimeout(ok, 100));
+        if (source.includes("oops")) return { errors: [{ line: 2, col: 1, endLine: 2, endCol: 5, level: "error", message: "no such thing" }] };
+        return { wasm: new TextEncoder().encode(source.slice(0, 40)) };
+      }` }));
+      await page.route("**/preview.html", (r) => r.fulfill({ contentType: "text/html", body: `<body style="background:#def">nothing<script>
+        addEventListener("message", (e) => { document.body.textContent = new TextDecoder().decode(e.data.wasm); e.source.postMessage({ running: true }, "*") })</script>` }));
+    };
+    const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${server.url}repl/`, "Your code", stub);
+    const press = async (l) => small ? page.touchscreen.tap(...(await centre(l))) : click_(page, await centre(l));
+    const code = page.getByRole("textbox", { name: "Your code" }), hole = page.locator("#preview");
+    const shows = (t) => until(async () => (await page.frameLocator("#preview").locator("body").textContent()).includes(t), `the preview shows ${t}`);
+    await shows("use oi_ui");
+    if (small) { assert(!(await hole.isVisible()), "the code covers a phone"); await press(page.getByRole("radio", { name: "Preview" })) }
+    await until(() => hole.isVisible(), "the preview is there");
+    const [at, want] = [await hole.boundingBox(), await page.evaluate(() => [innerWidth, innerHeight])];
+    assert(at.width > want[0] * 0.4 && at.x + at.width <= want[0] && at.y + at.height <= want[1], JSON.stringify(at));
+    await shot(page, small ? "repl-phone-preview" : "repl");
+    if (small) await press(page.getByRole("radio", { name: "Code" }));
+    await press(code);
+    await until(() => code.evaluate((e) => e === document.activeElement), "the code has focus");
+    // The invisible field lies exactly over what's drawn, so the browser's caret goes where ours does.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("fn a() {");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("oops");
+    await until(async () => (await code.inputValue()) === "fn a() {\n    oops", "Enter indents");
+    if (small) { await press(page.getByRole("button", { name: "&", exact: true })); await until(async () => (await code.inputValue()).endsWith("oops&"), "keys on the screen type"); assert(await code.evaluate((e) => e === document.activeElement), "and leave the keyboard up") }
+    await shot(page, small ? "repl-phone-typing" : "repl-typing");
+    await press(page.getByRole("button", { name: "Run" }));
+    const issue = page.getByRole("button", { name: "Line 2: no such thing" });
+    await count(issue, 1);
+    await shot(page, small ? "repl-phone-problem" : "repl-problem");
+    await press(issue);
+    await until(() => code.evaluate((e) => e.selectionStart === 9), "a problem leads to its place");
+    await page.keyboard.press("ControlOrMeta+z");
+    await until(async () => !(await code.inputValue()).endsWith(small ? "&" : "oops"), "undo");
+    await press(page.getByRole("button", { name: "Copy a link" }));
+    await until(async () => (await page.evaluate(() => location.hash)).startsWith("#code="), "the link is in the address");
+    const typed = await code.inputValue();
+    await page.reload();
+    await page.waitForFunction(() => window.oi?.("see").includes("Your code"));
+    await until(async () => (await code.inputValue()) === typed, "a reload keeps the code");
+    await page.close();
+  }
+
   // Other scripts are fetched when some text needs them, and not before.
   const world = await open({ viewport: { width: 390, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
   const fetched = [];
@@ -201,10 +255,14 @@ try {
   };
   const zoom = () => phone.page.evaluate(() => visualViewport.scale);
   const before = await phone.see();
-  // Safari shows a picture we never drew in, unless it's handed one while zooming.
-  await phone.page.evaluate(() => { const p = GPUCanvasContext.prototype, f = p.getCurrentTexture; window.handed = 0; p.getCurrentTexture = function () { window.handed++; return f.call(this) } });
+  // It's the browser's business: we don't touch the canvas.
+  await phone.page.evaluate(() => {
+    window.touched = [];
+    for (const f of ["getCurrentTexture", "configure"]) { const p = GPUCanvasContext.prototype, was = p[f]; p[f] = function (...a) { window.touched.push(f); return was.apply(this, a) } }
+    new MutationObserver(() => window.touched.push("canvas")).observe(document.querySelector("canvas"), { attributes: true });
+  });
   await pinch(2);
-  assert(await phone.page.evaluate(() => window.handed) >= 4, "the picture is handed over again");
+  assert.deepEqual(await phone.page.evaluate(() => window.touched), [], "zooming leaves the canvas alone");
   assert(await zoom() > 1.5, "a pinch zooms in");
   await shot(phone.page, "web-zoomed");
   assert.equal(await phone.see(), before);

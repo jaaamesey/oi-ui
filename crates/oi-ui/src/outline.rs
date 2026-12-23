@@ -12,6 +12,8 @@ pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) { open(fo
 pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) { unreachable!() }
 pub fn load(key: &str) -> Option<Str> { unreachable!() }
 pub fn save(key: &str, value: &str) { unreachable!() }
+pub fn forget(key: &str) { unreachable!() }
+pub(crate) fn changed() { unreachable!() }
 pub(crate) fn warn(message: &str) { unreachable!() }
 pub(crate) fn schedule() { unreachable!() }
 pub(crate) fn shaper_font(ix: u16, data: &[u8]) { unreachable!() }

@@ -7,6 +7,7 @@ pub struct Str(Rc<str>);
 
 impl Default for Str { fn default() -> Self { "".into() } }
 impl Deref for Str { type Target = str; fn deref(&self) -> &str { &self.0 } }
+impl AsRef<str> for Str { fn as_ref(&self) -> &str { &self.0 } }
 impl fmt::Debug for Str { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(&**self, f) } }
 impl fmt::Display for Str { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.pad(self) } }
 impl From<&str> for Str { fn from(s: &str) -> Self { Str(s.into()) } }

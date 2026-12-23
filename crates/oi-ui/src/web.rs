@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Font, Signal, Str, coasting::Coasting, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use crate::{stage::Foreign, Font, Signal, Str, coasting::Coasting, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -18,8 +18,6 @@ struct Host {
     /// Lies over the canvas and takes the input. With a trackpad about it's a scroller with nothing to see
     /// in it, as only something that scrolls gets to hear when the fingers leave.
     pad: dom::HtmlElement, coasting: Coasting,
-    /// How many more times to hand over the same picture.
-    again: u8,
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
@@ -29,6 +27,8 @@ struct Host {
     synced: (f64, u64, Option<u32>),
     /// When a wheel last turned.
     wheeled: f64,
+    /// The page's own elements that show inside the interface, and where.
+    foreign: Vec<Foreign>,
 }
 
 /// The graphics device, and the canvas's connection to it.
@@ -62,7 +62,6 @@ fn reopen() {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
-local!(static PAGE: Cell<(i32, i32)> = Cell::new((0, 0)));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
 struct Quiet;
@@ -72,12 +71,15 @@ impl Drop for Quiet { fn drop(&mut self) { SYNCING.with(|s| s.set(false)) } }
 fn window() -> dom::Window { dom::window().unwrap() }
 fn document() -> dom::Document { window().document().unwrap() }
 fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> { HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f))) }
+/// Something changed. Within an event or a frame that's seen to, so only what the page's own code does asks for one.
+pub(crate) fn changed() { if HOST.with(|h| h.try_borrow().is_ok_and(|h| h.is_some())) { schedule() } }
 fn now() -> f64 { window().performance().map_or(0.0, |p| p.now()) }
 
 pub(crate) fn warn(message: &str) { dom::console::warn_1(&format!("oi-ui: {message}").into()) }
 
 fn store() -> Option<dom::Storage> { window().local_storage().ok().flatten() }
 pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::into) }
+pub fn forget(key: &str) { if let Some(s) = store() { let _ = s.remove_item(key); } }
 pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
 
 /// A picture the browser has decoded.
@@ -121,25 +123,25 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
     pad.append_child(&make("div", "height:2000000px")).unwrap();
     body.append_child(&pad).unwrap();
-    let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
+    let mirror = make("div", "position:fixed;inset:0;overflow:clip;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), again: 0, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
     listen();
-    ready_pad();
+    set_pad();
     frame(now());
     Ok(())
 }
 
 /// Gives the page a font of ours, so carets and handles in its fields fall where the drawn letters are.
 fn share_font(ix: usize) {
-    let Some((data, covers)) = font::ready(ix) else { return };
+    let Some((data, covers, mono)) = font::ready(ix) else { return };
     let of = dom::FontFaceDescriptors::new();
     of.set_weight("100 900");
     of.set_unicode_range(&covers);
-    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors("oi", data, &of) { let _ = document().fonts().add(&f); }
+    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(if mono { "oi-mono" } else { "oi" }, data, &of) { let _ = document().fonts().add(&f); }
 }
 
 /// Gets whatever text and pictures have asked for since last time.
@@ -310,13 +312,11 @@ fn zoomed() -> bool { window().visual_viewport().is_some_and(|v| v.scale() > 1.0
 fn measure(old: Window) -> Window {
     let w = window();
     let matches = |q| media(q).is_some_and(|m| m.matches());
-    let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-    // The visual viewport shrinks when an on-screen keyboard opens; the page doesn't.
-    let (vw, vh) = w.visual_viewport().map_or((number(w.inner_width()), number(w.inner_height())), |v| (v.width() * v.scale(), v.height() * v.scale()));
-    // Zooming in changes what's seen of the page, not its size, unless the page itself was resized.
-    let page = document().document_element().map_or((0, 0), |e| (e.client_width(), e.client_height()));
-    let same = PAGE.with(|p| p.replace(page)) == page;
-    let (vw, vh) = match zoomed() { false => (vw as f32, vh as f32), _ if same => (old.w, old.h), _ => (page.0 as f32, page.1 as f32) };
+    // The page keeps its size however far someone zooms in, which is the browser's business. Only an
+    // on-screen keyboard makes less of it visible.
+    let (vw, vh) = document().document_element().map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
+    let touch = matches("(pointer: coarse)");
+    let vh = match w.visual_viewport() { Some(_) if touch && zoomed() => old.h, Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32, _ => vh };
     let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
     let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
     let hash = w.location().hash().unwrap_or_default();
@@ -324,7 +324,8 @@ fn measure(old: Window) -> Window {
         w: vw, h: vh, scale: w.device_pixel_ratio() as f32,
         text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
         safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
-        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch: matches("(pointer: coarse)"),
+        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch,
+        address: format!("{}{}", w.location().origin().unwrap_or_default(), w.location().pathname().unwrap_or_default()).into(),
         route: hash.trim_start_matches('#').into(),
         ..old
     }
@@ -377,10 +378,13 @@ fn listen() {
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
     on(&pad, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
+        if zoomed() != ZOOMED.with(|z| z.replace(zoomed())) { set_pad() }
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
         let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
-        if smooth(&e) {
+        let dx = e.delta_x() as f32 * unit;
+        if dx.abs() > dy.abs() { send(Event::Slide { x, y, dx }) }
+        else if smooth(&e) {
             let coasting = host(|h| h.coasting.moved(e.time_stamp(), dy)).unwrap_or_default();
             if dy != 0.0 { send(Event::Pad { x, y, dy, coasting }) }
             if !tells_when_over() || zoomed() { lift_later() }
@@ -393,10 +397,14 @@ fn listen() {
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
         // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
         if e.is_composing() || e.key_code() == 229 { return }
-        let field = e.target().is_some_and(|t| t.dyn_ref::<dom::HtmlInputElement>().is_some());
+        let field = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok()).filter(|e| input_of(e).is_some());
+        let long = field.as_ref().is_some_and(|e| e.tag_name() == "TEXTAREA");
         let key = e.key();
-        let ours = if field { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown") };
-        if ours && !e.meta_key() { send(Event::Key { key: key.into(), shift: e.shift_key(), word: e.ctrl_key() || e.alt_key() }) }
+        // The browser would break the line itself, but not indent it.
+        let taken = long && (key == "Enter" || key == "Tab" && !(e.ctrl_key() || e.alt_key() || e.meta_key()) && host(|h| h.stage.focused().is_some_and(|f| f.style.indent().is_some())) == Some(true));
+        if taken { e.prevent_default() }
+        let ours = taken || if field.is_some() { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown") };
+        if ours && (taken || !e.meta_key()) { send(Event::Key { key: key.into(), shift: e.shift_key(), word: e.ctrl_key() || e.alt_key() || e.meta_key() }) }
     });
     on(&mirror, "input", |_: dom::Event| read_field());
     on(&document(), "selectionchange", |_: dom::Event| read_field());
@@ -407,31 +415,33 @@ fn listen() {
     on(&document(), "visibilitychange", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
-        ready_pad();
-        // Browsers put what they have on screen again while zooming.
-        host(|h| h.again = 3);
         host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
         // Draw now, so the canvas never shows a stretched old frame.
         frame(now());
     };
     on(&window(), "resize", resized);
     on(&window(), "hashchange", resized);
-    if let Some(v) = window().visual_viewport() {
-        on(&v, "resize", resized);
+    // Only for on-screen keyboards. Zooming in is no reason to do anything.
+    if let Some(v) = window().visual_viewport().filter(|_| media("(any-pointer: coarse)").is_some_and(|m| m.matches())) {
+        on(&v, "resize", move |e| if !zoomed() { resized(e) });
         // Browsers scroll to reveal a focused input; the canvas already shows it.
-        on(&v, "scroll", |_: dom::Event| if zoomed() { host(|h| h.again = 3); schedule() } else { window().scroll_to_with_x_and_y(0.0, 0.0) });
+        on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
     }
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }
 
+/// Has the pad scroll, or not: zoomed in, wheels should move the view instead. Fingers on a screen never scroll it.
+fn set_pad() {
+    let Some(pad) = host(|h| h.pad.clone()) else { return };
+    let to = if !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches()) { "scroll" } else { "clip" };
+    if pad.style().get_property_value("overflow").as_deref() != Ok(to) { pad.style().set_property("overflow", to).unwrap() }
+    ready_pad();
+}
 /// Puts the pad back in the middle, with room to scroll either way. False if it was there already.
 fn ready_pad() -> bool {
     const MIDDLE: i32 = 1_000_000;
     let Some(pad) = host(|h| h.pad.clone()) else { return false };
-    // Zoomed in, wheels move the view instead. Fingers on a screen never scroll it.
-    let scrolls = !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches());
-    pad.style().set_property("overflow", if scrolls { "scroll" } else { "clip" }).unwrap();
-    let moved = scrolls && pad.scroll_top() != MIDDLE;
+    let moved = pad.style().get_property_value("overflow").as_deref() == Ok("scroll") && pad.scroll_top() != MIDDLE;
     if moved { pad.set_scroll_top(MIDDLE) }
     moved
 }
@@ -452,7 +462,7 @@ fn smooth(e: &dom::WheelEvent) -> bool {
     if smooth { SMOOTH.with(|s| s.set(e.time_stamp())) }
     smooth
 }
-local!(static WEBKIT: bool = js_sys::Reflect::has(&window(), &"GestureEvent".into()).unwrap_or(false));
+local!(static ZOOMED: Cell<bool> = Cell::new(false));
 local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
 
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
@@ -464,7 +474,7 @@ fn to_bytes(s: &str, units: u32) -> usize {
 }
 fn to_units(s: &str, bytes: usize) -> u32 { s[..s.floor_char_boundary(bytes)].encode_utf16().count() as u32 }
 
-fn active() -> Option<dom::HtmlInputElement> { document().active_element()?.dyn_into().ok() }
+fn active() -> Option<dom::HtmlInputElement> { let e = document().active_element()?; input_of(&e).cloned() }
 
 /// Passes the focused input's text and selection on, if either moved.
 fn read_field() {
@@ -477,7 +487,7 @@ fn read_field() {
     let (anchor, focus) = if backward { (b, a) } else { (a, b) };
     let known = host(|h| h.stage.focused().is_some_and(|f| {
         let edit = f.edit.as_ref();
-        f.style.value().is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| (*e.anchor.peek(), *e.focus.peek()) == (anchor, focus))
+        f.style.value().is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| *e.at.peek() == (anchor, focus))
     }));
     if known == Some(false) { send(Event::Edit { value: value.into(), anchor, focus }) }
 }
@@ -486,6 +496,7 @@ fn send(e: Event) {
     host(|h| {
         if matches!(e, Event::Wheel { .. } | Event::Pad { .. }) { h.wheeled = now() }
         h.stage.event(e, now());
+        if let Some(t) = crate::copied() && let Ok(done) = write_text(&t) { wasm_bindgen_futures::spawn_local(async { let _ = JsFuture::from(done).await; }) }
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.
         if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() { h.sync(now()) } else { h.sync_focus() }
@@ -506,12 +517,13 @@ fn frame(t: f64) {
     host(|h| {
         if h.screen.is_none() { return }
         h.draw(t);
+        h.place_foreign();
         let moving = h.stage.is_dirty();
         // Describing every step of a movement would cost more than drawing it.
         // A wheel moves in steps, each of which looks like the last.
         let wheeling = t - h.wheeled < 120.0;
         if !(moving || wheeling) || t - h.synced.0 > 150.0 { h.sync(t) }
-        if moving || h.again > 0 { return schedule() }
+        if moving { return schedule() }
         if wheeling { after(130) }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
@@ -525,9 +537,8 @@ impl Host {
     fn draw(&mut self, t: f64) {
         let Some(Screen { gpu, surface, config }) = &mut self.screen else { return };
         let drawn = self.stage.draw(t);
-        // Safari keeps a few pictures and shows whichever is next when it has to put the canvas on screen
-        // again, as it does while zooming. One we never drew in is black, so all of them get the latest.
-        self.again = match &drawn { Some(d) => { gpu.draw(d); if WEBKIT.with(|w| *w) { 3 } else { 0 } } None if self.again == 0 => return, None => self.again - 1 };
+        let Some(d) = &drawn else { return };
+        gpu.draw(d);
         let Some(target) = &gpu.target else { return };
         let (w, h) = (target.width(), target.height());
         if (config.width, config.height) != (w, h) {
@@ -548,6 +559,22 @@ impl Host {
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
         gpu.queue().submit([e.finish()]);
         gpu.queue().present(texture);
+    }
+
+    /// Lays the page's own elements over the places kept for them.
+    fn place_foreign(&mut self) {
+        let now = self.stage.foreign();
+        if now == self.foreign { return }
+        let find = |f: &Foreign| document().get_element_by_id(&f.name).map(|e| e.unchecked_into::<dom::HtmlElement>());
+        for f in self.foreign.iter().filter(|f| !now.iter().any(|n| n.name == f.name)) { if let Some(e) = find(f) { e.style().set_property("visibility", "hidden").unwrap() } }
+        for f in &now {
+            let Some(e) = find(f) else { continue };
+            let (r, c) = (f.rect, f.clip);
+            let _ = e.remove_attribute("hidden");
+            e.set_attribute("style", &format!("position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
+                r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r)).unwrap()
+        }
+        self.foreign = now
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
@@ -594,10 +621,10 @@ impl Host {
             o.set_prevent_scroll(true);
             let _ = e.focus_with_options(&o);
         }
-        let (Some(input), Some(edit)) = (e.dyn_ref::<dom::HtmlInputElement>(), &f.edit) else { return };
+        let (Some(input), Some(edit)) = (input_of(e), &f.edit) else { return };
         let value = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
-        if input.value() != *value { input.set_value(&value) }
-        let (a, b) = (to_units(&value, *edit.anchor.peek()), to_units(&value, *edit.focus.peek()));
+        put(input, &value);
+        let (a, b) = { let (a, b) = *edit.at.peek(); (to_units(&value, a), to_units(&value, b)) };
         let want = (Some(a.min(b)), Some(a.max(b)));
         if (input.selection_start().ok().flatten(), input.selection_end().ok().flatten()) != want {
             let _ = input.set_selection_range_with_direction(a.min(b), a.max(b), if b < a { "backward" } else { "forward" });
@@ -608,24 +635,30 @@ impl Host {
 fn create(n: &Node) -> dom::HtmlElement {
     let (tag, role) = match n.role {
         Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
+        Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => ("textarea", ""),
         Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"), Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),
     };
     let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
-    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;pointer-events:none").unwrap();
+    e.set_attribute("style", "position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none").unwrap();
     e.set_attribute("data-oi", &n.id.to_string()).unwrap();
     if !role.is_empty() { e.set_attribute("role", role).unwrap() }
     if n.role == Role::TextField {
         if media("(pointer: coarse)").is_some_and(|m| m.matches()) { for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] { e.style().set_property(k, v).unwrap() } }
-        for (k, v) in [("type", "text"), ("dir", "auto"), ("autocomplete", "off"), ("enterkeyhint", "done")] { e.set_attribute(k, v).unwrap() }
+        let (multiline, code) = n.field.as_ref().map_or((false, false), |f| (f.multiline, f.code));
+        for (k, v) in [("dir", "auto"), ("autocomplete", "off"), if multiline { ("wrap", "soft") } else { ("type", "text") }, ("enterkeyhint", if multiline { "enter" } else { "done" })] { e.set_attribute(k, v).unwrap() }
+        if code { for (k, v) in [("spellcheck", "false"), ("autocapitalize", "off"), ("autocorrect", "off")] { e.set_attribute(k, v).unwrap() } }
     }
     e
 }
 
 fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
-    let sides = |r: Rect| [("left", r.x), ("top", r.y), ("width", r.w), ("height", r.h)];
-    let before = old.map(|o| sides(o.rect));
-    for (i, (k, v)) in sides(n.rect).into_iter().enumerate() {
+    // Phones zoom in on fields with text smaller than 16px, so those have it at 16 and are shrunk as a whole.
+    let shrink = |n: &Node| n.field.as_ref().map_or(1.0, |f| (f.size / 16.0).min(1.0));
+    let k = shrink(n);
+    let sides = |n: &Node| [("left", n.rect.x), ("top", n.rect.y), ("width", n.rect.w / shrink(n)), ("height", n.rect.h / shrink(n))];
+    let before = old.map(sides);
+    for (i, (k, v)) in sides(n).into_iter().enumerate() {
         if before.is_none_or(|b| b[i].1 != v) { e.style().set_property(k, &format!("{v}px")).unwrap() }
     }
     if old.is_none_or(|o| o.label != n.label) {
@@ -636,13 +669,42 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         }
     }
     if let Some(f) = n.field.as_ref().filter(|_| old.is_none_or(|o| o.field != n.field)) {
-        // Phones zoom in on fields with text smaller than 16px.
-        let all = [("font", format!("{} {}px oi,sans-serif", f.weight, f.size.max(16.0))), ("letter-spacing", format!("{}px", f.tracking)), ("padding", format!("0 {}px 0 {}px", f.right, f.left))];
+        let [left, top, right, bottom] = f.pad.map(|v| v / k);
+        // One line sits in the middle by itself.
+        let (top, bottom, height) = if f.multiline { (top, bottom, format!("{}px", f.height / k)) } else { (0.0, 0.0, "normal".into()) };
+        let all = [
+            ("font", format!("{} {}px/{height} {}", f.weight, f.size / k, if f.mono { "oi-mono,oi,monospace" } else { "oi,sans-serif" })), ("letter-spacing", format!("{}px", f.tracking / k)),
+            ("padding", format!("{top}px {right}px {bottom}px {left}px")), ("transform", if k < 1.0 { format!("scale({k})") } else { "none".into() }), ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
+        ];
         for (k, v) in all { e.style().set_property(k, &v).unwrap() }
+        e.set_scroll_left(libm::roundf(f.shift / k) as i32);
     }
     if let Some(c) = n.checked { e.set_attribute("aria-checked", if c { "true" } else { "false" }).unwrap() }
     if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); }
-    if let (Some(v), Some(i)) = (&n.value, e.dyn_ref::<dom::HtmlInputElement>()) && i.value() != **v { i.set_value(v) }
+    if let (Some(v), Some(i)) = (&n.value, input_of(e)) { put(i, v) }
+}
+
+/// An element as a text field, if it is one. The two kinds have everything we use in common.
+fn input_of(e: &dom::Element) -> Option<&dom::HtmlInputElement> { matches!(&*e.tag_name(), "INPUT" | "TEXTAREA").then(|| e.unchecked_ref()) }
+/// Changes what a field says. In a long one as if it had been typed, so the browser can still undo what came before.
+fn put(i: &dom::HtmlInputElement, value: &str) {
+    let old = i.value();
+    if old == value { return }
+    if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
+        let front = old.chars().zip(value.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum::<usize>();
+        let back = old[front..].chars().rev().zip(value[front..].chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum::<usize>();
+        let new = &value[front..value.len() - back];
+        let _ = i.set_selection_range(to_units(&old, front), to_units(&old, old.len() - back));
+        exec_command(if new.is_empty() { "delete" } else { "insertText" }, false, new);
+    }
+    if i.value() != value { i.set_value(value) }
+}
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = document, js_name = execCommand)]
+    fn exec_command(name: &str, ui: bool, text: &str) -> bool;
+    #[wasm_bindgen(js_namespace = ["navigator", "clipboard"], js_name = writeText, catch)]
+    fn write_text(text: &str) -> Result<js_sys::Promise, JsValue>;
 }
 
 /// The same text views the headless tools print, for agents driving a real browser: `oi("tree")`.

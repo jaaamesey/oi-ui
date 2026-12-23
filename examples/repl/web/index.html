@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f3fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111117" media="(prefers-color-scheme: dark)">
+<title>oi repl</title>
+<link rel="icon" href="data:,">
+<link rel="modulepreload" href="./app.js">
+<link rel="preload" href="./app_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<style>
+  :root {
+    --oi-left: env(safe-area-inset-left); --oi-top: env(safe-area-inset-top);
+    --oi-right: env(safe-area-inset-right); --oi-bottom: env(safe-area-inset-bottom);
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #f4f3fa; -webkit-text-size-adjust: none }
+  @media (prefers-color-scheme: dark) { html, body { background: #111117 } }
+</style>
+<iframe id="preview" title="Preview" src="./preview.html" sandbox="allow-scripts" hidden></iframe>
+<script type="module">
+  import init, { oi } from "./app.js";
+  const app = await init();
+  app.oi_main();
+  window.oi = oi; // Text views of the interface, for agents: oi("see"), oi("tree"), oi("why #12.w")
+</script>
+</html>

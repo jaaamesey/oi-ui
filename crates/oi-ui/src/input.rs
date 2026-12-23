@@ -1,27 +1,40 @@
 //! Text editing and scrolling: state that lives on elements.
-use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, word_around, word_from}, theme::{Color, Palette}, window::Live};
-use alloc::{format, rc::{Rc, Weak}, vec::Vec};
+use crate::{Str, animate::clocks, element::*, layout::val, paint::{Item, Rect}, reactive::Signal, text::{Shaped, reshape, scale, word_around, word_from}, theme::{Color, Palette, TextStyle}, window::Live};
+use alloc::{format, rc::{Rc, Weak}, string::String, vec::Vec};
 use core::{cell::{Cell, RefCell}, ops::Range};
 
 /// Caret and selection of one text field, as byte offsets into its value.
 pub struct Edit {
-    pub anchor: Signal<usize>, pub focus: Signal<usize>, shift: Cell<f32>,
+    /// Where the selection was started, and where the caret is. An app that binds `selection` has it too.
+    pub at: Signal<(usize, usize)>,
+    /// How far the text has moved left to show what doesn't fit.
+    shift: Signal<f32>,
+    /// How far along the caret wants to be while it goes up and down.
+    goal: Cell<Option<f32>>,
     /// What an input method is still working on, which is underlined.
     marked: Signal<(usize, usize)>,
     history: RefCell<History>,
+    /// The text as it was last set, and how, so an edit only sets the lines it changed.
+    set: RefCell<Option<(Str, TextStyle, f32, Shaped)>>,
 }
 /// Undo and redo, for hosts without a native text input.
 #[derive(Default)]
 struct History { past: Vec<(Str, usize)>, future: Vec<(Str, usize)>, /** The value as we left it. If the app changed it since, there's nothing to go back to. */ left: Str, /** Whether the last change was typing, which is undone a word at a time. */ typing: bool }
 
 impl Edit {
-    pub(crate) fn new() -> Self { Edit { anchor: Signal::new(0), focus: Signal::new(0), shift: Cell::new(0.0), marked: Signal::new((0, 0)), history: Default::default() } }
+    pub(crate) fn new(at: Option<Signal<(usize, usize)>>) -> Self { Edit { at: at.unwrap_or_else(|| Signal::new((0, 0))), shift: Signal::new(0.0), goal: Cell::new(None), marked: Signal::new((0, 0)), history: Default::default(), set: RefCell::new(None) } }
     pub fn select(&self, anchor: usize, focus: usize) {
-        if *self.anchor.peek() != anchor { self.anchor.set(anchor) }
-        if *self.focus.peek() != focus { self.focus.set(focus) }
+        self.goal.set(None);
+        if *self.at.peek() != (anchor, focus) { self.at.set((anchor, focus)) }
         clocks().blink.set(true);
     }
-    fn range(&self) -> Range<usize> { let (a, b) = (self.anchor.get(), self.focus.get()); a.min(b)..a.max(b) }
+    fn range(&self) -> Range<usize> { let (a, b) = self.at.get(); a.min(b)..a.max(b) }
+    pub(crate) fn shape(&self, text: Str, style: TextStyle) -> Shaped {
+        let (mut set, scale) = (self.set.borrow_mut(), scale());
+        let s = reshape(&text, style, set.as_ref().filter(|s| (s.1, s.2) == (style, scale)).map(|s| (&*s.0, &s.3)));
+        *set = Some((text, style, scale, s.clone()));
+        s
+    }
 }
 
 local!(static WANTED: RefCell<Option<Weak<El>>> = RefCell::new(None));
@@ -45,8 +58,8 @@ impl El {
         if new != old && edit.marked.peek().0 == edit.marked.peek().1 {
             let mut h = edit.history.borrow_mut();
             if h.left != old { *h = History::default() }
-            let typing = r.is_empty() && text.chars().count() == 1 && !text.starts_with(' ');
-            if !(typing && h.typing) { h.past.push((old.clone(), *edit.focus.peek())) }
+            let typing = r.is_empty() && text.chars().count() == 1 && !text.starts_with([' ', '\n']);
+            if !(typing && h.typing) { h.past.push((old.clone(), edit.at.peek().1)) }
             h.typing = typing;
             h.future.clear();
             h.left = new.clone();
@@ -58,7 +71,7 @@ impl El {
     pub(crate) fn settle(&self) { if let Some(e) = &self.edit && e.marked.peek().0 != e.marked.peek().1 { e.marked.set((0, 0)) } }
     fn step_back(&self, redo: bool) {
         let (Some(edit), Some(value)) = (&self.edit, self.style.value()) else { return };
-        let (old, at) = (self.text_value(), *edit.focus.peek());
+        let (old, at) = (self.text_value(), edit.at.peek().1);
         let mut h = edit.history.borrow_mut();
         if h.left != old { *h = History::default() }
         let Some((text, to)) = (if redo { h.future.pop() } else { h.past.pop() }) else { return };
@@ -88,29 +101,74 @@ impl El {
     }
     /// The caret, in the element's own coordinates.
     pub(crate) fn caret_rect(self: &Rc<Self>) -> Rect {
-        let (s, p) = (self.shaped(), self.pad());
-        let edit = self.edit.as_ref();
-        let at = edit.map_or(0, |e| *e.focus.peek());
-        Rect::new(p[0] + self.text_start(&s, self.room()) + s.x_of(at) - edit.map_or(0.0, |e| e.shift.get()), p[1], 1.5, s.height)
+        let (s, p) = (self.lines(), self.pad());
+        let at = self.edit.as_ref().map_or(0, |e| e.at.peek().1);
+        Rect::new(p[0] + self.text_start(&s) + s.x_of(at) - self.shift(), p[1] + s.row_of(at) as f32 * s.line_height(), 1.5, s.line_height())
     }
 
     /// Editing keys, for hosts without a native text input. Returns whether the key was used.
     pub(crate) fn edit_key(self: &Rc<Self>, key: &str, shift: bool, word: bool) -> bool {
         let Some(edit) = &self.edit else { return false };
-        let (s, text, at, from) = (self.shaped(), self.text_value(), *edit.focus.peek(), *edit.anchor.peek());
+        let (s, text, (from, at)) = (self.lines(), self.text_value(), *edit.at.peek());
         let go = |to: usize| edit.select(if shift { from } else { to }, to);
+        let multiline = self.multiline();
         match key {
             "ArrowLeft" | "ArrowRight" if word => go(word_from(&text, at, (key == "ArrowRight") != s.rtl())),
             // Letting go of a selection leaves the caret at that end of it.
-            "ArrowLeft" | "ArrowRight" if at != from && !shift => { let (a, b) = (from.min(at), from.max(at)); go(if (key == "ArrowLeft") == (s.x_of(a) <= s.x_of(b)) { a } else { b }) }
+            "ArrowLeft" | "ArrowRight" if at != from && !shift => { let (a, b) = (from.min(at), from.max(at)); let first = s.row_of(a) != s.row_of(b) || s.x_of(a) <= s.x_of(b); go(if (key == "ArrowLeft") == first { a } else { b }) }
             "ArrowLeft" | "ArrowRight" => go(s.step(at, key == "ArrowRight", true)),
-            "Home" => go(0),
-            "End" => go(text.len()),
+            "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" if multiline => {
+                let (row, x) = (s.row_of(at), edit.goal.get().unwrap_or_else(|| s.x_of(at)));
+                let by = if key.starts_with("Page") { (self.view_h() / s.line_height()) as usize } else { 1 }.max(1);
+                // Up from the first line is its start, and down from the last its end.
+                go(if key.ends_with("Up") { row.checked_sub(by).map_or(0, |r| s.at_x(r, x)) } else if row + by < s.row_count() { s.at_x(row + by, x) } else { text.len() });
+                edit.goal.set(Some(x));
+            }
+            "Home" | "End" if word || !multiline => go(if key == "Home" { 0 } else { text.len() }),
+            "End" => go(s.row_range(s.row_of(at)).end),
+            // The first letter, and then the very start.
+            "Home" => { let r = s.row_range(s.row_of(at)); let first = r.start + indent(&text[r.clone()]).len(); go(if at == first { r.start } else { first }) }
             "a" if word => edit.select(0, text.len()),
             "z" | "Z" | "y" if word => self.step_back(shift || key == "y"),
+            "Enter" if multiline && !word => {
+                let r = edit.range();
+                let start = line_start(&text, r.start);
+                let mut new = format!("\n{}", indent(&text[start..r.start]));
+                if let Some(step) = self.style.indent() {
+                    let (opens, closes) = (text[..r.start].ends_with(['{', '(', '[', '>', '=']) && !text[..r.start].ends_with("/>"), text[r.end..].starts_with(['}', ')', ']']) || text[r.end..].starts_with("</"));
+                    let outer = new.len();
+                    if opens { new.push_str(&step.get()) }
+                    if opens && closes {
+                        // What closes goes on a line of its own.
+                        let caret = r.start + new.len();
+                        let outer: Str = new[..outer].into();
+                        new.push_str(&outer);
+                        self.insert(&new);
+                        edit.select(caret, caret);
+                        return true
+                    }
+                }
+                self.insert(&new)
+            }
+            "Tab" if !word && let Some(step) = self.style.indent() => {
+                let (step, r) = (step.get(), edit.range());
+                if !shift && !text[r.clone()].contains('\n') { self.insert(&step); return true }
+                let start = line_start(&text, r.start);
+                // A line that's only touched at its start isn't part of it.
+                let end = if r.end > r.start && text[..r.end].ends_with('\n') { r.end - 1 } else { r.end };
+                let end = text[end..].find('\n').map_or(text.len(), |i| end + i);
+                let new: Vec<String> = text[start..end].split('\n').map(|l| if shift { l[indent(l).len().min(step.len())..].into() } else if l.is_empty() { String::new() } else { format!("{step}{l}") }).collect();
+                let new = new.join("\n");
+                let caret = (r.start + new.len()).saturating_sub(end - start).max(start);
+                edit.select(start, end);
+                self.insert(&new);
+                if r.is_empty() { edit.select(caret, caret) } else { edit.select(start, start + new.len()) }
+            }
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
-                if at == from { edit.select(at, if word { word_from(&text, at, on) } else { s.step(at, on, false) }) }
+                // Back over a step of indent at once.
+                let step = self.style.indent().map(|i| i.get()).filter(|i| !on && !i.is_empty() && { let before = &text[line_start(&text, at)..at]; !before.is_empty() && before.len() % i.len() == 0 && before.trim_start().is_empty() });
+                if at == from { edit.select(at, if word { word_from(&text, at, on) } else if let Some(i) = step { at - i.len() } else { s.step(at, on, false) }) }
                 self.insert("")
             }
             _ => return false,
@@ -119,56 +177,75 @@ impl El {
     }
 
     /// Where a field's text starts: against the right if it reads that way and there's room.
-    fn text_start(self: &Rc<Self>, s: &Shaped, room: f32) -> f32 { if s.rtl() { (room - s.max - 2.0).max(0.0) } else { 0.0 } }
+    fn text_start(self: &Rc<Self>, s: &Shaped) -> f32 { if s.rtl() && !self.wraps_text() { (self.room() - s.max - 2.0).max(0.0) } else { 0.0 } }
     fn room(self: &Rc<Self>) -> f32 { let p = self.pad(); (self.w() - p[0] - p[2]).max(0.0) }
+    /// How tall the part that shows is, inside whatever scrolls it.
+    fn view_h(self: &Rc<Self>) -> f32 { core::iter::successors(self.parent.upgrade(), |p| p.parent.upgrade()).find(|p| p.scroll.is_some()).map_or(self.h(), |p| p.h().min(self.h())) }
+    /// How far the text can move left. The caret takes some room at the end.
+    fn shift_max(self: &Rc<Self>) -> f32 { if self.wraps_text() { 0.0 } else { (self.shaped().reach() + 2.0 - self.room()).max(0.0) } }
+    pub(crate) fn shift(self: &Rc<Self>) -> f32 { self.edit.as_ref().map_or(0.0, |e| e.shift.get().min(self.shift_max())) }
+    /// Moves the text sideways. False if it can't go that way.
+    pub(crate) fn shift_by(self: &Rc<Self>, by: f32) -> bool {
+        let (Some(edit), old) = (&self.edit, self.shift()) else { return false };
+        let new = (old + by).clamp(0.0, self.shift_max());
+        if new != old { edit.shift.set(new) }
+        new != old
+    }
 
     /// Text offset under a point in the element's own coordinates.
-    pub(crate) fn offset_at(self: &Rc<Self>, x: f32) -> usize {
-        let (s, shift) = (self.shaped(), self.edit.as_ref().map_or(0.0, |e| e.shift.get()));
-        s.at_x(x - self.pad()[0] + shift - self.text_start(&s, self.room()))
+    pub(crate) fn offset_at(self: &Rc<Self>, x: f32, y: f32) -> usize {
+        let (s, p) = (self.lines(), self.pad());
+        s.at_x(s.row_at(y - p[1]), x - p[0] + self.shift() - self.text_start(&s))
     }
-    pub(crate) fn word_at(self: &Rc<Self>, x: f32) -> Range<usize> { word_around(&self.text_value(), self.offset_at(x)) }
+    pub(crate) fn word_at(self: &Rc<Self>, x: f32, y: f32) -> Range<usize> { word_around(&self.text_value(), self.offset_at(x, y)) }
 
     pub(crate) fn paint_input(self: &Rc<Self>, out: &mut Vec<Item>, left: f32, top: f32, color: Color) {
         let edit = self.edit.as_ref().unwrap();
-        let s = self.shaped();
+        let s = self.lines();
         let focused = focused().it().is_some_and(|f| f == self.id);
         let empty = self.style.value().is_none_or(|v| v.it().is_empty());
         let palette = crate::reactive::Scope::run(self.scope, crate::reactive::use_ctx::<Palette>).it();
-        let room = self.room();
-        let caret = |at: usize| s.x_of(at);
-        let left = left + self.text_start(&s, room);
-        let edge = self.pad()[0];
-        let (from, to) = (edit.anchor.get(), edit.focus.get());
-        // Scroll the text just enough to keep the caret inside.
-        let at = caret(to);
-        let shift = if focused { edit.shift.get().clamp((at + 2.0 - room).max(0.0), at.max(0.0)) } else { 0.0 }.min((s.max + 2.0 - room).max(0.0));
-        edit.shift.set(shift);
+        let edge = left;
+        // One that's been left shows how it starts, unless there's more of it to look at.
+        let left = left + self.text_start(&s) - if focused || self.multiline() { self.shift() } else { 0.0 };
+        let line = s.line_height();
         // Room for the caret either side, and for tall glyphs.
-        out.push(Item::Clip(Rect::new(edge - 2.0, 0.0, room + 4.0, self.h())));
+        out.push(Item::Clip(Rect::new(edge - 2.0, 0.0, self.room() + 4.0, self.h())));
+        let flat = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle: false };
+        // The stretch of each line that's inside a range.
+        let parts = |r: Range<usize>| {
+            let s = s.clone();
+            (s.row_of(r.start)..s.row_of(r.end) + 1).map(move |row| {
+                let on = s.row_range(row);
+                let (a, b) = (s.x_of(r.start.max(on.start)), s.x_of(r.end.min(on.end)));
+                // A newline that's selected shows as a sliver.
+                (left + a.min(b), top + row as f32 * line, (a - b).abs() + if r.end > on.end { line * 0.25 } else { 0.0 })
+            })
+        };
+        let (from, to) = *edit.at.it();
+        let (from, to) = (from.min(s.end()), to.min(s.end()));
         if focused && from != to {
-            let (a, b) = (caret(from), caret(to));
-            let (a, b) = (a.min(b), a.max(b));
-            let rect = Rect::new(left + a - shift, top, b - a, s.height);
-            out.push(Item::Box { rect, r: 3.0, color: palette.primary.alpha(0.25), stroke: 0.0, blur: 0.0, squircle: false });
+            for (x, y, w) in parts(from.min(to)..from.max(to)) { out.push(flat(Rect::new(x, y, w, line), if self.multiline() { 0.0 } else { 3.0 }, palette.primary.alpha(0.25))) }
         }
         if empty {
             let hint = crate::text::shape(&val(self.style.placeholder(), "".into()), self.text_style());
-            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint });
+            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint, inks: Rc::new([]) });
         } else {
-            out.push(Item::Text { text: (*s).clone(), x: left - shift, y: top, color });
+            out.push(Item::Text { text: (*s).clone(), x: left, y: top, color, inks: self.inks() });
         }
-        let (from, to) = edit.marked.get();
-        if from != to && focused {
-            let (a, b) = (caret(from), caret(to));
-            out.push(Item::Box { rect: Rect::new(left + a.min(b) - shift, top + s.height - 2.0, (b - a).abs(), 1.5), r: 0.0, color, stroke: 0.0, blur: 0.0, squircle: false });
+        for (r, color) in val(self.style.marks(), Rc::new([])).iter() {
+            let r = r.start.min(s.end())..r.end.min(s.end());
+            for (x, y, w) in parts(r) { out.push(flat(Rect::new(x, y + line - 2.0, w.max(line * 0.4), 2.0), 1.0, *color)) }
         }
+        let (a, b) = edit.marked.get();
+        if a != b && focused { for (x, y, w) in parts(a..b) { out.push(flat(Rect::new(x, y + line - 2.0, w, 1.5), 0.0, color)) } }
         if focused && clocks().blink.get() {
-            let rect = Rect::new(left + at - shift, top + s.height * 0.1, 1.5, s.height * 0.8);
-            out.push(Item::Box { rect, r: 0.75, color: palette.primary, stroke: 0.0, blur: 0.0, squircle: false });
+            out.push(flat(Rect::new(left + s.x_of(to), top + s.row_of(to) as f32 * line + line * 0.1, 1.5, line * 0.8), 0.75, palette.primary));
         }
     }
 }
+fn line_start(text: &str, at: usize) -> usize { text[..at].rfind('\n').map_or(0, |i| i + 1) }
+fn indent(line: &str) -> &str { &line[..line.len() - line.trim_start_matches([' ', '\t']).len()] }
 
 /// How far a scroller's content has moved up, kept in range unless a finger or bounce is moving it.
 pub(crate) fn scroll_offset(el: &Rc<El>) -> f32 {
@@ -344,14 +421,24 @@ pub(crate) fn under(el: &Rc<El>, by: f32) -> Option<Rc<El>> {
     first
 }
 
-/// Scrolls so `el` is in view.
+/// Scrolls so `el` is in view, or if that's a text field, its caret.
 pub(crate) fn reveal(el: &Rc<El>) {
-    let (mut y, mut at) = (0.0, el.clone());
+    let (mut top, mut h) = (0.0, el.h());
+    if let Some(edit) = &el.edit {
+        let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);
+        let (x, shift) = (c.x - left + el.shift(), el.shift());
+        // Just enough to keep the caret inside.
+        let to = shift.clamp((x + 2.0 - room).max(0.0), x.max(0.0)).min(el.shift_max());
+        if *edit.shift.peek() != to { edit.shift.set(to) }
+        // The line it's on, with one more either side.
+        if el.multiline() { (top, h) = ((c.y - c.h).max(0.0), (c.y + c.h * 2.0).min(el.h())); h -= top }
+    }
+    let (mut y, mut at) = (top, el.clone());
     while let Some(p) = at.parent.upgrade() {
         y += at.offset().1;
         if let Some(s) = p.scroll {
             let old = s.peek().clamp(0.0, scroll_max(&p));
-            let new = old.clamp((y + el.h() - p.h()).max(0.0), y.max(0.0));
+            let new = old.clamp((y + h - p.h()).max(0.0).min(y.max(0.0)), y.max(0.0));
             if new != old { s.set(new); shown(&p) }
             y -= new;
         }
