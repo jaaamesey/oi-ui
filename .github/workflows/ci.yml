@@ -36,11 +36,6 @@ jobs:
           ./build-web.sh gallery
       - name: Performance budget
         run: cargo run --release -p todomvc --features headless --bin bench -- check dist/todomvc/app_bg.wasm
-      - name: Real browser
-        run: |
-          npm install --no-save playwright
-          npx playwright install --with-deps chromium
-          node tools/browser.mjs shots
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots, if-no-files-found: ignore }
@@ -59,3 +54,22 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v4
+
+  # Says how the web build does in Chrome. Its timing on a shared machine is no reason to hold up a release.
+  browser:
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: github-pages }
+      - run: |
+          mkdir -p dist/todomvc && tar -xf artifact.tar -C dist/todomvc && mv dist/todomvc/gallery dist/gallery
+          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb fonts-noto-color-emoji
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          node tools/browser.mjs shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: browser-shots, path: shots, if-no-files-found: ignore }

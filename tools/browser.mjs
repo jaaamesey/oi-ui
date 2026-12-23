@@ -87,14 +87,21 @@ try {
   await page.setViewportSize({ width: 1000, height: 300 });
   await page.waitForTimeout(300);
   await page.mouse.move(500, 200);
+  // The browser takes its time to decide that a wheel has stopped. Heard any later, that's fingers leaving.
+  await page.evaluate(() => {
+    const pad = document.querySelector("#oi-pad"), once = (name) => new Promise((ok) => pad.addEventListener(name, ok, { once: true }));
+    window.stopped = once("wheel").then(() => once("scroll")).then(() => once("scrollend"));
+  });
   await page.mouse.wheel(0, -5000);
-  // Chrome takes half a second to decide that a wheel has stopped.
+  await page.evaluate(() => window.stopped);
+  // Pushing on any sooner would be the same push, coasting.
   await page.waitForTimeout(800);
   const home = await title();
   const stretched = await page.evaluate(async () => {
     const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]);
+    // Fingers waver. A steady push that slows with the machine would be a glide.
     for (let i = 0; i < 20; i++) {
-      pad.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
+      pad.dispatchEvent(new WheelEvent("wheel", { deltaY: i % 2 ? -16 : -24, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
       await new Promise((ok) => setTimeout(ok, 16));
     }
     const pulled = top();
