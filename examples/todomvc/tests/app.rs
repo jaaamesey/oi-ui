@@ -179,7 +179,7 @@ fn a_name_shared_by_several_things_is_refused() { open(800.0, "-a").click("a") }
 #[test]
 fn todos_that_look_alike_are_told_apart() {
     let mut h = open(800.0, "-a\n-b\n-a");
-    let r = semantics(&h.stage).into_iter().filter(|n| *n.label == *"Delete a").last().unwrap().rect;
+    let r = semantics(&h.stage).into_iter().filter(|n| *n.label == *"Delete a").next_back().unwrap().rect;
     h.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0);
     assert_eq!(rows(&h), ["a", "b"]);
     h.double_click("Text:b");
