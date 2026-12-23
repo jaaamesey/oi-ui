@@ -22,7 +22,7 @@ impl Coasting {
         self.trail.push((at, speed));
         if self.trail.len() > 8 { self.trail.remove(0); }
         let (first, last) = (self.trail[0], (at, speed));
-        if self.trail.len() >= 6 && last.0 - first.0 >= 60.0 && speed.abs() > 0.15 && (0.4..0.9).contains(&(last.1 / first.1)) { self.on = true }
+        if self.trail.len() >= 6 && last.0 - first.0 >= 60.0 && speed.abs() > 0.15 && (0.4..0.97).contains(&(last.1 / first.1)) { self.on = true }
         self.on
     }
     /// The browser says it's over. Safari says so when the fingers leave, before the glide.

@@ -26,7 +26,7 @@ pub enum Data {
     Bytes(Vec<u8>),
     /// Goes to the graphics card without passing through here.
     #[cfg(target_family = "wasm")]
-    Bitmap(web_sys::ImageBitmap),
+    Bitmap(crate::web::Bitmap),
 }
 
 /// A request to a host: the picture, at the `size` for `room` device pixels.

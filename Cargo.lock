@@ -2144,6 +2144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "repl-host"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "oi-ui",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "resvg"
 version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
