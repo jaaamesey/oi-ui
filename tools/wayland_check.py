@@ -65,9 +65,9 @@ def run(Desktop, shots):
 
         for i in range(12): d.type(f"Another {i}"); d.key("Return")
         d.until(lambda: len(saved.read_text().split("\n")) == 22, "all are saved")
-        d.move(400, 400); d.pad(-400, 8); d.padup(); d.still()
         top = lambda: d.get("heading:todos")[3]
-        home = d.until(lambda: (y := top()) > 0 and y, "back at the top")
+        d.get("label:Another 11"); d.still(); home = top()
+        d.move(400, 400); d.pad(-400, 8); d.padup(); d.still(); d.until(lambda: top() == home, "back at the top")
         blank = lambda: next((y for y in range(100, 400) if (p := d.image()).getpixel((400, y)) == (255, 255, 255)), None)
         card = blank()
         d.pad(-12, 12); stretched = blank()
