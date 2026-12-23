@@ -40,7 +40,7 @@ fn build(n: &Node) {
     if max { p = p.max_w(Val::Is(Len::U(30.0))) }
     if min { p = p.min_w(Val::Is(Len::U(10.0))) }
     if wrap && n.kind == Kind::H { p = p.wrap(Val::Is(true)) }
-    if scroll && n.kind == Kind::V { p = p.scroll(Val::Is(true)) }
+    if scroll && n.kind != Kind::Text { p = p.scroll(Val::Is(if wrap && n.kind == Kind::V { Scroll::Both } else { Scroll::Along })) }
     let (around, asks) = (space(), n.asks);
     if n.kind == Kind::Text {
         let words = Val::of(move || match asks {

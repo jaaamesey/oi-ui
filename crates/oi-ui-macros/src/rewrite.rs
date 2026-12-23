@@ -1,12 +1,12 @@
 //! Turns plain reads and writes of signals into tracked ones.
-use crate::parse::fail;
+use crate::parse::{Tokens, fail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use syn::{Expr, ExprLit, Lit, LitStr, Member, Pat, Type, parse_quote, parse_quote_spanned, spanned::Spanned, visit_mut::{self, VisitMut}};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Signal, Callback, Ui, Space }
+pub enum Kind { Signal, Callback, Ui, Space, /** A row's item, by reference. */ Item }
 impl Kind {
     pub fn of(ty: &Type) -> Self {
         let Type::Path(p) = ty else { return Kind::Signal };
@@ -16,11 +16,31 @@ impl Kind {
 
 /// Names in scope that stand for something reactive.
 #[derive(Clone, Default)]
-pub struct Scope(HashMap<String, Kind>);
+pub struct Scope { names: HashMap<String, (Kind, usize)>, /** How many loops this is in. */ depth: usize, /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */ ahead: Rc<RefCell<Vec<Vec<TokenStream>>>> }
 impl Scope {
-    pub fn add(&mut self, name: &Ident, kind: Kind) { self.0.insert(name.to_string(), kind); }
-    pub fn forget(&mut self, names: &[Ident]) { for n in names { self.0.remove(&n.to_string()); } }
-    pub fn get(&self, name: &Ident) -> Option<Kind> { self.0.get(&name.to_string()).copied() }
+    pub fn add(&mut self, name: &Ident, kind: Kind) { self.names.insert(name.to_string(), (kind, self.depth)); }
+    pub fn forget(&mut self, names: &[Ident]) { for n in names { self.names.remove(&n.to_string()); } }
+    pub fn get(&self, name: &Ident) -> Option<Kind> { self.names.get(&name.to_string()).map(|n| n.0) }
+
+    /// The scope inside a loop.
+    pub fn row(&self, item: &Ident) -> Self {
+        let mut s = self.clone();
+        s.depth += 1;
+        s.ahead.borrow_mut().push(Vec::new());
+        s.add(item, Kind::Signal);
+        s
+    }
+    /// What has to go ahead of the loop whose rows this is the scope of.
+    pub fn leave(&self) -> Vec<TokenStream> { self.ahead.borrow_mut().pop().unwrap() }
+    /// Moves a list out of as many loops as don't matter to it, and returns the name it has there. `None` if it's fine where it is.
+    pub fn hoist(&self, uses: &Tokens, made: &TokenStream) -> Option<Ident> {
+        let needs = self.names.iter().filter(|(n, _)| uses.mentions(n)).map(|(_, (_, depth))| *depth).max().unwrap_or(0);
+        if needs >= self.depth { return None }
+        let mut ahead = self.ahead.borrow_mut();
+        let name = quote::format_ident!("__list_{needs}_{}", ahead[needs].len());
+        ahead[needs].push(quote!(let #name = #made;));
+        Some(name)
+    }
 }
 
 struct Rewriter { scope: Scope, /** Inside an `async` block. */ waits: bool, reads: bool, calls: bool, error: Option<syn::Error> }
@@ -64,9 +84,17 @@ impl Rewriter {
         let span = e.span();
         Some(quote_spanned!(span=> #root.at(#key, |v| &v #(.#path)*, |v| &mut v #(.#path)*)))
     }
+    /// `x` or `x.a.b`, if `x` is a row's item.
+    fn part(&self, e: &Expr) -> Option<TokenStream> {
+        match e {
+            Expr::Field(f) => { let (base, m) = (self.part(&f.base)?, &f.member); Some(quote_spanned!(e.span()=> #base.#m)) }
+            Expr::Paren(p) => self.part(&p.expr),
+            _ => name(e).filter(|n| self.scope.get(n) == Some(Kind::Item)).map(|n| quote!((*#n))),
+        }
+    }
     fn shadowed(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
         let saved = self.scope.clone();
-        for n in names { self.scope.0.remove(&n.to_string()); }
+        self.scope.forget(&names);
         f(self);
         self.scope = saved;
     }
@@ -80,6 +108,7 @@ impl VisitMut for Rewriter {
             *e = parse_quote_spanned!(span=> #s.get());
             return;
         }
+        if let Some(p) = self.part(e) { *e = parse_quote!(::core::clone::Clone::clone(&#p)); return }
         match e {
             Expr::Field(f) if name(&f.base).is_some_and(|n| self.scope.get(n) == Some(Kind::Space)) => {
                 self.reads = true;
@@ -116,7 +145,7 @@ impl VisitMut for Rewriter {
                         let direct = m.method == "peek" || m.method == "update";
                         *m.receiver = if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #s.look() }) };
                     }
-                    None => self.visit_expr_mut(&mut m.receiver),
+                    None => match self.part(&m.receiver) { Some(p) => *m.receiver = parse_quote!(#p), None => self.visit_expr_mut(&mut m.receiver) },
                 }
             }
             Expr::Call(c) => {
@@ -174,7 +203,7 @@ impl VisitMut for Rewriter {
     fn visit_block_mut(&mut self, b: &mut syn::Block) {
         self.shadowed(Vec::new(), |s| for stmt in &mut b.stmts {
             s.visit_stmt_mut(stmt);
-            if let syn::Stmt::Local(l) = stmt { for n in bindings(&l.pat) { s.scope.0.remove(&n.to_string()); } }
+            if let syn::Stmt::Local(l) = stmt { s.scope.forget(&bindings(&l.pat)) }
         })
     }
 }

@@ -26,6 +26,13 @@ impl<T: 'static> List<T> {
         let s = self.scope.run(|| Signal::new(item));
         self.items.update(|v| v.insert(at, s))
     }
+    /// Adds any number at the end, in one go.
+    pub fn extend(&self, items: impl IntoIterator<Item = T>) { self.splice(self.items.peek().len(), items) }
+    /// The same, ahead of the item that's at `at` now.
+    pub fn splice(&self, at: usize, items: impl IntoIterator<Item = T>) {
+        let new: Vec<_> = self.scope.run(|| items.into_iter().map(Signal::new).collect());
+        if !new.is_empty() { self.items.update(|v| { v.splice(at..at, new); }) }
+    }
     /// Removes one item, and only that one, however alike others are.
     pub fn remove(&self, item: Signal<T>) {
         let mut keep = (*self.items.peek()).clone();
@@ -68,6 +75,7 @@ impl<T: 'static> FromIterator<T> for List<T> { fn from_iter<I: IntoIterator<Item
 
 /// What `for` can walk. Lists hand out their own items; plain values get a signal per row.
 pub trait Each { type Item: 'static; fn rows(self) -> Vec<Row<Self::Item>>; }
+#[derive(Clone)]
 pub enum Row<T: 'static> { Item(Signal<T>), Value(T) }
 
 impl<T: 'static> Each for List<T> { type Item = T; fn rows(self) -> Vec<Row<T>> { self.signals().into_iter().map(Row::Item).collect() } }

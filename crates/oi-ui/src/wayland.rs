@@ -160,13 +160,12 @@ impl ApplicationHandler<Note> for Host {
                 self.send(Event::Up { id: 0, x, y, touch: false })
             }
             WindowEvent::MouseWheel { delta, phase, .. } => match delta {
-                MouseScrollDelta::LineDelta(0.0, dy) if s.keys.shift_key() => self.send(Event::Slide { x, y, dx: dy * -100.0 }),
-                MouseScrollDelta::LineDelta(dx, dy) if dx.abs() > dy.abs() => self.send(Event::Slide { x, y, dx: dx * -100.0 }),
-                MouseScrollDelta::LineDelta(_, dy) => self.send(Event::Wheel { x, y, dy: dy * -100.0 }),
+                MouseScrollDelta::LineDelta(0.0, dy) if s.keys.shift_key() => self.send(Event::Wheel { x, y, dx: dy * -100.0, dy: 0.0 }),
+                MouseScrollDelta::LineDelta(dx, dy) => self.send(Event::Wheel { x, y, dx: dx * -100.0, dy: dy * -100.0 }),
                 MouseScrollDelta::PixelDelta(d) => {
                     let d = d.to_logical::<f32>(scale as f64);
                     let (dx, dy) = (-d.x, -d.y);
-                    if dx.abs() > dy.abs() { self.send(Event::Slide { x, y, dx }) } else if dy != 0.0 { self.send(Event::Pad { x, y, dy }) }
+                    if (dx, dy) != (0.0, 0.0) { self.send(Event::Pad { x, y, dx, dy }) }
                     if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) { self.send(Event::PadUp) }
                 }
             },

@@ -1,6 +1,6 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, image::Fit, layout::{px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
+use crate::{Str, element::*, image::Fit, layout::{Axis::*, px, val}, reactive::Signal, scroll, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use core::ops::Range;
 
@@ -153,7 +153,10 @@ pub struct Hit { pub el: Rc<El>, pub rect: Rect, pub clip: Rect }
 #[derive(Default)]
 pub struct Frame { pub cmds: Vec<Cmd>, pub hits: Vec<Hit> }
 
-struct Walk<'a> { x: f32, y: f32, clip: Clip, opacity: f32, out: &'a mut Frame }
+/// Things can stick out of their row by this much and still be drawn while it's out of view.
+pub(crate) const SLACK: f64 = 64.0;
+
+struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, out: &'a mut Frame }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 pub fn walk(root: &Rc<El>) -> Frame {
@@ -167,43 +170,47 @@ pub fn walk(root: &Rc<El>) -> Frame {
 
 fn visit(el: &Rc<El>, mut w: Walk) {
     let s = &el.style;
-    w.x += s.dx().map_or(0.0, |v| px(v.get()));
-    w.y += s.dy().map_or(0.0, |v| px(v.get()));
+    w.x += s.dx().map_or(0.0, |v| px(v.get())) as f64;
+    w.y += s.dy().map_or(0.0, |v| px(v.get())) as f64;
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
-    let rect = Rect::new(w.x, w.y, el.w(), el.h());
+    let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     if let Some(items) = el.paint() { push(&mut w, el.id, items) }
     if el.in_flow() { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if let Some(c) = el.cover() { return visit(&c, w) }
     let kids = el.children().0;
     if kids.is_empty() { return }
     let mut clip = w.clip;
-    let mut dy = 0.0;
+    let (mut dx, mut dy) = (0.0, 0.0);
     if el.scroll.is_some() || val(s.clip(), false) {
         clip = Clip { rect: clip.rect.intersect(rect), shape: rect, r: el.radius() };
-        dy = crate::input::scroll_offset(el);
+        (dx, dy) = (scroll::offset(el, X), scroll::offset(el, Y));
     }
-    let at = el.positions();
-    for i in near(el, &kids, &at, clip.rect.y - w.y + dy, clip.rect.bottom() - w.y + dy) {
-        let (x, y) = at[i];
-        visit(&kids[i], Walk { x: w.x + x, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
+    let placed = el.positions();
+    let c = clip.rect;
+    let (from, to) = ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy));
+    for i in near(el, &kids, &placed.at, from, to) {
+        let (x, y) = placed.at[i];
+        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, out: w.out });
     }
-    if let Some(bar) = crate::input::scroll_bar(el, dy) { push(&mut w, el.id | 1 << 31, Rc::new(alloc::vec![bar])) }
+    let bars = scroll::bars(el, (dx, dy));
+    if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }
 }
 
-/// The children of a column that reach into `top..bottom`, with some slack for shadows. A frame reads
-/// nothing about the others, so a long list costs what's on screen.
-pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f32, f32)], top: f32, bottom: f32) -> core::ops::Range<usize> {
-    const SLACK: f32 = 64.0;
-    if el.kind != Kind::V || kids.len() < 8 || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
-    let first = at.partition_point(|p| p.1 <= top - SLACK).saturating_sub(1);
-    first..at.partition_point(|p| p.1 < bottom + SLACK).max(first)
+/// The children of a column or row that reach into the part between two corners, with some slack for shadows.
+/// A frame reads nothing about the others, so a long list costs what's on screen.
+pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], from: (f64, f64), to: (f64, f64)) -> Range<usize> {
+    if kids.len() < 8 || el.wraps() || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
+    let a = el.along();
+    let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
+    first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first)
 }
 
 fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
     let Some(bounds) = items.iter().map(Item::bounds).reduce(Rect::union) else { return };
-    let bounds = bounds.at(w.x, w.y).intersect(w.clip.rect);
-    if bounds.area() > 0.0 { w.out.cmds.push(Cmd { id, items, x: w.x, y: w.y, clip: w.clip, opacity: w.opacity, bounds }) }
+    let (x, y) = (w.x as f32, w.y as f32);
+    let bounds = bounds.at(x, y).intersect(w.clip.rect);
+    if bounds.area() > 0.0 { w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds }) }
 }
 
 /// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.

@@ -1,6 +1,6 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, paint::{Inks, Marks}, theme::{Color, TextStyle}, window::Window};
-use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
+use crate::{Str, image::{Fit, Src}, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, theme::{Color, TextStyle}, window::Window};
+use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
 /// A prop: fixed, or read from the graph whenever its element needs it.
@@ -16,6 +16,7 @@ impl<T: Clone> Val<T> {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Len { #[default] Fit, U(f32), Pct(f32), Fill(f32), Hairline }
 impl From<i32> for Len { fn from(v: i32) -> Self { Len::U(v as f32) } }
+impl From<usize> for Len { fn from(v: usize) -> Self { Len::U(v as f32) } }
 impl From<f32> for Len { fn from(v: f32) -> Self { Len::U(v) } }
 impl From<f64> for Len { fn from(v: f64) -> Self { Len::U(v as f32) } }
 
@@ -43,6 +44,10 @@ arithmetic! { Add add +, Sub sub -, Mul mul *, Div div / }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Start, Center, End, Stretch, Between }
+/// Whether what's inside can move: the way the container grows, or any way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Scroll { Off, Along, Both }
+impl From<bool> for Scroll { fn from(on: bool) -> Self { if on { Scroll::Along } else { Scroll::Off } } }
 /// Which side of the edge a stroke sits on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Edge { Inside, Center, Outside }
@@ -64,6 +69,7 @@ pub mod kw {
     pub const end: Align = Align::End;
     pub const stretch: Align = Align::Stretch;
     pub const between: Align = Align::Between;
+    pub const both: Scroll = Scroll::Both;
     pub const cover: Fit = Fit::Cover;
     pub const contain: Fit = Fit::Contain;
     pub const inside: Edge = Edge::Inside;
@@ -127,22 +133,31 @@ pub struct Style(Box<[Prop]>);
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
-    align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
+    align: Align, justify: Align, place: Align, wrap: bool, scroll: Scroll, clip: bool,
     bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
+    // A scroller has less than a screen left, at first and whenever there's more in it than the last time.
+    on_near_end: On,
     // Interaction state, bound to a signal rather than reported through events.
     hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
 } }
 
-pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), /** Something that still waits for an async value. */ Late }
+pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), Rows(Rc<Rows>), /** Something that still waits for an async value. */ Late }
 impl Clone for Child {
-    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Late => Child::Late } }
+    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Rows(r) => Child::Rows(r.clone()), Child::Late => Child::Late } }
+}
+
+impl Child {
+    /// The elements this comes to, in order, and the rows between them that aren't built.
+    pub(crate) fn flatten(&self, out: &mut Vec<Rc<El>>, skips: &mut Vec<Skip>) {
+        match self { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| c.flatten(out, skips)), Child::Rows(r) => r.flatten(out, skips), Child::Late => {} }
+    }
 }
 
 /// What's inside an element. Only branches and loops can change it.
@@ -167,21 +182,25 @@ pub struct El {
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
-    /// Scroll offset, as a signal like any other.
-    pub scroll: Option<Signal<f32>>,
+    /// Where it's scrolled to, if it can be.
+    pub(crate) scroll: Option<Box<Scroller>>,
 }
 
 /// Where new elements go while a component builds.
 #[derive(Default)]
-struct Cursor_ { parent: Weak<El>, out: Vec<Child>, next: u32 }
+struct Cursor_ { at: Place, out: Vec<Child>, next: u32 }
+/// The container elements go in, and the size a `for` around them sets.
+#[derive(Default, Clone)]
+pub(crate) struct Place { pub parent: Weak<El>, pub set: Option<(Axis, Rc<dyn Fn() -> Len>)> }
 local!(static CURSOR: RefCell<Cursor_> = RefCell::new(Cursor_::default()));
 
-fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
+pub(crate) fn place() -> Place { CURSOR.with(|k| k.borrow().at.clone()) }
+pub(crate) fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
 
-pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
-    let saved = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.parent, parent), core::mem::take(&mut k.out)) });
+pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
+    let saved = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), core::mem::take(&mut k.out)) });
     untrack(f);
-    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.parent = saved.0; core::mem::replace(&mut k.out, saved.1) })
+    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved.0; core::mem::replace(&mut k.out, saved.1) })
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
@@ -189,7 +208,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let scope = Scope::current().expect("oi-ui: elements need a component around them");
     let style = Style(props.0.into_boxed_slice());
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
-    let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
+    let scroll = style.scroll().is_some().then(Box::default);
     let el = Rc::new(El {
         kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(Box::new(kids))), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers,
     });
@@ -203,9 +222,9 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
 impl El {
     pub(crate) fn content(self: &Rc<Self>) -> &Content {
         if let Some(build) = self.build.take() {
-            let kids = collect(Rc::downgrade(self), || self.scope.run(build));
+            let kids = collect(Place { parent: Rc::downgrade(self), set: None }, || self.scope.run(build));
             let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
-            let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
+            let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k, Vec::new())), None => Content::Live(kids.into()) });
         }
         self.content.get().expect("oi-ui: content asked what's in its own container while being built")
     }
@@ -221,12 +240,17 @@ impl El {
         }).clone())
     }
     /// What there is to see inside: the children, or what stands in for them.
-    pub(crate) fn shown(self: &Rc<Self>) -> Kids { self.cover().map_or_else(|| self.children(), |c| Kids(Rc::new(alloc::vec![c]))) }
+    pub(crate) fn shown(self: &Rc<Self>) -> Kids { self.cover().map_or_else(|| self.children(), |c| Kids(Rc::new(alloc::vec![c]), None)) }
 }
 
 /// Adds an element where the current component is building.
-pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
-    let parent = CURSOR.with(|k| k.borrow().parent.clone());
+pub fn el(kind: Kind, mut props: Props, kids: impl FnOnce() + 'static) {
+    let Place { parent, set } = place();
+    // Said last, so it goes ahead of what the element says itself.
+    if let Some((a, len)) = set {
+        let len = Val::Of(len);
+        props = if a == Axis::X { props.w(len.clone()).min_w(len.clone()).max_w(len) } else { props.h(len.clone()).min_h(len.clone()).max_h(len) }
+    }
     push(Child::El(make(kind, false, props, parent, kids)));
 }
 
@@ -249,7 +273,7 @@ pub fn provide_to<T: 'static>(value: Signal<T>, kids: impl FnOnce()) { Scope::ne
 
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
-    let (home, parent) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()));
+    let (home, at) = (Scope::current().unwrap(), place());
     let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
     push(Child::Slot(Signal::memo("branch", move |_| {
         let k = key();
@@ -257,18 +281,18 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         if let Some((_, old)) = shown.take() { old.dispose() }
         let scope = home.run(Scope::new);
         shown.set(Some((k, scope)));
-        Some(Rc::new(collect(parent.clone(), || scope.run(|| build(k)))))
+        Some(Rc::new(collect(at.clone(), || scope.run(|| build(k)))))
     })))
 }
 
 /// The rest of a component, once what it awaits is there.
 pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
-    let (home, parent, build) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()), Cell::new(Some(build)));
+    let (home, at, build) = (Scope::current().unwrap(), place(), Cell::new(Some(build)));
     push(Child::Slot(Signal::memo("await", move |was| {
         let b = build.take()?;
         if !is() { build.set(Some(b)); return was.is_none().then(|| Rc::new(alloc::vec![Child::Late])) }
         let scope = home.run(Scope::new);
-        Some(Rc::new(collect(parent.clone(), || scope.run(b))))
+        Some(Rc::new(collect(at.clone(), || scope.run(b))))
     })))
 }
 
@@ -280,52 +304,6 @@ pub fn bind<T: PartialEq + Clone + 'static>(f: impl Fn() -> Option<T> + 'static)
     })
 }
 
-/// Which row of a `for` this is when it has no `key`: a list's own item, wherever it moves, or a plain value by its place.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Nth { Item(Id), At(usize) }
-
-struct Kept<T: 'static> { scope: Scope, kids: Vec<Child>, item: Signal<T>, owned: bool }
-
-/// `for`: rows are kept by key, so they move instead of being rebuilt.
-pub fn each<S: Each, K: Ord + Clone + 'static>(list: impl Fn() -> S + 'static, key: impl Fn(Signal<S::Item>, Nth) -> K + 'static, build: impl Fn(Signal<S::Item>) + 'static)
-where S::Item: Clone + PartialEq {
-    let (home, parent) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()));
-    let kept: RefCell<BTreeMap<K, Kept<S::Item>>> = RefCell::default();
-    push(Child::Slot(Signal::memo("each", move |_| {
-        let mut old = kept.take();
-        let mut new = BTreeMap::new();
-        let mut out = Vec::new();
-        for (i, row) in list().rows().into_iter().enumerate() {
-            let (scope, item, owned) = match row {
-                Row::Item(s) => (None, s, false),
-                Row::Value(v) => { let s = home.run(Scope::new); (Some(s), s.run(|| Signal::new(v)), true) }
-            };
-            let k = key(item, if owned { Nth::At(i) } else { Nth::Item(item.id) });
-            if new.contains_key(&k) { warn("two rows of a `for` share a key, so only the first is shown".into()); continue }
-            let row = match old.remove(&k) {
-                Some(r) if r.owned && owned => {
-                    let v = item.peek();
-                    if *r.item.peek() != *v { r.item.set((*v).clone()) }
-                    if let Some(s) = scope { s.dispose() }
-                    r
-                }
-                Some(r) if !owned && r.item == item => r,
-                stale => {
-                    if let Some(r) = stale { r.scope.dispose() }
-                    let scope = scope.unwrap_or_else(|| home.run(Scope::new));
-                    let kids = collect(parent.clone(), || scope.run(|| build(item)));
-                    Kept { scope, kids, item, owned }
-                }
-            };
-            out.extend(row.kids.iter().cloned());
-            new.insert(k, row);
-        }
-        old.into_values().for_each(|r| r.scope.dispose());
-        kept.replace(new);
-        Some(Rc::new(out))
-    })))
-}
-
 /// The room the container offers here: all of it, whatever else is inside. Never this content's own
 /// size, so asking can't feed back into itself. See `layout.rs`.
 #[derive(Clone, Copy)]
@@ -335,7 +313,7 @@ impl Space {
     pub fn h(self) -> Num { Num(self.h.get()) }
 }
 pub fn space() -> Space {
-    let at = CURSOR.with(|k| k.borrow().parent.clone());
+    let at = place().parent;
     let ask = |name, f: fn(&Rc<El>) -> f32| {
         let at = at.clone();
         Signal::scaled(name, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))

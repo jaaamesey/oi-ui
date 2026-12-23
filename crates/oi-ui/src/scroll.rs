@@ -1,0 +1,399 @@
+//! Scrolling, up and down, sideways, or both.
+//!
+//! A scroller holds on to a row and how far past its start the view is, rather than to a distance from the top.
+//! So what's on screen stays put when rows above turn out taller than thought, change, come or go. With no
+//! row to hold on to, or at the very start, it's a distance after all.
+use crate::{animate::{Grabbed, clocks}, element::*, layout::Axis::{self, *}, paint::{Item, Rect}, reactive::{Signal, untrack}, rows::Rows, theme::Color, window::Live};
+use alloc::{rc::{Rc, Weak}, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+const BOTH: [Axis; 2] = [X, Y];
+
+/// Where a scroller is, each way.
+pub struct Scroller { spots: [Signal<Spot>; 2], /** The loops in it that go the way it does. */ lists: RefCell<Vec<Weak<Rows>>>, /** What it ended with when `onNearEnd` last ran. */ told: Cell<Option<(usize, u64)>> }
+impl Default for Scroller { fn default() -> Self { Scroller { spots: [Signal::new(Spot::default()), Signal::new(Spot::default())], lists: RefCell::default(), told: Cell::new(None) } } }
+impl Scroller {
+    /// The loops that go along `a`. Asking one can drop rows that hold others, so each is looked at when its turn comes.
+    fn along(&self, el: &Rc<El>, a: Axis) -> impl Iterator<Item = Rc<Rows>> + use<> {
+        let (all, el) = (self.lists.borrow().clone(), el.clone());
+        all.into_iter().filter_map(|l| l.upgrade()).filter(move |l| l.axis() == a && l.is_in(&el))
+    }
+}
+
+/// Every loop that starts above the view has a pin: its last row that does. The lowest of those, which is the
+/// last pin, says where the view is. The others say which of their rows are near.
+#[derive(Clone, Default)]
+struct Spot { at: f64, pins: Rc<Vec<Pin>>, /** Something inside that row that starts in view, and how far into the row it was. If that moves, what grew was above it. */ inner: Option<(Weak<El>, f64)> }
+impl PartialEq for Spot { fn eq(&self, o: &Self) -> bool { self.at == o.at && Rc::ptr_eq(&self.pins, &o.pins) } }
+struct Pin { list: Weak<Rows>, row: Cell<usize>, past: Cell<f64> }
+
+local!(static SCROLLING: Cell<u32> = Cell::new(0));
+
+/// The nearest scroller that goes along `a`, starting at an element itself.
+pub(crate) fn around(el: &Weak<El>, a: Axis) -> Option<Rc<El>> { core::iter::successors(el.upgrade(), |e| e.parent.upgrade()).find(|e| e.scrolls(a)) }
+pub(crate) fn enlist(el: &Rc<El>, list: &Rc<Rows>) {
+    let mut all = el.scroll.as_ref().unwrap().lists.borrow_mut();
+    if all.iter().any(|l| core::ptr::eq(l.as_ptr(), Rc::as_ptr(list))) { return }
+    all.retain(|l| l.strong_count() > 0);
+    all.push(Rc::downgrade(list))
+}
+/// The row a list should build around, and how far past its start the view is.
+pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f64)> {
+    let spot = el.scroll.as_ref()?.spots[a as usize].it();
+    spot.pins.iter().find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list))).map(|p| (p.row.get(), p.past.get()))
+}
+/// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
+pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
+    for s in &el.scroll.as_ref().unwrap().spots { for p in s.peek().pins.iter().filter(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list))) { let (row, lower) = to(p.row.get()); p.row.set(row); p.past.set(p.past.get() - lower) } }
+}
+/// From an element up to one around it, if it's still in there. That's asked from the outside in: it settles which rows
+/// there are, and nothing in one that has gone may be read.
+fn path(el: &Rc<El>, of: &Rc<El>) -> Option<Vec<Rc<El>>> {
+    let mut path = alloc::vec![el.clone()];
+    while !Rc::ptr_eq(path.last().unwrap(), of) { let up = path.last().unwrap().parent.upgrade()?; path.push(up) }
+    path.windows(2).rev().all(|p| p[0].scope.is_live() && (p[0].covers || p[1].children().0.get(p[0].index.get()).is_some_and(|e| Rc::ptr_eq(e, &p[0])))).then_some(path)
+}
+pub(crate) fn is_in(el: &Rc<El>, of: &Rc<El>) -> bool { path(el, of).is_some() }
+/// Where an element starts in one around it, if it's still in there.
+pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> { Some(path(el, of)?.split_last()?.1.iter().map(|e| a.of(e.offset())).sum()) }
+
+/// How far the content has moved, wherever that is.
+fn raw(el: &Rc<El>, a: Axis) -> f64 {
+    let Some(s) = &el.scroll else { return 0.0 };
+    let spot = s.spots[a as usize].it();
+    let from_row = || {
+        // Not the last if the row it was in has gone.
+        let (i, pin, top) = spot.pins.iter().enumerate().rev().find_map(|(i, p)| {
+            let list = p.list.upgrade().filter(|l| l.is_in(el))?;
+            // Which row that is can change with what's in the list.
+            list.built();
+            Some((i, p, list.top(p.row.get(), el)?))
+        })?;
+        if i + 1 < spot.pins.len() { return Some(top + pin.past.get()) }
+        let moved = spot.inner.as_ref().and_then(|(e, was)| { Some(place_in(&e.upgrade()?, el, a)? - top - was) });
+        Some(top + pin.past.get() + moved.unwrap_or(0.0))
+    };
+    from_row().unwrap_or(spot.at)
+}
+/// How far the content has moved, kept in range unless a finger or bounce is moving it.
+pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
+    if !el.scrolls(a) { return 0.0 }
+    let at = raw(el, a);
+    if at == 0.0 || SCROLLING.with(Cell::get) == el.id { at } else { at.clamp(0.0, max(el, a)) }
+}
+pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 { if el.scrolls(a) { (el.reach(a) - el.size(a) as f64).max(0.0) } else { 0.0 } }
+
+/// Moves the content, and picks what to hold on to there.
+fn go(el: &Rc<El>, a: Axis, to: f64) { let mut both = [None; 2]; both[a as usize] = Some(to); go_both(el, both) }
+/// Both ways in one go, so no rows are built for a place that's only passed through.
+fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
+    let Some(s) = &el.scroll else { return };
+    let spots = BOTH.map(|a| to[a as usize].map(|to| spot(el, s, a, to)));
+    for (s, spot) in s.spots.iter().zip(spots) { if let Some(spot) = spot { s.set(spot) } }
+}
+fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
+    let mut spot = Spot { at: to, ..Default::default() };
+    if to > 0.0 {
+        let mut pins: Vec<_> = s.along(el, a).filter_map(|l| l.at(to, el).map(|(row, top)| (top, Pin { list: Rc::downgrade(&l), row: Cell::new(row), past: Cell::new(to - top) }))).collect();
+        pins.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((top, pin)) = pins.last() { spot.inner = pin.list.upgrade().and_then(|l| within(l.elements(pin.row.get()), el, a, *top, to)) }
+        spot.pins = Rc::new(pins.into_iter().map(|p| p.1).collect());
+    }
+    spot
+}
+/// The first thing in a row that starts in view, going down through whatever reaches into it from above.
+fn within(mut els: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Option<(Weak<El>, f64)> {
+    let mut found = None;
+    for _ in 0..16 {
+        let at: Vec<_> = els.iter().filter(|e| e.in_flow()).filter_map(|e| Some((place_in(e, el, a)?, e))).collect();
+        if let Some((y, e)) = at.iter().find(|e| e.0 >= to) { return Some((Rc::downgrade(e), y - top)) }
+        let Some((y, e)) = at.into_iter().filter(|(y, e)| y + e.size(a) as f64 > to).max_by(|x, y| (x.0 + x.1.size(a) as f64).total_cmp(&(y.0 + y.1.size(a) as f64))) else { break };
+        found = Some((Rc::downgrade(e), y - top));
+        els = e.shown().0.to_vec();
+    }
+    found
+}
+/// Moves the content as far as `to`, or to the edge. Getting near the end can show that it's somewhere else.
+fn move_to(el: &Rc<El>, a: Axis, to: f64) { let mut both = [None; 2]; both[a as usize] = Some(to); move_both(el, both) }
+fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
+    let mut left = to;
+    for _ in 0..8 {
+        let end = BOTH.map(|a| max(el, a));
+        go_both(el, core::array::from_fn(|i| left[i].map(|to| to.clamp(0.0, end[i]))));
+        for (i, a) in BOTH.into_iter().enumerate() { if left[i].is_some_and(|to| to < end[i] || (max(el, a) - end[i]).abs() < 0.01) { left[i] = None } }
+        if left == [None; 2] { break }
+    }
+    shown(el)
+}
+/// Holds on to other rows where what a scroller has no longer does: because it's past the edge now, or because a list
+/// built rows around one that's nowhere near. True if anything changed.
+pub(crate) fn tidy(el: &Rc<El>) -> bool {
+    let Some(s) = &el.scroll else { return false };
+    if SCROLLING.with(Cell::get) == el.id { return false }
+    let mut changed = false;
+    for a in BOTH {
+        let at = raw(el, a);
+        if at == 0.0 { continue }
+        let to = at.clamp(0.0, max(el, a));
+        let lost = || s.along(el, a).any(|l| {
+            l.built();
+            let Some((row, past)) = pinned(el, a, &l) else { return l.at(to, el).is_some() };
+            let Some(top) = l.top(row, el) else { return true };
+            // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
+            let next = || if row + 1 < l.len() { l.top(row + 1, el) } else { None };
+            top > to + 0.01 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || next().is_some_and(|n| n < to - 0.01)
+        });
+        if at != to || lost() { go(el, a, to); changed = true }
+    }
+    changed
+}
+/// Whether the view has come within a screen of the end since there was last more in it.
+pub(crate) fn near_end(el: &Rc<El>) -> bool {
+    let Some(s) = &el.scroll else { return false };
+    let a = if el.scrolls(Y) { Y } else { X };
+    if max(el, a) - offset(el, a) >= el.size(a) as f64 { s.told.set(None); return false }
+    // It's the loop whose last row is lowest that says whether there's more. Others can come and go with the rows they're in.
+    let last = s.along(el, a).filter_map(|l| Some((l.top(l.len().checked_sub(1)?, el)?, l))).max_by(|a, b| a.0.total_cmp(&b.0));
+    let much = last.map_or_else(|| (0, el.reach(a).to_bits()), |(_, l)| (Rc::as_ptr(&l) as usize, l.len() as u64));
+    s.told.replace(Some(much)) != Some(much)
+}
+
+const BAR_MS: f64 = 900.0;
+/// Start and length of a scroll bar's thumb, and how far the content moves for each pixel it does.
+fn thumb(el: &Rc<El>, a: Axis, at: f64) -> Option<(f32, f32, f64)> {
+    let (view, max) = (el.size(a) as f64, max(el, a));
+    let size = (view * view / (view + max)).max(28.0);
+    (max > 0.0 && view > size).then(|| (((view - size) * (at / max).clamp(0.0, 1.0)) as f32, size as f32, max / (view - size)))
+}
+pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Vec<Item> {
+    if el.scroll.is_none() { return Vec::new() }
+    BOTH.into_iter().filter(|a| el.scrolls(*a)).filter_map(|a| bar(el, a, a.of(at))).collect()
+}
+fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
+    let (id, since) = *clocks().scrolled.it();
+    let grabbed = *clocks().grabbed.it();
+    let now = || *clocks().now.peek();
+    let ours = grabbed.id == el.id && grabbed.axis == a;
+    // Thickens in hand.
+    let t = if ours { ((now() - grabbed.since) as f32 / 120.0).min(1.0) } else { 1.0 };
+    let (held, thick) = if ours { (grabbed.on, if grabbed.on { t } else { 1.0 - t }) } else { (false, 0.0) };
+    // With a mouse or trackpad it's always there. Fingers cover little and know they can scroll.
+    let always = !Live::touch();
+    if id != el.id && !held && !always { return None }
+    let left = if held || always { BAR_MS } else { BAR_MS - (now() - since) };
+    if left <= 0.0 { return None }
+    let (from, size, _) = thumb(el, a, at)?;
+    let from = if held { (grabbed.at as f32).min(el.size(a) - size) } else { from };
+    if !(held || always) || t < 1.0 { clocks().now.it(); }
+    let w = 4.0 + 4.0 * thick;
+    let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
+    let rect = if a == Y { Rect::new(el.w() - 3.0 - w, from + 3.0, w, size - 6.0) } else { Rect::new(from + 3.0, el.h() - 3.0 - w, size - 6.0, w) };
+    Some(Item::Box { rect, r: w / 2.0, color, stroke: 0.0, blur: 0.0, squircle: false })
+}
+/// Which scroll bar a point in the element's own coordinates is on, if any. A finger only finds one while that's showing.
+pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
+    let (id, since) = *clocks().scrolled.peek();
+    if el.scroll.is_none() || touch && (id != el.id || *clocks().now.peek() - since >= BAR_MS) { return None }
+    let (reach, slack) = if touch { (28.0, 12.0) } else { (12.0, 0.0) };
+    [Y, X].into_iter().find(|a| {
+        let (across, along) = if *a == Y { (x, y) } else { (y, x) };
+        el.scrolls(*a) && across >= el.size(a.other()) - reach && thumb(el, *a, offset(el, *a)).is_some_and(|(from, size, _)| along >= from - slack && along <= from + size + slack)
+    })
+}
+/// Takes hold of a scroll bar, or lets go.
+pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
+    shown(el);
+    let at = thumb(el, axis, offset(el, axis)).map_or(0.0, |t| t.0 as f64);
+    clocks().grabbed.set(Grabbed { id: el.id, since: *clocks().now.peek(), on, axis, at })
+}
+
+/// Finger scrolling, on glass or a trackpad, with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
+pub(crate) struct Fling {
+    pub el: Rc<El>, pub held: bool,
+    /// Which ways it can go. For each: where the finger has it, where that put it, and how fast it's going.
+    goes: [bool; 2], raw: [f64; 2], shown: [f64; 2], velocity: [f64; 2],
+    last: f64,
+    /// How far the content goes for each pixel of the finger, which is more than one by the scroll bar.
+    ratio: f64,
+    /// Where the finger has been lately: when, and how far it had pulled.
+    trail: Vec<(f64, [f64; 2])>,
+}
+
+/// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
+const TRAIL_MS: f64 = 80.0;
+/// Nobody flicks faster than this, in pixels a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
+const FASTEST: f64 = 8.0;
+/// How far past an edge the content shows when pulled `over` beyond it, and back.
+fn band(over: f64, view: f64) -> f64 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
+fn unband(shown: f64, view: f64) -> f64 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
+
+impl Fling {
+    pub fn grab(el: Rc<El>) -> Self {
+        let goes = BOTH.map(|a| untrack(|| max(&el, a)) > 0.0);
+        let mut f = Fling { el, held: true, goes, raw: [0.0; 2], shown: [0.0; 2], velocity: [0.0; 2], last: 0.0, ratio: 1.0, trail: Vec::new() };
+        f.catch();
+        f
+    }
+    fn ways(&self) -> impl Iterator<Item = (usize, Axis)> + use<> { let goes = self.goes; BOTH.into_iter().enumerate().filter(move |(i, _)| goes[*i]) }
+    /// Stops dead, exactly where the content is on screen, past an edge or not.
+    pub fn catch(&mut self) {
+        untrack(|| {
+            // Whatever isn't being moved yet may be out of range without showing it.
+            let at = BOTH.map(|a| offset(&self.el, a));
+            SCROLLING.with(|s| s.set(self.el.id));
+            (self.held, self.velocity, self.ratio) = (true, [0.0; 2], 1.0);
+            self.trail.clear();
+            for (i, a) in self.ways() {
+                let (at, max, view) = (at[i], max(&self.el, a), self.el.size(a) as f64);
+                if raw(&self.el, a) != at { go(&self.el, a, at) }
+                self.raw[i] = if at < 0.0 { -unband(-at, view) } else if at > max { max + unband(at - max, view) } else { at };
+                self.shown[i] = at;
+            }
+        })
+    }
+    /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
+    fn keep_up(&mut self) { for (i, a) in self.ways() { let by = raw(&self.el, a) - self.shown[i]; self.raw[i] += by; self.shown[i] += by } }
+    pub fn drag(&mut self, by: [f64; 2], now: f64) { untrack(|| { self.keep_up(); self.pull(by, now) }) }
+    fn pull(&mut self, by: [f64; 2], now: f64) {
+        let pulled = self.trail.last().map_or([0.0; 2], |t| t.1);
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        self.trail.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
+        let mut to = [None; 2];
+        for (i, a) in self.ways() {
+            self.raw[i] += by[i];
+            let (raw, max, view) = (self.raw[i], max(&self.el, a), self.el.size(a) as f64);
+            to[i] = Some(if raw < 0.0 { -band(-raw, view) } else if raw > max { max + band(raw - max, view) } else { raw });
+        }
+        self.show(to);
+    }
+    /// The same by the scroll bar: further for each pixel, and never past an edge. The bar stays with the pointer,
+    /// and the list goes to where that is in it.
+    pub fn drag_bar(&mut self, axis: Axis, by: f32, now: f64) {
+        untrack(|| {
+            self.keep_up();
+            let Some((_, size, ratio)) = thumb(&self.el, axis, 0.0) else { return };
+            let (i, room) = (axis as usize, (self.el.size(axis) - size) as f64);
+            let grabbed = *clocks().grabbed.peek();
+            let at = (grabbed.at + by as f64).clamp(0.0, room);
+            clocks().grabbed.set(Grabbed { at, ..grabbed });
+            self.ratio = ratio;
+            let mut to = [0.0; 2];
+            to[i] = at * ratio - self.raw[i];
+            self.pull(to, now);
+            // The end is wherever the list turns out to end.
+            if at == room { move_to(&self.el, axis, f64::INFINITY); self.raw[i] = raw(&self.el, axis); self.shown[i] = self.raw[i] }
+        })
+    }
+    pub fn release(&mut self, now: f64) {
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        untrack(|| for (i, a) in self.ways() {
+            let v = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1[i] - a.1[i]) / (now - a.0), _ => 0.0 };
+            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
+            self.velocity[i] = (v / self.ratio).clamp(-FASTEST, FASTEST);
+            self.raw[i] = raw(&self.el, a);
+            self.shown[i] = self.raw[i];
+        });
+        self.held = false;
+        self.last = now;
+    }
+    /// Moves one frame on. False once it has settled.
+    pub fn step(&mut self, now: f64) -> bool {
+        if self.held { return true }
+        let dt = (now - self.last).clamp(0.0, 64.0);
+        self.last = now;
+        let mut moving = false;
+        untrack(|| {
+            self.keep_up();
+            let mut to = [None; 2];
+            for (i, a) in self.ways() { moving |= self.step_along(i, a, dt); to[i] = Some(self.raw[i]) }
+            self.show(to)
+        });
+        if !moving { SCROLLING.with(|s| s.set(0)) }
+        moving
+    }
+    fn step_along(&mut self, i: usize, a: Axis, dt: f64) -> bool {
+        let (max, raw, velocity) = (max(&self.el, a), &mut self.raw[i], &mut self.velocity[i]);
+        let edge = raw.clamp(0.0, max);
+        if *raw != edge {
+            const STIFF: f64 = 0.012;
+            let (x, decay) = (*raw - edge, libm::exp(-STIFF * dt));
+            let c = *velocity + STIFF * x;
+            *velocity = (*velocity - STIFF * c * dt) * decay;
+            let next = (x + c * dt) * decay;
+            // Settle at the edge rather than crossing back over it.
+            *raw = if next.abs() < 0.3 || next * x < 0.0 { edge } else { edge + next };
+            *raw != edge
+        } else {
+            let decay = libm::pow(0.998, dt);
+            *raw += *velocity * (decay - 1.0) / libm::log(0.998);
+            *velocity *= decay;
+            *raw != raw.clamp(0.0, max) || velocity.abs() > 0.02
+        }
+    }
+    fn show(&mut self, to: [Option<f64>; 2]) {
+        let to: [_; 2] = core::array::from_fn(|i| to[i].filter(|to| self.shown[i] != *to));
+        if to != [None; 2] { go_both(&self.el, to); shown(&self.el) }
+        for (i, a) in self.ways() { self.shown[i] = raw(&self.el, a) }
+    }
+}
+impl Drop for Fling { fn drop(&mut self) { SCROLLING.with(|s| if s.get() == self.el.id { s.set(0) }) } }
+
+fn shown(el: &El) { clocks().scrolled.set((el.id, *clocks().now.peek())) }
+
+/// The way most of a movement goes.
+pub(crate) fn mostly(by: [f64; 2]) -> Axis { if by[0].abs() > by[1].abs() { X } else { Y } }
+fn can(e: &Rc<El>, a: Axis, by: f64) -> bool { let (at, max) = (offset(e, a), max(e, a)); if by > 0.0 { at < max } else { by < 0.0 && at > 0.0 } }
+
+/// Scrolls the nearest scroller that can still go the way most of this does, starting at `el`. If it goes both ways, so does this.
+pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) {
+    let main = mostly(by);
+    untrack(|| {
+        let Some(e) = core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()).find(|e| can(e, main, by[main as usize])) else { return };
+        move_both(&e, BOTH.map(|a| can(&e, a, by[a as usize]).then(|| offset(&e, a) + by[a as usize])))
+    })
+}
+/// The scroller a trackpad moves: the nearest that can go that way, or else the nearest there is.
+pub(crate) fn under(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
+    let a = mostly(by);
+    untrack(|| {
+        let all = || core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()).filter(|e| max(e, a) > 0.0);
+        all().find(|e| can(e, a, by[a as usize])).or_else(|| all().next())
+    })
+}
+
+/// Scrolls so `el` is in view, or if that's a text field, its caret.
+pub(crate) fn reveal(el: &Rc<El>) {
+    let mut part = [(0.0, el.w() as f64), (0.0, el.h() as f64)];
+    if let Some(edit) = &el.edit {
+        let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);
+        let (x, shift) = (c.x - left + el.shift(), el.shift());
+        // Just enough to keep the caret inside.
+        let to = shift.clamp((x + 2.0 - room).max(0.0), x.max(0.0)).min(el.shift_max());
+        if *edit.shift.peek() != to { edit.shift.set(to) }
+        // The line it's on, with one more either side.
+        if el.multiline() { let top = (c.y - c.h).max(0.0); part[1] = (top as f64, ((c.y + c.h * 2.0).min(el.h()) - top) as f64) }
+    }
+    let mut at = el.clone();
+    while let Some(p) = at.parent.upgrade() {
+        let by = at.offset();
+        for (i, a) in BOTH.into_iter().enumerate() {
+            let (from, size) = &mut part[i];
+            *from += a.of(by);
+            if p.scrolls(a) {
+                let old = offset(&p, a);
+                let to = old.clamp((*from + *size - p.size(a) as f64).max(0.0).min(from.max(0.0)), from.max(0.0));
+                if to != old { move_to(&p, a, to) }
+                // Rows built on the way there can have moved it.
+                *from = a.of(at.offset()) + *from - a.of(by) - offset(&p, a);
+            }
+        }
+        at = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stretching_past_an_edge_can_be_undone() { for over in [1.0, 40.0, 300.0] { assert!((unband(band(over, 700.0), 700.0) - over).abs() < 1e-6) } }
+}

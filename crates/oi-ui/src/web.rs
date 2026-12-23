@@ -381,10 +381,9 @@ fn listen() {
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
         let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
         let dx = e.delta_x() as f32 * unit;
-        if dx.abs() > dy.abs() { send(Event::Slide { x, y, dx }) }
-        else { send(Event::Wheel { x, y, dy }) }
+        send(Event::Wheel { x, y, dx, dy });
         // Zoomed in, whatever the interface has no use for moves the view.
-        if !zoomed() || writes() != before && e.delta_y().abs() > e.delta_x().abs() { e.prevent_default() }
+        if !zoomed() || writes() != before { e.prevent_default() }
     });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {

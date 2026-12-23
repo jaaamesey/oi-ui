@@ -1,6 +1,6 @@
 //! What the interface means, derived from the same tree that gets drawn. Always on: hosts mirror it to
 //! assistive tech, and agents use it to find things by name.
-use crate::{Str, element::*, layout::val, paint::Rect, stage::Stage};
+use crate::{Str, element::*, layout::{Axis::*, val}, paint::Rect, scroll::offset, stage::Stage};
 use alloc::{rc::Rc, string::String, vec::Vec};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -28,21 +28,21 @@ fn text_in(el: &Rc<El>, out: &mut String) {
     el.shown().0.iter().for_each(|c| text_in(c, out))
 }
 
-/// Everything there is, on screen or not.
+/// Everything that's built, on screen or not.
 pub fn semantics(stage: &Stage) -> Vec<Node> { collect(stage, None) }
 
 /// What's on screen and one screen either side, and whatever has focus. Moving focus scrolls, so
 /// stepping through a long list keeps bringing in more of it.
 pub fn nearby(stage: &Stage) -> Vec<Node> {
     let window = stage.window.peek();
-    let mut out = collect(stage, Some(Rect::new(0.0, -window.h, window.w, window.h * 3.0)));
+    let mut out = collect(stage, Some(Rect::new(-window.w, -window.h, window.w * 3.0, window.h * 3.0)));
     if let Some(f) = stage.focused() && !out.iter().any(|n| n.id == f.id) { out.push(crate::reactive::untrack(|| describe(stage, f, role(f), stage.locate(f)))) }
     out
 }
 
 fn collect(stage: &Stage, view: Option<Rect>) -> Vec<Node> {
     let mut out = Vec::new();
-    crate::reactive::untrack(|| visit(stage, stage.root(), stage.locate(stage.root()), view, &mut out));
+    crate::reactive::untrack(|| visit(stage, stage.root(), (0.0, 0.0), view, &mut out));
     out
 }
 
@@ -64,20 +64,21 @@ fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
     }
 }
 
-fn visit(stage: &Stage, el: &Rc<El>, rect: Rect, view: Option<Rect>, out: &mut Vec<Node>) {
+fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &mut Vec<Node>) {
     let role = role(el);
     if val(el.style.opacity(), Num(1.0)).0 <= 0.0 && role == Role::None { return }
     if role != Role::None {
-        out.push(describe(stage, el, role, rect));
+        out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h())));
         // These speak for everything inside them.
         if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading | Role::Image) { return }
     }
-    if let Some(c) = el.cover() { return visit(stage, &c, rect, view, out) }
-    let up = crate::input::scroll_offset(el);
-    let (kids, at) = (el.children().0, el.positions());
-    let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &at, v.y - rect.y + up, v.bottom() - rect.y + up));
+    if let Some(c) = el.cover() { return visit(stage, &c, at, view, out) }
+    // Where this element's own corner would be if what's in it hadn't moved.
+    let (left, top) = (at.0 - offset(el, X), at.1 - offset(el, Y));
+    let (kids, placed) = (el.children().0, el.positions());
+    let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &placed.at, (v.x as f64 - left, v.y as f64 - top), (v.right() as f64 - left, v.bottom() as f64 - top)));
     for i in range {
-        let (k, (x, y)) = (&kids[i], at[i]);
-        if k.in_flow() { visit(stage, k, Rect::new(rect.x + x, rect.y + y - up, k.w(), k.h()), view, out) }
+        let (k, (x, y)) = (&kids[i], placed.at[i]);
+        if k.in_flow() { visit(stage, k, (left + x, top + y), view, out) }
     }
 }

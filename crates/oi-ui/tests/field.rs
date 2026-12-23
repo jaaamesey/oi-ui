@@ -123,14 +123,14 @@ fn the_caret_stays_in_sight() {
     sel.set((300, 300));
     assert!(seen(&mut h), "wherever the app puts it");
     // Looking elsewhere is fine until something is typed.
-    h.send(Event::Wheel { x: 100.0, y: 100.0, dy: 900.0 });
+    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 900.0 });
     assert!(!seen(&mut h));
     h.text("x");
     assert!(seen(&mut h));
     // Sideways too, by wheel or finger.
     let shift = |h: &Harness| h.get("Code").field.unwrap().shift;
     let was = shift(&h);
-    h.send(Event::Slide { x: 100.0, y: 100.0, dx: 50.0 });
+    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 50.0, dy: 0.0 });
     assert_eq!(shift(&h), was + 50.0);
     let before = *sel.peek();
     h.send(Event::Down { id: 1, x: 200.0, y: 100.0, touch: true, shift: false });
@@ -181,7 +181,7 @@ fn a_place_for_something_foreign() {
     let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Framed::props().open(open)));
     let at = h.stage.foreign();
     assert_eq!((&*at[0].name, at[0].rect.y, at[0].clip.bottom()), ("preview", 220.0, 300.0));
-    h.send(Event::Wheel { x: 100.0, y: 100.0, dy: 50.0 });
+    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 50.0 });
     assert_eq!(h.stage.foreign()[0].rect.y, 170.0);
     open.set(false);
     h.wait(16.0);

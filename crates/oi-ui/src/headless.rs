@@ -76,7 +76,7 @@ impl Harness {
     #[track_caller]
     fn center(&mut self, query: &str) -> (f32, f32) {
         let id = self.only(query).id;
-        if let Some(el) = self.stage.by_id(id) { crate::input::reveal(&el) }
+        if let Some(el) = self.stage.by_id(id) { crate::scroll::reveal(&el) }
         self.frame();
         let r = self.get(&format!("#{id}")).rect;
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -101,11 +101,11 @@ impl Harness {
     }
     #[track_caller]
     pub fn hover(&mut self, query: &str) { let (x, y) = self.center(query); self.send(Event::Move { id: 0, x, y, touch: false }) }
-    /// Drags a finger vertically over about 100ms, then lets go.
-    pub fn swipe(&mut self, x: f32, y: f32, by: f32) {
+    /// Drags a finger over about 100ms, then lets go.
+    pub fn swipe(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
         self.send(Event::Down { id: 1, x, y, touch: true, shift: false });
-        for i in 1..=6 { self.wait(16.0); self.send(Event::Move { id: 1, x, y: y + by * i as f32 / 6.0, touch: true }) }
-        self.send(Event::Up { id: 1, x, y: y + by, touch: true });
+        for i in 1..=6 { self.wait(16.0); self.send(Event::Move { id: 1, x: x + dx * i as f32 / 6.0, y: y + dy * i as f32 / 6.0, touch: true }) }
+        self.send(Event::Up { id: 1, x: x + dx, y: y + dy, touch: true });
     }
     pub fn text(&mut self, t: &str) { self.send(Event::Text(t.into())) }
     /// A key by its DOM name. `Shift+` and `Ctrl+` prefixes work.
@@ -148,7 +148,7 @@ impl Harness {
     pub fn command(&mut self, line: &str) -> String {
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let n: Vec<f32> = rest.split([' ', ',', 'x']).filter_map(|v| v.parse().ok()).collect();
-        let takes = match verb { "wheel" | "pad" | "swipe" | "slide" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
+        let takes = match verb { "wheel" | "pad" | "swipe" => 3, "size" | "down" | "move" | "up" => 2, "wait" | "text-scale" => 1, "safe" => 4, _ => 0 };
         assert!(n.len() >= takes, "`{verb}` takes {takes} numbers. {HELP}");
         match verb {
             "click" => self.click(rest),
@@ -158,11 +158,10 @@ impl Harness {
             // `\\n` starts a new line.
             "type" => self.text(&rest.replace("\\n", "\n")),
             "key" => self.key(rest),
-            "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dy: n[2] }),
-            "pad" => self.send(Event::Pad { x: n[0], y: n[1], dy: n[2] }),
+            "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dx: n.get(3).copied().unwrap_or(0.0), dy: n[2] }),
+            "pad" => self.send(Event::Pad { x: n[0], y: n[1], dx: n.get(3).copied().unwrap_or(0.0), dy: n[2] }),
             "padup" => self.send(Event::PadUp),
-            "slide" => self.send(Event::Slide { x: n[0], y: n[1], dx: n[2] }),
-            "swipe" => self.swipe(n[0], n[1], n[2]),
+            "swipe" => self.swipe(n[0], n[1], n.get(3).copied().unwrap_or(0.0), n[2]),
             "down" | "move" | "up" => {
                 let (id, x, y, touch) = (1, n[0], n[1], self.stage.window.peek().touch);
                 self.send(match verb { "down" => Event::Down { id, x, y, touch, shift: false }, "move" => Event::Move { id, x, y, touch }, _ => Event::Up { id, x, y, touch } })
@@ -190,11 +189,12 @@ impl Harness {
 }
 
 const HELP: &str = "\
-click|double|tap|hover NAME · type TEXT · key KEY · wheel X Y DY · slide X Y DX · pad X Y DY · padup · swipe X Y DY · down|move|up X Y · wait MS
+click|double|tap|hover NAME · type TEXT · key KEY · wheel|pad|swipe X Y DY [DX] · padup · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
 shot FILE.png · tree · see · why #ID.PROP · damage · stats
 NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
+Only rows of a list near the view exist, so scroll to find others. `tree` says how many there aren't.
 ";
 
 /// Command-line entry: each argument is a command, run in order. `390x844@3` first sets the window.

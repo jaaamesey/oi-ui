@@ -1,6 +1,7 @@
 //! Runs an app: input in, frames out. Hosts are thin adapters around this.
-use crate::{Signal, Str, animate::{self, Clocks, clocks}, element::*, input::{self, Fling}, layout::val, paint::{self, Rect}, reactive::*, theme::{Palette, Radii, Type}, window::Window};
+use crate::{Signal, Str, animate::{self, Clocks, Grabbed, clocks}, element::*, input, layout::{Axis, val}, paint::{self, Rect}, reactive::*, rows::Rows, scroll::{self, Fling}, theme::{Palette, Radii, Type}, window::Window};
 use alloc::{collections::BTreeSet, format, rc::{Rc, Weak}, string::String, vec::Vec};
+use core::{cell::RefCell, ops::Range};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -11,13 +12,11 @@ pub enum Event {
     Cancel { id: i32 },
     /// The mouse left the window.
     Leave,
-    /// A wheel with notches, which stops at the edges.
-    Wheel { x: f32, y: f32, dy: f32 },
-    /// A wheel or trackpad going sideways, which moves the text in a field that's wider than it.
-    Slide { x: f32, y: f32, dx: f32 },
+    /// A wheel with notches, which stops at the edges. Sideways it also moves the text in a field that's wider than it.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 },
     /// Fingers moving on a trackpad, which is the same as on glass. Only for hosts that know when they leave it and
     /// add no glide of their own; from any other, a trackpad is a `Wheel`.
-    Pad { x: f32, y: f32, dy: f32 },
+    Pad { x: f32, y: f32, dx: f32, dy: f32 },
     /// They've left it.
     PadUp,
     Key { key: Str, shift: bool, word: bool },
@@ -30,9 +29,14 @@ pub enum Event {
     Focus(u32), Activate(u32), Blur,
 }
 
-struct Press { id: i32, touch: bool, x: f32, y: f32, last_y: f32, target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, /** The field whose text the finger is moving sideways, and where it was. */ slide: Option<(Rc<El>, f32)>, bar: Option<Bar> }
+struct Press { id: i32, touch: bool, x: f32, y: f32, last: (f32, f32), target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, /** The field whose text the finger is moving sideways, and where it was. */ slide: Option<(Rc<El>, f32)>, bar: Option<Bar> }
 /// A press on a scroll bar. A mouse takes hold at once; a finger has to rest on it first, or it's scrolling as usual.
-struct Bar { el: Rc<El>, since: f64, held: bool }
+struct Bar { el: Rc<El>, axis: Axis, since: f64, held: bool }
+
+/// Something Tab comes past: an element, or rows of a list that aren't built.
+enum Stop { El(Rc<El>), Rows(Rc<Rows>, Range<usize>) }
+/// How many rows Tab builds in search of something to focus before it goes on after the list.
+const SEARCH: usize = 256;
 
 pub struct Stage {
     scope: Scope,
@@ -74,7 +78,7 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)), fonts: Signal::new(0), images: Signal::new(0) });
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
             crate::image::forget();
             crate::task::forget();
             let root = Scope::new().run(|| {
@@ -133,16 +137,17 @@ impl Stage {
                 p.target = None;
                 for e in &p.path { write(e.style.press(), false) }
                 self.fling = Some(Fling::grab(b.el.clone()));
-                input::grab_bar(&b.el, true);
+                scroll::grab_bar(&b.el, b.axis, true);
             }
             if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
         });
         self.settle(false);
         self.follow(false, false);
+        self.tidy();
         let size = { let w = self.window.peek(); (w.w, w.h, w.scale) };
         if size != self.last_size && let Some(f) = &self.focus {
             // A keyboard may have opened over it.
-            input::reveal(f);
+            scroll::reveal(f);
             self.settle(false);
         }
         collect_garbage();
@@ -156,6 +161,19 @@ impl Stage {
         (!damage.is_empty()).then(|| Drawn { frame, damage, window })
     }
 
+    /// What scrollers need once everything in them has its place.
+    fn tidy(&mut self) {
+        // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
+        for _ in 0..4 {
+            let frame = self.frame.peek();
+            let mut again = false;
+            for h in frame.hits.iter().filter(|h| h.el.scroll.is_some()) { again |= scroll::tidy(&h.el) }
+            for h in &frame.hits { if let Some(f) = h.el.style.on_near_end() && scroll::near_end(&h.el) { self.scope.run(|| f.call()); again = true } }
+            if !again { return }
+            self.settle(false);
+        }
+    }
+
     /// Brings the graph up to date. Effects may write state, so this repeats until nothing is stale;
     /// that all happens before anything is shown.
     ///
@@ -163,6 +181,13 @@ impl Stage {
     /// claim a field that then can't be typed in, and stop the tap that could open it from counting.
     pub fn settle(&mut self, acting: bool) {
         Window::rescale();
+        {
+            // Everything around these is held too, so of what's pressed or pointed at only the innermost needs saying.
+            let clocks = clocks();
+            let mut held = clocks.held.borrow_mut();
+            held.clear();
+            held.extend(self.focus.iter().chain(self.press.iter().flat_map(|p| p.path.first().into_iter().chain(&p.target))).chain(self.hovered.first()).chain(self.fling.iter().map(|f| &f.el)).cloned());
+        }
         crate::task::run();
         for _ in 0..16 {
             batch(|| ());
@@ -172,7 +197,7 @@ impl Stage {
             if let Some(f) = &self.focus { typed.iter().for_each(|t| match t { crate::Edit::Insert(t) => f.insert(t), crate::Edit::Rewrite(t, at) => f.rewrite(t, *at) }) }
             let wanted = input::take_request();
             if let Some(el) = &wanted && !self.is_focused(el) {
-                if !acting && self.window.peek().touch { write(el.style.focus(), false); continue }
+                if !acting && self.window.peek().touch { focused(el, false); continue }
                 self.set_focus(Some(el.clone()), true)
             }
             if !self.frame.is_stale() && wanted.is_none() && !effects_waiting() { return }
@@ -192,7 +217,7 @@ impl Stage {
         let Some(f) = self.focus.clone().filter(|f| f.edit.is_some()) else { self.followed = None; return };
         let to = Some((f.id, f.edit.as_ref().unwrap().at.peek().1));
         if core::mem::replace(&mut self.followed, to) == to && !always { return }
-        input::reveal(&f);
+        scroll::reveal(&f);
         self.settle(acting)
     }
 
@@ -215,16 +240,16 @@ impl Stage {
                 old.settle();
                 if let Some(f) = old.style.on_blur() { f.call() }
                 write(old.style.focus_ring(), false);
-                write(old.style.focus(), false);
+                focused(&old, false);
             }
             if let Some(el) = &el {
-                write(el.style.focus(), true);
+                focused(el, true);
                 write(el.style.focus_ring(), ring);
                 if ring && !el.multiline() && let Some(edit) = &el.edit { edit.select(el.text_value().len(), el.text_value().len()) }
             }
         });
         self.blink_from = self.now;
-        match &el { Some(el) => if el.edit.is_none() { input::reveal(el) }, None => self.left = old_id }
+        match &el { Some(el) => if el.edit.is_none() { scroll::reveal(el) }, None => self.left = old_id }
     }
 
     /// The element under a point, then its ancestors.
@@ -257,19 +282,19 @@ impl Stage {
                 if self.press.is_some() { return }
                 self.slid = false;
                 let path = self.path_at(x, y);
-                let bar = path.iter().find(|e| self.rect_of(e).is_some_and(|r| input::on_bar(e, x - r.x, y - r.y, touch))).cloned();
-                if let Some(el) = &bar && !touch {
-                    input::grab_bar(el, true);
+                let bar = path.iter().find_map(|e| { let r = self.rect_of(e)?; Some((e.clone(), scroll::on_bar(e, x - r.x, y - r.y, touch)?)) });
+                if let Some((el, axis)) = &bar && !touch {
+                    scroll::grab_bar(el, *axis, true);
                     self.fling = Some(Fling::grab(el.clone()));
-                    let bar = Some(Bar { el: el.clone(), since: self.now, held: true });
-                    self.press = Some(Press { id, touch, x, y, last_y: y, target: None, path, selecting: false, scrolling: false, slide: None, bar });
+                    let bar = Some(Bar { el: el.clone(), axis: *axis, since: self.now, held: true });
+                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, slide: None, bar });
                     return
                 }
-                let bar = bar.map(|el| Bar { el, since: self.now, held: false });
+                let bar = bar.map(|(el, axis)| Bar { el, axis, since: self.now, held: false });
                 // A finger landing on a moving list stops it, and means nothing else.
                 if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| Rc::ptr_eq(e, &f.el))) {
                     f.catch();
-                    self.press = Some(Press { id, touch, x, y, last_y: y, target: None, path, selecting: false, scrolling: false, slide: None, bar });
+                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, slide: None, bar });
                     return
                 }
                 self.fling = None;
@@ -288,13 +313,14 @@ impl Stage {
                         selecting = !twice;
                     }
                 }
-                self.press = Some(Press { id, touch, x, y, last_y: y, target, path, selecting, scrolling: false, slide: None, bar });
+                self.press = Some(Press { id, touch, x, y, last: (x, y), target, path, selecting, scrolling: false, slide: None, bar });
             }
             Event::Move { id, x, y, touch } => {
                 if !touch { let path = self.path_at(x, y); self.hover(path) }
                 let now = self.now;
                 let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
-                if p.bar.as_ref().is_some_and(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(y - p.last_y, now) } p.last_y = y; return }
+                let by = (x - p.last.0, y - p.last.1);
+                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, now) } p.last = (x, y); return }
                 if let Some((f, last)) = &mut p.slide { f.shift_by(*last - x); *last = x; return }
                 let across = (x - p.x).abs();
                 if p.touch && !p.scrolling && across > 8.0 && across > (y - p.y).abs() && let Some(f) = p.path.iter().find(|e| e.edit.is_some()) && f.shift_by(p.x - x) {
@@ -304,15 +330,16 @@ impl Stage {
                     for e in &p.path { write(e.style.press(), false) }
                     return
                 }
-                if p.touch && !p.scrolling && (y - p.y).abs() > 8.0 && let Some(el) = p.path.iter().find(|e| e.scroll.is_some() && input::scroll_max(e) > 0.0) {
+                let main = if across > (y - p.y).abs() { Axis::X } else { Axis::Y };
+                if p.touch && !p.scrolling && across.max((y - p.y).abs()) > 8.0 && let Some(el) = p.path.iter().find(|e| scroll::max(e, main) > 0.0) {
                     // The finger is scrolling, so it's no longer pressing anything.
                     if self.fling.is_none() { self.fling = Some(Fling::grab(el.clone())) }
                     p.scrolling = true;
                     p.target = None;
                     for e in &p.path { write(e.style.press(), false) }
                 }
-                if let Some(f) = &mut self.fling && p.scrolling { f.drag(p.last_y - y, now) }
-                p.last_y = y;
+                if let Some(f) = &mut self.fling && p.scrolling { f.drag([-by.0 as f64, -by.1 as f64], now) }
+                p.last = (x, y);
                 if p.selecting && let Some(t) = p.target.clone() {
                     let (at, edit) = (self.caret_at(&t, x, y), t.edit.as_ref().unwrap());
                     edit.select(edit.at.peek().0, at)
@@ -322,7 +349,7 @@ impl Stage {
                 let Some(p) = self.press.take_if(|p| p.id == id) else { return };
                 for e in &p.path { write(e.style.press(), false) }
                 if let Some(b) = p.bar.filter(|b| b.held) {
-                    input::grab_bar(&b.el, false);
+                    scroll::grab_bar(&b.el, b.axis, false);
                     // A finger can throw the bar. A mouse puts it down.
                     if touch && let Some(f) = &mut self.fling { f.release(self.now) } else { self.fling = None }
                     return
@@ -346,15 +373,23 @@ impl Stage {
             }
             Event::Cancel { id } => if let Some(p) = self.press.take_if(|p| p.id == id) {
                 for e in &p.path { write(e.style.press(), false) }
-                if let Some(b) = p.bar.filter(|b| b.held) { input::grab_bar(&b.el, false) }
+                if let Some(b) = p.bar.filter(|b| b.held) { scroll::grab_bar(&b.el, b.axis, false) }
                 if let Some(f) = &mut self.fling { f.release(self.now) }
             },
             Event::Leave => self.hover(Vec::new()),
-            Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
-            Event::Slide { x, y, dx } => if let Some(f) = self.path_at(x, y).iter().find(|e| e.edit.is_some()) { f.shift_by(dx); },
-            Event::Pad { x, y, dy } => if self.press.is_none() {
-                if !self.fling.as_ref().is_some_and(|f| f.held) { self.fling = self.path_at(x, y).first().and_then(|e| input::under(e, dy)).map(Fling::grab) }
-                if let Some(f) = &mut self.fling { f.drag(dy, self.now) }
+            Event::Wheel { x, y, dx, dy } => {
+                let path = self.path_at(x, y);
+                if slide(&path, dx, dy) { return }
+                if let Some(e) = path.first() { self.fling = None; scroll::scroll_by(e, [dx as f64, dy as f64]) }
+            }
+            Event::Pad { x, y, dx, dy } => if self.press.is_none() {
+                let by = [dx as f64, dy as f64];
+                if !self.fling.as_ref().is_some_and(|f| f.held) {
+                    let path = self.path_at(x, y);
+                    if slide(&path, dx, dy) { return }
+                    self.fling = path.first().and_then(|e| scroll::under(e, by)).map(Fling::grab)
+                }
+                if let Some(f) = &mut self.fling { f.drag(by, self.now) }
             },
             Event::PadUp => self.lift_pad(),
             Event::Key { key, shift, word } => self.key(&key, shift, word),
@@ -383,17 +418,17 @@ impl Stage {
         self.blink_from = self.now;
         if key == "s" && word { if let Some(save) = self.saver() { save.call() } return }
         if key == "Tab" && !self.focus.as_ref().is_some_and(|f| f.edit_key(key, shift, word)) {
-            let all = self.focusables();
-            if all.is_empty() { return }
-            let at = self.focus.as_ref().map(|f| f.id).or(self.left).and_then(|id| all.iter().position(|e| e.id == id));
-            let next = match (at, shift) { (None, false) => 0, (None, true) => all.len() - 1, (Some(i), false) => (i + 1) % all.len(), (Some(i), true) => (i + all.len() - 1) % all.len() };
-            return self.set_focus(Some(all[next].clone()), true);
+            let mut searched = Vec::new();
+            if let Some(next) = self.next_stop(shift, &mut searched) { self.set_focus(Some(next), true) }
+            for list in searched { list.want(0..0); list.tried.set(0) }
+            return
         }
         if key == "Tab" { return }
         let Some(f) = self.focus.clone() else {
-            let by = match key { "ArrowDown" => 40.0, "ArrowUp" => -40.0, "PageDown" | " " => self.window.peek().h * 0.9, "PageUp" => self.window.peek().h * -0.9, _ => return };
+            let page = self.window.peek().h as f64 * 0.9;
+            let by = match key { "ArrowDown" => [0.0, 40.0], "ArrowUp" => [0.0, -40.0], "ArrowRight" => [40.0, 0.0], "ArrowLeft" => [-40.0, 0.0], "PageDown" | " " => [0.0, page], "PageUp" => [0.0, -page], _ => return };
             let first = self.frame.peek().hits.iter().find(|h| h.el.scroll.is_some()).map(|h| h.el.clone());
-            if let Some(e) = first { input::scroll_by(&e, by); }
+            if let Some(e) = first { scroll::scroll_by(&e, by) }
             return
         };
         if f.edit_key(key, shift, word) { return }
@@ -430,7 +465,7 @@ impl Stage {
         }).unwrap_or(Cursor::Default)
     }
 
-    /// Every element, parents first.
+    /// Every element there is, parents first. Rows of a long list that are far away aren't there.
     pub fn elements(&self) -> Vec<Rc<El>> {
         fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { out.push(e.clone()); e.shown().0.iter().for_each(|c| go(c, out)) }
         let mut out = Vec::new();
@@ -438,22 +473,55 @@ impl Stage {
         out
     }
     pub fn by_id(&self, id: u32) -> Option<Rc<El>> { self.elements().into_iter().find(|e| e.id == id) }
-    fn focusables(&self) -> Vec<Rc<El>> { self.elements().into_iter().filter(is_focusable).collect() }
+    /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
+    fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
+        fn go(e: &Rc<El>, out: &mut Vec<Stop>) {
+            out.push(Stop::El(e.clone()));
+            let kids = e.shown();
+            let mut skips = kids.skips().iter().peekable();
+            for (i, k) in kids.0.iter().enumerate() {
+                while let Some(s) = skips.next_if(|s| s.before <= i) { out.push(Stop::Rows(s.list.clone(), s.rows.clone())) }
+                go(k, out)
+            }
+            out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
+        }
+        let from = self.focus.as_ref().map(|f| f.id).or(self.left);
+        loop {
+            let mut all = Vec::new();
+            go(&self.root, &mut all);
+            if back { all.reverse() }
+            let after = from.and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id))).map_or(0, |i| i + 1);
+            let found = all[after..].iter().chain(&all[..after]).find(|s| match s { Stop::El(e) => is_focusable(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
+            let (list, rows) = match found { Stop::El(e) => return Some(e.clone()), Stop::Rows(l, r) => (l, r) };
+            let some = rows.len().min(16);
+            let new = if back { rows.end - some..rows.end } else { rows.start..rows.start + some };
+            let old = list.wanted();
+            // Carries on where the last few ended, and lets go of those if it's somewhere else.
+            list.want(if old.end == new.start && !old.is_empty() { old.start..new.end } else if new.end == old.start && !old.is_empty() { new.start..old.end } else { new });
+            list.tried.set(list.tried.get() + some);
+            if !searched.iter().any(|l| Rc::ptr_eq(l, list)) { searched.push(list.clone()) }
+        }
+    }
 
     /// Absolute position of an element, on screen or not.
     pub fn locate(&self, el: &Rc<El>) -> Rect {
-        let (mut r, mut at) = (Rect::new(0.0, 0.0, el.w(), el.h()), el.clone());
+        let ((mut left, mut top), mut at) = ((0.0, 0.0), el.clone());
         while let Some(p) = at.parent.upgrade() {
             let (x, y) = at.offset();
-            r = r.at(x, y - input::scroll_offset(&p));
+            (left, top) = (left + x - scroll::offset(&p, Axis::X), top + y - scroll::offset(&p, Axis::Y));
             at = p;
         }
-        r
+        Rect::new(left as f32, top as f32, el.w(), el.h())
     }
     pub fn describe(&self) -> String { format!("{} live nodes, {} computations", live_nodes(), computed()) }
 }
 
-fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s && *s.peek() != v { s.set(v) } }
+/// For what a pointer does, which isn't state a row would be kept for.
+fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s { s.sync(v) } }
+/// Apps ask for focus by the same signal, so that is.
+fn focused(e: &El, v: bool) { if let Some(s) = e.style.focus() { s.set(v) } }
+/// Moves the text of a field sideways, if that's the way most of this goes and it can.
+fn slide(path: &[Rc<El>], dx: f32, dy: f32) -> bool { dx.abs() > dy.abs() && path.iter().find(|e| e.edit.is_some()).is_some_and(|f| f.shift_by(dx)) }
 fn is_target(e: &Rc<El>) -> bool { e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some() }
 fn is_focusable(e: &Rc<El>) -> bool {
     (e.edit.is_some() || e.style.on_click().is_some()) && val(e.style.focusable(), true) && !val(e.style.disabled(), false)

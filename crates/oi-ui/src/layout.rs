@@ -12,13 +12,17 @@
 //! comes from above: a size that depends on content is skipped in favour of the parent's own offer.
 //!   space.w: a fixed, filled or percentage width, else whatever the parent offers.
 //!   space.h: the same, or unbounded where nothing above settles it.
+//! The rows of a `for` in a scroller are built as they come near its view (`rows.rs`). Which those are
+//! follows from the scroller's own size, which never depends on its content where that's done, the place
+//! it's scrolled to, and the natural sizes of the rows themselves, asked one after another outwards from
+//! there. So it comes before the size of whatever holds them, and the rest are a number: a `Skip`.
 //! Elements build what's inside them only when it's first needed, so asking for room always finds the
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, image, reactive::{Id, Value, property}, text::{Shaped, shape}, window::{Live, Window}};
+use crate::{element::*, image, reactive::{Id, Value, property}, rows::Rows, text::{Shaped, shape}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
-use core::cell::Cell;
+use core::{cell::Cell, ops::Range};
 
 /// The nodes behind an element's properties, made when first asked for.
 pub struct Slots([Cell<Id>; 15]);
@@ -27,26 +31,42 @@ impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NON
 #[allow(non_camel_case_types)]
 pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended }
 
+/// The elements inside another, and where rows that aren't built would be between them.
 #[derive(Clone)]
-pub struct Kids(pub Rc<Vec<Rc<El>>>);
+pub struct Kids(pub Rc<Vec<Rc<El>>>, pub(crate) Option<Rc<Vec<Skip>>>);
+/// Rows that aren't built, ahead of the child at `before`. `size` is what they take up along the container,
+/// each with the gap that follows it.
+#[derive(Clone)]
+pub(crate) struct Skip { pub before: usize, pub size: f64, pub list: Rc<Rows>, pub rows: Range<usize> }
+impl PartialEq for Skip { fn eq(&self, o: &Self) -> bool { (self.before, self.size, &self.rows) == (o.before, o.size, &o.rows) && Rc::ptr_eq(&self.list, &o.list) } }
 impl Kids {
-    pub(crate) fn new(kids: Vec<Rc<El>>) -> Self {
+    pub(crate) fn new(kids: Vec<Rc<El>>, skips: Vec<Skip>) -> Self {
         kids.iter().enumerate().for_each(|(i, e)| e.index.set(i));
-        Kids(if kids.is_empty() { NONE.with(|k| k.clone()) } else { Rc::new(kids) })
+        Kids(if kids.is_empty() { NONE.with(|k| k.clone()) } else { Rc::new(kids) }, (!skips.is_empty()).then(|| Rc::new(skips)))
     }
+    pub(crate) fn skips(&self) -> &[Skip] { self.1.as_ref().map_or(&[], |s| s) }
+    fn skipped(&self) -> f64 { self.skips().iter().map(|s| s.size).sum() }
 }
 local!(static NONE: Rc<Vec<Rc<El>>> = Rc::new(Vec::new()));
 impl PartialEq for Kids {
-    fn eq(&self, o: &Self) -> bool { self.0.len() == o.0.len() && self.0.iter().zip(o.0.iter()).all(|(a, b)| Rc::ptr_eq(a, b)) }
+    fn eq(&self, o: &Self) -> bool { self.1 == o.1 && self.0.len() == o.0.len() && self.0.iter().zip(o.0.iter()).all(|(a, b)| Rc::ptr_eq(a, b)) }
 }
 
 /// Sizes along the container's main axis, and which wrapped line each child is on.
 #[derive(Clone, PartialEq, Default)]
 pub struct Main { sizes: Vec<f32>, line: Vec<usize> }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Axis { X, Y }
+/// Where each child goes. The far end of a long list is too far for an `f32` to say exactly.
+#[derive(Clone, PartialEq, Default)]
+pub struct Placed { pub at: Vec<(f64, f64)>, /** Where the last of them ends along the container. */ end: f64 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Axis { X, Y }
 use Axis::*;
+impl Axis {
+    pub(crate) fn other(self) -> Self { if self == X { Y } else { X } }
+    pub(crate) fn of(self, at: (f64, f64)) -> f64 { if self == X { at.0 } else { at.1 } }
+}
 
 /// Declares a stored property. Sizes sit in the graph as plain numbers, the rest behind a pointer.
 macro_rules! property {
@@ -89,7 +109,7 @@ impl El {
     property!(main -> Rc<Main> = main compute_main);
     property!(line_heights -> Rc<Vec<f32>> = rows compute_line_heights);
     property!(/// Where each child goes, relative to this element.
-        pub positions -> Rc<Vec<(f32, f32)>> = positions compute_positions);
+        pub positions -> Rc<Placed> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
     property!(/// The text on one line.
         pub(crate) shaped -> Rc<Shaped> = shaped compute_shaped);
@@ -127,7 +147,7 @@ impl El {
         if own { self.nat_h() } else { self.shared_h() }
     }
     /// Only heights that share space need their siblings.
-    fn shares_height(&self) -> bool { matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls() }
+    fn shares_height(&self) -> bool { matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y) }
     /// A size that style alone decides.
     fn styled(&self, a: Axis) -> Option<f32> { match self.len(a) { l @ (Len::U(_) | Len::Hairline) => Some(self.limit(a, px(l))), _ => None } }
 
@@ -139,11 +159,12 @@ impl El {
     }
 
     /// Where this is in its parent.
-    pub(crate) fn offset(self: &Rc<Self>) -> (f32, f32) {
+    pub(crate) fn offset(self: &Rc<Self>) -> (f64, f64) {
         let Some(p) = self.parent.upgrade().filter(|_| !self.covers) else { return (0.0, 0.0) };
         p.children();
-        p.positions()[self.index.get()]
+        p.positions().at[self.index.get()]
     }
+    pub(crate) fn size(self: &Rc<Self>, a: Axis) -> f32 { if a == X { self.w() } else { self.h() } }
 
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
     fn waits(self: &Rc<Self>) -> bool {
@@ -154,7 +175,7 @@ impl El {
             // Asks everything, even once the answer is known and behind fallbacks of their own, so it all loads
             // at the same time. Only a picture with a fallback is left until it's seen.
             _ => {
-                fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::El(_) => false } }
+                fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::Rows(r) => r.built().iter().any(late), Child::El(_) => false } }
                 let kids = self.children();
                 let ask = kids.0.iter().filter(|k| k.kind != Kind::Img || k.style.fallback().is_none());
                 let any = ask.fold(false, |any, k| (k.waits() && k.style.fallback().is_none()) | any);
@@ -172,12 +193,9 @@ impl El {
     }
 
     fn compute_children(self: &Rc<Self>) -> Kids {
-        fn flatten(c: &Child, out: &mut Vec<Rc<El>>) {
-            match c { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| flatten(c, out)), Child::Late => {} }
-        }
-        let mut out = Vec::new();
-        if let Content::Live(kids) = self.content() { kids.iter().for_each(|c| flatten(c, &mut out)) }
-        Kids::new(out)
+        let (mut out, mut skips) = (Vec::new(), Vec::new());
+        if let Content::Live(kids) = self.content() { kids.iter().for_each(|c| c.flatten(&mut out, &mut skips)) }
+        Kids::new(out, skips)
     }
 
     /// Strokes and fills follow their container's shape and take no part in layout.
@@ -193,7 +211,7 @@ impl El {
     }
     fn pad_x(&self) -> f32 { let p = self.pad(); p[0] + p[2] }
     fn pad_y(&self) -> f32 { let p = self.pad(); p[1] + p[3] }
-    fn gap(&self) -> f32 { px(val(self.style.gap(), Len::U(0.0))) }
+    pub(crate) fn gap(&self) -> f32 { px(val(self.style.gap(), Len::U(0.0))) }
     fn gaps(&self, n: usize) -> f32 { self.gap() * n.saturating_sub(1) as f32 }
     fn len(&self, a: Axis) -> Len {
         // Unbounded room, passed on as a size, says nothing.
@@ -207,8 +225,34 @@ impl El {
     fn natural(&self, a: Axis, content: impl FnOnce() -> f32) -> f32 {
         self.limit(a, content())
     }
-    fn wraps(&self) -> bool { self.kind == Kind::H && val(self.style.wrap(), false) }
-    fn scrolls(&self) -> bool { self.scroll.is_some() }
+    pub(crate) fn wraps(&self) -> bool { self.kind == Kind::H && val(self.style.wrap(), false) }
+    /// Which way children go.
+    pub(crate) fn along(&self) -> Axis { if self.kind == Kind::H { X } else { Y } }
+    /// Whether what's inside can move along `a`. Left to itself that's the way it grows, which for a row that wraps is down.
+    pub(crate) fn scrolls(&self, a: Axis) -> bool {
+        self.scroll.is_some() && match val(self.style.scroll(), Scroll::Off) { Scroll::Off => false, Scroll::Both => true, Scroll::Along => a == if self.wraps() { Y } else { self.along() } }
+    }
+    /// What a list here moves in, if style alone says how much of it shows and that nothing's place or width depends on
+    /// every row: then only those near the view need to exist.
+    pub(crate) fn window(self: &Rc<Self>) -> Option<Rc<El>> {
+        let a = self.along();
+        let starts = |e: &El| val(e.style.justify(), Align::Start) == Align::Start;
+        if self.wraps() || !starts(self) || !self.definite(a.other()) { return None }
+        let mut at = self.clone();
+        while !at.scrolls(a) {
+            let p = at.parent.upgrade()?;
+            let settled = !at.covers && !p.wraps() && if p.along() == a { starts(&p) } else { !matches!(at.cross_align(&p), Align::Center | Align::End) };
+            if !settled { return None }
+            at = p;
+        }
+        Some(at)
+    }
+    /// How much of what's inside can show at once along `a`, without asking what that is. A scroller that fits its content counts as full.
+    pub(crate) fn view(self: &Rc<Self>, a: Axis) -> f32 {
+        if self.definite(a) { return self.size(a) }
+        let offer = self.parent.upgrade().map_or(f32::INFINITY, |p| if a == X { p.offer_w() } else { p.offer_h() });
+        self.limit(a, offer)
+    }
     /// How this element sits across its parent.
     pub(crate) fn cross_align(&self, parent: &El) -> Align {
         let own = self.style.place().map(Val::get);
@@ -225,7 +269,7 @@ impl El {
         let main = (p.kind == Kind::H) == (a == X);
         match self.len(a) {
             Len::U(_) | Len::Hairline => true,
-            Len::Fill(_) if a == Y && p.scrolls() => false,
+            Len::Fill(_) | Len::Fit if p.scrolls(a) => false,
             // Lines are as tall as what's on them.
             _ if a == Y && p.wraps() => false,
             Len::Fill(_) | Len::Pct(_) => p.definite(a),
@@ -273,10 +317,13 @@ impl El {
     fn content_width(self: &Rc<Self>, narrow: bool) -> f32 {
         self.natural(X, || self.pad_x() + match self.kind {
             Kind::V | Kind::H => {
-                let kids = self.flow();
-                let widths = kids.iter().map(|k| if narrow { k.min_w() } else { k.max_w() });
+                // What scrolls can always be narrower.
+                if narrow && self.scrolls(X) { return 0.0 }
+                // A row that's only partly built doesn't bend: its columns are where the list says they are.
+                let narrow = narrow && !(self.kind == Kind::H && self.lists());
+                let width = |k: &Rc<El>| if narrow { k.min_w() } else { k.max_w() };
                 let stacked = self.kind == Kind::V || (narrow && self.wraps());
-                if stacked { widths.fold(0.0, f32::max) } else { self.gaps(kids.len()) + widths.sum::<f32>() }
+                if stacked { self.flow().iter().map(width).fold(0.0, f32::max) } else { self.total(width) }
             }
             Kind::Text if narrow && !val(self.style.nowrap(), false) => self.shaped().min,
             Kind::Text => self.shaped().max,
@@ -306,6 +353,8 @@ impl El {
         if let Len::Pct(f) = self.len(X) { return self.limit(X, f * p.inner_w()) }
         if p.kind == Kind::H { p.children(); return p.main().sizes[self.index.get()] }
         let full = p.inner_w();
+        // Sideways there's room for whatever can't bend.
+        let full = if p.scrolls(X) && self.stretches(X, &p) { full.max(self.min_w()) } else { full };
         self.limit(X, match self.len(X) {
             _ if self.stretches(X, &p) => full,
             _ => self.max_w().min(self.min_w().max(full)),
@@ -314,7 +363,7 @@ impl El {
 
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, || self.pad_y() + match self.kind {
-            Kind::V => { let kids = self.flow(); self.gaps(kids.len()) + kids.iter().map(El::nat_h).sum::<f32>() }
+            Kind::V => self.total(El::nat_h),
             Kind::H if !self.wraps() => self.flow().iter().map(El::nat_h).fold(0.0, f32::max),
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
@@ -322,6 +371,17 @@ impl El {
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
             Kind::Fill | Kind::Stroke => 0.0,
         })
+    }
+    /// What children come to along this element, gaps and rows that aren't built included.
+    fn total(self: &Rc<Self>, size: impl Fn(&Rc<El>) -> f32) -> f32 {
+        let (kids, gap) = (self.children(), self.gap() as f64);
+        let sum = kids.0.iter().filter(|k| k.in_flow()).map(|k| size(k) as f64 + gap).sum::<f64>() + kids.skipped();
+        (sum - gap).max(0.0) as f32
+    }
+    /// Whether some of what's inside may be rows that aren't built. Doesn't ask which.
+    fn lists(self: &Rc<Self>) -> bool {
+        fn any(c: &Child) -> bool { match c { Child::Rows(r) => r.window().is_some(), Child::Slot(s) => s.it().iter().any(any), _ => false } }
+        matches!(self.content(), Content::Live(c) if c.iter().any(any))
     }
     fn compute_line_heights(self: &Rc<Self>) -> Vec<f32> {
         let kids = self.flow();
@@ -342,7 +402,7 @@ impl El {
             p.children();
             return p.main().sizes[self.index.get()]
         }
-        let full = || if p.wraps() { p.line_heights()[p.main().line[self.index.get()]] } else { p.inner_h() };
+        let full = || if p.wraps() { p.line_heights()[p.main().line[self.index.get()]] } else if p.scrolls(Y) { p.inner_h().max(self.nat_h()) } else { p.inner_h() };
         match self.len(Y) {
             Len::Pct(f) => self.limit(Y, f * full()),
             Len::Fill(_) | Len::Fit if self.stretches(Y, &p) => self.limit(Y, full()),
@@ -352,7 +412,8 @@ impl El {
 
     /// Shares out the main axis. Solved directly, with no repeated clamping.
     fn compute_main(self: &Rc<Self>) -> Main {
-        let kids = self.children().0;
+        let all = self.children();
+        let kids = all.0.clone();
         let mut out = Main { sizes: alloc::vec![0.0; kids.len()], line: alloc::vec![0; kids.len()] };
         let a = if self.kind == Kind::H { X } else { Y };
         let natural = |k: &Rc<El>| if a == X { k.max_w() } else { k.nat_h() };
@@ -382,8 +443,8 @@ impl El {
             return out;
         }
         // In a scrolling column everything is its natural size, and a fill also takes what's left of the view.
-        let shares = !(a == Y && self.scrolls());
-        let (mut used, mut grow, mut shrink) = (self.gaps(self.flow().len()), Vec::new(), Vec::new());
+        let shares = !self.scrolls(a);
+        let (mut used, mut grow, mut shrink) = (self.gaps(self.flow().len()) + all.skipped() as f32, Vec::new(), Vec::new());
         for (i, k) in kids.iter().enumerate().filter(|k| k.1.in_flow()) {
             match k.len(a) {
                 Len::Fill(weight) => { let (lo, hi) = k.limits(a); grow.push((i, weight, if shares { lo } else { natural(k) }, hi)); continue }
@@ -391,55 +452,66 @@ impl El {
                 Len::U(_) | Len::Hairline => out.sizes[i] = natural(k),
                 _ => {
                     out.sizes[i] = natural(k);
-                    let least = if a == X { k.min_w() } else if k.scrolls() { k.limits(Y).0 } else { out.sizes[i] };
+                    let least = if a == X { k.min_w() } else if k.scrolls(Y) { k.limits(Y).0 } else { out.sizes[i] };
                     shrink.push((i, out.sizes[i] - least));
                 }
             }
             used += out.sizes[i];
         }
         let slack: f32 = shrink.iter().map(|s| s.1).sum();
-        let over = (used - full).clamp(0.0, slack);
+        // Long sums don't come out the same twice.
+        let over = if used - full <= full * 1e-6 { 0.0 } else { (used - full).clamp(0.0, slack) };
         if shares && over > 0.0 { for (i, give) in shrink { out.sizes[i] -= over * give / slack } }
         let level = fill_level(&grow, full - used);
         for (i, weight, lo, hi) in grow { out.sizes[i] = (weight * level).min(hi).max(lo) }
         out
     }
 
-    fn compute_positions(self: &Rc<Self>) -> Vec<(f32, f32)> {
-        let kids = self.children().0;
+    fn compute_positions(self: &Rc<Self>) -> Placed {
+        let all = self.children();
+        let (kids, mut skips) = (&all.0, all.skips().iter().peekable());
         let [left, top, ..] = self.pad();
         let (gap, row, justify) = (self.gap(), self.kind == Kind::H, val(self.style.justify(), Align::Start));
         let flow: Vec<_> = kids.iter().filter(|k| k.in_flow()).collect();
         let wrapped = self.wraps().then(|| (self.main(), self.line_heights()));
         let line_of = |k: &El| wrapped.as_ref().map_or(0, |w| w.0.line[k.index.get()]);
         let size = |k: &Rc<El>| if row { k.w() } else { k.h() };
-        let mut out = alloc::vec![(0.0, 0.0); kids.len()];
+        let mut out = Placed { at: alloc::vec![(0.0, 0.0); kids.len()], end: 0.0 };
         let mut cross_at = 0.0;
         for on in flow.chunk_by(|a, b| line_of(a) == line_of(b)) {
             // Only reads the full size when something has to be placed against it.
             let spare = || (if row { self.inner_w() } else { self.inner_h() }) - on.iter().map(|k| size(k)).sum::<f32>() - self.gaps(on.len());
-            let (mut at, step) = match justify {
+            let (at, step) = match justify {
                 Align::Center => (spare().max(0.0) / 2.0, gap),
                 Align::End => (spare().max(0.0), gap),
                 Align::Between if on.len() > 1 => (0.0, gap + spare().max(0.0) / (on.len() - 1) as f32),
                 _ => (0.0, gap),
             };
             let height = if let Some((_, lines)) = &wrapped { lines[line_of(on[0])] } else if row { self.inner_h() } else { 0.0 };
+            let (mut at, step) = (at as f64 + if row { left } else { top } as f64, step as f64);
             for &k in on {
+                while let Some(s) = skips.next_if(|s| s.before <= k.index.get()) { at += s.size }
                 let room = || if row { height - k.h() } else { self.inner_w() - k.w() };
                 let cross = match k.cross_align(self) { Align::Center => room() / 2.0, Align::End => room(), _ => 0.0 };
-                out[k.index.get()] = if row { (left + at, top + cross_at + cross) } else { (left + cross, top + at) };
-                at += size(k) + step;
+                out.at[k.index.get()] = if row { (at, (top + cross_at + cross) as f64) } else { ((left + cross) as f64, at) };
+                at += size(k) as f64 + step;
+                out.end = out.end.max(at - step);
             }
             cross_at += height + gap;
+        }
+        // Rows left to come after all that's built.
+        if skips.peek().is_some() {
+            if flow.is_empty() { out.end = (if row { left } else { top } - gap) as f64 }
+            out.end += skips.map(|s| s.size).sum::<f64>()
         }
         out
     }
 
-    /// Height of everything inside, which for a scroller can exceed its own.
-    pub fn content_h(self: &Rc<Self>) -> f32 {
-        let (kids, at) = (self.children().0, self.positions());
-        kids.iter().zip(at.iter()).filter(|k| k.0.in_flow()).map(|(k, p)| p.1 + k.h()).fold(0.0, f32::max) + self.pad()[3]
+    /// How far what's inside reaches along `a`, which for a scroller can exceed its own size.
+    pub fn reach(self: &Rc<Self>, a: Axis) -> f64 {
+        let (kids, placed) = (self.children().0, self.positions());
+        let ends = kids.iter().zip(&placed.at).filter(|k| k.0.in_flow()).map(|(k, p)| a.of(*p) + k.size(a) as f64);
+        ends.fold(if a == self.along() { placed.end } else { 0.0 }, f64::max) + self.pad()[if a == X { 2 } else { 3 }] as f64
     }
 
     /// Text style: this element's, or the nearest container's, with `size` and `weight` applied.

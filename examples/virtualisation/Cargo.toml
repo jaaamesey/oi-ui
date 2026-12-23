@@ -1,0 +1,33 @@
+[package]
+name = "virtualisation"
+description = "Lists far too long to build, with oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "virtualisation-agent"
+path = "src/agent.rs"
+required-features = ["headless"]
+
+[[bin]]
+name = "virtualisation"
+path = "src/main.rs"
+
+[[bin]]
+name = "virtualisation-bench"
+path = "src/bench.rs"
+required-features = ["headless"]
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+
+[lints]
+workspace = true

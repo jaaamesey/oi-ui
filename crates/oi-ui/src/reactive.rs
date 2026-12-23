@@ -66,6 +66,8 @@ struct Node {
     scaled: bool,
     /// Being evaluated right now.
     running: bool,
+    /// Owns what's in one row of a `for`, and whether the app has written to any of that since. On an effect, whether it ever ran.
+    row: bool, touched: bool,
     state: State,
     name: &'static str,
     value: Option<Value>,
@@ -124,6 +126,8 @@ struct Runtime {
     garbage: Vec<Id>,
     computed: u64,
     writes: u64,
+    /// Above zero while an effect runs for the first time. What it writes then, it would write again.
+    starting: u32,
     #[cfg(feature = "headless")]
     repeats: (u64, u32, &'static str),
 }
@@ -145,7 +149,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, state, name, value, compute,
+            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, state, name, value, compute,
             sources: SmallVec::new(), subs: Subs::Few(SmallVec::new()), owner, owned: Vec::new(), rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -171,6 +175,11 @@ impl Runtime {
         let mut todo = Vec::new();
         self.node(id).subs.mark(State::Dirty, &mut todo);
         if !todo.is_empty() { self.stale(todo) }
+    }
+    /// Remembers that the rows around a node have state worth keeping.
+    fn touch(&mut self, id: Id) {
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|id| self.try_node(id)) { n.touched |= n.row; at = n.owner }
     }
     fn unsubscribe(&mut self, id: Id) {
         for s in core::mem::take(&mut self.node(id).sources) {
@@ -221,10 +230,13 @@ fn run(id: Id) {
             if n.runs.1 > most { r.repeats = (epoch, r.node(id).runs.1, r.node(id).name) }
         }
         let n = r.node(id);
+        let first = n.effect && !core::mem::replace(&mut n.touched, true);
+        r.starting += first as u32;
+        let n = r.node(id);
         n.running = true;
         // Up to date from here on, so an effect that writes what it read goes stale and runs again.
         n.state = State::Clean;
-        (n.compute.clone(), n.value.clone(), saved)
+        (n.compute.clone(), n.value.clone(), (saved, first))
     });
     let new = match compute {
         Compute::Held => None,
@@ -232,7 +244,9 @@ fn run(id: Id) {
         Compute::By(f) => f(prev.map(Value::shared)).map(Value::Shared),
     };
     rt(|r| {
-        (r.observer, r.owner) = saved;
+        let ((observer, owner), first) = saved;
+        (r.observer, r.owner) = (observer, owner);
+        r.starting -= first as u32;
         r.stack.pop();
         let Some(n) = r.try_node(id) else { return };
         n.running = false;
@@ -423,6 +437,9 @@ impl Scope {
         out
     }
     pub fn dispose(self) { dispose(self.0) }
+    /// One for a row of a `for`, which notices whether the app writes to anything in it.
+    pub(crate) fn row() -> Self { let s = Self::new(); rt(|r| r.node(s.0).row = true); s }
+    pub(crate) fn touched(self) -> bool { rt(|r| r.try_node(self.0).is_some_and(|n| n.touched)) }
     pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.0).is_some()) }
     pub(crate) fn current() -> Option<Self> { rt(|r| r.owner).map(Scope) }
 }
@@ -506,10 +523,10 @@ impl<T: 'static> Signal<T> {
 
     /// A derived signal that turns pixels into units.
     pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
-        let s = Self::named(name, f);
-        rt(|r| r.node(s.id).scaled = true);
-        s
+        Self::named(name, f).rescaled()
     }
+    /// Solved again whenever what a unit is worth changes.
+    pub(crate) fn rescaled(self) -> Self { rt(|r| r.node(self.id).scaled = true); self }
 
     /// The value by shared pointer: no copy, and nothing stays locked.
     #[track_caller]
@@ -520,13 +537,16 @@ impl<T: 'static> Signal<T> {
 
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
     /// Writing what's already there does nothing.
-    pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value)) } }
+    pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), true) } }
+    /// Like `set`, for what isn't state of the app's own: it comes again by itself.
+    pub(crate) fn sync(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), false) } }
 
-    fn put(self, value: Shared) {
+    fn put(self, value: Shared, ours: bool) {
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) { return w(value) }
         if rt(|r| r.node(self.id).state != State::Clean) { refresh(self.id) }
         rt(|r| {
             r.writes += 1;
+            if ours && r.starting == 0 { r.touch(self.id) }
             r.node(self.id).value = Some(Value::Shared(value));
             r.changed(self.id);
             // Everything focused inside this value may differ now.

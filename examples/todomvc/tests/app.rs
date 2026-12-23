@@ -58,7 +58,7 @@ fn editing_commits_cancels_and_deletes() {
 fn a_row_scrolled_away_keeps_its_place_and_state() {
     let mut h = open(800.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
     h.click("Checkbox:1");
-    h.swipe(400.0, 600.0, -400.0);
+    h.swipe(400.0, 600.0, 0.0, -400.0);
     h.wait(3000.0);
     assert!(h.get("Checkbox:1").rect.y < 0.0);
     assert_eq!(h.get("Checkbox:1").checked, Some(true));
@@ -72,8 +72,8 @@ fn a_finger_stops_a_moving_list_dead() {
     let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
     // Once in the middle, and once while bouncing off the top edge.
     for (by, ms) in [(-400.0, 200.0), (500.0, 60.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
-        h.swipe(200.0, 300.0, by);
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: -1e6 });
+        h.swipe(200.0, 300.0, 0.0, by);
         h.wait(ms);
         let at = top(&h);
         h.send(Down { id: 1, x: 40.0, y: 300.0, touch: true, shift: false });
@@ -111,7 +111,7 @@ fn the_scroll_bar_can_be_dragged() {
     let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
     let height = h.stage.window.peek().h;
     for (touch, rest) in [(false, 0.0), (true, 200.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 40.0 });
         let at = top(&h);
         h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
         h.wait(rest);
@@ -122,11 +122,11 @@ fn the_scroll_bar_can_be_dragged() {
         h.send(Move { id: 1, x: 300.0, y: 5000.0, touch });
         assert!(h.get("300 left").rect.y < height, "the end of the bar is the end of the list");
         h.send(Up { id: 1, x: 300.0, y: 5000.0, touch });
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: -1e6 });
     }
     // Letting go of the bar mid-flick keeps the list going for a while. With a mouse it stays put.
     for (touch, rest) in [(true, 200.0), (false, 0.0)] {
-        h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 40.0 });
         h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
         h.wait(rest);
         for i in 1..=6 { h.wait(16.0); h.send(Move { id: 1, x: 394.0, y: 12.0 + i as f32 * 10.0, touch }) }
@@ -135,12 +135,12 @@ fn the_scroll_bar_can_be_dragged() {
         h.wait(1500.0);
         // The glide a finger at that speed (10px every 16ms) gets anywhere: speed / -ln(0.998).
         if touch { assert!((at - top(&h) - 312.0).abs() < 25.0, "{}", at - top(&h)) } else { assert_eq!(top(&h), at) }
-        h.send(Wheel { x: 200.0, y: 300.0, dy: -1e6 });
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: -1e6 });
     }
     // A finger that moves straight away scrolls the usual way.
-    h.send(Wheel { x: 200.0, y: 300.0, dy: 40.0 });
+    h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: 40.0 });
     let at = top(&h);
-    h.swipe(394.0, 60.0, -50.0);
+    h.swipe(394.0, 60.0, 0.0, -50.0);
     assert!(top(&h) < at && top(&h) > at - 200.0);
 }
 
@@ -200,13 +200,13 @@ fn a_trackpad_moves_the_list_as_a_finger_does() {
         let mut h = open(400.0, &list);
         let top = |h: &Harness| h.get("todos").rect.y;
         let home = top(&h);
-        h.send(Wheel { x, y, dy: from });
+        h.send(Wheel { x, y, dx: 0.0, dy: from });
         let (mut at, mut path) = (y, vec![]);
         if !pad { h.send(Down { id: 1, x, y, touch: true, shift: false }) }
         for by in moves {
             h.wait(16.0);
             at += by;
-            h.send(if pad { Pad { x, y, dy: -by } } else { Move { id: 1, x, y: at, touch: true } });
+            h.send(if pad { Pad { x, y, dx: 0.0, dy: -by } } else { Move { id: 1, x, y: at, touch: true } });
             path.push(top(&h) - home);
         }
         for _ in 0..rest { h.wait(16.0); path.push(top(&h) - home) }
@@ -232,8 +232,8 @@ fn a_trackpad_turns_round_and_glides() {
     let top = |h: &Harness| h.get("todos").rect.y;
     let rest = top(&h);
     let (x, y) = (200.0, 300.0);
-    let push = |h: &mut Harness, dy: f32| { h.wait(16.0); h.send(Pad { x, y, dy }) };
-    for _ in 0..5 { h.wait(16.0); h.send(Wheel { x, y, dy: -20.0 }) }
+    let push = |h: &mut Harness, dy: f32| { h.wait(16.0); h.send(Pad { x, y, dx: 0.0, dy }) };
+    for _ in 0..5 { h.wait(16.0); h.send(Wheel { x, y, dx: 0.0, dy: -20.0 }) }
     assert_eq!(top(&h), rest);
     for _ in 0..4 { push(&mut h, -20.0) }
     assert!(top(&h) > rest);
@@ -251,7 +251,7 @@ fn late_events_do_not_throw_the_list_off_screen() {
     use oi_ui::stage::Event::*;
     let mut h = open(400.0, &(0..30).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
     let home = h.get("todos").rect.y;
-    for _ in 0..9 { h.wait(1.0); h.send(Pad { x: 200.0, y: 300.0, dy: -100.0 }) }
+    for _ in 0..9 { h.wait(1.0); h.send(Pad { x: 200.0, y: 300.0, dx: 0.0, dy: -100.0 }) }
     h.send(PadUp);
     let mut most = 0.0f32;
     for _ in 0..120 { h.wait(16.0); most = most.max(h.get("todos").rect.y - home) }

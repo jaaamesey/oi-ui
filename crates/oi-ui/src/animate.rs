@@ -1,10 +1,13 @@
 //! Motion as derived state: an eased signal follows its target, and only asks for frames while moving.
-use crate::{Color, element::Num, reactive::Signal, window::Live};
-use alloc::rc::Rc;
+use crate::{Color, element::{El, Num}, layout::Axis, reactive::Signal, window::Live};
+use alloc::{rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
 /// Signals a stage shares with everything on it.
-pub(crate) struct Clocks { pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)>, /** Whose scroll bar was last taken hold of or let go, when, and which. */ pub grabbed: Signal<(u32, f64, bool)>, /** Counts fonts arriving. */ pub fonts: Signal<u32>, /** And pictures. */ pub images: Signal<u32> }
+pub(crate) struct Clocks { pub now: Signal<f64>, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)>, /** The scroll bar last taken hold of. */ pub grabbed: Signal<Grabbed>, /** What has focus, is pressed or is pointed at. The rows those are in stay. */ pub held: RefCell<Vec<Rc<El>>>, /** Counts fonts arriving. */ pub fonts: Signal<u32>, /** And pictures. */ pub images: Signal<u32> }
+/// Whose scroll bar it was, when that was taken hold of or let go, and which. While it's held it stays where the pointer put it, however much turns out to be in the list.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Grabbed { pub id: u32, pub since: f64, pub on: bool, pub axis: Axis, pub at: f64 }
 local!(static CLOCKS: RefCell<Option<Rc<Clocks>>> = RefCell::new(None));
 pub(crate) fn install(c: Clocks) { CLOCKS.with(|k| *k.borrow_mut() = Some(Rc::new(c))) }
 pub(crate) fn clocks() -> Rc<Clocks> { CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running") }

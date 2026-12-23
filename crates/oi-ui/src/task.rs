@@ -49,7 +49,7 @@ pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(when: impl
         let work = work();
         let id = tasks(|t| {
             t.made += 1;
-            t.all.insert(t.made, Task { work: Some(Box::pin(async move { out.set(Some(work.await)) })), bell: Arc::new(Bell(AtomicBool::new(false))) });
+            t.all.insert(t.made, Task { work: Some(Box::pin(async move { let v = work.await; out.sync(Some(v)) })), bell: Arc::new(Bell(AtomicBool::new(false))) });
             t.made
         });
         on_cleanup(move || drop(tasks(|t| t.all.remove(&id))));

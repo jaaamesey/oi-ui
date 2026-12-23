@@ -45,6 +45,15 @@ impl Tokens {
         }
         out.into_iter().collect()
     }
+    /// Whether what's just been taken could be a whole expression.
+    pub fn after_value(&self) -> bool {
+        match self.at.checked_sub(1).and_then(|i| self.all.get(i)) {
+            Some(TokenTree::Punct(p)) => p.as_char() == '?',
+            Some(TokenTree::Ident(i)) => !["in", "as", "if", "else", "match", "move", "mut", "return"].contains(&i.to_string().as_str()),
+            Some(_) => true,
+            None => false,
+        }
+    }
     pub fn at_brace(&self) -> bool { matches!(self.peek(0), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) }
     pub fn until(&mut self, stop: impl Fn(&Self) -> bool) -> TokenStream {
         let mut out = Vec::new();

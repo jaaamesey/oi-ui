@@ -1,5 +1,5 @@
 //! Text views of a running interface, written for agents: short, greppable, stable ids.
-use crate::{element::*, layout::val, reactive, stage::Stage};
+use crate::{element::*, layout::{Skip, val}, reactive, stage::Stage};
 use alloc::{format, rc::Rc, string::String};
 use core::fmt::Write;
 
@@ -12,7 +12,14 @@ pub fn tree(stage: &Stage) -> String {
         if let Some(v) = el.style.value() { let _ = write!(out, " value={:?}", v.get()); }
         if val(el.style.opacity(), Num(1.0)).0 < 1.0 { out.push_str(" faded") }
         out.push('\n');
-        el.shown().0.iter().for_each(|c| go(stage, c, depth + 1, out));
+        let kids = el.shown();
+        let mut skips = kids.skips().iter().peekable();
+        let more = |s: &Skip, out: &mut String| { let _ = writeln!(out, "{:depth$}… {} more rows", "", s.rows.len(), depth = depth * 2 + 2); };
+        for (i, c) in kids.0.iter().enumerate() {
+            while let Some(s) = skips.next_if(|s| s.before <= i) { more(s, out) }
+            go(stage, c, depth + 1, out)
+        }
+        skips.for_each(|s| more(s, out));
     }
     let mut out = String::new();
     reactive::untrack(|| go(stage, stage.root(), 0, &mut out));

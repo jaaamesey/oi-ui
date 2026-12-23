@@ -77,7 +77,7 @@ ui! {
     /// A few choices in a row, one of them on. Writes through to the signal it's given.
     Tabs(names: Vec<Str>, value: Str, on_change: On = || {}) =
         <h role=list gap=0.5 pad=0.5 r=lg bg=surface_high wrap>
-            for name in names key name { <Tab name={name} on={name == value} onClick={|| { value = name; on_change() }} /> }
+            for name in names key=name { <Tab name={name} on={name == value} onClick={|| { value = name; on_change() }} /> }
         </>
     Tab(name: Str, on: bool, on_click: On) =
         pal := use_ctx(Palette)

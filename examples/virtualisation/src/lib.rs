@@ -1,0 +1,110 @@
+//! Two lists far too long to build: a feed of 100,000 posts, and a sheet of 100,000 rows by 1,000 columns.
+#![no_std]
+extern crate alloc;
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use oi_ui::prelude::*;
+
+#[derive(Clone, PartialEq)]
+pub struct Post { pub id: usize, pub liked: bool }
+/// The ones from `from` up, as they'd come from a server.
+pub fn posts(from: usize, count: usize) -> Vec<Post> { (from..from + count).map(|id| Post { id, liked: false }).collect() }
+
+const PEOPLE: [&str; 6] = ["Ada", "Νίκος", "Ольга", "Sam", "Zoë", "Tariq"];
+const SAID: [&str; 8] = [
+    "The train was late again, but the light over the river made up for it.",
+    "Has anyone got a good recipe for plum jam? Ours never sets.",
+    "Καλημέρα! Σήμερα ο ήλιος βγήκε νωρίς και η θάλασσα είναι ήσυχη.",
+    "Сегодня шёл снег, и весь город стал тише.",
+    "Second-hand bookshops should count as public infrastructure.",
+    "Three things I learned today: glass is a solid, herons are patient, and I still can't whistle.",
+    "It works! Two days, one missing semicolon.",
+    "Đường phố hôm nay đông vui quá, ai cũng mặc áo mới.",
+];
+/// Numbers that look random but are always the same for a post.
+fn mix(id: usize, salt: usize) -> usize { let x = (id as u64 ^ ((salt as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15); ((x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 33) as usize }
+/// Mostly short. One in twenty goes on for up to forty lines.
+fn words(id: usize) -> Str {
+    let lines = if mix(id, 1) % 20 == 0 { 8 + mix(id, 2) % 33 } else { 1 + mix(id, 2) % 4 };
+    (0..lines).map(|i| SAID[mix(id, 3 + i) % SAID.len()]).collect::<Vec<_>>().join(if lines > 4 { "\n" } else { " " }).into()
+}
+
+pub const ROWS: usize = 100_000;
+pub const COLUMNS: usize = 1_000;
+/// Every column has its own width, from narrow to wide.
+fn width(c: usize) -> f32 { 14.0 + (mix(c, 9) % 5) as f32 * 5.0 }
+/// A, B, … Z, AA, AB, …
+fn letters(c: usize) -> String { let last = (b'A' + (c % 26) as u8) as char; if c < 26 { last.into() } else { letters(c / 26 - 1) + last.encode_utf8(&mut [0; 4]) } }
+fn formula(r: usize, c: usize) -> Str {
+    match c % 5 { 0 => format!("{}{}", letters(c), r + 1), 1 => PEOPLE[mix(r, c) % 6].into(), 2 => format!("£{}.{:02}", mix(r, c) % 9000, mix(c, r) % 100), 3 => format!("{}%", mix(r, c) % 100), _ => format!("{}", mix(r, c) % 100_000) }.into()
+}
+
+oi_ui::launch!(App);
+
+ui! {
+    App(window: Window) =
+        sheet := window.route == "/sheet"
+        <v h=fill bg=background ink=on_surface>
+            <h px=4 py=2 gap=2 bg=surface>
+                <btn look={if sheet { plain } else { soft }} onClick={|| window.route = "/"}>"Feed"</>
+                <btn look={if sheet { soft } else { plain }} onClick={|| window.route = "/sheet"}>"Sheet"</>
+            </>
+            <divider />
+            if sheet { <Sheet rows={ROWS} columns={COLUMNS} /> } else { <Feed posts={List::from(posts(0, 100_000))} /> }
+        </>
+
+    Feed(posts: List<Post>, eager = false) =
+        newest := 1_000_000
+        to := None::<usize>
+        more := || { let next = posts.len(); posts.extend(crate::posts(next, 50)) }
+        <h px=4 py=2 gap=2 bg=surface wrap>
+            <btn look=soft onClick={|| { posts.splice(0, crate::posts(newest, 5)); newest += 5 }}>"5 new posts"</>
+            <btn look=plain onClick={|| to = Some(posts.len() / 2)}>"Middle"</>
+            <btn look=plain onClick={|| to = Some(posts.len() - 1)}>"End"</>
+            <text style=label color=on_surface_dim>"{posts.len()} posts"</>
+        </>
+        <divider />
+        <v scroll h=fill px=4 onNearEnd={more}>
+            <v w=fill max_w=140 place=center gap=3 py=4>
+                for post in posts key=post.id eager={eager} reveal={to} { <Entry post /> }
+            </>
+        </>
+
+    Entry(post: Post) =
+        id := post.id
+        <v role=listitem bg=surface r=xl pad=4 gap=3>
+            <h gap=2>
+                <v w=8 h=8 r=full bg=primary_soft ink=on_primary_soft justify=center><text style=label place=center>{&PEOPLE[mix(id, 0) % 6][..2]}</></>
+                <text style=label>{PEOPLE[mix(id, 0) % 6]}</>
+                <text style=caption color=on_surface_faint>"#{id}"</>
+            </>
+            <text>{words(id)}</>
+            if mix(id, 50) % 6 == 0 {
+                <v border=0.25 border_color=edge r=lg pad=3 gap=1>
+                    <text style=label>{PEOPLE[mix(id, 51) % 6]}</>
+                    <text color=on_surface_dim>{SAID[mix(id, 52) % 8]}</>
+                </>
+            }
+            if mix(id, 60) % 5 == 0 { <img src="pictures/{mix(id, 61) % 4}.svg" alt="A view of the hills" w=fill r=lg /> }
+            <h><btn look={if post.liked { soft } else { plain }} onClick={|| post.liked = !post.liked}>{if post.liked { "Liked" } else { "Like" }}</></>
+        </>
+
+    Sheet(rows: usize, columns: usize, eager = false) =
+        edits := BTreeMap::<(usize, usize), Str>::new()
+        <v scroll=both h=fill bg=surface style=label>
+            for r in 0..rows h=8 eager={eager} {
+                <h align=stretch>
+                    for c in 0..columns w=width(c) eager={eager} { <Cell r c edits /> }
+                </>
+            }
+        </>
+
+    Cell(r: usize, c: usize, edits: BTreeMap<(usize, usize), Str>) =
+        editing := false
+        draft := ""
+        shown := edits.get(&(r, c)).cloned().unwrap_or_else(|| formula(r, c))
+        <h px=2 clip border=0.125 border_color=edge onDoubleClick={|| { draft = shown; editing = true }}>
+            if editing {
+                <input value={draft} label="Cell" w=fill focus={editing} onEnter={|| { edits.update(|e| { e.insert((r, c), draft.clone()); }); editing = false }} onEscape={|| editing = false} onBlur={|| editing = false} />
+            } else { <text nowrap>{shown}</> }
+        </>
+}
