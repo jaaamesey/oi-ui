@@ -152,8 +152,10 @@ try {
         if (source.includes("oops")) return { errors: [{ line: 2, col: 1, endLine: 2, endCol: 5, level: "error", message: "no such thing" }] };
         return { wasm: new TextEncoder().encode(source.slice(0, 40)) };
       }` }));
-      await page.route("**/preview.html", (r) => r.fulfill({ contentType: "text/html", body: `<body style="background:#def">nothing<script>
-        addEventListener("message", (e) => { document.body.textContent = new TextDecoder().decode(e.data.wasm); e.source.postMessage({ running: true }, "*") })</script>` }));
+      await page.route("**/preview.js", (r) => r.fulfill({ contentType: "text/javascript", headers: { "access-control-allow-origin": "*" }, body: `
+        document.body.style.background = "#def"; document.body.textContent = "nothing";
+        addEventListener("message", (e) => { document.body.textContent = new TextDecoder().decode(e.data.wasm); parent.postMessage({ running: true }, "*") });
+        parent.postMessage({ ready: true }, "*")` }));
     };
     const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${server.url}repl/`, "Your code", stub);
     const press = async (l) => small ? page.touchscreen.tap(...(await centre(l))) : click_(page, await centre(l));
