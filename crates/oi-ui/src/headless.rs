@@ -5,11 +5,16 @@ use std::path::Path;
 
 pub struct Harness { pub stage: Stage, pub now: f64, gpu: Option<Gpu>, pub last: Option<Drawn>, /** Holds back whatever is fetched, as a slow network would. */ pub slow: bool, /** What the app last copied. */ pub clipboard: Option<Str> }
 
+/// Every harness draws with the one device, which is there for as long as the process is: tests start and end them on
+/// many threads at once, and the Vulkan loader can crash when devices come and go like that (Ubuntu's 1.4.341.0 does).
 fn gpu() -> Gpu {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("no GPU; on Linux install mesa-vulkan-drivers for a software one");
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("no GPU device");
-    Gpu::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)
+    static DEVICE: std::sync::OnceLock<(wgpu::Device, wgpu::Queue)> = std::sync::OnceLock::new();
+    let (device, queue) = DEVICE.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("no GPU; on Linux install mesa-vulkan-drivers for a software one");
+        pollster::block_on(adapter.request_device(&Default::default())).expect("no GPU device")
+    });
+    Gpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm)
 }
 
 impl Harness {

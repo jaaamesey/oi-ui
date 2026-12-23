@@ -7,6 +7,7 @@ on:
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 
 # Everything runs at once, each with a cache of its own that's kept even when a check fails.
+# Nothing here may depend on how fast the machine is. Tests in a real window or browser do, so those are run by hand: see AGENTS.md.
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -22,26 +23,6 @@ jobs:
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}" }
-
-  window:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal
-      - uses: actions/cache/restore@v4
-        id: cache
-        with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}", restore-keys: window- }
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers sway grim wtype wl-clipboard dbus at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil libwayland-bin libwayland-dev wayland-protocols fonts-noto-color-emoji
-      - run: cargo build --workspace --bins --features todomvc/headless,gallery/headless,virtualisation/headless,repl/headless
-      - uses: actions/cache/save@v4
-        if: always() && steps.cache.outputs.cache-hit != 'true'
-        with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}" }
-      - run: |
-          /usr/bin/python3 -m pip install --break-system-packages pywayland
-          /usr/bin/python3 tools/wayland.py check shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: shots, if-no-files-found: ignore }
 
   web:
     runs-on: ubuntu-latest
@@ -85,7 +66,7 @@ jobs:
   # Apart from the deploy, because GitHub can take a moment to list what was just uploaded. Named after the attempt,
   # because the deploy refuses two of the same name, which running this again would make.
   site:
-    needs: [check, window, web, repl]
+    needs: [check, web, repl]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs: { name: "site-${{ github.run_attempt }}" }
@@ -108,7 +89,7 @@ jobs:
         uses: actions/deploy-pages@v4
         with: { artifact_name: "${{ needs.site.outputs.name }}" }
 
-  # The rest say how the web build is doing. Timing on a shared machine is no reason to hold up a release.
+  # Counts work rather than time, so it says the same on any machine. It says how the web build is doing, which is no reason to hold up a release.
   speed:
     needs: web
     runs-on: ubuntu-latest
@@ -125,22 +106,3 @@ jobs:
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "speed-${{ hashFiles('Cargo.lock') }}" }
-
-  browser:
-    needs: [web, repl]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
-        with: { name: github-pages }
-      - uses: actions/download-artifact@v5
-        with: { name: repl, path: dist/repl }
-      - run: |
-          mkdir -p dist/todomvc && tar -xf artifact.tar -C dist/todomvc && mv dist/todomvc/gallery dist/todomvc/virtualisation dist/
-          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb fonts-noto-color-emoji
-          npm install --no-save playwright
-          npx playwright install --with-deps chromium
-          node tools/browser.mjs shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: browser-shots, path: shots, if-no-files-found: ignore }

@@ -104,6 +104,7 @@ fn leaving_cancels() {
 
 #[test]
 fn work_can_finish_on_another_thread() {
+    static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
     ui! { Far() =
         <v fallback={<text>"One moment"</>}><Sum /></>
         Sum() =
@@ -111,13 +112,14 @@ fn work_can_finish_on_another_thread() {
             let (tell, told) = std::sync::mpsc::channel();
             let waker: std::sync::Arc<std::sync::Mutex<Option<std::task::Waker>>> = Default::default();
             let w = waker.clone();
-            std::thread::spawn(move || loop { if let Some(w) = w.lock().unwrap().take() { tell.send(42).unwrap(); w.wake(); break } std::thread::yield_now() });
+            *WORKER.lock().unwrap() = Some(std::thread::spawn(move || loop { if let Some(w) = w.lock().unwrap().take() { tell.send(42).unwrap(); w.wake(); break } std::thread::yield_now() }));
             std::future::poll_fn(move |cx| match told.try_recv() { Ok(n) => std::task::Poll::Ready(n), Err(_) => { *waker.lock().unwrap() = Some(cx.waker().clone()); std::task::Poll::Pending } })
         }
         <text>"{sum}"</>
     }
     let mut h = show(|| oi_ui::element::component(Far::props()));
-    for _ in 0..200 { if h.find("42").is_some() { break } std::thread::sleep(std::time::Duration::from_millis(2)); h.wait(17.0) }
+    WORKER.lock().unwrap().take().expect("the work has started").join().unwrap();
+    h.wait(17.0);
     assert!(h.find("42").is_some() && h.find("One moment").is_none());
 }
 
@@ -132,14 +134,14 @@ fn native_builds_fetch_over_the_network() {
     use std::{io::{Read, Write}, net::TcpListener};
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = server.local_addr().unwrap();
-    std::thread::spawn(move || for (i, c) in server.incoming().enumerate() {
-        let mut c = c.unwrap();
-        let _ = c.read(&mut [0; 2048]);
-        let (status, body) = if i == 0 { ("200 OK", "from afar") } else { ("404 Not Found", "lost") };
+    std::thread::spawn(move || for c in server.incoming() {
+        let (mut c, mut asked) = (c.unwrap(), Vec::new());
+        while !asked.ends_with(b"\r\n\r\n") { let mut b = [0]; if c.read(&mut b).unwrap() == 0 { break } asked.push(b[0]) }
+        let (status, body) = if asked.starts_with(b"GET /here ") { ("200 OK", "from afar") } else { ("404 Not Found", "lost") };
         write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
-    for want in ["from afar", "nothing"] {
-        let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Remote::props().url(Str::from(format!("http://{at}/x")))));
+    for (path, want) in [("here", "from afar"), ("gone", "nothing")] {
+        let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Remote::props().url(Str::from(format!("http://{at}/{path}")))));
         h.wait(20.0);
         h.get(want);
     }
