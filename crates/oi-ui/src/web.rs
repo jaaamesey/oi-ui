@@ -18,8 +18,6 @@ struct Host {
     /// Lies over the canvas and takes the input. With a trackpad about it's a scroller with nothing to see
     /// in it, as only something that scrolls gets to hear when the fingers leave.
     pad: dom::HtmlElement, coasting: Coasting,
-    /// How many more times to hand over the same picture.
-    again: u8,
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
@@ -62,7 +60,6 @@ fn reopen() {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
-local!(static PAGE: Cell<(i32, i32)> = Cell::new((0, 0)));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
 struct Quiet;
@@ -126,9 +123,9 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), again: 0, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
     listen();
-    ready_pad();
+    set_pad();
     frame(now());
     Ok(())
 }
@@ -310,13 +307,11 @@ fn zoomed() -> bool { window().visual_viewport().is_some_and(|v| v.scale() > 1.0
 fn measure(old: Window) -> Window {
     let w = window();
     let matches = |q| media(q).is_some_and(|m| m.matches());
-    let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-    // The visual viewport shrinks when an on-screen keyboard opens; the page doesn't.
-    let (vw, vh) = w.visual_viewport().map_or((number(w.inner_width()), number(w.inner_height())), |v| (v.width() * v.scale(), v.height() * v.scale()));
-    // Zooming in changes what's seen of the page, not its size, unless the page itself was resized.
-    let page = document().document_element().map_or((0, 0), |e| (e.client_width(), e.client_height()));
-    let same = PAGE.with(|p| p.replace(page)) == page;
-    let (vw, vh) = match zoomed() { false => (vw as f32, vh as f32), _ if same => (old.w, old.h), _ => (page.0 as f32, page.1 as f32) };
+    // The page keeps its size however far someone zooms in, which is the browser's business. Only an
+    // on-screen keyboard makes less of it visible.
+    let (vw, vh) = document().document_element().map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
+    let touch = matches("(pointer: coarse)");
+    let vh = match w.visual_viewport() { Some(_) if touch && zoomed() => old.h, Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32, _ => vh };
     let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
     let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
     let hash = w.location().hash().unwrap_or_default();
@@ -324,7 +319,7 @@ fn measure(old: Window) -> Window {
         w: vw, h: vh, scale: w.device_pixel_ratio() as f32,
         text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
         safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
-        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch: matches("(pointer: coarse)"),
+        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch,
         route: hash.trim_start_matches('#').into(),
         ..old
     }
@@ -377,6 +372,7 @@ fn listen() {
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
     on(&pad, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
+        if zoomed() != ZOOMED.with(|z| z.replace(zoomed())) { set_pad() }
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
         let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
@@ -407,31 +403,33 @@ fn listen() {
     on(&document(), "visibilitychange", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
-        ready_pad();
-        // Browsers put what they have on screen again while zooming.
-        host(|h| h.again = 3);
         host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
         // Draw now, so the canvas never shows a stretched old frame.
         frame(now());
     };
     on(&window(), "resize", resized);
     on(&window(), "hashchange", resized);
-    if let Some(v) = window().visual_viewport() {
-        on(&v, "resize", resized);
+    // Only for on-screen keyboards. Zooming in is no reason to do anything.
+    if let Some(v) = window().visual_viewport().filter(|_| media("(any-pointer: coarse)").is_some_and(|m| m.matches())) {
+        on(&v, "resize", move |e| if !zoomed() { resized(e) });
         // Browsers scroll to reveal a focused input; the canvas already shows it.
-        on(&v, "scroll", |_: dom::Event| if zoomed() { host(|h| h.again = 3); schedule() } else { window().scroll_to_with_x_and_y(0.0, 0.0) });
+        on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
     }
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }
 
+/// Has the pad scroll, or not: zoomed in, wheels should move the view instead. Fingers on a screen never scroll it.
+fn set_pad() {
+    let Some(pad) = host(|h| h.pad.clone()) else { return };
+    let to = if !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches()) { "scroll" } else { "clip" };
+    if pad.style().get_property_value("overflow").as_deref() != Ok(to) { pad.style().set_property("overflow", to).unwrap() }
+    ready_pad();
+}
 /// Puts the pad back in the middle, with room to scroll either way. False if it was there already.
 fn ready_pad() -> bool {
     const MIDDLE: i32 = 1_000_000;
     let Some(pad) = host(|h| h.pad.clone()) else { return false };
-    // Zoomed in, wheels move the view instead. Fingers on a screen never scroll it.
-    let scrolls = !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches());
-    pad.style().set_property("overflow", if scrolls { "scroll" } else { "clip" }).unwrap();
-    let moved = scrolls && pad.scroll_top() != MIDDLE;
+    let moved = pad.style().get_property_value("overflow").as_deref() == Ok("scroll") && pad.scroll_top() != MIDDLE;
     if moved { pad.set_scroll_top(MIDDLE) }
     moved
 }
@@ -452,7 +450,7 @@ fn smooth(e: &dom::WheelEvent) -> bool {
     if smooth { SMOOTH.with(|s| s.set(e.time_stamp())) }
     smooth
 }
-local!(static WEBKIT: bool = js_sys::Reflect::has(&window(), &"GestureEvent".into()).unwrap_or(false));
+local!(static ZOOMED: Cell<bool> = Cell::new(false));
 local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
 
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
@@ -511,7 +509,7 @@ fn frame(t: f64) {
         // A wheel moves in steps, each of which looks like the last.
         let wheeling = t - h.wheeled < 120.0;
         if !(moving || wheeling) || t - h.synced.0 > 150.0 { h.sync(t) }
-        if moving || h.again > 0 { return schedule() }
+        if moving { return schedule() }
         if wheeling { after(130) }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
@@ -525,9 +523,8 @@ impl Host {
     fn draw(&mut self, t: f64) {
         let Some(Screen { gpu, surface, config }) = &mut self.screen else { return };
         let drawn = self.stage.draw(t);
-        // Safari keeps a few pictures and shows whichever is next when it has to put the canvas on screen
-        // again, as it does while zooming. One we never drew in is black, so all of them get the latest.
-        self.again = match &drawn { Some(d) => { gpu.draw(d); if WEBKIT.with(|w| *w) { 3 } else { 0 } } None if self.again == 0 => return, None => self.again - 1 };
+        let Some(d) = &drawn else { return };
+        gpu.draw(d);
         let Some(target) = &gpu.target else { return };
         let (w, h) = (target.width(), target.height());
         if (config.width, config.height) != (w, h) {

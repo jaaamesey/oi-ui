@@ -201,10 +201,14 @@ try {
   };
   const zoom = () => phone.page.evaluate(() => visualViewport.scale);
   const before = await phone.see();
-  // Safari shows a picture we never drew in, unless it's handed one while zooming.
-  await phone.page.evaluate(() => { const p = GPUCanvasContext.prototype, f = p.getCurrentTexture; window.handed = 0; p.getCurrentTexture = function () { window.handed++; return f.call(this) } });
+  // It's the browser's business: we don't touch the canvas.
+  await phone.page.evaluate(() => {
+    window.touched = [];
+    for (const f of ["getCurrentTexture", "configure"]) { const p = GPUCanvasContext.prototype, was = p[f]; p[f] = function (...a) { window.touched.push(f); return was.apply(this, a) } }
+    new MutationObserver(() => window.touched.push("canvas")).observe(document.querySelector("canvas"), { attributes: true });
+  });
   await pinch(2);
-  assert(await phone.page.evaluate(() => window.handed) >= 4, "the picture is handed over again");
+  assert.deepEqual(await phone.page.evaluate(() => window.touched), [], "zooming leaves the canvas alone");
   assert(await zoom() > 1.5, "a pinch zooms in");
   await shot(phone.page, "web-zoomed");
   assert.equal(await phone.see(), before);
