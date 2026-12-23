@@ -1,6 +1,6 @@
 //! The wgpu renderer: one pipeline, one instanced draw per damaged region, into a texture that keeps
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
-use crate::{Str, image::{self, Data}, paint::{Cmd, Item, Layer, Rect}, raster::Path, stage::Drawn, text::{self, Make, Part, Picture, Placed}, theme::{Color, Gradient, Paint, Shape}};
+use crate::{Str, image::{self, Data}, paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows}, raster::Path, stage::Drawn, text::{self, Make, Part, Picture, Placed}, theme::{Color, Gradient, Paint, Shape}};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
@@ -12,6 +12,16 @@ pub trait Backend {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Quad { rect: [f32; 4], uv: [f32; 4], color: [f32; 4], clip: [f32; 4], shape: [f32; 4], bounds: [f32; 4], extra: [f32; 4], more: [f32; 4] }
+/// Where a line at an angle starts so that it ends in the far corner of a box, and how much of it each pixel is.
+fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
+    let (sin, cos) = libm::sincosf(degrees.to_radians());
+    let long = (w * sin).abs() + (h * cos).abs();
+    ([x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0], [sin / long.max(1.0), -cos / long.max(1.0)])
+}
+impl Quad {
+    /// Whether it's drawn by glass.wgsl.
+fn is_glass(&self) -> bool { if self.extra[2] >= SHEETS as f32 { self.shape[1] > 0.0 } else { self.shape[3] > 0.0 && self.more[3] < 0.0 } }
+}
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 enum Mask {
@@ -36,17 +46,48 @@ enum Op {
     Quads(Range<u32>),
     /// Everything from here on goes on a sheet of its own, until it's closed.
     Open(usize), Close,
-    /// Blurs part of what's being drawn on, or of the sheet that was just closed. Each step is a quad, from one sheet to the next.
-    Blur { from: Option<usize>, steps: Vec<(u32, usize)>, spread: usize },
+    /// Keeps only as much of what's being drawn on as this quad has of a sheet.
+    Mask(u32),
+    /// Blurs parts of what's being drawn on, or of the sheet that was just closed.
+    Blur(Blurs),
 }
+/// Blurs that can all be done at once, since nothing's drawn between them that one of them would show. Going from one texture
+/// to another costs a lot more than what's drawn there does, so the first step of each is on the same sheet, then the second, and so on.
+#[derive(Default)]
+struct Blurs { from: Option<usize>, steps: Vec<Step> }
+/// Quads that go on one sheet, and where on it the next one would. They're counted apart from those of the frame.
+struct Step { quads: Vec<Quad>, sheet: usize, shelf: (u32, u32, u32) }
+/// A corner's radius and exponent. By going a little further along the sides and being less round there, it's within half a percent
+/// of Apple's for 1. There has to be room for that: the less there is, the more it's a circle.
+fn corner(r: f32, smooth: f32, w: f32, h: f32) -> (f32, f32) {
+    let half = w.min(h) / 2.0;
+    let r = r.min(half);
+    if smooth <= 0.0 || r <= 0.0 { return (r, 2.0) }
+    let far = (r * (1.0 + 0.23 * smooth)).min(half);
+    // The middle of the corner stays where a circle has it.
+    (far, -core::f32::consts::LN_2 / libm::logf(1.0 - (1.0 - core::f32::consts::FRAC_1_SQRT_2) * r / far))
+}
+/// A clip's corner in one number: see `cut` in shader.wgsl.
+fn cut(c: &Clip, scale: f32) -> f32 {
+    if c.r <= 0.0 { return 0.0 }
+    let (r, n) = corner(c.r * scale, c.smooth, c.shape.w * scale, c.shape.h * scale);
+    libm::roundf(r * 16.0).max(1.0) + ((n - 2.0) / 2.0).clamp(0.0, 0.98)
+}
+/// What only glass needs.
+struct Lens { pipeline: wgpu::RenderPipeline, drops: wgpu::Buffer, bind: wgpu::BindGroup }
 struct Sheet { texture: wgpu::Texture, view: wgpu::TextureView, bind: wgpu::BindGroup, used: bool }
 
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
-    /// Halves a picture, and blurs one along a line.
-    halve: wgpu::RenderPipeline, spread: wgpu::RenderPipeline,
+    /// Halves a picture, or blurs one along a line.
+    step: wgpu::RenderPipeline,
+    lens: Option<Lens>,
+    /// Only there once something is masked.
+    mask: Option<wgpu::RenderPipeline>,
+    /// This frame's shapes that run together, three to each.
+    drops: Vec<[f32; 4]>,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
@@ -71,8 +112,6 @@ pub struct Gpu {
 impl Gpu {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        const FLOATS: wgpu::VertexFormat = wgpu::VertexFormat::Float32x4;
-        let attributes: Vec<_> = (0..8).map(|i| wgpu::VertexAttribute { format: FLOATS, offset: i * 16, shader_location: i as u32 }).collect();
         let part = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let picture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
@@ -80,25 +119,8 @@ impl Gpu {
             part(0, both, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
             part(1, both, picture), part(2, both, picture), part(3, both, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), part(4, both, picture),
         ] });
-        let laid = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], ..Default::default() });
-        let pipeline = |vs, fs, blend| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: Some(&laid),
-            vertex: wgpu::VertexState {
-                module: &shader, entry_point: Some(vs), compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Quad>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader, entry_point: Some(fs), compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let (pipeline, halve, spread) = (pipeline("vs", "fs", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)), pipeline("vs_step", "fs_halve", None), pipeline("vs_step", "fs_spread", None));
+        let pipeline = Self::pipeline(&device, &shader, &[Some(&layout)], "vs", "fs", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
+        let step = Self::pipeline(&device, &shader, &[Some(&layout)], "vs_step", "fs_step", format, None);
         let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let atlas = Self::texture(&device, (ATLAS, ATLAS), wgpu::TextureFormat::R8Unorm);
         // Only grows once there's an emoji to put in it.
@@ -107,10 +129,48 @@ impl Gpu {
         let ramps = Self::texture(&device, (STEPS, RAMPS), wgpu::TextureFormat::Rgba8Unorm);
         let bind = Self::bind(&device, &layout, &screen, &atlas, &colors.create_view(&Default::default()), &sampler, &ramps);
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, halve, spread, layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
+        Gpu { device, queue, pipeline, step, lens: None, mask: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
+
+    fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, binds: &[Option<&wgpu::BindGroupLayout>], vs: &str, fs: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
+        let attributes: Vec<_> = (0..8).map(|i| wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: i * 16, shader_location: i as u32 }).collect();
+        let laid = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: binds, ..Default::default() });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&laid),
+            vertex: wgpu::VertexState {
+                module: shader, entry_point: Some(vs), compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Quad>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader, entry_point: Some(fs), compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+    /// Gets what glass needs ready, and hands over the shapes of this frame's.
+    fn ready(&mut self) {
+        let size = (self.drops.len() * 16).max(48) as u64;
+        if self.lens.as_ref().is_none_or(|l| l.drops.size() < size) {
+            let ty = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
+            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None }] });
+            let pipeline = self.lens.take().map_or_else(|| {
+                let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into()) });
+                Self::pipeline(&self.device, &shader, &[Some(&self.layout), Some(&layout)], "vs", "fs_glass", self.format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
+            }, |l| l.pipeline);
+            let drops = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.next_multiple_of(48 * 16), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: drops.as_entire_binding() }] });
+            self.lens = Some(Lens { pipeline, drops, bind });
+        }
+        if !self.drops.is_empty() { self.queue.write_buffer(&self.lens.as_ref().unwrap().drops, 0, bytemuck::cast_slice(&self.drops)) }
+    }
 
     fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
@@ -153,36 +213,89 @@ impl Gpu {
         self.gradients.push(g.clone());
         Some(i)
     }
-    /// Blurs what's in `area`, in device pixels, and returns a quad that shows it there. It's halved until the blur is a
+    /// Blurs what's in `area` as much as a haze over `rect` does at each point. That's a few quads one over the other if it's more
+    /// at one end: twice as much in each as in the last, and each only where it's about right. They're all in the same steps.
+    fn haze(&mut self, all: &mut Blurs, area: [u32; 4], rect: [f32; 4], haze: Haze, scale: f32) -> Vec<Quad> {
+        let most = haze.most() * scale;
+        if haze.from == haze.to { return alloc::vec![self.blur(all, area, most)] }
+        // Where it starts and how much more there is with each pixel.
+        let (from, slope) = line(haze.degrees, rect);
+        let more = (haze.to - haze.from) * scale;
+        let [mut x, mut y] = from;
+        // From wherever it would be none.
+        let k = slope[0] * slope[0] + slope[1] * slope[1];
+        (x, y) = (x - slope[0] * haze.from * scale / (more * k), y - slope[1] * haze.from * scale / (more * k));
+        let along = [x, y, slope[0] * more, slope[1] * more];
+        let levels: Vec<f32> = [8.0, 4.0, 2.0, 1.0].iter().map(|by| most / by).filter(|s| *s >= 0.4).collect();
+        levels.iter().enumerate().map(|(i, s)| {
+            let below = if i > 0 { levels[i - 1] } else { 0.0 };
+            let above = levels.get(i + 1).copied().unwrap_or(f32::MAX);
+            let mut q = self.blur(all, area, *s);
+            (q.more, q.color) = (along, [below, *s, above, 1.0]);
+            q
+        }).collect()
+    }
+    /// Blurs what's in `area`, in device pixels, and returns a quad that shows it there. It's shrunk until the blur is a
     /// few pixels wide, which is then cheap however wide it was.
-    fn blur(&mut self, from: Option<usize>, area: [u32; 4], sigma: f32, quads: &mut Vec<Quad>, ops: &mut Vec<Op>) -> Quad {
-        let halvings = libm::ceilf(libm::log2f(sigma / 4.0)).clamp(0.0, 8.0) as u32;
+    fn blur(&mut self, all: &mut Blurs, area: [u32; 4], sigma: f32) -> Quad {
+        let mut halvings = libm::ceilf(libm::log2f(sigma / 2.5)).clamp(0.0, 8.0) as u32;
         // Lined up the same way wherever the area starts, or what's in it would shimmer as it moves.
         let cell = 1 << halvings;
         let (x, y) = (area[0] / cell * cell, area[1] / cell * cell);
         let (mut w, mut h) = ((area[0] + area[2] - x).next_multiple_of(cell), (area[1] + area[3] - y).next_multiple_of(cell));
-        let whole = [w as f32, h as f32];
-        // Nothing outside the area counts, as it may not have been drawn.
-        let mut inside = [area[0] as f32, area[1] as f32, (area[0] + area[2]) as f32, (area[1] + area[3]) as f32];
-        let (mut at, mut steps) = ([x as f32, y as f32], Vec::new());
-        let mut step = |gpu: &mut Self, w: u32, h: u32, by: [f32; 2], extra: [f32; 4], at: [f32; 2], inside: [f32; 4]| {
-            let to = gpu.sheet(w, h);
-            steps.push((quads.len() as u32, to));
-            quads.push(Quad { rect: [0.0, 0.0, w as f32, h as f32], uv: [at[0], at[1], by[0], by[1]], color: [0.0; 4], clip: [0.0; 4], shape: [0.0; 4], bounds: inside, extra, more: [0.0; 4] })
+        // Where it is in the step before, and what of that counts: nothing outside the area, as it may not have been drawn.
+        let mut at = [x as f32, y as f32];
+        let mut inside = [area[0], area[1], area[0] + area[2], area[1] + area[3]].map(|v| v as f32);
+        let mut n = 0;
+        let mut step = |gpu: &mut Self, w: u32, h: u32, by: u32, extra: [f32; 4]| {
+            let ([x, y], [sw, sh]) = gpu.place(all, n, w, h);
+            // One pixel more all around, as what shows it looks between pixels.
+            let k = by as f32;
+            all.steps[n].quads.push(Quad { rect: [x - 1.0, y - 1.0, w as f32 + 2.0, h as f32 + 2.0], uv: [at[0] - k, at[1] - k, k, k], color: [0.0; 4], clip: [0.0; 4], shape: [sw, sh, 0.0, 0.0], bounds: inside, extra, more: [0.0; 4] });
+            (at, inside) = ([x, y], [x, y, x + w as f32, y + h as f32]);
+            n += 1;
         };
-        for _ in 0..halvings {
-            (w, h) = (w / 2, h / 2);
-            step(self, w, h, [2.0, 2.0], [0.0; 4], at, inside);
-            (at, inside) = ([0.0; 2], [0.0, 0.0, w as f32, h as f32]);
+        while halvings > 0 {
+            let by = if halvings > 1 { 4 } else { 2 };
+            (w, h, halvings) = (w / by, h / by, halvings - by / 2);
+            step(self, w, h, by, [0.0; 4]);
         }
         let sigma = sigma / cell as f32;
-        step(self, w, h, [1.0, 1.0], [1.0, 0.0, sigma, 0.0], at, inside);
-        step(self, w, h, [1.0, 1.0], [0.0, 1.0, sigma, 0.0], [0.0; 2], [0.0, 0.0, w as f32, h as f32]);
-        let last = steps.last().unwrap().1;
-        ops.push(Op::Blur { from, steps, spread: halvings as usize });
-        let area = area.map(|v| v as f32);
-        let uv = [(area[0] - x as f32) / whole[0], (area[1] - y as f32) / whole[1], area[2] / whole[0], area[3] / whole[1]];
+        step(self, w, h, 1, [1.0, 0.0, sigma, 0.0]);
+        step(self, w, h, 1, [0.0, 1.0, sigma, 0.0]);
+        let last = all.steps[n - 1].sheet;
+        let size = &self.sheets[last].texture;
+        let (tw, th, cell, area) = (size.width() as f32, size.height() as f32, cell as f32, area.map(|v| v as f32));
+        let uv = [(at[0] + (area[0] - x as f32) / cell) / tw, (at[1] + (area[1] - y as f32) / cell) / th, area[2] / cell / tw, area[3] / cell / th];
         Quad { rect: area, uv, color: [1.0; 4], clip: area, shape: [0.0, 0.0, 0.0, 2.0], bounds: [area[0], area[1], area[0] + area[2], area[1] + area[3]], extra: [0.0, 0.0, (SHEETS + last as u32) as f32, 0.0], more: [0.0; 4] }
+    }
+    /// Room for something on the `n`th sheet of some blurs, and how large that is. There's a pixel to spare around it.
+    fn place(&mut self, all: &mut Blurs, n: usize, w: u32, h: u32) -> ([f32; 2], [f32; 2]) {
+        let (w, h) = (w + 2, h + 2);
+        if n == all.steps.len() {
+            // Sizes that come up again, as they're kept from one frame to the next. Whatever comes after may be put there too.
+            let most = self.device.limits().max_texture_dimension_2d;
+            let size = |v: u32, least: u32| v.next_multiple_of(256).max(least).min(most.max(v));
+            let sheet = self.sheet(size(w, 512), size(h, 256));
+            all.steps.push(Step { quads: Vec::new(), sheet, shelf: (0, 0, 0) });
+        }
+        let s = &mut all.steps[n];
+        let t = &self.sheets[s.sheet].texture;
+        let (mut x, mut y, mut tall) = s.shelf;
+        if x + w > t.width() { (x, y, tall) = (0, y + tall, 0) }
+        s.shelf = (x + w, y, tall.max(h));
+        ([x as f32 + 1.0, y as f32 + 1.0], [t.width() as f32, t.height() as f32])
+    }
+    /// Whether there's room for one more of these on every sheet, or a first one.
+    fn has_room(&self, all: &Blurs, area: [u32; 4], sigma: f32) -> bool {
+        let by = if sigma > 5.0 { 4 } else if sigma > 2.5 { 2 } else { 1 };
+        all.steps.iter().all(|s| {
+            let t = &self.sheets[s.sheet].texture;
+            // The first step is the largest. Lining it up can add a cell or two.
+            let (w, h) = (area[2] / by + 72, area[3] / by + 72);
+            let (x, y, tall) = s.shelf;
+            (x + w <= t.width() && y + h.max(tall) <= t.height()) || (w <= t.width() && y + tall + h <= t.height())
+        })
     }
     fn buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * size_of::<Quad>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
@@ -236,11 +349,7 @@ impl Gpu {
     fn line(&mut self, colors: &Gradient, [x, y, w, h]: [f32; 4]) -> Option<([f32; 4], f32)> {
         let row = self.ramp(colors)? as f32 + 1.0;
         Some(match colors.shape {
-            Shape::Linear(degrees) => {
-                let (sin, cos) = libm::sincosf(degrees.to_radians());
-                let long = (w * sin).abs() + (h * cos).abs();
-                ([x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0, sin / long.max(1.0), -cos / long.max(1.0)], row)
-            }
+            Shape::Linear(degrees) => { let (a, b) = line(degrees, [x, y, w, h]); ([a[0], a[1], b[0], b[1]], row) }
             Shape::Radial(cx, cy) => ([x + w * cx, y + h * cy, 1.0 / (w * cx.max(1.0 - cx)).max(1.0), 1.0 / (h * cy.max(1.0 - cy)).max(1.0)], -row),
         })
     }
@@ -257,7 +366,7 @@ impl Gpu {
     }
 
     /// Turns one element's items into device-pixel quads. False if the atlas ran out.
-    fn encode(&mut self, c: &Cmd, scale: f32, behind: Option<Quad>, out: &mut Vec<Quad>) -> bool {
+    fn encode(&mut self, c: &Cmd, scale: f32, behind: &[Quad], out: &mut Vec<Quad>) -> bool {
         let snap = |v: f32| libm::roundf(v * scale);
         let clip = c.clip;
         let mut base = Quad {
@@ -265,17 +374,19 @@ impl Gpu {
             clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
             shape: [0.0; 4],
             bounds: [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())],
-            extra: [clip.r * scale, 0.0, 0.0, 0.0],
+            extra: [cut(&clip, scale), 0.0, 0.0, 0.0],
             more: [0.0; 4],
         };
         let paint = |c_: Color| [c_.r, c_.g, c_.b, c_.a * c.opacity];
+        // The part of what was blurred that's right behind something.
+        let part = |b: &Quad, [x, y, w, h]: [f32; 4]| { let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]]; [b.uv[0] + (x - b.rect[0]) * k[0], b.uv[1] + (y - b.rect[1]) * k[1], w * k[0], h * k[1]] };
         for item in c.items.iter() {
             match item {
                 Item::Clip(rect) => {
                     let r = rect.at(c.x, c.y).intersect(clip.rect);
                     base.bounds = [snap(r.x), snap(r.y), snap(r.right()), snap(r.bottom())];
                 }
-                Item::Box { rect, r, color, stroke, blur, squircle } => {
+                Item::Box { rect, r, color, stroke, blur, smooth } => {
                     let q = rect.at(c.x, c.y);
                     // Edges land on whole pixels, so boxes that touch never show a seam.
                     let (x, y, right, bottom) = if *blur > 0.0 { (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale) } else { (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom())) };
@@ -283,26 +394,23 @@ impl Gpu {
                     // A hairline-thin box still shows.
                     let (w, h) = if rect.w > 0.0 && rect.h > 0.0 { (w.max(1.0), h.max(1.0)) } else { (w, h) };
                     let line = if *stroke > 0.0 { libm::roundf(stroke * scale).max(1.0) } else { 0.0 };
-                    let corner = if *squircle { 4.0 } else { 2.0 };
-                    // Continuous corners start earlier along the edge than circular ones.
-                    let r = (r * scale * if *squircle { 1.3 } else { 1.0 }).min(w.min(h) / 2.0);
-                    out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, corner], ..base })
+                    let (r, n) = corner(r * scale, *smooth, w, h);
+                    out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, n], ..base })
                 }
-                Item::Gradient { rect, r, colors, squircle } => {
+                Item::Gradient { rect, r, colors, smooth } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
                     let Some((line, row)) = self.line(colors, [x, y, w, h]) else { return false };
-                    let (r, corner) = if *squircle { (r * 1.3, 4.0) } else { (*r, 2.0) };
-                    out.push(Quad { rect: [x, y, w, h], uv: line, color: [1.0, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), 0.0, 0.0, corner], extra: [base.extra[0], 0.0, 0.0, row], ..base })
+                    let (r, n) = corner(r * scale, *smooth, w, h);
+                    out.push(Quad { rect: [x, y, w, h], uv: line, color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, 0.0, row], ..base })
                 }
                 Item::Arc { rect, line, from, sweep, color } => {
                     let q = rect.at(c.x, c.y);
                     let (from, sweep) = if *sweep < 0.0 { (from + sweep, -sweep) } else { (*from, *sweep) };
                     if sweep > 0.0 { out.push(Quad { rect: [q.x * scale, q.y * scale, q.w * scale, q.h * scale], uv: [from, sweep, 0.0, 0.0], color: paint(*color), shape: [0.0, (line * scale).max(1.0), 0.0, 2.0], extra: [base.extra[0], -1.0, 0.0, 0.0], ..base }) }
                 }
-                Item::Backdrop { rect, glass, letters: Some(text), .. } => if let Some(b) = behind {
-                    let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]];
+                Item::Backdrop { rect, glass, letters: Some(text), .. } => if let Some(&b) = behind.first() {
                     let mut fits = true;
                     text.glyphs(|g| {
                         if !fits { return }
@@ -313,20 +421,42 @@ impl Gpu {
                         if s.w == 0 { return }
                         let (by, w, h) = (size / made, s.w as f32 / 4.0, s.h as f32);
                         let (x, y) = ((c.x + rect.x + g.x) * scale + s.left as f32 * by, (c.y + rect.y + g.y) * scale + s.top as f32 * by);
-                        let uv = [b.uv[0] + (x - b.rect[0]) * k[0], b.uv[1] + (y - b.rect[1]) * k[1], w * by * k[0], h * by * k[1]];
-                        out.push(Quad { rect: [x, y, w * by, h * by], uv, color: [scale, 1.0, 1.0, c.opacity], shape: [s.deep * by, glass * scale, 0.0, 2.0], extra: [base.extra[0], 0.0, b.extra[2], 0.0], more: [s.x as f32, s.y as f32, w, h], ..base })
+                        let rect = [x, y, w * by, h * by];
+                        out.push(Quad { rect, uv: part(&b, rect), color: [scale, 1.0, 1.0, c.opacity], shape: [s.deep * by, glass * scale, 0.0, 2.0], extra: [base.extra[0], 0.0, b.extra[2], 0.0], more: [s.x as f32, s.y as f32, w, h], ..base })
                     });
                     if !fits { return false }
                 },
-                Item::Backdrop { rect, r, glass, squircle, .. } => if let Some(b) = behind {
+                Item::Backdrop { rect, r, glass, smooth, .. } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
-                    let (r, corner) = if *squircle { (r * 1.3, 4.0) } else { (*r, 2.0) };
-                    // The part of what was blurred that's right behind it.
-                    let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]];
-                    let uv = [b.uv[0] + (x - b.rect[0]) * k[0], b.uv[1] + (y - b.rect[1]) * k[1], w * k[0], h * k[1]];
-                    out.push(Quad { rect: [x, y, w, h], uv, color: [scale, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), glass * scale, 0.0, corner], extra: [base.extra[0], 0.0, b.extra[2], 0.0], ..base })
+                    let (r, n) = corner(r * scale, *smooth, w, h);
+                    for b in behind {
+                        let color = if *glass > 0.0 { [scale, 1.0, 1.0, c.opacity] } else { [b.color[0], b.color[1], b.color[2], c.opacity] };
+                        out.push(Quad { rect: [x, y, w, h], uv: part(b, [x, y, w, h]), color, shape: [r, glass * scale, 0.0, n], extra: [base.extra[0], 0.0, b.extra[2], 0.0], more: b.more, ..base })
+                    }
+                },
+                Item::Fused { shapes, by, glass, shadow, .. } => if let Some(&b) = behind.first() {
+                    let mut push = |dy: f32, larger: f32, spread: f32, color: Color, own: Quad| {
+                        let first = self.drops.len() / 3;
+                        let mut all: Option<Rect> = None;
+                        for d in shapes {
+                            let q = d.rect.grow(larger.max(-d.rect.w.min(d.rect.h) / 4.0)).at(c.x, c.y + dy);
+                            // On whole pixels like any box would be, or they'd shift on being drawn as one.
+                            let (x, y, right, bottom) = if spread > 0.0 { (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale) } else { (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom())) };
+                            let q = Rect::new(x, y, right - x, bottom - y);
+                            let (r, n) = corner((d.r + larger).max(0.0) * scale, d.smooth, q.w, q.h);
+                            self.drops.extend([[q.x, q.y, q.w, q.h], [r, n, q.w.min(q.h) / 2.0, 0.0], [d.color.r, d.color.g, d.color.b, d.color.a]]);
+                            all = Some(all.map_or(q, |a| a.union(q)));
+                        }
+                        let q = all.unwrap();
+                        let rect = [q.x, q.y, q.w, q.h];
+                        out.push(Quad { rect, color: paint(color), shape: [0.0, 0.0, spread * scale, 2.0], more: [first as f32, shapes.len() as f32, 0.0, -by * scale], ..own });
+                    };
+                    if let Some((depth, color)) = shadow { for (dy, spread, a, larger) in shadows(*depth, false) { push(dy, larger, spread, color.alpha(a), Quad { extra: [base.extra[0], 0.0, 0.0, 0.0], ..base }) } }
+                    push(0.0, 0.0, 0.0, Color::rgb(0), Quad { extra: [base.extra[0], 0.0, b.extra[2], 0.0], ..base });
+                    let glassy = out.last_mut().unwrap();
+                    (glassy.uv, glassy.color, glassy.shape[1]) = (part(&b, glassy.rect), [scale, 1.0, 1.0, c.opacity], glass * scale);
                 },
                 Item::Text { text, x, y, color: ink, stroke, inks } => {
                     let Some((color, line, ramp)) = self.ink(ink, paint, [snap(c.x + x), snap(c.y + y), text.width() * scale, text.height * scale]) else { return false };
@@ -345,12 +475,12 @@ impl Gpu {
                     });
                     if !fits { return false }
                 }
-                Item::Image { ix, rect, crop, r, squircle, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
+                Item::Image { ix, rect, crop, r, smooth, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
-                    let (r, corner) = if *squircle { (r * 1.3, 4.0) } else { (*r, 2.0) };
-                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, crop.w, crop.h], color: [1.0, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), 0.0, 0.0, corner], extra: [base.extra[0], 0.0, id as f32, 0.0], ..base })
+                    let (r, n) = corner(r * scale, *smooth, w, h);
+                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, crop.w, crop.h], color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, id as f32, 0.0], ..base })
                 },
                 Item::Icon { path, x, y, size, stroke, color } => {
                     let px = size * scale;
@@ -395,6 +525,7 @@ impl Backend for Gpu {
             quads.clear();
             ops.clear();
             for s in &mut self.sheets { s.used = false }
+            self.drops.clear();
             let fits = frame.damage.iter().all(|d| self.region(frame, d, scale, (width, height), &mut quads, &mut ops));
             if fits || retry { break }
             // Start the atlases over with just what this frame needs.
@@ -402,12 +533,21 @@ impl Backend for Gpu {
             self.gradients.clear();
             (self.shelf, self.color_shelf) = ((0, 0, 0), (0, 0, 0));
         }
+        // The steps of blurs go after what's drawn with them.
+        let all = quads.len();
+        for o in &ops { if let Op::Blur(b) = o { for s in &b.steps { quads.extend(&s.quads) } } }
+        if quads.iter().any(Quad::is_glass) { self.ready() }
+        if self.mask.is_none() && ops.iter().any(|o| matches!(o, Op::Mask(_))) {
+            let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+            let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
+            self.mask = Some(Self::pipeline(&self.device, &shader, &[Some(&self.layout)], "vs", "fs_mask", self.format, Some(wgpu::BlendState { color: keep, alpha: keep })))
+        }
         // Whatever this frame had no use for.
         while self.sheets.last().is_some_and(|s| !s.used) { self.sheets.pop(); }
         if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 { self.quads = Self::buffer(&self.device, quads.len().next_power_of_two()) }
         self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
         self.stats = (ops.iter().filter(|o| matches!(o, Op::Region(_))).count(), quads.len());
-        self.run(&quads, &ops);
+        self.run(&quads, all as u32, &ops);
     }
 }
 
@@ -429,49 +569,89 @@ impl Gpu {
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| { if quads.len() as u32 > *from { ops.push(Op::Quads(*from..quads.len() as u32)) } *from = quads.len() as u32 };
         let mut open: Vec<Option<usize>> = Vec::new();
+        // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
+        let mut last: Option<(usize, Vec<Rect>)> = None;
         for c in &frame.frame.cmds {
-            let inside = c.whole.is_none_or(|w| w.intersect(*d).area() > 0.0);
+            let inside = c.whole.or(c.layer.map(|_| c.bounds)).is_none_or(|w| w.intersect(*d).area() > 0.0);
             match c.layer {
                 Some(Layer::Open) => {
+                    last = None;
                     let shows = inside && open.last().is_none_or(|o| o.is_some());
                     open.push(shows.then(|| { flush(quads, ops, &mut from); let s = self.sheet(width, height); ops.push(Op::Open(s)); s }));
                     continue
                 }
-                Some(Layer::Close(blur)) => {
+                Some(Layer::Mask(out)) => {
+                    last = None;
                     if let Some(Some(sheet)) = open.pop() {
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
-                        let Some(area) = c.whole.and_then(pixels) else { continue };
-                        let mut q = self.blur(Some(sheet), area, blur * scale, quads, ops);
+                        // Wherever the mask has nothing, there's to be nothing.
+                        let uv = [page[0] / width as f32, page[1] / height as f32, page[2] / width as f32, page[3] / height as f32];
+                        ops.push(Op::Mask(quads.len() as u32));
+                        quads.push(Quad { rect: page, uv, color: [out as u8 as f32, 0.0, 0.0, 1.0], clip: page, shape: [0.0; 4], bounds: [0.0; 4], extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] });
                         from = quads.len() as u32;
+                    }
+                    continue
+                }
+                Some(Layer::Close(blur)) => {
+                    last = None;
+                    if let Some(Some(sheet)) = open.pop() {
+                        flush(quads, ops, &mut from);
+                        ops.push(Op::Close);
+                        let whole = c.whole.unwrap_or(c.bounds);
+                        let Some(area) = pixels(whole) else { continue };
+                        // All of the sheet as it is, there.
+                        let (a, size) = (area.map(|v| v as f32), [width as f32, height as f32]);
+                        let plain = Quad { rect: a, uv: [a[0] / size[0], a[1] / size[1], a[2] / size[0], a[3] / size[1]], color: [1.0; 4], clip: a, shape: [0.0, 0.0, 0.0, 2.0], bounds: a, extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] };
+                        let mut all = Blurs { from: Some(sheet), steps: Vec::new() };
+                        let mut blurred = if blur.most() > 0.0 { self.haze(&mut all, area, [whole.x, whole.y, whole.w, whole.h].map(|v| v * scale), blur, scale) } else { alloc::vec![plain] };
+                        if !all.steps.is_empty() { ops.push(Op::Blur(all)) }
+                        // As it is, where there's hardly any.
+                        if blurred.len() > 1 {
+                            let first = blurred[0];
+                            blurred.insert(0, Quad { color: [-1e9, 0.0, first.color[1], 1.0], more: first.more, ..plain });
+                        }
                         let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
-                        q.clip = [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)];
-                        q.bounds = [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())];
-                        (q.extra[0], q.color[3]) = (clip.r * scale, c.opacity);
-                        quads.push(q);
+                        for mut q in blurred {
+                            q.clip = [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)];
+                            q.bounds = [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())];
+                            (q.extra[0], q.color[3]) = (cut(&clip, scale), c.opacity);
+                            quads.push(q);
+                        }
                     }
                     continue
                 }
                 None => {}
             }
             if open.last().is_some_and(|o| o.is_none()) || c.bounds.intersect(near).area() <= 0.0 { continue }
-            let mut behind = None;
-            if let Some(area) = c.whole.filter(|_| inside).and_then(pixels) && let Some(blur) = c.items.iter().find_map(|i| if let Item::Backdrop { blur, .. } = i { Some(*blur) } else { None }) {
-                flush(quads, ops, &mut from);
-                behind = Some(self.blur(None, area, blur * scale, quads, ops));
-                from = quads.len() as u32;
+            let mut behind = Vec::new();
+            if let Some(whole) = c.whole.filter(|_| inside) && let Some(area) = pixels(whole) && let Some((rect, blur)) = c.items.iter().find_map(Item::behind) {
+                // Three more at most, each of which is halved as much or less.
+                let (sigma, room) = if blur.from == blur.to { (blur.most() * scale, area) } else { (0.0, [area[0], area[1], area[2] * 4, area[3]]) };
+                let joins = last.as_ref().is_some_and(|(i, since)| since.iter().all(|r| r.intersect(whole).area() <= 0.0) && matches!(&ops[*i], Op::Blur(all) if self.has_room(all, room, sigma)));
+                if !joins {
+                    flush(quads, ops, &mut from);
+                    last = Some((ops.len(), Vec::new()));
+                    ops.push(Op::Blur(Blurs::default()));
+                }
+                let Op::Blur(all) = &mut ops[last.as_ref().unwrap().0] else { unreachable!() };
+                let r = rect.at(c.x, c.y);
+                behind = self.haze(all, area, [r.x, r.y, r.w, r.h].map(|v| v * scale), blur, scale);
             }
-            if !self.encode(c, scale, behind, quads) { return false }
+            // A few pixels more, as a frame's edge is a pixel's.
+            if let Some((_, since)) = &mut last { since.push(c.bounds.grow(1.0)) }
+            if !self.encode(c, scale, &behind, quads) { return false }
         }
         flush(quads, ops, &mut from);
         true
     }
 
-    fn run(&self, quads: &[Quad], ops: &[Op]) {
+    /// `all` of the quads are of the frame itself, and the rest of the blurs in it.
+    fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) {
         let target = self.target.as_ref().unwrap();
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
-        let whole = ops.iter().any(|o| matches!(o, Op::Blur { from: None, .. })).then(|| self.binding(&view));
+        let whole = ops.iter().any(|o| matches!(o, Op::Blur(b) if b.from.is_none())).then(|| self.binding(&view));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let begin = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool, pipeline: &wgpu::RenderPipeline| {
             let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
@@ -484,19 +664,28 @@ impl Gpu {
             pass
         };
         let (mut region, mut open, mut pass): ([u32; 4], Vec<usize>, Option<wgpu::RenderPass>) = ([0; 4], Vec::new(), None);
+        let mut at = all;
         for op in ops {
             match op {
                 Op::Region(at) => { region = *at; if let Some(p) = &mut pass { p.set_scissor_rect(at[0], at[1], at[2], at[3]) } }
                 Op::Open(sheet) => { drop(pass.take()); open.push(*sheet); drop(begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pipeline)) }
                 Op::Close => { drop(pass.take()); open.pop(); }
-                Op::Blur { from, steps, spread } => {
+                Op::Mask(quad) => {
                     drop(pass.take());
-                    let mut of = match from.or(open.last().copied()) { Some(s) => &self.sheets[s].bind, None => whole.as_ref().unwrap() };
-                    for (i, (quad, to)) in steps.iter().enumerate() {
-                        let mut p = begin(&mut encoder, &self.sheets[*to].view, true, if i < *spread { &self.halve } else { &self.spread });
+                    let mut p = begin(&mut encoder, open.last().map_or(&view, |s| &self.sheets[*s].view), false, self.mask.as_ref().unwrap());
+                    p.set_scissor_rect(region[0], region[1], region[2], region[3]);
+                    p.set_bind_group(0, &self.sheets[(quads[*quad as usize].extra[2] as u32 - SHEETS) as usize].bind, &[]);
+                    p.draw(0..4, *quad..quad + 1);
+                }
+                Op::Blur(b) => {
+                    drop(pass.take());
+                    let mut of = match b.from.or(open.last().copied()) { Some(s) => &self.sheets[s].bind, None => whole.as_ref().unwrap() };
+                    for s in &b.steps {
+                        let mut p = begin(&mut encoder, &self.sheets[s.sheet].view, true, &self.step);
                         p.set_bind_group(0, of, &[]);
-                        p.draw(0..4, *quad..quad + 1);
-                        of = &self.sheets[*to].bind;
+                        p.draw(0..4, at..at + s.quads.len() as u32);
+                        at += s.quads.len() as u32;
+                        of = &self.sheets[s.sheet].bind;
                     }
                 }
                 Op::Quads(range) => {
@@ -507,9 +696,13 @@ impl Gpu {
                     });
                     // One draw, unless there are pictures to change textures for.
                     let mut from = range.start;
-                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2]) {
+                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2] && a.is_glass() == b.is_glass()) {
                         let id = run[0].extra[2] as u32;
                         let bind = if id >= SHEETS { &self.sheets[(id - SHEETS) as usize].bind } else { self.pictures.get(&id).unwrap_or(&self.bind) };
+                        match &self.lens {
+                            Some(l) if run[0].is_glass() => { p.set_pipeline(&l.pipeline); p.set_bind_group(1, &l.bind, &[]) }
+                            _ => p.set_pipeline(&self.pipeline),
+                        }
                         p.set_bind_group(0, bind, &[]);
                         p.draw(0..4, from..from + run.len() as u32);
                         from += run.len() as u32;

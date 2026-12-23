@@ -97,6 +97,26 @@ pub struct Drag {
     pub done: bool,
 }
 
+/// A finger pulling at what's inside an element, before anything in there scrolls. Whatever part of it isn't taken goes on to that.
+/// So a sheet can be pulled down once the list in it is at its top, and then back up before the list moves again.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Pull {
+    /// How far it has come since the last time, down or to the right, and how far it'd go in a second. In units.
+    pub by: Num, pub speed: Num,
+    /// How much further what's under the finger can scroll that way.
+    pub room: Num,
+    /// Whether the finger has lifted. Taking anything then keeps the list from gliding on.
+    pub done: bool,
+    pub(crate) taken: Rc<Cell<f32>>,
+}
+impl Pull { pub fn take(&self, by: impl Into<Num>) { self.taken.set(self.taken.get() + by.into().0) } }
+
+/// Where in an element something happened, and how big that is, in units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct Spot { pub x: Num, pub y: Num, pub w: Num, pub h: Num, pub touch: bool }
+
 /// A key someone pressed, by its DOM name. It goes to what has focus and then to what's around that, until one takes it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -175,7 +195,7 @@ pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke }
+pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask }
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -195,6 +215,13 @@ macro_rules! props {
         }
     };
 }
+/// How far something is blurred: the same all over, or more at one end than the other. See `fade`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Blur { pub from: Len, pub to: Len, pub degrees: f32 }
+impl<T: Into<Len>> From<T> for Blur { fn from(v: T) -> Self { let v = v.into(); Blur { from: v, to: v, degrees: 0.0 } } }
+/// Blur that changes on the way: `backdropBlur={fade(180, 4, 0)}` is strongest at the top, and none at the bottom.
+/// Which way is as it is for `linear`.
+pub fn fade(degrees: impl Into<Num>, from: impl Into<Len>, to: impl Into<Len>) -> Blur { Blur { from: from.into(), to: to.into(), degrees: degrees.into().0 } }
 #[derive(Default)]
 pub struct Props(Vec<Prop>);
 /// The props an element was given. Most have a handful out of dozens, so only those are stored.
@@ -203,14 +230,18 @@ pub struct Style(Box<[Prop]>, u128);
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
-    align: Align, justify: Align, place: Align, wrap: Wrap, scroll: Scroll, clip: bool,
+    align: Align, justify: Align, place: Align, wrap: Wrap, scroll: Scroll, snap: Align, clip: bool,
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
-    bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
+    bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: Num, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
     // Blurs what's inside, and what's behind.
-    blur: Len, backdrop_blur: Len,
+    blur: Blur, backdrop_blur: Blur,
     // Makes a lens this thick of it, that bends what's behind around its edges.
     glass: Len,
+    // Glass directly inside runs together like drops of water once it's this close.
+    fuse: Len,
+    // On a mask: its container shows where this doesn't.
+    out: bool,
     // How far round a stroke starts and how much of the way it goes, in turns.
     from: Num, sweep: Num,
     color: Paint, style: TextStyle, size: Num, weight: Num, strike: Num, underline: Num, nowrap: bool,
@@ -228,11 +259,15 @@ props! { {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
     // A scroller has less than a screen left, at first and whenever there's more in it than the last time.
     on_near_end: On,
-    on_drag: On<Drag>, on_key: On<Key>,
+    on_drag: On<Drag>, on_key: On<Key>, on_pull: On<Pull>,
+    // A finger that stays where it is, which then isn't a click. And that, a right click, or the keyboard's menu key.
+    on_hold: On, on_menu: On<Spot>,
     // On a layer: a press outside of it, or Escape. While there's one that has this, focus stays inside.
     on_dismiss: On,
     // Interaction state, bound to a signal rather than reported through events.
     hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
+    // Which child a scroller that snaps is at. Set it to go there.
+    snapped: Signal<usize>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
 } }
@@ -273,6 +308,8 @@ pub struct El {
     pub(crate) covers: bool,
     /// Whether it's a `<layer>`.
     pub(crate) layer: bool,
+    /// Whether what it's in only shows where this does, and whether it has one of these in it.
+    pub(crate) mask: bool, pub(crate) masked: Cell<bool>,
     /// Where it's scrolled to, if it can be.
     pub(crate) scroll: Option<Box<Scroller>>,
 }
@@ -300,9 +337,11 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
-    let (kind, layer) = if kind == Kind::Layer { (Kind::V, true) } else { (kind, false) };
+    let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
+    let kind = if layer || mask { Kind::V } else { kind };
+    if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers, layer,
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);

@@ -363,6 +363,13 @@ fn listen() {
             send(Event::Up { id, x, y, touch: touch(&e) });
             host(|h| h.lifted = (x, y));
         });
+        // Fingers that stay put are ours to notice, and the page's own menu would only be in the way.
+        on(target, "contextmenu", |e: dom::MouseEvent| {
+            let (x, y) = (e.client_x() as f32, e.client_y() as f32);
+            if host(|h| h.stage.has_menu(x, y)) != Some(true) { return }
+            e.prevent_default();
+            if !host(|h| h.stage.window.peek().touch).unwrap_or(false) { send(Event::Menu { x, y }) }
+        });
         on(target, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
     }
     on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));

@@ -194,7 +194,7 @@ impl El {
         let line = s.line_height();
         // Room for the caret either side, and for tall glyphs.
         out.push(Item::Clip(Rect::new(edge - 2.0, 0.0, self.room() + 4.0, self.h())));
-        let flat = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle: false };
+        let flat = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, smooth: 0.0 };
         // The stretch of each line that's inside a range.
         let parts = |r: Range<usize>| {
             let s = s.clone();

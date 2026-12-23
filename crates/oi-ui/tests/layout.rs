@@ -304,7 +304,7 @@ fn damage_covers_every_difference() {
     use oi_ui::paint::{Clip, Cmd, Rect, damage};
     let screen = Rect::new(0.0, 0.0, 1000.0, 1000.0);
     let items = std::rc::Rc::new(vec![]);
-    let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0 }, opacity: 1.0, bounds: r, layer: None, whole: None } };
+    let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, bounds: r, layer: None, whole: None } };
     let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 100.0)).collect();
     let with = |f: &dyn Fn(&mut Vec<Cmd>)| { let mut new = old.clone(); f(&mut new); damage(&old, &new, screen) };
     let at = |d: &[Rect], xs: &[f32]| { let mut got: Vec<f32> = d.iter().map(|r| r.x).collect(); got.sort_by(f32::total_cmp); assert_eq!(got, xs) };

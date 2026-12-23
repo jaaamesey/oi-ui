@@ -152,6 +152,7 @@ impl ApplicationHandler<Note> for Host {
                     self.send(Event::Up { id: 0, x, y, touch: false });
                     if let Some(t) = text { self.paste(&t) }
                 }
+                MouseButton::Right => self.send(Event::Menu { x, y }),
                 MouseButton::Back => self.back(),
                 _ => {}
             },

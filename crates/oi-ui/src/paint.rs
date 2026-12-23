@@ -34,15 +34,17 @@ pub type Marks = Rc<[(Range<usize>, Color)]>;
 /// What the renderer draws. Coordinates are logical and local to the element.
 #[derive(Clone, PartialEq)]
 pub enum Item {
-    /// `stroke` 0 fills; `blur` softens the edge for shadows; `squircle` uses continuous corners.
-    Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, squircle: bool },
+    /// `stroke` 0 fills; `blur` softens the edge for shadows; `smooth` is how gradually its corners start: 1 is as in Apple's.
+    Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, smooth: f32 },
     /// A filled box, in several colours.
-    Gradient { rect: Rect, r: f32, colors: Gradient, squircle: bool },
+    Gradient { rect: Rect, r: f32, colors: Gradient, smooth: f32 },
     /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
     Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Color },
     /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
     /// Or through letters, whose text starts at the corner of `rect`.
-    Backdrop { rect: Rect, r: f32, blur: f32, glass: f32, squircle: bool, letters: Option<Shaped> },
+    Backdrop { rect: Rect, r: f32, blur: Haze, glass: f32, smooth: f32, letters: Option<Shaped> },
+    /// Shapes of glass that run into each other once they're within `by`, with the shadows they cast together.
+    Fused { shapes: Vec<Drop>, by: f32, blur: f32, glass: f32, shadow: Option<(f32, Color)> },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
@@ -50,13 +52,31 @@ pub enum Item {
     Text { text: Shaped, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Paint },
     /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
-    Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, squircle: bool },
+    Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, smooth: f32 },
 }
 
+/// How far a blur spreads, in pixels, from one end of a box to the other.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Haze { pub from: f32, pub to: f32, pub degrees: f32 }
+impl Haze {
+    pub fn even(by: f32) -> Self { Haze { from: by, to: by, degrees: 0.0 } }
+    fn of(b: Option<&Val<Blur>>) -> Self { b.map_or(Haze::even(0.0), |b| { let b = b.get(); Haze { from: px(b.from).max(0.0), to: px(b.to).max(0.0), degrees: b.degrees } }) }
+    pub fn most(self) -> f32 { self.from.max(self.to) }
+}
+
+/// One of the shapes that glass flows between, and what colour it is there.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Drop { pub rect: Rect, pub r: f32, pub smooth: f32, pub color: Color }
+
 impl Item {
+    /// What's behind it that it blurs, and by how much.
+    pub(crate) fn behind(&self) -> Option<(Rect, Haze)> {
+        match self { Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)), Item::Fused { shapes, blur, .. } => Some((shapes.iter().map(|d| d.rect).reduce(Rect::union)?, Haze::even(*blur))), _ => None }
+    }
     fn bounds(&self) -> Rect {
         match self {
             Item::Clip(rect) | Item::Image { rect, .. } | Item::Gradient { rect, .. } | Item::Arc { rect, .. } | Item::Backdrop { rect, .. } => *rect,
+            Item::Fused { shapes, shadow, .. } => { let all = shapes.iter().map(|d| d.rect).reduce(Rect::union).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)); shadow.map_or(all, |s| all.union(shadows(s.0, false).map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 1.0).at(0.0, dy)).reduce(Rect::union).unwrap())) }
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * if text.curved() { 1.0 } else { 0.25 }),
@@ -65,11 +85,17 @@ impl Item {
     }
 }
 
+/// What a shadow is made of: how far down each part is, how far it spreads, how dark it is, and how much larger than what casts it.
+/// There's a hint of where it touches, and a wide, soft one that's smaller, so that it only shows below. A glow has only that.
+pub(crate) fn shadows(depth: f32, glow: bool) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+    [(depth * 0.5, depth * 1.5, 0.05, 0.0), (depth * 4.0, depth * 12.0, if glow { 0.45 } else { 0.10 }, -depth * 1.5)].into_iter().skip(glow as usize)
+}
+
 impl El {
     /// What this element draws itself, if anything.
     fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
         let s = &self.style;
-        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some();
+        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some();
         draws.then(|| self.painted())
     }
 
@@ -88,31 +114,58 @@ impl El {
     }
     pub(crate) fn radius(self: &Rc<Self>) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(self.w().min(self.h()) / 2.0) }
 
+    /// How deep its shadow is and what colour, and whether that makes it a glow.
+    fn shade(&self) -> Option<(f32, Color, bool)> {
+        let depth = self.style.shadow().map(|v| v.get().0).filter(|d| *d > 0.0)?;
+        let glow = self.style.shadow_color().map(Val::get);
+        Some((depth, glow.unwrap_or_else(|| crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow), glow.is_some()))
+    }
+    fn fuses(&self) -> bool { px(val(self.style.fuse(), Len::U(0.0))) > 0.0 }
+    fn is_glass(&self) -> bool { self.kind != Kind::Text && !self.layer && self.style.glass().is_some() }
+    /// All the glass right inside this, as one.
+    fn fuse(self: &Rc<Self>) -> Option<Item> {
+        let (mut shapes, mut thick, mut wide, mut shadow) = (Vec::new(), 0.0f32, 0.25f32, None::<(f32, Color)>);
+        for k in self.shown().0.iter().filter(|k| k.is_glass()) {
+            let (s, at) = (&k.style, k.offset());
+            let len = |v: Option<&Val<Len>>| px(val(v, Len::U(0.0)));
+            // Glass doesn't fade: it shrinks away.
+            let small = (1.0 - val(s.opacity(), Num(1.0)).0.clamp(0.0, 1.0)) * k.w().min(k.h()) / 2.0;
+            let rect = Rect::new(at.0 as f32 + len(s.dx()), at.1 as f32 + len(s.dy()), k.w(), k.h()).grow(-small);
+            if rect.w <= 0.0 || rect.h <= 0.0 { continue }
+            (thick, wide) = (thick.max(len(s.glass())), wide.max(Haze::of(s.backdrop_blur()).most()));
+            if let Some((depth, color, _)) = k.shade().filter(|k| shadow.is_none_or(|s| k.0 > s.0)) { shadow = Some((depth, color)) }
+            shapes.push(Drop { rect, r: (k.radius() - small).max(0.0), smooth: val(s.squircle(), Num(0.0)).0, color: s.bg().map_or(Color::CLEAR, |b| b.get().first()) })
+        }
+        (!shapes.is_empty()).then(|| Item::Fused { shapes, by: px(val(self.style.fuse(), Len::U(0.0))), blur: wide, glass: thick, shadow })
+    }
+
     pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
         let s = &self.style;
         let mut out = Vec::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
-        let squircle = val(s.squircle(), false);
-        let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, squircle };
-        if let Some(depth) = s.shadow().map(|v| v.get().0).filter(|d| *d > 0.0) {
-            // With a colour of its own it's a glow. Without, there's a hint of where it touches, and a wide, soft one that's smaller
-            // than what casts it, so that it only shows below.
-            let glow = s.shadow_color().map(Val::get);
-            let color = glow.unwrap_or_else(|| crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow);
-            for (dy, blur, a, by) in [(depth * 0.5, depth * 1.5, 0.05, 0.0), (depth * 4.0, depth * 12.0, if glow.is_some() { 0.45 } else { 0.10 }, -depth * 1.5)] {
-                if glow.is_none() || by < 0.0 { out.push(Item::Box { rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy), r: (self.radius() + by).max(0.0), color: color.alpha(a), stroke: 0.0, blur, squircle }) }
+        let smooth = val(s.squircle(), Num(0.0)).0;
+        let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, smooth };
+        // What's around it draws the glass this is part of.
+        let fused = self.parent.upgrade().is_some_and(|p| p.fuses()) && self.is_glass();
+        if let Some((depth, color, glow)) = self.shade().filter(|_| !fused) {
+            for (dy, blur, a, by) in shadows(depth, glow) {
+                out.push(Item::Box { rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy), r: (self.radius() + by).max(0.0), color: color.alpha(a), stroke: 0.0, blur, smooth })
             }
         }
-        let (blur, glass) = (px(val(s.backdrop_blur(), Len::U(0.0))), px(val(s.glass(), Len::U(0.0))).max(0.0));
-        if self.kind == Kind::Text && glass > 0.0 {
+        if self.fuses() { out.extend(self.fuse()) }
+        let (mut blur, glass) = (Haze::of(s.backdrop_blur()), px(val(s.glass(), Len::U(0.0))).max(0.0));
+        let blurs = blur.most() > 0.0;
+        // Glass shows some of its own, however clear.
+        if glass > 0.0 { blur = Haze::even(blur.most().max(0.25)) }
+        if fused {} else if self.kind == Kind::Text && glass > 0.0 {
             let ([left, top, ..], text) = (self.pad(), (*self.lines()).clone());
             // As far as letters may stick out.
             let rect = Rect::new(left, top, text.width(), text.height);
-            out.push(Item::Backdrop { rect, r: 0.0, blur: blur.max(0.25), glass, squircle, letters: Some(text) })
-        } else if blur > 0.0 || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur: blur.max(0.25), glass, squircle, letters: None }) }
-        match s.bg().map(Val::get) {
+            out.push(Item::Backdrop { rect, r: 0.0, blur, glass, smooth, letters: Some(text) })
+        } else if blurs || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur, glass, smooth, letters: None }) }
+        match s.bg().map(Val::get).filter(|_| !fused) {
             Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
-            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, squircle }),
+            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, smooth }),
             None => {}
         }
         if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
@@ -123,11 +176,11 @@ impl El {
             // How much of the box it takes up, or how much of it the box shows.
             let (fw, fh) = (nw * k, nh * k);
             let (rect, crop) = if cover { (Rect::new(left, top, w, h), Rect::new((1.0 - w / fw) / 2.0, (1.0 - h / fh) / 2.0, w / fw, h / fh)) } else { (Rect::new(left + (w - fw) / 2.0, top + (h - fh) / 2.0, fw, fh), Rect::new(0.0, 0.0, 1.0, 1.0)) };
-            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, r: self.radius(), squircle }) }
+            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, r: self.radius(), smooth }) }
         }
         if let Some(b) = s.border() {
             let color = val(s.border_color(), self.ink().alpha(0.2));
-            out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, squircle });
+            out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, smooth });
         }
         let [left, top, ..] = self.pad();
         let paint = || val(s.color(), self.ink().into());
@@ -174,7 +227,7 @@ impl El {
                 }
                 let r = p.radius();
                 let r = if r > 0.0 { r + out_by } else { 0.0 };
-                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, squircle: val(p.style.squircle(), false) });
+                out.push(Item::Box { rect: full().grow(out_by), r, color: color(), stroke: w, blur: 0.0, smooth: val(p.style.squircle(), Num(0.0)).0 });
             },
             _ => {}
         }
@@ -184,12 +237,12 @@ impl El {
 
 /// The clip in force: a rectangle, plus one rounded shape inside it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Clip { pub rect: Rect, pub shape: Rect, pub r: f32 }
+pub struct Clip { pub rect: Rect, pub shape: Rect, pub r: f32, pub smooth: f32 }
 
-/// Blurring means drawing apart from the rest. Everything between an `Open` and its `Close` is a picture of its own,
-/// which goes where the `Close` is with this much blur.
+/// Blurring and masking mean drawing apart from the rest. Everything between an `Open` and its `Close` is a picture of its own,
+/// which goes where the `Close` is with this much blur, from one end of its `x`, `y` and `whole` to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Layer { Open, Close(f32) }
+pub enum Layer { Open, Close(Haze), /** Ends an `Open` too: what's around it stays where this was drawn, or only where it wasn't. */ Mask(bool) }
 
 #[derive(Clone)]
 pub struct Cmd {
@@ -224,7 +277,7 @@ pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
     let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1), layers: Vec::new() };
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
-    let clip = Clip { rect, shape: rect, r: 0.0 };
+    let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
     visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, layers: &mut layers, out: &mut out });
     // Each can have more in it.
     let mut i = 0;
@@ -243,23 +296,32 @@ fn visit(el: &Rc<El>, mut w: Walk) {
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
-    let blur = s.blur().map_or(0.0, |b| px(b.get()));
-    if blur > 0.0 { return blurred(el, w, blur) }
+    let blur = Haze::of(s.blur());
+    // Building what's inside is what shows whether there's one.
+    let kids = el.children().0;
+    let mask = if el.masked.get() { kids.iter().find(|k| k.mask).cloned() } else { None };
+    if blur.most() > 0.0 || mask.is_some() { return apart(el, w, blur, mask) }
     inside(el, w, rect)
 }
 
-/// Draws an element apart, to be blurred. Its opacity is that of the whole.
-fn blurred(el: &Rc<El>, w: Walk, blur: f32) {
-    let reach = blur * REACH;
+/// Draws an element apart, to be blurred or masked. Its opacity is that of the whole.
+fn apart(el: &Rc<El>, w: Walk, blur: Haze, mask: Option<Rc<El>>) {
+    let reach = blur.most() * REACH;
     let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     // What's just outside the clip still shows once it has spread.
-    inside(el, Walk { clip: Clip { rect: wide, shape: wide, r: 0.0 }, opacity: 1.0, spread: w.spread + reach, inert: w.inert, x: w.x, y: w.y, layers: w.layers, out: w.out }, rect);
+    let clip = Clip { rect: wide, shape: wide, r: 0.0, smooth: 0.0 };
+    inside(el, Walk { clip, opacity: 1.0, spread: w.spread + reach, inert: w.inert, x: w.x, y: w.y, layers: w.layers, out: w.out }, rect);
     let Some(all) = w.out.cmds[from..].iter().map(|c| c.bounds).reduce(Rect::union) else { return };
-    let bounds = all.intersect(w.clip.rect);
-    if bounds.area() <= 0.0 { w.out.cmds.truncate(from); return }
-    let edge = |id, layer| Cmd { id, items: NOTHING.with(|n| n.clone()), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(layer), whole: Some(all) };
+    if all.intersect(w.clip.rect).area() <= 0.0 { w.out.cmds.truncate(from); return }
+    let whole = (reach > 0.0).then_some(all);
+    let edge = |id, layer| Cmd { id, items: NOTHING.with(|n| n.clone()), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(layer), whole };
     w.out.cmds.insert(from, edge(el.id | 1 << 30, Layer::Open));
+    if let Some(m) = mask {
+        w.out.cmds.push(edge(m.id | 1 << 30, Layer::Open));
+        visit(&m, Walk { clip, opacity: 1.0, spread: w.spread + reach, inert: true, x: w.x, y: w.y, layers: w.layers, out: w.out });
+        w.out.cmds.push(edge(m.id | 3 << 30, Layer::Mask(val(m.style.out(), false))));
+    }
     w.out.cmds.push(edge(el.id | 3 << 30, Layer::Close(blur)));
 }
 crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
@@ -275,8 +337,9 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     if kids.is_empty() { return }
     let mut clip = w.clip;
     let (mut dx, mut dy) = (0.0, 0.0);
+    if let Some(at) = s.snapped() { at.it(); }
     if el.scroll.is_some() || val(s.clip(), false) {
-        clip = Clip { rect: clip.rect.intersect(rect), shape: rect, r: el.radius() };
+        clip = Clip { rect: clip.rect.intersect(rect), shape: rect, r: el.radius(), smooth: val(s.squircle(), Num(0.0)).0 };
         (dx, dy) = (scroll::offset(el, X), scroll::offset(el, Y));
     }
     let placed = el.positions();
@@ -284,6 +347,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let (from, to) = ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy));
     for i in near(el, &kids, &placed.at, from, to) {
         let (x, y) = placed.at[i];
+        if kids[i].mask { continue }
         if kids[i].layer { w.layers.push((kids[i].clone(), kids[i].beside(rect))); continue }
         visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, opacity: w.opacity, spread: w.spread, inert: w.inert, layers: w.layers, out: w.out });
     }
@@ -305,7 +369,7 @@ fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
     let (x, y) = (w.x as f32, w.y as f32);
     let bounds = bounds.at(x, y).grow(w.spread).intersect(w.clip.rect);
     if bounds.area() <= 0.0 { return }
-    let behind = items.iter().find_map(|i| match i { Item::Backdrop { rect, blur, .. } => Some(rect.at(x, y).grow(blur * REACH + 1.0)), _ => None });
+    let behind = items.iter().find_map(Item::behind).map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
     w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole: behind })
 }
 

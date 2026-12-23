@@ -25,7 +25,7 @@ fn text_in(el: &Rc<El>, out: &mut String) {
         if !out.is_empty() { out.push(' ') }
         out.push_str(&val(el.style.label(), "".into()));
     }
-    el.shown().0.iter().filter(|c| !c.layer).for_each(|c| text_in(c, out))
+    el.shown().0.iter().filter(|c| !c.layer && !c.mask).for_each(|c| text_in(c, out))
 }
 
 /// Everything that's built, on screen or not.

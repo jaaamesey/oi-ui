@@ -6,8 +6,8 @@ struct Quad {
     @location(3) clip: vec4f,        // rounded clip shape
     @location(4) shape: vec4f,       // radius, stroke width (of what's behind: how thick the glass is), blur, corner exponent (0 = atlas mask)
     @location(5) bounds: vec4f,      // plain clip rectangle: left, top, right, bottom
-    @location(6) extra: vec4f,       // clip radius, whether the mask has its own colours (-1 for an arc), picture number, gradient (below 0 goes outwards)
-    @location(7) more: vec4f,        // where a gradient in letters goes, or where in the atlas the field of a letter of glass is
+    @location(6) extra: vec4f,       // clip corner (see `cut`), whether the mask has its own colours (-1 for an arc), picture number, gradient (below 0 goes outwards)
+    @location(7) more: vec4f,        // where a gradient in letters or in how blurred it is goes, or where in the atlas the field of a letter of glass is
 }
 struct Out {
     @builtin(position) pos: vec4f,
@@ -40,14 +40,24 @@ struct Out {
     return o;
 }
 
-// Exponent 2 gives circular corners; higher gives continuous ones.
-fn rounded(p: vec2f, rect: vec4f, r: f32, n: f32) -> f32 {
-    let q = abs(p - rect.xy - rect.zw * 0.5) - rect.zw * 0.5 + r;
-    let c = max(q, vec2f(0.0));
-    var len = length(c);
-    if (n > 2.0 && c.x > 0.0 && c.y > 0.0) { len = pow(pow(c.x, n) + pow(c.y, n), 1.0 / n); }
-    return min(max(q.x, q.y), 0.0) + len - r;
+// How far out of a rounded box a point is, and which way its nearest edge faces. Corners are circles where `n` is 2, and
+// start more gradually where it's higher: see `corner` in gpu.rs.
+fn edge(p: vec2f, rect: vec4f, r: f32, n: f32) -> vec3f {
+    let at = p - rect.xy - rect.zw * 0.5;
+    let side = select(vec2f(-1.0), vec2f(1.0), at >= vec2f(0.0));
+    let q = abs(at) - rect.zw * 0.5 + r;
+    if (min(q.x, q.y) <= 0.0) { return vec3f(max(q.x, q.y) - r, side * select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y)); }
+    if (n == 2.0) { let len = length(q); return vec3f(len - r, side * q / len); }
+    let far = max(q.x, q.y);
+    let u = q / far;
+    let slope = pow(u, vec2f(n - 1.0));
+    let sum = dot(slope, u);
+    let grad = slope / pow(sum, (n - 1.0) / n);
+    // Distances grow slower across a corner than along its sides.
+    let g = length(grad);
+    return vec3f((far * pow(sum, 1.0 / n) - r) / g, side * grad / g);
 }
+fn rounded(p: vec2f, rect: vec4f, r: f32, n: f32) -> f32 { return edge(p, rect, r, n).x; }
 
 // Part of a ring with round ends. Turns start at the top and go clockwise.
 fn arc(p: vec2f, rect: vec4f, line: f32, from_: f32, sweep: f32) -> f32 {
@@ -61,79 +71,38 @@ fn arc(p: vec2f, rect: vec4f, line: f32, from_: f32, sweep: f32) -> f32 {
     return min(distance(q, r * vec2f(sin(ends.x), -cos(ends.x))), distance(q, r * vec2f(sin(ends.y), -cos(ends.y)))) - line * 0.5;
 }
 
-// How much further in the light comes from, `at` pixels from the edge of glass whose rim is `rim` wide. Measured from Apple's,
-// by finding what's behind each ring of it: the rim mirrors what's inside.
-fn bend(at: f32, rim: f32) -> f32 {
-    // Fading out rather than stopping, or there'd be a line where it does.
-    let x = at / rim;
-    return 2.2 * rim * (1.0 - smoothstep(0.0, 1.7, x * x));
-}
-// What's behind, seen through the glass. `out_` is which way the nearest edge is and `deep` how far in the middle is.
-fn glass(o: Out, at: f32, out_: vec2f, deep: f32) -> vec3f {
-    let thick = o.shape.y;
-    let far = bend(at, min(thick * 0.4, deep * 0.6));
-    // Blue bends more than red.
-    var c: vec3f;
-    for (var i = 0; i < 3; i++) {
-        let p = o.p - out_ * far * (0.97 + 0.03 * f32(i));
-        c[i] = textureSampleLevel(colors, smooth_, o.uv.xy + clamp((p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw, 0.0)[i];
-    }
-    // Light from the top left, caught by the edge facing it and, having gone through, by the one opposite.
-    let px = o.color.x;
-    let facing = dot(out_, vec2f(-0.5, -0.866));
-    let lit = pow(abs(facing), 1.5) * select(0.9, 1.0, facing > 0.0);
-    let line = 1.0 - smoothstep(0.4 * px, 1.6 * px, at);
-    let sheen = exp(-at / (0.22 * thick)) * (0.25 + lit) * 0.26;
-    c *= 1.0 - 0.10 * exp(-at / (0.35 * thick)) * (1.0 - lit);
-    // It's mostly the light from behind that shines at the edge, so it keeps its colour.
-    let bright = clamp(c * 1.5 + 0.28, vec3f(0.0), vec3f(1.0));
-    return mix(c, mix(bright, vec3f(1.0), 0.35 * lit), clamp(line * (0.42 + 0.5 * lit) + sheen, 0.0, 1.0));
-}
-// Which way is out of a rounded box, and how far in a point is.
-fn box_glass(o: Out) -> vec3f {
-    let e = vec2f(0.75, 0.0);
-    let out_ = vec2f(rounded(o.p + e.xy, o.rect, o.shape.x, o.shape.w) - rounded(o.p - e.xy, o.rect, o.shape.x, o.shape.w),
-        rounded(o.p + e.yx, o.rect, o.shape.x, o.shape.w) - rounded(o.p - e.yx, o.rect, o.shape.x, o.shape.w));
-    return glass(o, max(-rounded(o.p, o.rect, o.shape.x, o.shape.w), 0.0), out_ / max(length(out_), 1e-4), min(o.rect.z, o.rect.w) * 0.5);
-}
-// A letter's field: how far in, in 16 bits, and which way is out. See `Mask::field`.
-fn cell(at: vec2f, i: vec2f, size: vec2f) -> vec3f {
-    let c = vec2i(at + clamp(i, vec2f(0.0), size - 1.0) * vec2f(4.0, 1.0));
-    let v = vec4f(textureLoad(atlas, c, 0).r, textureLoad(atlas, c + vec2i(1, 0), 0).r, textureLoad(atlas, c + vec2i(2, 0), 0).r, textureLoad(atlas, c + vec2i(3, 0), 0).r) * 255.0;
-    return vec3f((v.x * 256.0 + v.y - 32768.0) / 64.0, (v.zw - 127.5) / 127.5);
-}
-fn letter(o: Out) -> vec4f {
-    let p = (o.p - o.rect.xy) / o.rect.zw * o.more.zw - 0.5;
-    let i = floor(p);
-    let f = fract(p);
-    let across = mix(mix(cell(o.more.xy, i, o.more.zw), cell(o.more.xy, i + vec2f(1.0, 0.0), o.more.zw), f.x), mix(cell(o.more.xy, i + vec2f(0.0, 1.0), o.more.zw), cell(o.more.xy, i + 1.0, o.more.zw), f.x), f.y);
-    let at = across.x * o.rect.z / o.more.z;
-    return vec4f(glass(o, max(at, 0.0), across.yz, max(o.shape.x, 0.5)), 1.0) * clamp(at + 0.5, 0.0, 1.0);
-}
 fn ramp(line: vec4f, row: f32, p: vec2f) -> vec4f {
     let along = select(length((p - line.xy) * line.zw), dot(p - line.xy, line.zw), row > 0.0);
     let size = vec2f(textureDimensions(ramps));
     return textureSampleLevel(ramps, smooth_, vec2f(clamp(along, 0.0, 1.0) * (size.x - 1.0) + 0.5, abs(row) - 0.5) / size, 0.0);
 }
 
+// The rounded clip. Its radius and exponent share a number: whole sixteenths of a pixel, and then half of what the exponent is over 2.
+fn cut(o: Out) -> f32 {
+    if (o.extra.x == 0.0) { return 1.0; }
+    return clamp(0.5 - rounded(o.p, o.clip, floor(o.extra.x) / 16.0, 2.0 + 2.0 * fract(o.extra.x)), 0.0, 1.0);
+}
 @fragment fn fs(o: Out) -> @location(0) vec4f {
     if (o.p.x < o.bounds.x || o.p.y < o.bounds.y || o.p.x > o.bounds.z || o.p.y > o.bounds.w) { discard; }
     var a: f32;
-    if (o.more.z > 0.0 && o.extra.z > 0.0) { a = 1.0; } else if (o.shape.w == 0.0) {
+    if (o.shape.w == 0.0) {
         a = select(textureLoad(atlas, vec2i(floor(o.texel)), 0).r, 1.0, o.extra.y > 0.0);
     } else {
         var d = rounded(o.p, o.rect, o.shape.x, o.shape.w);
         if (o.extra.y < 0.0) { d = arc(o.p, o.rect, o.shape.y, o.uv.x, o.uv.y); }
-        else if (o.shape.y > 0.0 && o.extra.z == 0.0) { d = abs(d + o.shape.y * 0.5) - o.shape.y * 0.5; }
+        else if (o.shape.y > 0.0) { d = abs(d + o.shape.y * 0.5) - o.shape.y * 0.5; }
         if (o.shape.z > 0.0) {
             // A Gaussian edge, by a logistic approximation of its integral.
             a = 1.0 / (1.0 + exp(d * 3.4 / o.shape.z));
         } else { a = clamp(0.5 - d, 0.0, 1.0); }
     }
-    if (o.extra.x > 0.0) { a *= clamp(0.5 - rounded(o.p, o.clip, o.extra.x, 2.0), 0.0, 1.0); }
-    a *= o.color.a;
+    a *= cut(o) * o.color.a;
     if (o.extra.y > 0.0) { return textureLoad(colors, vec2i(floor(o.texel)), 0) * a; }
-    if (o.extra.z > 0.0 && o.shape.y > 0.0) { if (o.more.z > 0.0) { return letter(o) * a; } return vec4f(box_glass(o), 1.0) * a; }
+    // One of several blurs, where that much is about right: up from the one below, and gone once the next is all there.
+    if (o.extra.z > 0.0 && any(o.more.zw != vec2f(0.0))) {
+        let most = dot(o.p - o.more.xy, o.more.zw);
+        a *= clamp((most - o.color.x) / (o.color.y - o.color.x), 0.0, 1.0) * (1.0 - clamp((most - o.color.z) / (o.color.z - o.color.y), 0.0, 1.0));
+    }
     if (o.extra.z > 0.0) { return textureSampleLevel(colors, smooth_, o.uv.xy + clamp((o.p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw, 0.0) * a; }
     if (o.extra.w != 0.0) {
         if (o.shape.w == 0.0) { return ramp(o.more, o.extra.w, o.p) * a; }
@@ -142,27 +111,44 @@ fn ramp(line: vec4f, row: f32, p: vec2f) -> vec4f {
     return vec4f(o.color.rgb * a, a);
 }
 
-// Blurring, a step at a time. `rect` is all of what's drawn on, `uv` where in the picture that starts and how many
-// of its pixels go in each, `bounds` the part of it that counts, and `extra` which way and how far to spread.
+// How much of what's drawn already stays: as much as there is on another sheet, or as much as there isn't.
+@fragment fn fs_mask(o: Out) -> @location(0) vec4f {
+    let a = textureLoad(colors, vec2i(floor(o.p)), 0).a;
+    return vec4f(select(a, 1.0 - a, o.color.x > 0.0));
+}
+
+// Blurring, a step at a time. `rect` is what's drawn, `uv` where in the picture before that starts and how many of its pixels go
+// in each, `bounds` the part of it that counts, `shape` the size of what's drawn on, and `extra` which way and how far to spread.
 @vertex fn vs_step(@builtin(vertex_index) i: u32, q: Quad) -> Out {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let p = q.rect.xy + corner * q.rect.zw;
     var o: Out;
-    o.pos = vec4f(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);
+    o.pos = vec4f(p.x / q.shape.x * 2.0 - 1.0, 1.0 - p.y / q.shape.y * 2.0, 0.0, 1.0);
     o.p = q.uv.xy + corner * q.rect.zw * q.uv.zw;
-    o.bounds = q.bounds; o.extra = q.extra;
+    o.uv = q.uv; o.bounds = q.bounds; o.extra = q.extra;
     return o;
 }
-@fragment fn fs_halve(o: Out) -> @location(0) vec4f {
-    return textureSampleLevel(colors, smooth_, clamp(o.p, o.bounds.xy + 0.5, o.bounds.zw - 0.5) / vec2f(textureDimensions(colors)), 0.0);
-}
-@fragment fn fs_spread(o: Out) -> @location(0) vec4f {
-    let reach = i32(ceil(o.extra.z * 3.0));
-    var sum = vec4f(0.0);
-    var all = 0.0;
-    for (var i = -reach; i <= reach; i++) {
-        let w = exp(-0.5 * f32(i * i) / (o.extra.z * o.extra.z));
-        sum += w * textureLoad(colors, vec2i(clamp(floor(o.p) + f32(i) * o.extra.xy, o.bounds.xy, o.bounds.zw - 1.0)), 0);
-        all += w;
+@fragment fn fs_step(o: Out) -> @location(0) vec4f {
+    let size = vec2f(textureDimensions(colors));
+    let from_ = o.bounds.xy + 0.5;
+    let to = o.bounds.zw - 0.5;
+    if (o.extra.z == 0.0) {
+        if (o.uv.z == 2.0) { return textureSampleLevel(colors, smooth_, clamp(o.p, from_, to) / size, 0.0); }
+        // Sixteen pixels in four goes, as each is between four of them.
+        return 0.25 * (textureSampleLevel(colors, smooth_, clamp(o.p + vec2f(-1.0, -1.0), from_, to) / size, 0.0) + textureSampleLevel(colors, smooth_, clamp(o.p + vec2f(1.0, -1.0), from_, to) / size, 0.0)
+            + textureSampleLevel(colors, smooth_, clamp(o.p + vec2f(-1.0, 1.0), from_, to) / size, 0.0) + textureSampleLevel(colors, smooth_, clamp(o.p + vec2f(1.0, 1.0), from_, to) / size, 0.0));
+    }
+    // A Gaussian. Two pixels for each sample, by how far between them it is.
+    let k = -0.5 / (o.extra.z * o.extra.z);
+    let reach = o.extra.z * 3.0;
+    var sum = textureSampleLevel(colors, smooth_, clamp(o.p, from_, to) / size, 0.0);
+    var all = 1.0;
+    for (var i = 1.0; i <= reach; i += 2.0) {
+        let a = exp(k * i * i);
+        let b = exp(k * (i + 1.0) * (i + 1.0));
+        let by = (i + b / (a + b)) * o.extra.xy;
+        sum += (a + b) * (textureSampleLevel(colors, smooth_, clamp(o.p + by, from_, to) / size, 0.0) + textureSampleLevel(colors, smooth_, clamp(o.p - by, from_, to) / size, 0.0));
+        all += 2.0 * (a + b);
     }
     return sum / all;
 }

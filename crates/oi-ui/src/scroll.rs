@@ -10,8 +10,8 @@ use core::cell::{Cell, RefCell};
 const BOTH: [Axis; 2] = [X, Y];
 
 /// Where a scroller is, each way.
-pub struct Scroller { spots: [Signal<Spot>; 2], /** The loops in it that go the way it does. */ lists: RefCell<Vec<Weak<Rows>>>, /** What it ended with when `onNearEnd` last ran. */ told: Cell<Option<(usize, u64)>> }
-impl Default for Scroller { fn default() -> Self { Scroller { spots: [Signal::new(Spot::default()), Signal::new(Spot::default())], lists: RefCell::default(), told: Cell::new(None) } } }
+pub struct Scroller { spots: [Signal<Spot>; 2], /** The loops in it that go the way it does. */ lists: RefCell<Vec<Weak<Rows>>>, /** What it ended with when `onNearEnd` last ran. */ told: Cell<Option<(usize, u64)>>, /** The child it was at when that was last said, or asked for. */ rest: Cell<Option<usize>> }
+impl Default for Scroller { fn default() -> Self { Scroller { spots: [Signal::new(Spot::default()), Signal::new(Spot::default())], lists: RefCell::default(), told: Cell::new(None), rest: Cell::new(None) } } }
 impl Scroller {
     /// The loops that go along `a`. Asking one can drop rows that hold others, so each is looked at when its turn comes.
     fn along(&self, el: &Rc<El>, a: Axis) -> impl Iterator<Item = Rc<Rows>> + use<> {
@@ -162,6 +162,48 @@ pub(crate) fn near_end(el: &Rc<El>) -> bool {
     s.told.replace(Some(much)) != Some(much)
 }
 
+/// How far it can still go one way.
+pub(crate) fn room(el: &Rc<El>, a: Axis, forward: bool) -> f64 { let at = offset(el, a); if forward { max(el, a) - at } else { at } }
+
+/// Which way it snaps, if it does.
+fn snaps(el: &Rc<El>) -> Option<(Axis, Align)> { let s = el.style.snap()?.get(); Some((if el.scrolls(X) && !el.scrolls(Y) { X } else { Y }, s)) }
+/// Where each child that's built would be at rest, and which that is.
+fn rests(el: &Rc<El>, a: Axis, to: Align) -> Vec<(usize, f64)> {
+    let (kids, placed, pad, end) = (el.children(), el.positions(), el.pad(), max(el, a));
+    let mut skips = kids.skips().iter().peekable();
+    let mut n = 0;
+    kids.0.iter().enumerate().filter_map(|(i, k)| {
+        while skips.peek().is_some_and(|s| s.before <= i) { n += skips.next().unwrap().rows.len() }
+        if !k.in_flow() { return None }
+        let (at, size, view) = (a.of(placed.at[i]), k.size(a) as f64, el.size(a) as f64);
+        let at = match to { Align::Center => at + size / 2.0 - view / 2.0, Align::End => at + size - view + pad[a as usize + 2] as f64, _ => at - pad[a as usize] as f64 };
+        n += 1;
+        Some((n - 1, at.clamp(0.0, end)))
+    }).collect()
+}
+fn rest_near(el: &Rc<El>, a: Axis, to: Align, at: f64) -> Option<(usize, f64)> { rests(el, a, to).into_iter().min_by(|x, y| (x.1 - at).abs().total_cmp(&(y.1 - at).abs())) }
+/// Where that is for one child. A row that isn't built is about where its list thinks.
+fn rest_of(el: &Rc<El>, a: Axis, to: Align, i: usize) -> f64 {
+    let all = rests(el, a, to);
+    if let Some(r) = all.iter().find(|r| r.0 == i) { return r.1 }
+    let far = || Some(el.scroll.as_ref()?.along(el, a).next()?.top(i, el)? - el.pad()[a as usize] as f64);
+    far().or(all.last().map(|r| r.1)).unwrap_or(0.0).clamp(0.0, max(el, a))
+}
+/// Says which child it's at, or goes to the one that was asked for. That can take a while, which is up to what it returns.
+pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
+    let (s, says) = (el.scroll.as_ref()?, el.style.snapped()?);
+    untrack(|| {
+        let (a, to) = snaps(el)?;
+        let (asked, last) = (*says.peek(), s.rest.get());
+        if last != Some(asked) {
+            s.rest.set(Some(asked));
+            if last.is_some() && !Live::reduced_motion() { return Some(Fling::to(el.clone(), a, asked)) }
+            move_to(el, a, rest_of(el, a, to, asked));
+        } else if moving.is_none_or(|f| !f.sent) && let Some((i, _)) = rest_near(el, a, to, offset(el, a)) && i != asked { s.rest.set(Some(i)); says.set(i) }
+        None
+    })
+}
+
 const BAR_MS: f64 = 900.0;
 /// Start and length of a scroll bar's thumb, and how far the content moves for each pixel it does.
 fn thumb(el: &Rc<El>, a: Axis, at: f64) -> Option<(f32, f32, f64)> {
@@ -192,7 +234,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
     let w = 4.0 + 4.0 * thick;
     let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
     let rect = if a == Y { Rect::new(el.w() - 3.0 - w, from + 3.0, w, size - 6.0) } else { Rect::new(from + 3.0, el.h() - 3.0 - w, size - 6.0, w) };
-    Some(Item::Box { rect, r: w / 2.0, color, stroke: 0.0, blur: 0.0, squircle: false })
+    Some(Item::Box { rect, r: w / 2.0, color, stroke: 0.0, blur: 0.0, smooth: 0.0 })
 }
 /// Which scroll bar a point in the element's own coordinates is on, if any. A finger only finds one while that's showing.
 pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
@@ -221,6 +263,8 @@ pub(crate) struct Fling {
     ratio: f64,
     /// Where the finger has been lately: when, and how far it had pulled.
     trail: Vec<(f64, [f64; 2])>,
+    /// The child it's on its way to, whether that was asked for, and where it was when it was grabbed.
+    aim: Option<usize>, pub sent: bool, from: Option<usize>,
 }
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
@@ -242,10 +286,21 @@ fn unband(shown: f64, view: f64) -> f64 { (1.0 / (1.0 - (shown / view).min(0.99)
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
         let goes = BOTH.map(|a| untrack(|| max(&el, a)) > 0.0);
-        let mut f = Fling { el, held: true, goes, raw: [0.0; 2], shown: [0.0; 2], velocity: [0.0; 2], last: 0.0, ratio: 1.0, trail: Vec::new() };
+        let mut f = Fling { el, held: true, goes, raw: [0.0; 2], shown: [0.0; 2], velocity: [0.0; 2], last: 0.0, ratio: 1.0, trail: Vec::new(), aim: None, sent: false, from: None };
         f.catch();
         f
     }
+    /// Goes to one of its children.
+    fn to(el: Rc<El>, a: Axis, i: usize) -> Self {
+        let mut f = Fling::grab(el);
+        (f.held, f.last, f.aim, f.sent) = (false, *clocks().now.peek(), Some(i), true);
+        f.goes[a.other() as usize] = false;
+        f
+    }
+    /// Lets it come to rest where it should, after being moved some other way.
+    pub fn rest(el: Rc<El>, now: f64) -> Option<Self> { untrack(|| snaps(&el))?; let mut f = Fling::grab(el); f.release(now); f.last = now; Some(f) }
+    /// Forgets how fast the finger was, as that went into something else.
+    pub fn halt(&mut self) { self.trail.clear() }
     fn ways(&self) -> impl Iterator<Item = (usize, Axis)> + use<> { let goes = self.goes; BOTH.into_iter().enumerate().filter(move |(i, _)| goes[*i]) }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
@@ -255,6 +310,8 @@ impl Fling {
             SCROLLING.with(|s| s.set(self.el.id));
             (self.held, self.velocity, self.ratio) = (true, [0.0; 2], 1.0);
             self.trail.clear();
+            (self.aim, self.sent) = (None, false);
+            if let Some((a, to)) = snaps(&self.el) { self.from = rest_near(&self.el, a, to, at[a as usize]).map(|r| r.0) }
             for (i, a) in self.ways() {
                 let (at, max, view) = (at[i], max(&self.el, a), self.el.size(a) as f64);
                 if raw(&self.el, a) != at { go(&self.el, a, at) }
@@ -332,6 +389,15 @@ impl Fling {
             self.velocity[i] = if out && self.ratio != 1.0 { v.clamp(-BAR_FASTEST, BAR_FASTEST) } else { v };
             self.shown[i] = self.raw[i];
         });
+        // Wherever it would have glided to, the nearest place to rest is where it goes. One at a time, if they're large.
+        self.aim = untrack(|| {
+            let (a, to) = snaps(&self.el)?;
+            const GLIDE: f64 = 1.0 / 0.002002002670673079;
+            let all = rests(&self.el, a, to);
+            let end = self.raw[a as usize] + self.velocity[a as usize] * GLIDE;
+            let one = self.from.filter(|f| self.el.children().0.iter().filter(|k| k.in_flow()).any(|k| k.size(a) >= self.el.size(a) / 2.0) && all.iter().any(|r| r.0 == *f));
+            all.into_iter().filter(|r| one.is_none_or(|f| r.0.abs_diff(f) <= 1)).min_by(|x, y| (x.1 - end).abs().total_cmp(&(y.1 - end).abs())).map(|r| r.0)
+        });
         self.held = false;
         self.last = from;
     }
@@ -351,7 +417,18 @@ impl Fling {
         moving
     }
     fn step_along(&mut self, i: usize, a: Axis, dt: f64) -> bool {
+        let aim = self.aim.and_then(|n| { let (along, to) = snaps(&self.el)?; (along == a).then(|| rest_of(&self.el, a, to, n)) });
         let (max, raw, velocity) = (max(&self.el, a), &mut self.raw[i], &mut self.velocity[i]);
+        if let Some(to) = aim {
+            // A spring that never swings past, stiffer if it has to be for that.
+            let x = *raw - to;
+            let stiff = if *velocity * x < 0.0 { (velocity.abs() / x.abs()).clamp(0.009, 0.1) } else { 0.009 };
+            let (c, decay) = (*velocity + stiff * x, libm::exp(-stiff * dt));
+            *velocity = (*velocity - stiff * c * dt) * decay;
+            let next = (x + c * dt) * decay;
+            *raw = if next.abs() < 0.3 && velocity.abs() < 0.05 { to } else { to + next };
+            return *raw != to
+        }
         let edge = raw.clamp(0.0, max);
         // Thrown back in faster than the spring would bring it, it glides on past the edge.
         let thrown = *velocity * (*raw - edge) < 0.0 && velocity.abs() > STIFF * (*raw - edge).abs();
@@ -386,11 +463,12 @@ pub(crate) fn mostly(by: [f64; 2]) -> Axis { if by[0].abs() > by[1].abs() { X } 
 fn can(e: &Rc<El>, a: Axis, by: f64) -> bool { let (at, max) = (offset(e, a), max(e, a)); if by > 0.0 { at < max } else { by < 0.0 && at > 0.0 } }
 
 /// Scrolls the nearest scroller that can still go the way most of this does, starting at `el`. If it goes both ways, so does this.
-pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) {
+pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
     let main = mostly(by);
     untrack(|| {
-        let Some(e) = core::iter::successors(Some(el.clone()), El::around).find(|e| can(e, main, by[main as usize])) else { return };
-        move_both(&e, BOTH.map(|a| can(&e, a, by[a as usize]).then(|| offset(&e, a) + by[a as usize])))
+        let e = core::iter::successors(Some(el.clone()), El::around).find(|e| can(e, main, by[main as usize]))?;
+        move_both(&e, BOTH.map(|a| can(&e, a, by[a as usize]).then(|| offset(&e, a) + by[a as usize])));
+        Some(e)
     })
 }
 /// The scroller a trackpad moves: the nearest that can go that way, or else the nearest there is.

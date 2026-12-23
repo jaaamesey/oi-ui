@@ -54,7 +54,7 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
 }
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
-const TAGS: [&str; 12] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke"];
+const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke", "mask"];
 /// What part of a text can say.
 const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.

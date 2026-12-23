@@ -25,7 +25,27 @@ ui! {
             <v h=0><v w=30 h=16 dx=55 dy=2 r=6 glass=3 squircle /></>
             <v h=0><v w=40 h=20 dx=20 dy=20 r=5 backdropBlur=3 bg="#ffffff66" shadow=2><v w=4 h=4 bg="#000000" dx={x} /></></>
             <v h=0><v w=20 h=20 dx=70 dy=50 blur={if on { 2.0 } else { 0.0 }} opacity=0.8><v w=20 h=10 bg="#222222" /><v w=5 h=5 backdropBlur=1 bg="#ffff0055" /></></>
+            <v h=0><h w=30 h=10 dx=8 dy=64 fuse=3 gap={1.0 + x * 0.05}><v w=10 h=8 r=full glass=2 bg="#ffffff44" shadow=1 /><v w=8 h=8 r=2 squircle glass=2 backdropBlur=1 bg="#00ff0044" /></></>
+            <v h=0><v w=60 h=12 dx=30 dy=46 backdropBlur={fade(180, 3, 0)} /></>
+            <v h=0><v w=12 h=20 dx=5 dy=36 blur={fade(0, 2, 0)}><v w=12 h=20 bg="#222222" /></></>
+            <v h=0><v w=20 h=10 dx=10 dy=2 bg="#8000ff"><mask><v w=10 h=10 r=full bg="#000000" dx={x * 0.2} /></><v w=3 h=3 bg="#ffff00" dx={x * 0.1} /></></>
             <v h=0 w=20 dx=70 dy=5><v scroll h=20><v h=60 bg={linear(180, [RED, BLUE])} blur=2 /></></>
+        </>
+
+    /// Cut to a shape, by a gradient, and with a hole.
+    Masks() =
+        <v bg="#ffffff" h=fill>
+            <v w=25 h=25 bg="#ff0000"><mask><v w=10 h=10 bg="#000000" /></></>
+            <v w=25 h=25 bg="#ff0000"><mask bg={linear(90, ["#000000", "#00000000"])} /></>
+            <v w=25 h=25 bg="#ff0000"><mask out><v w=10 h=10 bg="#000000" /></><v h=5 bg="#0000ff" onClick={|| ()} role=button label="in" /></>
+        </>
+
+    Near() =
+        <v h=fill bg="#ffffff">
+            <h fuse=5 gap=1 h=10><v w=6 h=10 r=full glass=2 bg="#ff0000" /><v w=6 h=10 r=full glass=2 bg="#ff0000" /></>
+            <v h=15 />
+            <v h=0><v w=12 h=20 bg="#000000" /></>
+            <v w=fill h=20 backdropBlur={fade(180, 5, 0)} />
         </>
 
     Ring() = <v w=25 h=25><stroke w=3 from=0.0 sweep=0.25 color="#ff0000" /></>
@@ -56,6 +76,35 @@ fn an_arc_goes_as_far_as_it_says() {
     near(at(&p, 80, 20), [255, 0, 0]);
     near(at(&p, 20, 20), [255, 255, 255]);
     near(at(&p, 50, 50), [255, 255, 255]);
+}
+
+/// Glass that's near other glass joins it, and what shows is more blurred the higher up it is.
+#[test]
+fn glass_runs_together_and_blur_fades() {
+    let p = open(100.0, 200.0, 1.0, || oi_ui::__component(Near::props())).pixels();
+    let row = |y: u32| (0..100).map(|x| at(&p, x, y)).collect::<Vec<_>>();
+    // Between the two, where neither is.
+    assert!(row(20)[26] != [255; 3] && row(20)[70] == [255; 3], "{:?} {:?}", row(20)[26], row(20)[70]);
+    // How sharp a line is.
+    let sharp = |y: u32| row(y).windows(2).map(|w| w[0][0].abs_diff(w[1][0])).max().unwrap();
+    let all = [102, 120, 138, 156, 178].map(sharp);
+    assert!(all.windows(2).all(|w| w[0] < w[1]) && all[0] < 30 && all[4] > 200, "{all:?}");
+}
+
+#[test]
+fn a_mask_cuts_what_its_in() {
+    let mut h = open(100.0, 300.0, 1.0, || oi_ui::__component(Masks::props()));
+    let p = h.pixels();
+    near(at(&p, 20, 20), [255, 0, 0]);
+    near(at(&p, 60, 20), [255, 255, 255]);
+    near(at(&p, 20, 60), [255, 255, 255]);
+    let faded = [2, 50, 98].map(|x| at(&p, x, 150)[1]);
+    assert!(faded[0] < 10 && faded[1].abs_diff(128) < 26 && faded[2] > 245, "{faded:?}");
+    near(at(&p, 20, 220), [255, 255, 255]);
+    near(at(&p, 60, 210), [0, 0, 255]);
+    near(at(&p, 60, 260), [255, 0, 0]);
+    // Only looks change.
+    assert!(h.get("in").rect.w == 100.0);
 }
 
 /// Blur spreads, so a change to one pixel is a change to those around it. What's redrawn in parts has to come to the same as all of it at once.

@@ -382,7 +382,7 @@ impl El {
             // A picture gives way before anything spills over, and keeps its shape.
             Kind::Img if narrow => 0.0,
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
-            Kind::Fill | Kind::Stroke | Kind::Layer => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask => 0.0,
         })
     }
     /// The picture, asked for if this is the first anyone's heard of it.
@@ -421,7 +421,7 @@ impl El {
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
             Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
-            Kind::Fill | Kind::Stroke | Kind::Layer => 0.0,
+            Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask => 0.0,
         })
     }
     /// What children come to along this element, gaps and rows that aren't built included.

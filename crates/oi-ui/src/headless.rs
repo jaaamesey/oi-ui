@@ -111,6 +111,17 @@ impl Harness {
     }
     #[track_caller]
     pub fn hover(&mut self, query: &str) { let (x, y) = self.center(query); self.send(Event::Move { id: 0, x, y, touch: false }) }
+    /// A right click.
+    #[track_caller]
+    pub fn menu(&mut self, query: &str) { let (x, y) = self.center(query); self.send(Event::Move { id: 0, x, y, touch: false }); self.send(Event::Menu { x, y }) }
+    /// A finger that stays on something for a while.
+    #[track_caller]
+    pub fn hold(&mut self, query: &str) {
+        let (x, y) = self.center(query);
+        self.send(Event::Down { id: 1, x, y, touch: true, shift: false });
+        self.wait(600.0);
+        self.send(Event::Up { id: 1, x, y, touch: true });
+    }
     /// Drags a finger over about 100ms, then lets go.
     pub fn swipe(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
         self.send(Event::Down { id: 1, x, y, touch: true, shift: false });
@@ -165,11 +176,13 @@ impl Harness {
             "double" => self.double_click(rest),
             "tap" => self.tap(rest),
             "hover" => self.hover(rest),
+            "hold" => self.hold(rest),
             // `\\n` starts a new line.
             "type" => self.text(&rest.replace("\\n", "\n")),
             "key" => self.key(rest),
             "wheel" => self.send(Event::Wheel { x: n[0], y: n[1], dx: n.get(3).copied().unwrap_or(0.0), dy: n[2] }),
             "pad" => self.send(Event::Pad { x: n[0], y: n[1], dx: n.get(3).copied().unwrap_or(0.0), dy: n[2] }),
+            "menu" => self.menu(rest),
             "padup" => self.send(Event::PadUp),
             "swipe" => self.swipe(n[0], n[1], n.get(3).copied().unwrap_or(0.0), n[2]),
             "down" | "move" | "up" => {
@@ -199,7 +212,7 @@ impl Harness {
 }
 
 const HELP: &str = "\
-click|double|tap|hover NAME · type TEXT · key KEY · wheel|pad|swipe X Y DY [DX] · padup · down|move|up X Y · wait MS
+click|double|tap|hover|menu|hold NAME · type TEXT · key KEY · wheel|pad|swipe X Y DY [DX] · padup · down|move|up X Y · wait MS
 size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
 shot FILE.png · tree · see · why #ID.PROP · damage · stats
