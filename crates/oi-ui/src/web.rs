@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Font, Signal, Str, coasting::{Coasting, Over}, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -15,9 +15,8 @@ struct Host {
     /// `None` while the browser has taken the graphics device away.
     screen: Option<Screen>,
     canvas: dom::HtmlCanvasElement,
-    /// Lies over the canvas and takes the input. With a trackpad about it's a scroller with nothing to see
-    /// in it, as only something that scrolls gets to hear when the fingers leave.
-    pad: dom::HtmlElement, coasting: Coasting,
+    /// Lies over the canvas and takes the input.
+    pad: dom::HtmlElement,
     mirror: dom::HtmlElement,
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
@@ -112,20 +111,18 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     body.append_child(&canvas).unwrap();
     let style = document().create_element("style").unwrap();
     // What's selected is drawn on the canvas.
-    style.set_text_content(Some("[data-oi]::selection{background:transparent}#oi-pad::-webkit-scrollbar{display:none}"));
+    style.set_text_content(Some("[data-oi]::selection{background:transparent}"));
     body.append_child(&style).unwrap();
-    let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;overscroll-behavior:none;scrollbar-width:none;-webkit-user-select:none;user-select:none");
+    let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none");
     for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
-    pad.append_child(&make("div", "height:2000000px")).unwrap();
     body.append_child(&pad).unwrap();
     let mirror = make("div", "position:fixed;inset:0;overflow:hidden;pointer-events:none");
     body.append_child(&mirror).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, coasting: Coasting::default(), mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
     listen();
-    set_pad();
     frame(now());
     Ok(())
 }
@@ -371,27 +368,14 @@ fn listen() {
     });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
+    // A trackpad's too. Its glide comes from the system, whose fingers it knows and we would have to guess, so
+    // lists go exactly as far as it says and stop at their edges.
     on(&pad, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
-        if zoomed() != ZOOMED.with(|z| z.replace(zoomed())) { set_pad() }
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
-        let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
-        if smooth(&e) {
-            // Gliding is ours to do, as after a finger.
-            if host(|h| h.coasting.moved(e.time_stamp(), dy, tells_when_lifted())) == Some(true) { send(Event::PadUp) }
-            else if dy != 0.0 { send(Event::Pad { x, y, dy }) }
-            if !tells_when_over() || zoomed() { lift_later() }
-        } else { send(Event::Wheel { x, y, dy }) }
+        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit });
         // Zoomed in, whatever the interface has no use for moves the view.
-        if zoomed() && writes() != before && e.delta_y().abs() > e.delta_x().abs() { e.prevent_default() }
-    });
-    on(&pad, "scrollend", |_: dom::Event| {
-        let told = tells_when_lifted();
-        let Some(over) = host(|h| h.coasting.over(told)) else { return };
-        if over == Over::Caught { send(Event::PadDown) }
-        send(Event::PadUp);
-        // Moving the pad ends in one of these too, so not while a glide may be starting: that would seem over.
-        if !told || over != Over::Lifted { ready_pad() }
+        if !zoomed() || writes() != before && e.delta_y().abs() > e.delta_x().abs() { e.prevent_default() }
     });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
@@ -426,42 +410,6 @@ fn listen() {
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }
 
-/// Has the pad scroll, or not: zoomed in, wheels should move the view instead. Fingers on a screen never scroll it.
-fn set_pad() {
-    let Some(pad) = host(|h| h.pad.clone()) else { return };
-    let to = if !zoomed() && media("(any-pointer: fine)").is_some_and(|m| m.matches()) { "scroll" } else { "clip" };
-    if pad.style().get_property_value("overflow").as_deref() != Ok(to) { pad.style().set_property("overflow", to).unwrap() }
-    ready_pad();
-}
-/// Puts the pad back in the middle once it runs low on room to scroll either way.
-fn ready_pad() {
-    const MIDDLE: i32 = 1_000_000;
-    let Some(pad) = host(|h| h.pad.clone()) else { return };
-    if pad.style().get_property_value("overflow").as_deref() == Ok("scroll") && (pad.scroll_top() - MIDDLE).abs() > MIDDLE / 2 { pad.set_scroll_top(MIDDLE) }
-}
-/// Whether the browser has `scrollend`. Safari does since 26.2.
-fn tells_when_over() -> bool { js_sys::Reflect::has(&window(), &"onscrollend".into()).unwrap_or(false) }
-/// Whether that comes as soon as the fingers leave, as in Safari. Elsewhere the glide comes first.
-fn tells_when_lifted() -> bool { WEBKIT.with(|w| *w) && tells_when_over() && !zoomed() }
-/// Takes the fingers to have left once they've been still for a moment.
-fn lift_later() {
-    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| {
-        if now() - host(|h| h.wheeled).unwrap_or(0.0) > 140.0 { send(Event::PadUp) }
-    }).unchecked_ref(), 150);
-}
-
-/// Whether this comes from a trackpad. Nothing says so outright, but those start gently, while a notch
-/// of a wheel is a big step at once, and only a trackpad's match the older way of counting to the pixel.
-fn smooth(e: &dom::WheelEvent) -> bool {
-    let old = js_sys::Reflect::get(e, &"wheelDeltaY".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let smooth = e.delta_mode() == 0 && (old != 0.0 && old == e.delta_y() * -3.0 || e.delta_x() != 0.0 || e.delta_y().abs() < 40.0 || e.time_stamp() - SMOOTH.with(Cell::get) < 100.0);
-    if smooth { SMOOTH.with(|s| s.set(e.time_stamp())) }
-    smooth
-}
-local!(static ZOOMED: Cell<bool> = Cell::new(false));
-local!(static WEBKIT: bool = js_sys::Reflect::has(&window(), &"GestureEvent".into()).unwrap_or(false));
-local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
-
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
 
 /// Text positions: the DOM counts UTF-16 units, we count bytes.
@@ -491,7 +439,7 @@ fn read_field() {
 
 fn send(e: Event) {
     host(|h| {
-        if matches!(e, Event::Wheel { .. } | Event::Pad { .. }) { h.wheeled = now() }
+        if matches!(e, Event::Wheel { .. }) { h.wheeled = now() }
         h.stage.event(e, now());
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.

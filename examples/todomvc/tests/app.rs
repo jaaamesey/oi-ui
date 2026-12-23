@@ -210,9 +210,9 @@ fn a_trackpad_moves_the_list_as_a_finger_does() {
     }
 }
 
-/// Turning round while stretched scrolls again, fingers coming to rest stop a glide, and a mouse wheel stops at the edges.
+/// Turning round while stretched scrolls again, letting go glides, and a mouse wheel stops at the edges.
 #[test]
-fn a_trackpad_turns_round_and_stops() {
+fn a_trackpad_turns_round_and_glides() {
     use oi_ui::{headless::Harness, stage::Event::*};
     let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
     let top = |h: &Harness| h.get("todos").rect.y;
@@ -229,11 +229,6 @@ fn a_trackpad_turns_round_and_stops() {
     let left = top(&h);
     h.wait(100.0);
     assert!(top(&h) < left - 60.0, "it glides on");
-    h.send(PadDown);
-    h.send(PadUp);
-    let caught = top(&h);
-    h.wait(300.0);
-    assert_eq!(top(&h), caught);
 }
 
 /// Events that were held up come all at once, which looks like a flick no hand could do.

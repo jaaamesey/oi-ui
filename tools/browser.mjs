@@ -81,44 +81,26 @@ try {
 
   await page.keyboard.press("Tab");
   await shot(page, "web-focus");
-  // A trackpad pushing past the top stretches the page, which then springs back.
+  // A trackpad moves the list by exactly what the browser says, glide and all, and stops at the edges.
   // Asked of the app itself: the mirror may lag while things move.
-  const title = () => page.evaluate(() => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]));
   await page.setViewportSize({ width: 1000, height: 300 });
   await page.waitForTimeout(300);
-  await page.mouse.move(500, 200);
-  // The browser takes its time to decide that a wheel has stopped. Heard any later, that's fingers leaving.
-  await page.evaluate(() => {
-    const pad = document.querySelector("#oi-pad"), once = (name) => new Promise((ok) => pad.addEventListener(name, ok, { once: true }));
-    window.stopped = once("wheel").then(() => once("scroll")).then(() => once("scrollend"));
-  });
-  await page.mouse.wheel(0, -5000);
-  await page.evaluate(() => window.stopped);
-  // Pushing on any sooner would be the same push, coasting.
-  await page.waitForTimeout(800);
-  const home = await title();
-  const stretched = await page.evaluate(async () => {
+  const path = await page.evaluate(async () => {
     const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]);
-    // Fingers waver. A steady push that slows with the machine would be a glide.
-    for (let i = 0; i < 20; i++) {
-      pad.dispatchEvent(new WheelEvent("wheel", { deltaY: i % 2 ? -16 : -24, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
-      await new Promise((ok) => setTimeout(ok, 16));
-    }
-    const pulled = top();
-    // Fingers resting on the pad say nothing.
-    await new Promise((ok) => setTimeout(ok, 700));
-    const held = top();
-    // The browser says when they've left, as it does for anything that scrolls.
-    pad.scrollTop -= 400;
-    return [pulled, held];
+    const push = (deltaY) => {
+      const e = new WheelEvent("wheel", { deltaY, clientX: 500, clientY: 200, bubbles: true, cancelable: true });
+      pad.dispatchEvent(e);
+      return [top(), e.defaultPrevented];
+    };
+    push(-5000);
+    const home = top(), moves = [4, 12, 25, 18, 9, 3, 1, -8, -30, -60, -20];
+    let at = 0;
+    const steps = moves.map((dy) => { at = Math.max(at + dy, 0); return [home - at, ...push(dy)] });
+    const rest = top();
+    await new Promise((ok) => setTimeout(ok, 500));
+    return { steps, settled: top() === rest && rest === home };
   });
-  assert(stretched[0] > home + 40 && stretched[0] === stretched[1], `pulled from ${home} to ${stretched[0]}, then ${stretched[1]}`);
-  // Drawing in software, a frame here takes longer than the app will jump in one, so this runs slow.
-  await until(async () => (await title()) === home, "it springs back", 200);
-  // Moving the pad back ends in a `scrollend` of its own, so that waits until there's little room left.
-  assert(await page.evaluate(() => document.querySelector("#oi-pad").scrollTop) < 1000000, "the pad stays where it was left");
-  await page.evaluate(() => { document.querySelector("#oi-pad").scrollTop = 1000 });
-  await until(() => page.evaluate(() => document.querySelector("#oi-pad").scrollTop === 1000000), "the pad is ready for more");
+  assert(path.steps.every(([want, got, ours]) => want === got && ours) && path.settled, JSON.stringify(path));
   await page.setViewportSize({ width: 1000, height: 720 });
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());

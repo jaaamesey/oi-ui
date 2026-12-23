@@ -57,8 +57,6 @@ pub mod headless;
 pub mod native;
 #[cfg(target_os = "linux")]
 mod wayland;
-#[cfg(any(all(target_family = "wasm", not(oi_outline)), test))]
-mod coasting;
 #[cfg(target_family = "wasm")]
 #[cfg_attr(oi_outline, path = "outline.rs")]
 pub mod web;

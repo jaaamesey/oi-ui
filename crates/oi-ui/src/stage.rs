@@ -13,12 +13,11 @@ pub enum Event {
     Leave,
     /// A wheel with notches, which stops at the edges.
     Wheel { x: f32, y: f32, dy: f32 },
-    /// Fingers moving on a trackpad, which is the same as on glass. Any glide the system adds is the host's to drop.
+    /// Fingers moving on a trackpad, which is the same as on glass. Only for hosts that know when they leave it and
+    /// add no glide of their own; from any other, a trackpad is a `Wheel`.
     Pad { x: f32, y: f32, dy: f32 },
     /// They've left it.
     PadUp,
-    /// They've come to rest on it, which stops what's gliding.
-    PadDown,
     Key { key: Str, shift: bool, word: bool },
     Text(Str),
     /// What an input method has so far, with the caret in it. It replaces what it had before.
@@ -316,7 +315,6 @@ impl Stage {
                 if let Some(f) = &mut self.fling { f.drag(dy, self.now) }
             },
             Event::PadUp => self.lift_pad(),
-            Event::PadDown => if self.press.is_none() && let Some(f) = &mut self.fling { f.catch() },
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
             Event::Compose { text, at } => if let Some(f) = &self.focus { f.compose(&text, at); self.blink_from = self.now },
