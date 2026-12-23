@@ -72,3 +72,45 @@ mod own {
         assert!(h.find("curve 25").is_some());
     }
 }
+
+mod shapes {
+    use super::*;
+    ui! {
+        /// Takes how it moves as a prop, as anything can.
+        Mover(motion: Motion) =
+            on := false
+            <v><v role=button label="Go" w=10 h=10 onClick={|| on = !on} /><text>"at {ease(on, motion) * 100.0:.1}"</></>
+    }
+    /// Where it is every frame for a while after a click.
+    fn run(h: &mut Harness, frames: usize) -> Vec<f32> { h.click("Go"); (0..frames).map(|_| { h.wait(16.0); at(h) }).collect() }
+    fn open(m: impl Into<Motion>) -> Harness { let m = m.into(); Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Mover::props().motion(m))) }
+
+    #[test]
+    fn any_function_can_be_the_way_something_moves() {
+        let went = run(&mut open(over(160, |t| t * t)), 11);
+        assert!((went[4] - 25.0).abs() < 0.2, "a quarter of the way after half the time, not {}", went[4]);
+        assert_eq!(went[10], 100.0);
+        // In steps, and with no end in sight until it says so.
+        let went = run(&mut open(Motion::new(|ms| (ms < 100.0).then_some(if ms < 50.0 { 0.0 } else { 0.5 }))), 8);
+        assert_eq!((went[1], went[4], went[7]), (0.0, 50.0, 100.0));
+    }
+
+    #[test]
+    fn springs_overshoot_as_much_as_they_are_told_to_and_come_to_rest() {
+        let most = |bounce: f32| { let mut h = open(spring(300, bounce)); let went = run(&mut h, 200); assert_eq!(went[199], 100.0); assert!(!h.stage.is_dirty()); went.into_iter().fold(0.0, f32::max) };
+        assert_eq!(most(0.0), 100.0);
+        assert!((most(0.3) - 104.6).abs() < 0.5, "{}", most(0.3));
+        assert!(most(0.6) > 120.0);
+    }
+
+    /// Turned round midway, it slows down first rather than stopping dead.
+    #[test]
+    fn a_change_midway_keeps_its_speed() {
+        let mut h = open(spring(500, 0.0));
+        let went = run(&mut h, 6);
+        let speed = went[5] - went[4];
+        let back = run(&mut h, 200);
+        assert!(speed > 5.0 && (back[0] - went[5] - speed).abs() < speed * 0.5, "going {speed} a frame, then {}", back[0] - went[5]);
+        assert_eq!(back[199], 0.0);
+    }
+}

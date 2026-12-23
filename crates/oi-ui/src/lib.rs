@@ -76,7 +76,7 @@ pub use theme::Color;
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
-    pub use crate::{animate::{ease, ease_from}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
+    pub use crate::{animate::{Motion, ease, ease_from, over, spring}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
 }
 
