@@ -38,16 +38,11 @@ ui! {
     App(window: Window) =
         todos := load()
         effect(|| save(&todos.snapshot()))
-        safe := window.insets()
 
-        <provide {if window.dark { Palette::dark() } else { Palette::light() }}>
-            <v scroll h=fill bg=background ink=on_surface pl={4.0 + safe[0]} pt={12.0 + safe[1]} pr={4.0 + safe[2]} pb={16.0 + safe[3]}>
-                <v w=fill max_w=150 place=center gap=6>
-                    <text role=heading style=display color=primary place=center>"todos"</>
-                    <Card todos window />
-                    <text style=caption color=on_surface_faint place=center>{if window.touch { "Double-tap a todo to edit it" } else { "Double-click a todo to edit it" }}</>
-                </>
-            </>
+        <page>
+            <text role=heading style=display color=primary place=center>"todos"</>
+            <Card todos window />
+            <text style=caption color=on_surface_faint place=center>"Double-" {if window.touch { "tap" } else { "click" }} " a todo to edit it"</>
         </>
 
     Card(todos: List<Todo>, window: Window) =
@@ -58,15 +53,15 @@ ui! {
         <v bg=surface r=xl shadow=2 clip>
             <NewTodo todos left />
             for t in visible key t.id {
-                <v h=hairline bg=edge />
+                <divider />
                 <Row t onRemove={|| todos.retain(|x| x.id != t.id)} />
             }
             if visible.is_empty() && !todos.is_empty() {
-                <v h=hairline bg=edge />
+                <divider />
                 <text py=8 place=center color=on_surface_faint>{if show == Show::Active { "Nothing left to do" } else { "Nothing completed yet" }}</>
             }
             if !todos.is_empty() {
-                <v h=hairline bg=edge />
+                <divider />
                 <Footer todos left show onShow={|s: Show| window.route = s.route()} />
             }
         </>

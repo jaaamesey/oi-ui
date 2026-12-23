@@ -327,6 +327,9 @@ pub fn census() -> Vec<(&'static str, usize)> {
     out
 }
 
+/// Leaves `f`'s writes out of `writes`.
+pub(crate) fn quietly(f: impl FnOnce()) { let n = rt(|r| r.writes); f(); rt(|r| r.writes = n) }
+
 /// How many writes there have been. Unchanged means nothing on screen can have moved.
 #[cfg(target_family = "wasm")]
 pub(crate) fn writes() -> u64 { rt(|r| r.writes) }
@@ -459,6 +462,7 @@ impl<T> From<T> for Signal<T> { fn from(v: T) -> Self { Signal::new(v) } }
 impl From<i32> for Signal<Num> { fn from(v: i32) -> Self { Signal::new(v.into()) } }
 impl From<f64> for Signal<Num> { fn from(v: f64) -> Self { Signal::new(v.into()) } }
 impl From<&str> for Signal<Str> { fn from(v: &str) -> Self { Signal::new(v.into()) } }
+impl From<Signal<&'static str>> for Signal<Str> { fn from(v: Signal<&'static str>) -> Self { Signal::named("text", move || (*v.it()).into()) } }
 
 impl<T: 'static> Signal<T> {
     fn from_id(id: Id) -> Self { Signal { id, t: PhantomData } }

@@ -1,6 +1,6 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, layout::{px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
+use crate::{Str, element::*, image::Fit, layout::{px, val}, reactive::Signal, text::Shaped, theme::{Color, Palette}, window::{Live, Window}};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -32,12 +32,14 @@ pub enum Item {
     Clip(Rect),
     Text { text: Shaped, x: f32, y: f32, color: Color },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Color },
+    /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
+    Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, squircle: bool },
 }
 
 impl Item {
     fn bounds(&self) -> Rect {
         match self {
-            Item::Clip(rect) => *rect,
+            Item::Clip(rect) | Item::Image { rect, .. } => *rect,
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * 0.25),
@@ -75,6 +77,16 @@ impl El {
             }
         }
         if let Some(c) = s.bg() { out.push(fill(full(), self.radius(), c.get())) }
+        if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
+            let [left, top, right, bottom] = self.pad();
+            let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
+            let cover = val(s.fit(), Fit::Cover) == Fit::Cover;
+            let k = if cover { (w / nw).max(h / nh) } else { (w / nw).min(h / nh) };
+            // How much of the box it takes up, or how much of it the box shows.
+            let (fw, fh) = (nw * k, nh * k);
+            let (rect, crop) = if cover { (Rect::new(left, top, w, h), Rect::new((1.0 - w / fw) / 2.0, (1.0 - h / fh) / 2.0, w / fw, h / fh)) } else { (Rect::new(left + (w - fw) / 2.0, top + (h - fh) / 2.0, fw, fh), Rect::new(0.0, 0.0, 1.0, 1.0)) };
+            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, r: self.radius(), squircle }) }
+        }
         if let Some(b) = s.border() {
             let color = val(s.border_color(), self.ink().alpha(0.2));
             out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, squircle });

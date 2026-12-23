@@ -23,7 +23,7 @@ impl Scope {
     pub fn get(&self, name: &Ident) -> Option<Kind> { self.0.get(&name.to_string()).copied() }
 }
 
-struct Rewriter { scope: Scope, reads: bool, calls: bool, error: Option<syn::Error> }
+struct Rewriter { scope: Scope, /** Inside an `async` block. */ waits: bool, reads: bool, calls: bool, error: Option<syn::Error> }
 
 /// The names a pattern introduces.
 pub fn bindings(pat: &Pat) -> Vec<Ident> {
@@ -43,7 +43,7 @@ pub fn bindings(pat: &Pat) -> Vec<Ident> {
 fn name(e: &Expr) -> Option<&Ident> { if let Expr::Path(p) = e { p.path.get_ident() } else { None } }
 
 impl Rewriter {
-    fn new(scope: &Scope) -> Self { Rewriter { scope: scope.clone(), reads: false, calls: false, error: None } }
+    fn new(scope: &Scope) -> Self { Rewriter { scope: scope.clone(), waits: false, reads: false, calls: false, error: None } }
 
     /// The signal behind `x` or `x.a.b`, if `x` is one.
     fn place(&self, e: &Expr) -> Option<TokenStream> {
@@ -110,7 +110,9 @@ impl VisitMut for Rewriter {
                     Some(s) => {
                         self.reads = true;
                         let direct = m.method == "peek" || m.method == "update";
-                        *m.receiver = if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) };
+                        // These use up what they're called on, so they get their own.
+                        let takes = ["clone", "unwrap", "unwrap_or", "unwrap_or_else", "unwrap_or_default", "expect", "map", "map_or", "and_then", "or", "or_else", "ok", "ok_or"].iter().any(|n| m.method == n);
+                        *m.receiver = if direct { parse_quote!(#s) } else if takes { parse_quote_spanned!(m.receiver.span()=> #s.get()) } else { parse_quote_spanned!(m.receiver.span()=> #s.it()) };
                     }
                     None => self.visit_expr_mut(&mut m.receiver),
                 }
@@ -156,7 +158,13 @@ impl VisitMut for Rewriter {
                     m.mac.tokens = args.into_token_stream();
                 }
             }
-            Expr::Await(a) => self.error = Some(fail(a.span(), "async values aren't built yet")),
+            Expr::Async(a) => {
+                a.capture = Some(Default::default());
+                let outer = core::mem::replace(&mut self.waits, true);
+                self.visit_block_mut(&mut a.block);
+                self.waits = outer;
+            }
+            Expr::Await(a) if !self.waits => self.error = Some(fail(a.span(), "give it a name first: `value := await ..`")),
             _ => visit_mut::visit_expr_mut(self, e),
         }
     }
@@ -245,6 +253,14 @@ pub fn expression(mut e: Expr, scope: &Scope) -> (Expr, Uses) {
     r.visit_expr_mut(&mut e);
     if let Some(err) = r.error { e = Expr::Verbatim(err.to_compile_error()) }
     (e, Uses { reads: r.reads, calls: r.calls })
+}
+
+/// What follows `await`. Text among a call's arguments can hold `{values}`.
+pub fn awaited(mut e: Expr, scope: &Scope) -> Expr {
+    if let Expr::Call(c) = &mut e {
+        for a in &mut c.args { if matches!(a, Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value().contains('{')) { strings(a) } }
+    }
+    expression(e, scope).0
 }
 
 /// A hook's result: names stay handles.

@@ -1,0 +1,24 @@
+[package]
+name = "gallery"
+description = "Pictures, with oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "gallery-agent"
+path = "src/agent.rs"
+required-features = ["headless"]
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+
+[lints]
+workspace = true

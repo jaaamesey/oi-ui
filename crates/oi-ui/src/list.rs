@@ -65,3 +65,4 @@ pub enum Row<T: 'static> { Item(Signal<T>), Value(T) }
 impl<T: 'static> Each for List<T> { type Item = T; fn rows(self) -> Vec<Row<T>> { self.signals().into_iter().map(Row::Item).collect() } }
 impl<T: 'static> Each for Vec<T> { type Item = T; fn rows(self) -> Vec<Row<T>> { self.into_iter().map(Row::Value).collect() } }
 impl<T: 'static, const N: usize> Each for [T; N] { type Item = T; fn rows(self) -> Vec<Row<T>> { self.into_iter().map(Row::Value).collect() } }
+impl Each for core::ops::Range<usize> { type Item = usize; fn rows(self) -> Vec<Row<usize>> { self.map(Row::Value).collect() } }

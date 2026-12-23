@@ -193,6 +193,18 @@ impl Fling {
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());
     }
+    /// Stretches past an edge a little further, as a trackpad does. A spring pulls back all the while, as
+    /// nothing says whether fingers are still on it. False if this turns back into plain scrolling.
+    pub fn stretch(&mut self, by: f32) -> bool {
+        let max = scroll_max(&self.el);
+        let over = self.raw - self.raw.clamp(0.0, max);
+        if self.held || (over == 0.0 && !(self.raw <= 0.0 && by < 0.0 || self.raw >= max && by > 0.0)) || (over + by) * over < 0.0 { return false }
+        // It gets stiffer the further it goes, up to a fifth of the view.
+        let give = if over * by < 0.0 { 1.0 } else { 0.55 * (1.0 - over.abs() / (self.el.h() * 0.2)).clamp(0.0, 1.0) };
+        self.show_at((over + by.clamp(-60.0, 60.0) * give) + self.raw - over);
+        true
+    }
+    fn show_at(&mut self, at: f32) { self.raw = at; self.show(at) }
     /// Moves one frame on. False once it has settled.
     pub fn step(&mut self, now: f64) -> bool {
         if self.held { return true }
@@ -236,6 +248,15 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: f32) -> bool {
         at = e.parent.upgrade();
     }
     false
+}
+
+/// The nearest scroller with something to scroll, let go at rest.
+pub(crate) fn at_rest(el: &Rc<El>, now: f64) -> Option<Fling> {
+    let mut at = el.clone();
+    while at.scroll.is_none() || scroll_max(&at) <= 0.0 { let up = at.parent.upgrade()?; at = up }
+    let mut f = Fling::grab(at);
+    f.release(now);
+    Some(f)
 }
 
 /// Scrolls so `el` is in view.

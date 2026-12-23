@@ -125,7 +125,18 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
 /// `x := ..` declarations, then the markup or, for hooks, the returned value.
 fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result<TokenStream> {
     let mut out = TokenStream::new();
+    // Names that aren't there yet, and the awaited values each comes from. Declarations are lazy, so they can
+    // go ahead of what they use, which lets every `await` start as soon as its own inputs are there.
+    // The first thing that isn't a declaration needs all of them.
+    let mut late: Vec<(String, Vec<Ident>)> = Vec::new();
+    let mut tasks: Vec<Ident> = Vec::new();
     while !t.done() {
+        let mut needs: Vec<Ident> = Vec::new();
+        if !late.is_empty() {
+            let Some((next, eager)) = t.declaration() else { break };
+            for (name, from) in &late { if next.mentions(name) { for i in from { if !needs.contains(i) { needs.push(i.clone()) } } } }
+            if eager && !needs.is_empty() { break }
+        }
         if t.declares() {
             let pat = t.until(|t| t.punct(":"));
             t.expect(":")?;
@@ -142,12 +153,24 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 let tokens = t.expression();
                 if tokens.is_empty() { return Err(fail(pat.span(), "expected a value after `:=`")) }
                 if tokens.clone().into_iter().next().is_some_and(|t| t.to_string() == "await") {
-                    return Err(fail(tokens.span(), "async values aren't built yet"));
+                    let Pat::Ident(name) = &pat else { return Err(fail(pat.span(), "an awaited value goes in one name")) };
+                    if !component { return Err(fail(pat.span(), "hooks can't `await`; do it in the component and pass the value")) }
+                    let work = rewrite::awaited(syn::parse2(tokens.into_iter().skip(1).collect())?, scope);
+                    let task = format_ident!("__{}", name.ident);
+                    out.extend(quote!(
+                        let #task = ::oi_ui::task::start(move || true #(&& #needs.it().is_some())*, move || #work);
+                        let #pat #ty = ::oi_ui::element::bind(move || #task.get());
+                    ));
+                    needs.push(task.clone());
+                    tasks.push(task);
+                    scope.add(&name.ident, Kind::Signal);
+                    late.push((name.ident.to_string(), needs));
+                    continue
                 }
                 let e: syn::Expr = syn::parse2(tokens)?;
                 // `save := || ..` is a callback, usable by name wherever one is wanted.
                 let (kind, v) = if matches!(e, syn::Expr::Closure(_)) { (Kind::Callback, rewrite::handle(e, scope)) } else { (Kind::Signal, rewrite::declaration(e, scope)?) };
-                rewrite::bindings(&pat).iter().for_each(|b| scope.add(b, kind));
+                rewrite::bindings(&pat).iter().for_each(|b| { scope.add(b, kind); if !needs.is_empty() { late.push((b.to_string(), needs.clone())) } });
                 v
             };
             out.extend(quote!(let #pat #ty = #value;));
@@ -162,6 +185,10 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
             let e = if last { rewrite::returned(e, scope) } else { rewrite::expression(e, scope).0.into_token_stream() };
             out.extend(if last { e } else { quote!(#e;) });
         }
+    }
+    if !tasks.is_empty() {
+        let rest = statements(t, scope, component)?;
+        out.extend(quote!(::oi_ui::element::ready(move || #(#tasks.it().is_some())&&*, move || { #rest });));
     }
     Ok(out)
 }

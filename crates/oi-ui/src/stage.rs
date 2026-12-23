@@ -11,7 +11,8 @@ pub enum Event {
     Cancel { id: i32 },
     /// The mouse left the window.
     Leave,
-    Wheel { x: f32, y: f32, dy: f32 },
+    /// `smooth` for a trackpad, which can stretch past the edges, rather than a wheel with notches.
+    Wheel { x: f32, y: f32, dy: f32, smooth: bool },
     Key { key: Str, shift: bool, word: bool },
     Text(Str),
     /// A native text input changed the focused field: new value and selection.
@@ -53,9 +54,11 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)), fonts: Signal::new(0) });
+            animate::install(Clocks { now: Signal::new(0.0), blink: Signal::new(true), focused: Signal::new(None), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new((0, 0.0, false)), fonts: Signal::new(0), images: Signal::new(0) });
+            crate::image::forget();
+            crate::task::forget();
             let root = Scope::new().run(|| {
-                provide(Signal::new(Palette::default()));
+                provide(Signal::named("palette", move || if window.it().dark { Palette::dark() } else { Palette::light() }));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
                 make(Kind::V, false, Props::default(), Weak::new(), move || app(window))
@@ -70,7 +73,7 @@ impl Stage {
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
     /// When to draw next if nothing else happens: the caret's blink.
     pub fn next_wake(&self) -> Option<f64> {
         clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0)
@@ -95,9 +98,11 @@ impl Stage {
             let now = self.now.max(now);
             self.now = now;
             let clock = clocks();
-            if *clock.now.peek() != now { clock.now.set(now) }
+            // Time passing changes nothing by itself, unless something moves with it.
+            let still = !clock.now.has_subscribers();
+            if *clock.now.peek() != now { if still { quietly(|| clock.now.set(now)) } else { clock.now.set(now) } }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
-            if *clock.blink.peek() != lit { clock.blink.set(lit) }
+            if *clock.blink.peek() != lit { quietly(|| clock.blink.set(lit)) }
             if let Some(p) = &mut self.press && !p.scrolling && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0) {
                 b.held = true;
                 p.target = None;
@@ -118,6 +123,7 @@ impl Stage {
         let frame = self.frame.peek();
         let window = (*self.window.peek()).clone();
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
+        crate::image::seen(&frame.cmds, window.scale);
         let damage = if size == self.last_size { if Rc::ptr_eq(&self.shown, &frame) { return None } else { paint::damage(&self.shown.cmds, &frame.cmds, screen) } } else { alloc::vec![screen] };
         self.last_size = size;
         self.shown = frame.clone();
@@ -131,6 +137,7 @@ impl Stage {
     /// claim a field that then can't be typed in, and stop the tap that could open it from counting.
     pub fn settle(&mut self, acting: bool) {
         Window::rescale();
+        crate::task::run();
         for _ in 0..16 {
             batch(|| ());
             self.frame.peek();
@@ -283,7 +290,11 @@ impl Stage {
                 if let Some(f) = &mut self.fling { f.release(self.now) }
             },
             Event::Leave => self.hover(Vec::new()),
-            Event::Wheel { x, y, dy } => if let Some(e) = self.path_at(x, y).first() { self.fling = None; input::scroll_by(e, dy); },
+            Event::Wheel { x, y, dy, smooth } => if let Some(e) = self.path_at(x, y).first() {
+                if smooth && self.fling.as_mut().is_some_and(|f| f.stretch(dy)) { return }
+                self.fling = None;
+                if !input::scroll_by(e, dy) && smooth && let Some(mut f) = input::at_rest(e, self.now) && f.stretch(dy) { self.fling = Some(f) }
+            },
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
             Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.value(), &f.edit) {

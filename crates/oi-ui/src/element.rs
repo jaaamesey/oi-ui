@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
+use crate::{Str, image::{Fit, Src}, layout::{Kids, Slots}, list::{Each, Row}, reactive::*, theme::{Color, TextStyle}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -31,6 +31,14 @@ impl PartialEq<i32> for Num { fn eq(&self, o: &i32) -> bool { self.0 == *o as f3
 impl PartialEq<f64> for Num { fn eq(&self, o: &f64) -> bool { self.0 == *o as f32 } }
 impl PartialOrd<i32> for Num { fn partial_cmp(&self, o: &i32) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
 impl PartialOrd<f64> for Num { fn partial_cmp(&self, o: &f64) -> Option<core::cmp::Ordering> { self.0.partial_cmp(&(*o as f32)) } }
+macro_rules! arithmetic {
+    ($($op:ident $f:ident $sign:tt),*) => { $(
+        impl core::ops::$op<f64> for Num { type Output = Num; fn $f(self, o: f64) -> Num { Num(self.0 $sign o as f32) } }
+        impl core::ops::$op<i32> for Num { type Output = Num; fn $f(self, o: i32) -> Num { Num(self.0 $sign o as f32) } }
+        impl core::ops::$op for Num { type Output = Num; fn $f(self, o: Num) -> Num { Num(self.0 $sign o.0) } }
+    )* };
+}
+arithmetic! { Add add +, Sub sub -, Mul mul *, Div div / }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Start, Center, End, Stretch, Between }
@@ -38,7 +46,7 @@ pub enum Align { Start, Center, End, Stretch, Between }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Edge { Inside, Center, Outside }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Role { None, Text, Button, Checkbox, Radio, TextField, Heading, List, ListItem }
+pub enum Role { None, Text, Button, Checkbox, Radio, TextField, Heading, List, ListItem, Image }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cursor { Default, Pointer, Text }
 
@@ -54,6 +62,8 @@ pub mod kw {
     pub const end: Align = Align::End;
     pub const stretch: Align = Align::Stretch;
     pub const between: Align = Align::Between;
+    pub const cover: Fit = Fit::Cover;
+    pub const contain: Fit = Fit::Contain;
     pub const inside: Edge = Edge::Inside;
     pub const middle: Edge = Edge::Center;
     pub const outside: Edge = Edge::Outside;
@@ -87,7 +97,7 @@ pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Text, Input, Icon, Fill, Stroke }
+pub enum Kind { V, H, Text, Input, Icon, Img, Fill, Stroke }
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -112,7 +122,7 @@ props! { {
     align: Align, justify: Align, place: Align, wrap: bool, scroll: bool, clip: bool,
     bg: Color, ink: Color, border: Len, border_color: Color, r: Len, squircle: bool, shadow: Num, opacity: Num, dx: Len, dy: Len,
     color: Color, style: TextStyle, size: Num, weight: Num, strike: Num, nowrap: bool,
-    edge: Edge, path: Str, stroke: Num, placeholder: Str,
+    edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, disabled: bool, focusable: bool, cursor: Cursor,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On,
@@ -122,9 +132,9 @@ props! { {
     fallback: Ui,
 } }
 
-pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>) }
+pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), /** Something that still waits for an async value. */ Late }
 impl Clone for Child {
-    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s) } }
+    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Late => Child::Late } }
 }
 
 /// What's inside an element. Only branches and loops can change it.
@@ -186,7 +196,7 @@ impl El {
     pub(crate) fn content(self: &Rc<Self>) -> &Content {
         if let Some(build) = self.build.take() {
             let kids = collect(Rc::downgrade(self), || self.scope.run(build));
-            let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), Child::Slot(_) => None }).collect::<Option<Vec<_>>>();
+            let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
             let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
         }
         self.content.get().expect("oi-ui: content asked what's in its own container while being built")
@@ -237,6 +247,17 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         let scope = home.run(Scope::new);
         shown.set(Some((k, scope)));
         Some(Rc::new(collect(parent.clone(), || scope.run(|| build(k)))))
+    })))
+}
+
+/// The rest of a component, once what it awaits is there.
+pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
+    let (home, parent, build) = (Scope::current().unwrap(), CURSOR.with(|k| k.borrow().parent.clone()), Cell::new(Some(build)));
+    push(Child::Slot(Signal::memo("await", move |was| {
+        let b = build.take()?;
+        if !is() { build.set(Some(b)); return was.is_none().then(|| Rc::new(alloc::vec![Child::Late])) }
+        let scope = home.run(Scope::new);
+        Some(Rc::new(collect(parent.clone(), || scope.run(b))))
     })))
 }
 

@@ -7,8 +7,9 @@ import { launch, serve } from "./serve.mjs";
 
 const out = process.argv[2] ?? "shots";
 await mkdir(out, { recursive: true });
-const server = await serve("dist/todomvc");
-const url = process.argv[3] ?? server.url;
+const server = await serve("dist");
+const url = process.argv[3] ?? `${server.url}todomvc/`;
+const gallery = process.argv[3] ? `${url}gallery/` : `${server.url}gallery/`;
 const { browser, close } = await launch();
 const seen = new Set();
 
@@ -33,7 +34,7 @@ async function shot(page, name) {
   seen.add(key);
 }
 
-async function open(options) {
+async function open(options, at = url, ready = "TextField") {
   const page = await (await browser.newContext(options)).newPage();
   await page.addInitScript(() => {
     const focus = HTMLElement.prototype.focus;
@@ -42,8 +43,8 @@ async function open(options) {
   });
   page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
-  await page.goto(url);
-  await page.waitForFunction(() => window.oi?.("see").includes("TextField"), null, { timeout: 20000 });
+  await page.goto(at);
+  await page.waitForFunction((w) => window.oi?.("see").includes(w), ready, { timeout: 20000 });
   const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
   return { page, centre, see: () => page.evaluate(() => window.oi("see")) };
 }
@@ -80,11 +81,49 @@ try {
 
   await page.keyboard.press("Tab");
   await shot(page, "web-focus");
+  // A trackpad pushing past the top stretches the page, which then springs back.
+  // Asked of the app itself: the mirror may lag while things move.
+  const title = () => page.evaluate(() => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]));
+  await page.setViewportSize({ width: 1000, height: 300 });
+  await page.waitForTimeout(300);
+  await page.mouse.move(500, 200);
+  await page.mouse.wheel(0, -5000);
+  await page.waitForTimeout(400);
+  const home = await title();
+  const stretched = await page.evaluate(async () => {
+    let most = -1e9;
+    for (let i = 0; i < 20; i++) {
+      document.querySelector("canvas").dispatchEvent(new WheelEvent("wheel", { deltaY: -20, clientX: 500, clientY: 200, bubbles: true, cancelable: true }));
+      await new Promise((ok) => setTimeout(ok, 16));
+      most = Math.max(most, Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]));
+    }
+    return most;
+  });
+  assert(stretched > home + 5 && stretched < home + 60, `stretched from ${home} to ${stretched}`);
+  await until(async () => (await title()) === home, "it springs back");
+  await page.setViewportSize({ width: 1000, height: 720 });
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
   await count(page.getByRole("checkbox"), 2);
   await page.reload();
   await page.waitForFunction(() => window.oi?.("see").includes("Walk both dogs"));
+
+  // Pictures: all three kinds, seen by the page's own eyes.
+  const pictures = await open({ viewport: { width: 900, height: 1100 }, deviceScaleFactor: 1 }, gallery, "Pictures");
+  await until(async () => /([7-9]|\d\d) pictures, 0 on/.test(await pictures.page.evaluate(() => window.oi("stats"))), "every picture arrives");
+  await shot(pictures.page, "web-pictures");
+  const at = async (x, y) => pictures.page.evaluate(async ([src, x, y]) => {
+    const i = new Image(); i.src = "data:image/png;base64," + src; await i.decode();
+    const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0);
+    return [...c.getImageData(x, y, 1, 1).data];
+  }, [(await pictures.page.screenshot()).toString("base64"), x, y]);
+  const close_ = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 24);
+  const picture = async (name) => pictures.page.getByRole("img", { name, exact: true }).boundingBox();
+  const dawn = await picture("Dawn");
+  assert(close_(await at(dawn.x + dawn.width * 0.694, dawn.y + dawn.height * 0.467), [255, 250, 235, 255]), "the JPEG's sun is where it should be");
+  const compass = await picture("A compass");
+  assert(close_(await at(compass.x + compass.width / 2, compass.y + compass.height / 2), [255, 255, 255, 255]), "the SVG's hub is white");
+  await pictures.page.close();
 
   // Other scripts are fetched when some text needs them, and not before.
   const world = await open({ viewport: { width: 390, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });

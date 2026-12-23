@@ -10,7 +10,7 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 
 ## In short
 
-- **It downloads about 360 KB gzipped, against 11 KB (Solid) and 71 KB (React).** Some 40 of that is the English font. The first Arabic adds about 570 KB, the first Japanese sentence a few hundred.
+- **It downloads about 380 KB gzipped, against 11 KB (Solid) and 71 KB (React).** Some 40 of that is the English font. The first Arabic adds about 570 KB, the first Japanese sentence a few hundred.
 - Toggling takes the least work at either size. At 1000 todos deleting and filtering do too, and typing and adding are close.
 - **At 100 todos typing and deleting take about 1.5 to 2× the DOM apps' CPU**, a few milliseconds more.
 - **Scrolling costs more**: nearly 3× their main-thread work at 100 todos, 30 to 40% more at 1000. That's roughly 6 ms a frame here, and frames also arrived 2 to 4× later, on a software GPU.
@@ -91,3 +91,16 @@ Typing, hovering and scrolling cost the same with 100 todos as with 1000.
 ## Catching regressions
 
 Wall-clock times on shared CI machines swing too much to fail a build on. The usual answer is to gate on numbers that don't: `bench check` compares computations, allocations, bytes of memory and wasm size with [`bench/baseline.txt`](bench/baseline.txt), and fails when one is over 5% worse. If a cost is worth it, `bench save` accepts it and the diff shows what it was. CI runs this on every push. The browser table is for people, before a release.
+
+## The DOM mirror
+
+What describing the interface to keyboards and screen readers costs, with 1000 todos and 96 elements mirrored. Main-thread CPU with it on and off, from `node tools/mirror-cost.mjs`, in a slow virtual machine:
+
+| | on | off |
+|---|---:|---:|
+| type a letter | 5.1 ms | 4.8 ms |
+| toggle one | 17.6 ms | 17.2 ms |
+| switch filter | 7.0 ms | 0.5 ms |
+| scroll for a second | 88 ms | 49 ms |
+
+While things move it's brought up to date seven times a second rather than every frame.

@@ -47,7 +47,7 @@ pub const SYSTEM: u16 = NO_FONT;
 pub struct System {
     /// Width in ems, or `None` if the system hasn't got it either.
     pub advance: fn(&str) -> Option<f32>,
-    /// Draws it with its left end at the origin and centred in `width` pixels, as straight RGBA.
+    /// Draws it with its left end at the origin and centred in `width` pixels. RGBA, with the colours multiplied by alpha.
     pub draw: fn(text: &str, px: f32, weight: u16, width: f32) -> Option<Mask>,
 }
 /// A mask for the text's colour to fill in, or RGBA with colours of its own.

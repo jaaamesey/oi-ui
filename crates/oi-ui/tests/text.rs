@@ -178,3 +178,26 @@ fn a_fallback_waits_for_your_own_data_too() {
     h.wait(50.0);
     assert!(h.find("One moment").is_none() && h.find("Done").is_some());
 }
+
+/// One boundary holds everything back until all of its fonts and pictures are here, and they load side by side.
+#[test]
+fn a_fallback_waits_for_every_font_at_once() {
+    ui! { World() =
+        <v fallback={<text>"One moment"</>}>
+            <text>"English"</> <text>"Ελλάδα"</> <h><text>"Привет"</></> <text>"مرحبا"</> <text>"日本"</>
+            <img src="nowhere.png" alt="a picture" w=10 h=10 />
+        </>
+    }
+    let mut h = show(font::ENGLISH, || oi_ui::element::component(World::props()));
+    let waiting = |h: &Harness| h.find("One moment").is_some() && h.find("English").is_none();
+    assert!(waiting(&h));
+    let (fonts, pictures) = (font::wanted(), oi_ui::image::wanted());
+    let from: Vec<_> = fonts.iter().map(|f| f.1.as_str()).collect();
+    for part in ["greek", "cyrillic", "arabic", "japanese", "shaper"] { assert!(from.iter().any(|f| f.contains(part)), "{part} not in {from:?}") }
+    assert_eq!(pictures.len(), 1);
+    for (what, _) in fonts { assert!(waiting(&h)); font::deliver(what, None); h.wait(20.0) }
+    assert!(waiting(&h), "the picture is still to come");
+    oi_ui::image::deliver(pictures[0].ix, None);
+    h.wait(20.0);
+    assert!(!waiting(&h) && h.find("日本").is_some());
+}

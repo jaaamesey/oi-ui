@@ -67,7 +67,7 @@ impl Tokens {
             match t {
                 TokenTree::Ident(i) => i == name,
                 TokenTree::Group(g) => g.stream().into_iter().any(|t| any(&t, name)),
-                TokenTree::Literal(l) => l.to_string().contains(&format!("{{{name}.")),
+                TokenTree::Literal(l) => { let l = l.to_string(); l.contains(&format!("{{{name}.")) || l.contains(&format!("{{{name}}}")) }
                 _ => false,
             }
         }
@@ -93,6 +93,18 @@ impl Tokens {
             Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Parenthesis && self.punct_at(1, ":="),
             _ => false,
         }
+    }
+    /// The declaration that comes next, without taking it, and whether it calls a hook or is markup.
+    pub fn declaration(&mut self) -> Option<(Tokens, bool)> {
+        if !self.declares() { return None }
+        let start = self.at;
+        let mut all = Tokens::new(self.until(|t| t.punct(":=")));
+        self.expect(":=").ok();
+        let markup = self.punct("<");
+        all.all.extend(self.expression());
+        self.at = start;
+        let hook = all.all.iter().any(|t| matches!(t, TokenTree::Ident(i) if i.to_string().starts_with("use_")));
+        Some((all, markup || hook))
     }
     /// Takes one expression: up to a line break that neither side continues across.
     pub fn expression(&mut self) -> TokenStream {

@@ -99,7 +99,8 @@ async function measure(app, n) {
 
 async function weigh(app) {
   let raw = 0, gz = 0;
-  for (const f of await readdir(dir(app))) { const b = readFileSync(`${dir(app)}/${f}`); raw += b.length; gz += gzipSync(b, { level: 9 }).length }
+  // What it takes to start. Fonts, pictures and the shaper come later, if at all.
+  for (const f of (await readdir(dir(app), { withFileTypes: true })).filter((f) => f.isFile() && f.name !== "shaper.wasm").map((f) => f.name)) { const b = readFileSync(`${dir(app)}/${f}`); raw += b.length; gz += gzipSync(b, { level: 9 }).length }
   return [Math.round(raw / 1024), Math.round(gz / 1024)];
 }
 

@@ -1,6 +1,6 @@
 //! The wgpu renderer: one pipeline, one instanced draw per damaged region, into a texture that keeps
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
-use crate::{Str, paint::{Cmd, Item}, raster::Path, stage::Drawn, text::{self, Picture}, theme::Color};
+use crate::{Str, image::{self, Data}, paint::{Cmd, Item}, raster::Path, stage::Drawn, text::{self, Picture}, theme::Color};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
@@ -39,6 +39,9 @@ pub struct Gpu {
     pub target: Option<wgpu::Texture>,
     masks: BTreeMap<Mask, Spot>,
     shelf: (u32, u32, u32), color_shelf: (u32, u32, u32),
+    sampler: wgpu::Sampler,
+    /// Pictures, each a texture of its own.
+    pictures: BTreeMap<u32, wgpu::BindGroup>,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
 }
@@ -66,29 +69,32 @@ impl Gpu {
             cache: None,
         });
         let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let atlas = Self::texture(&device, ATLAS, wgpu::TextureFormat::R8Unorm);
+        let atlas = Self::texture(&device, (ATLAS, ATLAS), wgpu::TextureFormat::R8Unorm);
         // Only grows once there's an emoji to put in it.
-        let colors = Self::texture(&device, 1, wgpu::TextureFormat::Rgba8Unorm);
-        let bind = Self::bind(&device, &pipeline, &screen, &atlas, &colors);
+        let colors = Self::texture(&device, (1, 1), wgpu::TextureFormat::Rgba8Unorm);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let bind = Self::bind(&device, &pipeline, &screen, &atlas, &colors, &sampler);
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, bind, screen, atlas, colors, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), stats: (0, 0) }
+        Gpu { device, queue, pipeline, bind, screen, atlas, colors, quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
     }
     pub fn device(&self) -> &wgpu::Device { &self.device }
     pub fn queue(&self) -> &wgpu::Queue { &self.queue }
 
-    fn texture(device: &wgpu::Device, size: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+    fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None,
+            label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            // Browsers copy pictures in by drawing them.
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | if format == wgpu::TextureFormat::R8Unorm { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::RENDER_ATTACHMENT }, view_formats: &[], texture_binding_view_dimension: None,
         })
     }
-    fn bind(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, screen: &wgpu::Buffer, atlas: &wgpu::Texture, colors: &wgpu::Texture) -> wgpu::BindGroup {
+    fn bind(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, screen: &wgpu::Buffer, atlas: &wgpu::Texture, colors: &wgpu::Texture, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&colors.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         })
     }
@@ -101,8 +107,8 @@ impl Gpu {
         if let Some(s) = self.masks.get(&key) { return Some(*s) }
         let Some(Picture { mask: m, colored }) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colored: false }; self.masks.insert(key, s); return Some(s) };
         if colored && self.colors.width() == 1 {
-            self.colors = Self::texture(&self.device, COLORS, wgpu::TextureFormat::Rgba8Unorm);
-            self.bind = Self::bind(&self.device, &self.pipeline, &self.screen, &self.atlas, &self.colors);
+            self.colors = Self::texture(&self.device, (COLORS, COLORS), wgpu::TextureFormat::Rgba8Unorm);
+            self.bind = Self::bind(&self.device, &self.pipeline, &self.screen, &self.atlas, &self.colors, &self.sampler);
         }
         let (atlas, shelf, size, bytes) = if colored { (&self.colors, &mut self.color_shelf, COLORS, 4) } else { (&self.atlas, &mut self.shelf, ATLAS, 1) };
         let (mut x, mut y, mut tall) = *shelf;
@@ -119,6 +125,24 @@ impl Gpu {
         let s = Spot { x, y, w: m.w, h: m.h, left: m.left, top: m.top, colored };
         self.masks.insert(key, s);
         Some(s)
+    }
+
+    /// Finds a picture's texture, copying it over the first time.
+    fn picture(&mut self, ix: usize, room: (f32, f32)) -> Option<u32> {
+        let (id, p) = image::print(ix, room)?;
+        if self.pictures.contains_key(&id) { return Some(id) }
+        let texture = Self::texture(&self.device, (p.w, p.h), wgpu::TextureFormat::Rgba8Unorm);
+        match &p.data {
+            Data::Bytes(b) => self.queue.write_texture(texture.as_image_copy(), b, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.w * 4), rows_per_image: None }, texture.size()),
+            #[cfg(target_family = "wasm")]
+            Data::Bitmap(b) => self.queue.copy_external_image_to_texture(
+                &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(b.clone()), origin: wgpu::Origin2d::ZERO, flip_y: false },
+                texture.as_image_copy().to_tagged(wgpu::PredefinedColorSpace::Srgb, true), texture.size(),
+            ),
+        }
+        let bind = Self::bind(&self.device, &self.pipeline, &self.screen, &self.atlas, &texture, &self.sampler);
+        self.pictures.insert(id, bind);
+        Some(id)
     }
 
     /// Turns one element's items into device-pixel quads. False if the atlas ran out.
@@ -167,6 +191,13 @@ impl Gpu {
                     });
                     if !fits { return false }
                 }
+                Item::Image { ix, rect, crop, r, squircle, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
+                    let q = rect.at(c.x, c.y);
+                    let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
+                    let (w, h) = (right - x, bottom - y);
+                    let (r, corner) = if *squircle { (r * 1.3, 4.0) } else { (*r, 2.0) };
+                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, crop.w, crop.h], color: [1.0, 1.0, 1.0, c.opacity], shape: [(r * scale).min(w.min(h) / 2.0), 0.0, 0.0, corner], extra: [base.extra[0], 0.0, id as f32, 0.0], ..base })
+                },
                 Item::Icon { path, x, y, size, stroke, color } => {
                     let px = size * scale;
                     let spot = self.spot(Mask::Icon { path: path.clone(), size: px.to_bits(), stroke: stroke.to_bits() }, || {
@@ -203,7 +234,8 @@ impl Backend for Gpu {
             }));
             self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
         }
-        let mut quads = Vec::new();
+        if !self.pictures.is_empty() { let held = image::held(); self.pictures.retain(|id, _| held.contains(id)) }
+        let mut quads: Vec<Quad> = Vec::new();
         let mut regions: Vec<([u32; 4], Range<u32>)> = Vec::new();
         for retry in [false, true] {
             quads.clear();
@@ -237,9 +269,18 @@ impl Backend for Gpu {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.quads.slice(..));
-            for ([x, y, w, h], range) in regions { pass.set_scissor_rect(x, y, w, h); pass.draw(0..4, range) }
+            for ([x, y, w, h], range) in regions {
+                pass.set_scissor_rect(x, y, w, h);
+                // One draw, unless there are pictures to change textures for.
+                let mut from = range.start;
+                for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2]) {
+                    let bind = self.pictures.get(&(run[0].extra[2] as u32)).unwrap_or(&self.bind);
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.draw(0..4, from..from + run.len() as u32);
+                    from += run.len() as u32;
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
     }

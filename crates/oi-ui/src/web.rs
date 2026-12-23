@@ -1,7 +1,7 @@
 //! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
 //! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
 //! input methods, dictation, autocorrect and the clipboard all work natively.
-use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
+use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, paint::Rect, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Stage}, text::{self, Full}, window::Window};
 use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -9,6 +9,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
 
 struct Host {
+    /// Whether the page mirrors everything, or only the field being typed in. For measuring what it costs.
+    whole: bool,
     stage: Stage,
     /// `None` while the browser has taken the graphics device away.
     screen: Option<Screen>,
@@ -20,6 +22,8 @@ struct Host {
     touched: Option<u32>, lifted: (f32, f32),
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
+    /// When a wheel last turned.
+    wheeled: f64,
 }
 
 /// The graphics device, and the canvas's connection to it.
@@ -108,7 +112,7 @@ async fn start(app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String>
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None) }));
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, mirror, nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0 }));
     listen();
     frame(now());
     Ok(())
@@ -123,18 +127,17 @@ fn share_font(ix: usize) {
     if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors("oi", data, &of) { let _ = document().fonts().add(&f); }
 }
 
-/// Gets whatever text has asked for since last time.
+/// Gets whatever text and pictures have asked for since last time.
 fn fetch_wanted() {
+    for w in crate::task::wanted() {
+        wasm_bindgen_futures::spawn_local(async move { let data = fetch(&w.from).await; w.answer(data) });
+    }
+    for w in image::wanted() {
+        wasm_bindgen_futures::spawn_local(async move { image::deliver(w.ix, decode(&w).await.ok()); frame(now()) });
+    }
     for (what, from) in font::wanted() {
         wasm_bindgen_futures::spawn_local(async move {
-            let mut got = None;
-            // Networks come and go.
-            for pause in [500, 3000, 0] {
-                got = fetch(&from).await.ok();
-                if got.is_some() || pause == 0 { break }
-                let wait = js_sys::Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, pause); });
-                let _ = JsFuture::from(wait).await;
-            }
+            let mut got = fetch(&from).await;
             if let (Want::Shaper, Some(data)) = (what, &got) {
                 match Module::load(data).await { Ok(m) => { SHAPER.with(|s| *s.borrow_mut() = Some(m)); got = Some(Vec::new()) } Err(_) => got = None }
             }
@@ -153,7 +156,60 @@ extern "C" {
     fn new(format: &str) -> Unzip;
 }
 
-async fn fetch(from: &str) -> Result<Vec<u8>, JsValue> {
+/// Tries a few times, as networks come and go.
+async fn fetch(from: &str) -> Option<Vec<u8>> {
+    for pause in [500, 3000, 0] {
+        if let Ok(data) = fetch_once(from).await { return Some(data) }
+        if pause == 0 { break }
+        let wait = js_sys::Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, pause); });
+        let _ = JsFuture::from(wait).await;
+    }
+    None
+}
+
+/// Makes a picture at the size asked for. The page keeps the original, still packed, for next time.
+async fn decode(want: &image::Want) -> Result<Got, JsValue> {
+    let (img, vector) = match PICTURES.with(|p| p.borrow().get(&want.ix).cloned()) {
+        Some(p) => p,
+        None => {
+            let data = match &want.src { Src::At(from) => fetch(from).await.ok_or(JsValue::NULL)?, Src::Bytes(b) => b.to_vec() };
+            let vector = data.iter().find(|b| !b.is_ascii_whitespace() && !matches!(b, 0xef | 0xbb | 0xbf)) == Some(&b'<');
+            let kind = dom::BlobPropertyBag::new();
+            if vector { kind.set_type("image/svg+xml") }
+            let blob = dom::Blob::new_with_u8_array_sequence_and_options(&js_sys::Array::of1(&js_sys::Uint8Array::from(&data[..])), &kind)?;
+            let url = dom::Url::create_object_url_with_blob(&blob)?;
+            let img = dom::HtmlImageElement::new()?;
+            img.set_src(&url);
+            let done = JsFuture::from(img.decode()).await;
+            dom::Url::revoke_object_url(&url)?;
+            done?;
+            PICTURES.with(|p| p.borrow_mut().insert(want.ix, (img.clone(), vector)));
+            (img, vector)
+        }
+    };
+    // An SVG needn't say how big it is.
+    let natural = match (img.natural_width(), img.natural_height()) { (0, _) | (_, 0) => (300.0, 150.0), (w, h) => (w as f32, h as f32) };
+    let (w, h) = image::size(natural, vector, want.room);
+    let bitmap = if vector {
+        // Drawing it is what makes it sharp. Resizing would stretch what it drew at its own size.
+        let canvas: dom::HtmlCanvasElement = document().create_element("canvas")?.unchecked_into();
+        canvas.set_width(w);
+        canvas.set_height(h);
+        let c: dom::CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or(JsValue::NULL)?.unchecked_into();
+        c.draw_image_with_html_image_element_and_dw_and_dh(&img, 0.0, 0.0, w as f64, h as f64)?;
+        window().create_image_bitmap_with_html_canvas_element(&canvas)?
+    } else {
+        let to = dom::ImageBitmapOptions::new();
+        to.set_resize_width(w);
+        to.set_resize_height(h);
+        to.set_resize_quality(dom::ResizeQuality::High);
+        window().create_image_bitmap_with_html_image_element_and_image_bitmap_options(&img, &to)?
+    };
+    Ok(Got { natural, vector, pixels: Pixels { w, h, data: Data::Bitmap(JsFuture::from(bitmap).await?.unchecked_into()) } })
+}
+local!(static PICTURES: RefCell<BTreeMap<usize, (dom::HtmlImageElement, bool)>> = RefCell::new(BTreeMap::new()));
+
+async fn fetch_once(from: &str) -> Result<Vec<u8>, JsValue> {
     let answer: dom::Response = JsFuture::from(window().fetch_with_str(from)).await?.unchecked_into();
     if !answer.ok() { return Err(JsValue::NULL) }
     let data = js_sys::Uint8Array::new(&JsFuture::from(answer.array_buffer()?).await?).to_vec();
@@ -224,6 +280,8 @@ fn draw(s: &str, px: f32, weight: u16, width: f32) -> Option<Mask> {
         let left = libm::floorf(px * 0.1);
         c.fill_text(s, (left + width / 2.0) as f64, base as f64).ok()?;
         let data = c.get_image_data(0.0, 0.0, w as f64, h as f64).ok()?.data().0;
+        let mut data = data;
+        data.chunks_mut(4).for_each(|p| for c in 0..3 { p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8 });
         Some(Mask { left: -left as i32, top: -base as i32, w, h, data })
     })
 }
@@ -306,7 +364,7 @@ fn listen() {
     on(&canvas, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
         let before = writes();
         let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
-        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit });
+        send(Event::Wheel { x: e.client_x() as f32, y: e.client_y() as f32, dy: e.delta_y() as f32 * unit, smooth: smooth(&e) });
         // Zoomed in, whatever the interface has no use for moves the view.
         if !zoomed() || (writes() != before && e.delta_y().abs() > e.delta_x().abs()) { e.prevent_default() }
     });
@@ -342,6 +400,15 @@ fn listen() {
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
 }
 
+/// Whether this comes from a trackpad. Nothing says so outright, but those start gently, while a notch
+/// of a wheel is a big step at once.
+fn smooth(e: &dom::WheelEvent) -> bool {
+    let smooth = e.delta_mode() == 0 && (e.delta_x() != 0.0 || e.delta_y().abs() < 40.0 || e.time_stamp() - SMOOTH.with(Cell::get) < 100.0);
+    if smooth { SMOOTH.with(|s| s.set(e.time_stamp())) }
+    smooth
+}
+local!(static SMOOTH: Cell<f64> = Cell::new(-1e9));
+
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
 
 /// Text positions: the DOM counts UTF-16 units, we count bytes.
@@ -371,6 +438,7 @@ fn read_field() {
 
 fn send(e: Event) {
     host(|h| {
+        if matches!(e, Event::Wheel { .. }) { h.wheeled = now() }
         h.stage.event(e, now());
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.
@@ -380,7 +448,10 @@ fn send(e: Event) {
     fetch_wanted();
 }
 
-fn schedule() {
+/// A frame in a while.
+fn after(ms: i32) { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(schedule).unchecked_ref(), ms); }
+
+pub(crate) fn schedule() {
     if SCHEDULED.with(|s| s.replace(true)) { return }
     window().request_animation_frame(Closure::once_into_js(|t: f64| { SCHEDULED.with(|s| s.set(false)); frame(t) }).unchecked_ref()).unwrap();
 }
@@ -391,12 +462,14 @@ fn frame(t: f64) {
         h.draw(t);
         let moving = h.stage.is_dirty();
         // Describing every step of a movement would cost more than drawing it.
-        if !moving || t - h.synced.0 > 150.0 { h.sync(t) }
+        // A wheel moves in steps, each of which looks like the last.
+        let wheeling = t - h.wheeled < 120.0;
+        if !(moving || wheeling) || t - h.synced.0 > 150.0 { h.sync(t) }
         if moving { return schedule() }
+        if wheeling { after(130) }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
-            let wait = (at - t).max(10.0) as i32;
-            let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(|| { if host(|h| h.stage.next_wake().is_some()) == Some(true) { schedule() } }).unchecked_ref(), wait);
+            after((at - t).max(10.0) as i32);
         }
     });
     fetch_wanted();
@@ -448,7 +521,8 @@ impl Host {
 
     fn sync_mirror(&mut self) {
         let _quiet = Quiet::new();
-        let now = semantics::nearby(&self.stage);
+        let mut now = semantics::nearby(&self.stage);
+        if !self.whole { now.retain(|n| n.role == Role::TextField) }
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
         self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
         let mut at = self.mirror.first_child();
@@ -486,7 +560,7 @@ impl Host {
 fn create(n: &Node) -> dom::HtmlElement {
     let (tag, role) = match n.role {
         Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
-        Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"),
+        Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"), Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),
     };
     let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
@@ -532,10 +606,11 @@ pub fn oi(command: &str) -> String {
             "tree" => crate::debug::tree(&h.stage),
             "see" => crate::debug::semantics(&h.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
+            "mirror" => { h.whole = rest != "off"; rest.into() }
             "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "took the graphics device away; it should come back by itself".into() }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
-            "stats" => format!("{}, last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
-            _ => "tree · see · why #ID.PROP · stats · lose".into(),
+            "stats" => format!("{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), image::describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
+            _ => "tree · see · why #ID.PROP · stats · fonts · mirror off|on · lose".into(),
         }
     }).unwrap_or_default()
 }

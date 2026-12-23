@@ -20,14 +20,15 @@ jobs:
             target
           key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb
-      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless
-      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless -- -D warnings
+      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
+      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless -- -D warnings
       - name: Build for the web
         run: |
           want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
           wasm-bindgen --version | grep -q " $want$" || cargo install wasm-bindgen-cli --version "$want" --locked --force
           npm install --global binaryen
           ./build-web.sh todomvc
+          ./build-web.sh gallery
       - name: Performance budget
         run: cargo run --release -p todomvc --features headless --bin bench -- check dist/todomvc/app_bg.wasm
       - name: Real browser
@@ -38,6 +39,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots, if-no-files-found: ignore }
+      - run: cp -r dist/gallery dist/todomvc/
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request'
         with: { path: dist/todomvc }

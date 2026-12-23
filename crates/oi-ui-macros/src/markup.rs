@@ -53,7 +53,7 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
 }
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
-const TAGS: [&str; 7] = ["v", "h", "text", "input", "icon", "fill", "stroke"];
+const TAGS: [&str; 8] = ["v", "h", "text", "input", "icon", "img", "fill", "stroke"];
 /// Props bound to a signal, written as well as read.
 const BOUND: [&str; 5] = ["value", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
@@ -84,6 +84,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let mut prop = snake(&raw);
         let v = if builtin {
             if tag == "stroke" && prop == "align" { prop = Ident::new("edge", prop.span()) }
+            if tag == "img" && prop == "alt" { prop = Ident::new("label", prop.span()) }
             builtin_value(t, scope, &prop)?
         } else if t.eat("=") {
             component_value(t, scope)?

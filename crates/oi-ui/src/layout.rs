@@ -16,7 +16,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, reactive::{Id, Value, property}, text::{Shaped, shape}, window::{Live, Window}};
+use crate::{element::*, image, reactive::{Id, Value, property}, text::{Shaped, shape}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::Cell;
 
@@ -147,14 +147,25 @@ impl El {
 
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
     fn waits(self: &Rc<Self>) -> bool {
-        val(self.style.waiting(), false) || match self.kind {
+        val(self.style.waiting(), false) | match self.kind {
             Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
             Kind::Text | Kind::Input => self.shaped().pending,
-            _ => self.children().0.iter().any(|k| k.style.fallback().is_none() && k.waits()),
+            Kind::Img => self.picture().is_some_and(|p| p.pending),
+            // Asks everything, even once the answer is known and behind fallbacks of their own, so it all loads
+            // at the same time. Only a picture with a fallback is left until it's seen.
+            _ => {
+                fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::El(_) => false } }
+                let kids = self.children();
+                let ask = kids.0.iter().filter(|k| k.kind != Kind::Img || k.style.fallback().is_none());
+                let any = ask.fold(false, |any, k| (k.waits() && k.style.fallback().is_none()) | any);
+                any || matches!(self.content(), Content::Live(c) if c.iter().any(late))
+            }
         }
     }
     /// Once there's been something to show it stays: whatever is late after that leaves a gap of its own.
+    /// A picture's own fallback is only about that picture, so it comes back for the next one.
     fn compute_suspended(self: &Rc<Self>) -> f32 {
+        if self.kind == Kind::Img { return self.waits() as u8 as f32 }
         if !self.settled.get() && self.waits() { return 1.0 }
         self.settled.set(true);
         0.0
@@ -162,7 +173,7 @@ impl El {
 
     fn compute_children(self: &Rc<Self>) -> Kids {
         fn flatten(c: &Child, out: &mut Vec<Rc<El>>) {
-            match c { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| flatten(c, out)) }
+            match c { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| flatten(c, out)), Child::Late => {} }
         }
         let mut out = Vec::new();
         if let Content::Live(kids) = self.content() { kids.iter().for_each(|c| flatten(c, &mut out)) }
@@ -241,6 +252,7 @@ impl El {
     fn bends(self: &Rc<Self>) -> bool {
         match self.kind {
             Kind::Text => !val(self.style.nowrap(), false) && { let s = self.shaped(); s.min < s.max },
+            Kind::Img => true,
             Kind::V | Kind::H => self.wraps() || self.flow().iter().any(|k| k.styled(Y).is_none() && k.bends()),
             _ => false,
         }
@@ -269,9 +281,20 @@ impl El {
             Kind::Text => self.shaped().max,
             Kind::Input => if narrow { 0.0 } else { 48.0 * Window::unit() },
             Kind::Icon => self.icon_size(),
+            // A picture gives way before anything spills over, and keeps its shape.
+            Kind::Img if narrow => 0.0,
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
             Kind::Fill | Kind::Stroke => 0.0,
         })
     }
+    /// The picture, asked for if this is the first anyone's heard of it.
+    pub(crate) fn picture(&self) -> Option<image::Known> {
+        // No size is known yet. What style says is a good guess, and it's never bigger than the window.
+        let room = |a| self.styled(a).map(|v| v * Live::scale());
+        let room = match (room(X), room(Y)) { (None, None) => (Live::w() * Live::scale(), 0.0), (w, h) => (w.unwrap_or(0.0), h.unwrap_or(0.0)) };
+        Some(image::get(&self.style.src()?.get(), room))
+    }
+    fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0) }
     pub(crate) fn icon_size(&self) -> f32 { val(self.style.size(), Num(5.0)).0 * Window::unit() }
 
     fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
@@ -295,6 +318,7 @@ impl El {
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
             Kind::Fill | Kind::Stroke => 0.0,
         })
     }

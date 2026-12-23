@@ -34,6 +34,7 @@ pub mod debug;
 pub mod element;
 pub mod font;
 pub mod gpu;
+pub mod image;
 mod input;
 pub mod kit;
 mod layout;
@@ -44,12 +45,15 @@ pub mod reactive;
 pub mod semantics;
 pub mod stage;
 mod str;
+pub mod task;
 pub mod text;
 pub mod theme;
 pub mod window;
 
 #[cfg(feature = "headless")]
 pub mod headless;
+#[cfg(feature = "native")]
+pub mod native;
 #[cfg(target_family = "wasm")]
 pub mod web;
 
@@ -63,7 +67,7 @@ pub use theme::Color;
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{Color, List, Signal, Str, ui, storage};
-    pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, kit::*, reactive::{batch, effect, on_cleanup, untrack}};
+    pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
 }
 

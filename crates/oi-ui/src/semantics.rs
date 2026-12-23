@@ -14,12 +14,14 @@ fn role(el: &El) -> Role {
         Some(r) => r.get(),
         None if el.kind == Kind::Text => Role::Text,
         None if el.kind == Kind::Input => Role::TextField,
+        // One with nothing said about it is decoration.
+        None if el.kind == Kind::Img && el.style.label().is_some() => Role::Image,
         None if el.style.on_click().is_some() => Role::Button,
         None => Role::None,
     }
 }
 fn text_in(el: &Rc<El>, out: &mut String) {
-    if el.kind == Kind::Text {
+    if matches!(el.kind, Kind::Text | Kind::Img) && el.style.label().is_some() {
         if !out.is_empty() { out.push(' ') }
         out.push_str(&val(el.style.label(), "".into()));
     }
@@ -68,7 +70,7 @@ fn visit(stage: &Stage, el: &Rc<El>, rect: Rect, view: Option<Rect>, out: &mut V
     if role != Role::None {
         out.push(describe(stage, el, role, rect));
         // These speak for everything inside them.
-        if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading) { return }
+        if matches!(role, Role::Button | Role::Checkbox | Role::Radio | Role::Text | Role::Heading | Role::Image) { return }
     }
     if let Some(c) = el.cover() { return visit(stage, &c, rect, view, out) }
     let up = crate::input::scroll_offset(el);

@@ -7,8 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Only for native hosts: thread-local runtime, PNG capture, the agent CLI.
-headless = ["wgpu/std", "wgpu/vulkan", "wgpu/metal", "wgpu/dx12", "dep:flate2", "dep:png", "dep:pollster"]
+# What a native host needs besides a window: graphics, picture decoders and the system's emoji.
+native = ["wgpu/std", "wgpu/vulkan", "wgpu/metal", "wgpu/dx12", "dep:flate2", "dep:png", "dep:resvg", "dep:zune-jpeg"]
+# Runs apps without a window: tests, screenshots, the agent CLI.
+headless = ["native", "dep:pollster"]
 
 [dependencies]
 oi-ui-macros = { path = "../oi-ui-macros" }
@@ -19,6 +21,8 @@ smallvec = { version = "1", default-features = false, features = ["union"] }
 wgpu = { version = "31", default-features = false, features = ["wgsl"] }
 flate2 = { version = "1", optional = true }
 png = { version = "0.18", optional = true }
+resvg = { version = "0.45", default-features = false, optional = true }
+zune-jpeg = { version = "0.5", optional = true }
 pollster = { version = "0.4", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -32,7 +36,7 @@ wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
 web-sys = { version = "0.3", default-features = false, features = [
   "AddEventListenerOptions", "CanvasRenderingContext2d", "ImageData", "ReadableStream", "ReadableWritablePair", "Response", "TextMetrics", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
-  "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
+  "Blob", "BlobPropertyBag", "HtmlCanvasElement", "HtmlImageElement", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "Url", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }
 

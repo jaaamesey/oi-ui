@@ -25,11 +25,12 @@ ui! {
 | `crates/oi-ui` | the library |
 | `crates/oi-ui-macros` | `ui!` |
 | `examples/todomvc` | the app, its tests, `agent` and `bench` |
+| `examples/gallery` | pictures |
 | `tools` | real-browser checks |
 | `bench` | the same app in Solid and React, and the [results](BENCHMARKS.md) |
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
 ```
 ```bash
 ./build-web.sh todomvc
@@ -63,9 +64,31 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, once: later arrivals never bring it back. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
+**Pictures** are `<img src="photo.jpg" alt="Dawn" w=fill />`: JPEG, PNG or SVG, from an address or from `include_bytes!`. They keep their shape; in a box of another shape they `fit=cover` it, or `fit=contain`. Each is made at the size it shows at, so a photo takes no more memory than its thumbnail, and an SVG that grows is drawn again, sharp. See the [gallery](examples/gallery/src/lib.rs).
 
-**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side.
+**Async.** `await` in a declaration starts work, and the parts that use the value appear once it's there:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Profile(id: u32) =
+        name := await fetch_text("users/{id}/name")
+        bio := await fetch_text("users/{id}/bio")
+        <text>"{name.unwrap_or_default()}: {bio.unwrap_or_default()}"</>
+
+    Profiles() =
+        <v fallback={<text>"One moment"</>}>
+            <Profile id=1 />
+            <Profile id=2 />
+        </>
+}
+```
+
+All four requests go out together; only what needs an earlier answer waits for it. When `id` changes they're made again, and the old values stay until the new ones are here. Leaving cancels. Any `Future` works, not only `fetch`.
+
+**Waiting.** Text whose font is on its way keeps its room and appears when it can. To show something meanwhile, give any container a `fallback={<text>"One moment"</>}`. It stands in until everything inside is ready, be it fonts, pictures or anything awaited, once: later arrivals never bring it back. On an `<img>` it's for that picture alone. `waiting={..}` holds it for reasons of your own, and `font::loading()` says whether anything is on its way.
+
+**Accessibility and input** go through an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens fingers land on those inputs, so the system's keyboard, paste menu and selection handles are its own. It covers the screen and one screen either side, and [costs little](BENCHMARKS.md), so it's always on. Native builds have none.
 
 ## Seeing what it does
 
@@ -81,11 +104,12 @@ cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy
 
 - Not yet run on an iPhone.
 - Sideways scrolling, scroll snapping, multi-touch, rich and multi-line text input.
-- Images are next. [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
+- A native window. Native code runs headless so far, with the same drawing, fonts and pictures.
+- [Reactive SVG](sloproadmap/inline-svg.md) is an idea.
 - Pinching enlarges the picture as it is, at its old resolution. Zoomed in, it takes two fingers to move around: one still scrolls the app.
 - A panic stops the app where it is, with a message only in the console.
 - Scripts drawn by the browser are a word at a time, so the caret skips over whole words. Thai may break lines inside words. Native builds show boxes for them.
-- `await` in declarations, `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
+- `fetch` reads files in native builds, not the network yet. `await` in hooks. `Map`, portals, text effects, layers beyond `fill` and `stroke`, list virtualisation.
 - `#[derive(Store)]` and `#[palette]` turned out not to be needed so far.
 - Hooks must state their return type.
 - WGSL is compiled by the browser at start, once. WebGPU takes nothing precompiled.
