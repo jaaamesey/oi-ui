@@ -1,3 +1,4 @@
+# TODO: real, non-clanker written readme
 # oi-ui
 
 Own Interface. A Rust UI library that draws everything itself with WebGPU: reactivity, layout and paint are one graph.
