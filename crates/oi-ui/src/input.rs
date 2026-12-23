@@ -218,6 +218,8 @@ pub(crate) struct Fling { pub el: Rc<El>, pub held: bool, raw: f32, velocity: f3
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
 const TRAIL_MS: f64 = 80.0;
+/// Nobody flicks faster than this, in pixels a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
+const FASTEST: f32 = 8.0;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
 fn band(over: f32, view: f32) -> f32 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
 fn unband(shown: f32, view: f32) -> f32 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
@@ -253,7 +255,7 @@ impl Fling {
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         self.velocity = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1 - a.1) / (now - a.0) as f32, _ => 0.0 };
         // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
-        self.velocity /= self.ratio;
+        self.velocity = (self.velocity / self.ratio).clamp(-FASTEST, FASTEST);
         self.held = false;
         self.last = now;
         self.raw = self.el.scroll.map_or(0.0, |s| *s.peek());

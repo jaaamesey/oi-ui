@@ -236,6 +236,20 @@ fn a_trackpad_turns_round_and_stops() {
     assert_eq!(top(&h), caught);
 }
 
+/// Events that were held up come all at once, which looks like a flick no hand could do.
+#[test]
+fn late_events_do_not_throw_the_list_off_screen() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..30).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let home = h.get("todos").rect.y;
+    for _ in 0..9 { h.wait(1.0); h.send(Pad { x: 200.0, y: 300.0, dy: -100.0 }) }
+    h.send(PadUp);
+    let mut most = 0.0f32;
+    for _ in 0..120 { h.wait(16.0); most = most.max(h.get("todos").rect.y - home) }
+    assert!(most < 700.0, "still in the window: {most}");
+    assert_eq!(h.get("todos").rect.y, home);
+}
+
 /// Scroll bars are there whenever a mouse or trackpad is, and only while scrolling when it's fingers.
 #[test]
 fn scroll_bars_stay_for_pointers() {
