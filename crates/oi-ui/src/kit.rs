@@ -76,7 +76,7 @@ ui! {
 
     /// A few choices in a row, one of them on. Writes through to the signal it's given.
     Tabs(names: Vec<Str>, value: Str, on_change: On = || {}) =
-        <h role=list gap=0.5 pad=0.5 r=full bg=surface_high>
+        <h role=list gap=0.5 pad=0.5 r=lg bg=surface_high wrap>
             for name in names key name { <Tab name={name} on={name == value} onClick={|| { value = name; on_change() }} /> }
         </>
     Tab(name: Str, on: bool, on_click: On) =
@@ -93,9 +93,9 @@ ui! {
     /// `marks` underlines it.
     CodeEditor(value: Str, label: Str = "Code", selection: (usize, usize) = (0, 0), focused = false, inks: Inks = Inks::default(), marks: Marks = Marks::default(), on_enter: On = || {}) =
         room := space.h
-        <v scroll h=fill bg=surface ink=on_surface style=code>
+        <v scroll h=fill style=code>
             <h align=start min_h={room} py=3 gap=3>
-                <text pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
+                <text role=decoration pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
                 <textarea value={value} selection={selection} label={label} w=fill min_h={room - 6} nowrap indent="    " inks={inks} marks={marks} focus={focused} onEnter={on_enter} />
             </>
         </>

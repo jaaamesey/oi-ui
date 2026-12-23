@@ -24,6 +24,7 @@ impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
 /// A plain number, written as an integer or a float.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub struct Num(pub f32);
+impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.fmt(f) } }
 impl From<i32> for Num { fn from(v: i32) -> Self { Num(v as f32) } }
 impl From<f32> for Num { fn from(v: f32) -> Self { Num(v) } }
 impl From<f64> for Num { fn from(v: f64) -> Self { Num(v as f32) } }
@@ -54,6 +55,7 @@ pub enum Cursor { Default, Pointer, Text }
 #[allow(non_upper_case_globals)]
 pub mod kw {
     use super::*;
+    use crate::kit::Look;
     pub const fit: Len = Len::Fit;
     pub const fill: Len = Len::Fill(1.0);
     pub const hairline: Len = Len::Hairline;
@@ -76,6 +78,12 @@ pub mod kw {
     pub const heading: Role = Role::Heading;
     pub const list: Role = Role::List;
     pub const listitem: Role = Role::ListItem;
+    /// Nothing a screen reader should mention.
+    pub const decoration: Role = Role::None;
+    pub const filled: Look = Look::Filled;
+    pub const soft: Look = Look::Soft;
+    pub const plain: Look = Look::Plain;
+    pub const danger: Look = Look::Danger;
 }
 
 /// A callback prop. Copy, like everything else a component touches.
@@ -223,6 +231,9 @@ pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
 }
 
 pub trait Component { fn build(self); }
+/// Lets an app that has no use for the window leave it out. One that has it as a prop uses that instead.
+pub trait NoWindow: Sized { fn window(self, _: Signal<crate::prelude::Window>) -> Self { self } }
+impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
 
 pub fn text(f: Val<Str>) { el(Kind::Text, Props::default().label(f), || ()) }

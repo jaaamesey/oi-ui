@@ -133,7 +133,7 @@ ui! {
                 <text w=fill style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
                 if roomy { <Filters show onShow /> }
                 <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
-                    <btn look={Look::Plain} disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
+                    <btn look=plain disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
                 </>
             </>
             if !roomy { <v place=center><Filters show onShow /></> }

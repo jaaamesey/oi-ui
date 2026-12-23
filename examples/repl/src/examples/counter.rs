@@ -13,7 +13,7 @@ ui! {
                 <text style=display color=primary place=center>{count}</>
                 <text color=on_surface_dim place=center>"Twice that is {doubled}"</>
                 <h gap=2 justify=center>
-                    <btn look={Look::Soft} onClick={|| count -= 1}>"Less"</>
+                    <btn look=soft onClick={|| count -= 1}>"Less"</>
                     <btn onClick={|| count += 1}>"More"</>
                 </>
             </>

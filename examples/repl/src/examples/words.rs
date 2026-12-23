@@ -6,7 +6,7 @@ ui! {
     App() =
         text := "Every size, colour and glyph here follows from this text, and only what changed is worked out again."
         words := text.split_whitespace().count()
-        longest := text.split_whitespace().max_by_key(|w| w.len()).unwrap_or("nothing")
+        longest := text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0)
 
         <page width=120>
             <text role=heading style=headline>"Words"</>
@@ -16,7 +16,7 @@ ui! {
             <h gap=3>
                 <Fact name="Words" value="{words}" />
                 <Fact name="Letters" value="{text.len()}" />
-                <Fact name="Longest" value={longest} />
+                <Fact name="Longest word" value="{longest}" />
             </>
         </>
 

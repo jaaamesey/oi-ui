@@ -4,7 +4,7 @@ oi_ui::launch!(App);
 
 ui! {
     App() =
-        todos := List::from(["Read the code", "Change something", "Press Run"])
+        todos := ["Read the code", "Change something", "Press Run"]
         draft := ""
         add := || if !draft.is_empty() { todos.push(draft); draft = "" }
 

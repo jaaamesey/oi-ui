@@ -56,6 +56,13 @@ ui! {
                 status = now
             })
         }
+        copied := ""
+        share := || {
+            window.route = share::write(source);
+            followed = window.route;
+            copy("{if window.address.is_empty() { HOME.into() } else { window.address }}#{window.route}");
+            copied = source
+        }
         // A link opens in a tab of its own, once. After that, what was changed since is what counts.
         effect(|| if window.route != followed {
             followed = window.route;
@@ -65,29 +72,23 @@ ui! {
         effect(|| if source == example(tab) { run(); view = "Code" })
 
         <v h=fill bg=background ink=on_surface pt={window.insets()[1]} pb={window.insets()[3]}>
-            <Bar window tab source view wide busy={status.busy()} fresh={source == built} onRun={run} />
+            <Bar tab source view wide shared={copied == source} onShare={share} busy={status.busy()} fresh={source == built} onRun={run} />
             <h h=fill align=stretch gap=2 px=2 pb=2>
                 if wide || view == "Code" { <Code window source problems={status.problems()} fresh={source == built} onRun={run} /> }
                 if wide || view == "Preview" { <Preview status /> }
             </>
         </>
 
-    Bar(window: Window, tab: Str, source: Str, view: Str, wide: bool, busy: bool, fresh: bool, on_run: On) =
-        copied := ""
-        share := || {
-            window.route = share::write(source);
-            copy("{if window.address.is_empty() { HOME.into() } else { window.address }}#{window.route}");
-            copied = source
-        }
+    Bar(tab: Str, source: Str, view: Str, wide: bool, shared: bool, on_share: On, busy: bool, fresh: bool, on_run: On) =
         edited := tab != SHARED && source != example(tab)
 
         <h px=3 py=2 gap=2 wrap>
-            <text style=title color=primary role=heading>"oi"</>
+            if wide { <text style=title color=primary role=heading>"oi"</> }
             <Tabs names={tabs(tab)} value={tab} />
             if edited { <IconBtn path={BACK} label="Undo all changes to {tab}" size=8 onClick={|| source = example(tab).into()} /> }
             <h w=fill justify=end gap=2>
                 if !wide { <Tabs names={["Code", "Preview"]} value={view} /> <v w=fill /> }
-                <IconBtn path={if copied == source { TICK } else { LINK }} label={if copied == source { "Link copied" } else { "Copy a link to this" }} size=8 onClick={share} />
+                <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy a link to this" }} size=8 onClick={on_share} />
                 <btn look={if fresh { Look::Soft } else { Look::Filled }} disabled={busy} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />"Run"</>
             </>
         </>

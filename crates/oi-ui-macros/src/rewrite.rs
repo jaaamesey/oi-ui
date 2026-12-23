@@ -239,8 +239,11 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
                                 code.push(c);
                             }
                             if depth != 0 { return Err(fail(lit.span(), "this `{` is never closed; write `{{` for a plain brace")) }
-                            format.push_str("{}");
-                            args.push(LitStr::new(&code, lit.span()).parse()?);
+                            // `{size:.1}` says how to write it, as in `format!`.
+                            let how = code.rfind(':').filter(|i| !code[..*i].ends_with(':') && code.len() > i + 1 && code[i + 1..].chars().all(|c| c.is_ascii_digit() || ".<>^+#?xX".contains(c)));
+                            let (code, how) = how.map_or((&*code, ""), |i| code.split_at(i));
+                            format.push_str(&format!("{{{how}}}"));
+                            args.push(LitStr::new(code, lit.span()).parse()?);
                         }
                         c => format.push(c),
                     }
