@@ -41,7 +41,7 @@ fn measure(n: usize, counts: &mut Counts) {
     storage::save("todos", "");
     drop(Harness::new(window(), app));
     let base = LIVE.load(Relaxed);
-    storage::save("todos", &(0..n).map(|i| format!("{}Todo number {i}", if i % 3 == 0 { 'x' } else { '-' })).collect::<Vec<_>>().join("\n"));
+    storage::save("todos", (0..n).map(|i| format!("{}Todo number {i}", if i % 3 == 0 { 'x' } else { '-' })).collect::<Vec<_>>().join("\n"));
     let mut h = None;
     time("start", 1, &mut || h = Some(Harness::new(window(), app)));
     let mut h = h.unwrap();

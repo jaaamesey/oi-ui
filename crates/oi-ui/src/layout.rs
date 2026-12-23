@@ -381,12 +381,12 @@ impl El {
             settle(&mut grow, x, &mut out.sizes);
             return out;
         }
-        // In a scrolling column there's no fixed space to share: everything is its natural size.
+        // In a scrolling column everything is its natural size, and a fill also takes what's left of the view.
         let shares = !(a == Y && self.scrolls());
         let (mut used, mut grow, mut shrink) = (self.gaps(self.flow().len()), Vec::new(), Vec::new());
         for (i, k) in kids.iter().enumerate().filter(|k| k.1.in_flow()) {
             match k.len(a) {
-                Len::Fill(weight) if shares => { let (lo, hi) = k.limits(a); grow.push((i, weight, lo, hi)); continue }
+                Len::Fill(weight) => { let (lo, hi) = k.limits(a); grow.push((i, weight, if shares { lo } else { natural(k) }, hi)); continue }
                 Len::Pct(f) => out.sizes[i] = k.limit(a, f * full),
                 Len::U(_) | Len::Hairline => out.sizes[i] = natural(k),
                 _ => {

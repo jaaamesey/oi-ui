@@ -19,7 +19,8 @@ ui! {
         </>
 }
 
-fn code(text: &str) -> (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>) {
+type Opened = (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>);
+fn code(text: &str) -> Opened {
     let (value, sel, ran) = (Signal::new(Str::from(text)), Signal::new((0, 0)), Signal::new(0));
     let mut h = Harness::new(Window { w: 400.0, h: 200.0, ..Default::default() }, move |_| oi_ui::element::component(Code::props().value(value).selection(sel).on_enter(On::new(move || ran.set(*ran.peek() + 1)))));
     h.send(Event::Key { key: "Tab".into(), shift: false, word: false });

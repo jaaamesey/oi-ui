@@ -92,11 +92,10 @@ ui! {
     /// Code to edit, its lines numbered and scrolling sideways rather than wrapping. `inks` colours it and
     /// `marks` underlines it.
     CodeEditor(value: Str, label: Str = "Code", selection: (usize, usize) = (0, 0), focused = false, inks: Inks = Inks::default(), marks: Marks = Marks::default(), on_enter: On = || {}) =
-        room := space.h
         <v scroll h=fill style=code>
-            <h align=start min_h={room} py=3 gap=3>
+            <h h=fill align=start py=3 gap=3>
                 <text role=decoration pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
-                <textarea value={value} selection={selection} label={label} w=fill min_h={room - 6} nowrap indent="    " inks={inks} marks={marks} focus={focused} onEnter={on_enter} />
+                <textarea value={value} selection={selection} label={label} w=fill h=fill nowrap indent="    " inks={inks} marks={marks} focus={focused} onEnter={on_enter} />
             </>
         </>
 

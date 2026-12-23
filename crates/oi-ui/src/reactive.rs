@@ -511,6 +511,8 @@ impl<T: 'static> Signal<T> {
             let lenses = r.node(self.id).paths().iter().map(|p| (p.1, State::Dirty)).collect();
             r.stale(lenses);
         });
+        #[cfg(target_family = "wasm")]
+        crate::web::changed();
         flush();
     }
 

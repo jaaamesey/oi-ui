@@ -11,7 +11,10 @@ pub struct Problem { pub at: Range<usize>, pub line: usize, pub message: Str, pu
 pub enum Status { Idle, /** What's going on, and how much of it is done, from 0 to 1. */ Building(Str, f32), Starting, Running, /** It didn't get as far as running. */ Failed(Vec<Problem>), Stopped(Str) }
 impl Status {
     pub fn problems(&self) -> Vec<Problem> { if let Status::Failed(p) = self { p.clone() } else { Vec::new() } }
-    pub fn busy(&self) -> bool { matches!(self, Status::Building(..) | Status::Starting) }
+    /// What there is to wait for, if anything.
+    pub fn doing(&self) -> Str {
+        match self { Status::Building(what, done) if *done > 0.0 => alloc::format!("{what} {:.0}%", done * 100.0).into(), Status::Building(what, _) => what.clone(), Status::Starting => "Starting".into(), _ => "".into() }
+    }
 }
 
 /// Where a line and column are, both counted from 1.

@@ -48,14 +48,15 @@ ui! {
         view := "Code"
         wide := space.w > 200
 
-        run := || {
+        // Goes to the preview when there's something to see, if someone asked for it.
+        start := |asked: bool| {
             built = source;
-            view = "Preview";
             build(source, |now| {
-                if matches!(now, Status::Failed(_)) { view = "Code" }
+                if asked && !matches!(now, Status::Building(..)) { view = if matches!(now, Status::Failed(_)) { "Code" } else { "Preview" } }
                 status = now
             })
         }
+        run := || start(true)
         copied := ""
         share := || {
             window.route = share::write(source);
@@ -66,20 +67,20 @@ ui! {
         // A link opens in a tab of its own, once. After that, what was changed since is what counts.
         effect(|| if window.route != followed {
             followed = window.route;
-            if let Some(code) = share::read(window.route) { storage::save("code/{SHARED}", &code); tab = SHARED; source = code }
+            if let Some(code) = share::read(window.route) { storage::save("code/{SHARED}", &code); tab = SHARED; source = code; run() }
         })
         // The examples come ready built, so they can start by themselves.
-        effect(|| if source == example(tab) { run(); view = "Code" })
+        effect(|| if source == example(tab) { start(false) })
 
         <v h=fill bg=background ink=on_surface pt={window.insets()[1]} pb={window.insets()[3]}>
-            <Bar tab source view wide shared={copied == source} onShare={share} busy={status.busy()} fresh={source == built} onRun={run} />
+            <Bar tab source view wide shared={copied == source && !source.is_empty()} onShare={share} doing={status.doing()} fresh={source == built} onRun={run} />
             <h h=fill align=stretch gap=2 px=2 pb=2>
                 if wide || view == "Code" { <Code window source problems={status.problems()} fresh={source == built} onRun={run} /> }
                 if wide || view == "Preview" { <Preview status /> }
             </>
         </>
 
-    Bar(tab: Str, source: Str, view: Str, wide: bool, shared: bool, on_share: On, busy: bool, fresh: bool, on_run: On) =
+    Bar(tab: Str, source: Str, view: Str, wide: bool, shared: bool, on_share: On, doing: Str, fresh: bool, on_run: On) =
         edited := tab != SHARED && source != example(tab)
 
         <h px=3 py=2 gap=2 wrap>
@@ -89,7 +90,7 @@ ui! {
             <h w=fill justify=end gap=2>
                 if !wide { <Tabs names={["Code", "Preview"]} value={view} /> <v w=fill /> }
                 <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy a link to this" }} size=8 onClick={on_share} />
-                <btn look={if fresh { Look::Soft } else { Look::Filled }} disabled={busy} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />"Run"</>
+                <btn look={if fresh { Look::Soft } else { Look::Filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
             </>
         </>
 

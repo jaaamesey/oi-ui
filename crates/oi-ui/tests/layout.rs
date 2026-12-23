@@ -270,3 +270,14 @@ fn room_is_known_wherever_nothing_bends_and_inside_a_scroller() {
     let h = show(800.0, 600.0, mount!(Page));
     assert_eq!(boxes(&h)[1][3], 600.0);
 }
+
+ui! {
+    Filled(rows: u32) = <v scroll h=fill><v h=10 /><v h=fill label="Rest" role=button>for r in 0..rows { <v h=10 /> }</></>
+}
+#[test]
+fn a_fill_in_a_scroller_takes_the_rest_of_the_view_or_more() {
+    for (rows, tall) in [(1, 160.0), (9, 360.0)] {
+        let h = Harness::new(Window { w: 100.0, h: 200.0, ..Default::default() }, move |_| oi_ui::element::component(Filled::props().rows(rows)));
+        assert_eq!(h.get("Rest").rect.h, tall);
+    }
+}

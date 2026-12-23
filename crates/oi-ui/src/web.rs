@@ -74,6 +74,8 @@ impl Drop for Quiet { fn drop(&mut self) { SYNCING.with(|s| s.set(false)) } }
 fn window() -> dom::Window { dom::window().unwrap() }
 fn document() -> dom::Document { window().document().unwrap() }
 fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> { HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f))) }
+/// Something changed. Within an event or a frame that's seen to, so only what the page's own code does asks for one.
+pub(crate) fn changed() { if HOST.with(|h| h.try_borrow().is_ok_and(|h| h.is_some())) { schedule() } }
 fn now() -> f64 { window().performance().map_or(0.0, |p| p.now()) }
 
 pub(crate) fn warn(message: &str) { dom::console::warn_1(&format!("oi-ui: {message}").into()) }

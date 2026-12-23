@@ -25,7 +25,7 @@ fn load() -> List<Todo> {
 }
 fn save(todos: &[Todo]) {
     let lines: Vec<String> = todos.iter().map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title)).collect();
-    storage::save("todos", &lines.join("\n"))
+    storage::save("todos", lines.join("\n"))
 }
 fn next_id(todos: List<Todo>) -> u32 { todos.snapshot().iter().map(|t| t.id + 1).max().unwrap_or(0) }
 
