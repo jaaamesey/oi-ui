@@ -323,7 +323,7 @@ impl Stage {
                 let now = self.now;
                 let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
                 let by = (x - p.last.0, y - p.last.1);
-                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, now) } p.last = (x, y); return }
+                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, touch, now) } p.last = (x, y); return }
                 if let Some((f, last)) = &mut p.slide { f.shift_by(*last - x); *last = x; return }
                 let across = (x - p.x).abs();
                 if p.touch && !p.scrolling && across > 8.0 && across > (y - p.y).abs() && let Some(f) = p.path.iter().find(|e| e.edit.is_some()) && f.shift_by(p.x - x) {

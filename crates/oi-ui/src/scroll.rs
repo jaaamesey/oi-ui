@@ -187,7 +187,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
     let left = if held || always { BAR_MS } else { BAR_MS - (now() - since) };
     if left <= 0.0 { return None }
     let (from, size, _) = thumb(el, a, at)?;
-    let from = if held { (grabbed.at as f32).min(el.size(a) - size) } else { from };
+    let from = if held { (grabbed.at as f32).clamp(0.0, el.size(a) - size) } else { from };
     if !(held || always) || t < 1.0 { clocks().now.it(); }
     let w = 4.0 + 4.0 * thick;
     let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
@@ -227,6 +227,14 @@ pub(crate) struct Fling {
 const TRAIL_MS: f64 = 80.0;
 /// Nobody flicks faster than this, in pixels a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
 const FASTEST: f64 = 8.0;
+/// A finger turns round only once it has gone this far back. Less is it rolling off the glass.
+const TURN: f64 = 4.0;
+/// How stiff the spring is that pulls content back to its edge.
+const STIFF: f64 = 0.012;
+/// How far past the end content goes for each pixel it would by hand, when it's the scroll bar that's pulled past its own.
+/// And how fast it can be thrown there.
+const BAR_GIVE: f64 = 0.3;
+const BAR_FASTEST: f64 = 1.5;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
 fn band(over: f64, view: f64) -> f64 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view }
 fn unband(shown: f64, view: f64) -> f64 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
@@ -258,10 +266,26 @@ impl Fling {
     /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
     fn keep_up(&mut self) { for (i, a) in self.ways() { let by = raw(&self.el, a) - self.shown[i]; self.raw[i] += by; self.shown[i] += by } }
     pub fn drag(&mut self, by: [f64; 2], now: f64) { untrack(|| { self.keep_up(); self.pull(by, now) }) }
-    fn pull(&mut self, by: [f64; 2], now: f64) {
+    fn note(&mut self, by: [f64; 2], now: f64) {
         let pulled = self.trail.last().map_or([0.0; 2], |t| t.1);
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         self.trail.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
+    }
+    /// How fast the finger was going one way as it lifted. What it did before it last turned round doesn't count.
+    fn speed(&self, i: usize, now: f64) -> f64 {
+        let Some(last) = self.trail.last() else { return 0.0 };
+        let (mut from, turn) = (last, TURN * self.ratio);
+        for t in self.trail.iter().rev() {
+            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
+            // Until it's clear which way it went, whatever is furthest off.
+            if gone.abs() < turn { if (last.1[i] - t.1[i]).abs() >= gone.abs() { from = t } }
+            else if gone * more >= 0.0 { from = t }
+            else if more.abs() > turn { break }
+        }
+        if last.0 - from.0 >= 8.0 { (last.1[i] - from.1[i]) / (now - from.0) } else { 0.0 }
+    }
+    fn pull(&mut self, by: [f64; 2], now: f64) {
+        self.note(by, now);
         let mut to = [None; 2];
         for (i, a) in self.ways() {
             self.raw[i] += by[i];
@@ -270,22 +294,30 @@ impl Fling {
         }
         self.show(to);
     }
-    /// The same by the scroll bar: further for each pixel, and never past an edge. The bar stays with the pointer,
-    /// and the list goes to where that is in it.
-    pub fn drag_bar(&mut self, axis: Axis, by: f32, now: f64) {
+    /// The same by the scroll bar: further for each pixel. The bar stays with the pointer, and the list goes to where that
+    /// is in it. Past an edge it gives a little to a finger, and not at all to a mouse.
+    pub fn drag_bar(&mut self, axis: Axis, by: f32, touch: bool, now: f64) {
         untrack(|| {
             self.keep_up();
             let Some((_, size, ratio)) = thumb(&self.el, axis, 0.0) else { return };
             let (i, room) = (axis as usize, (self.el.size(axis) - size) as f64);
             let grabbed = *clocks().grabbed.peek();
-            let at = (grabbed.at + by as f64).clamp(0.0, room);
-            clocks().grabbed.set(Grabbed { at, ..grabbed });
+            let pulled = grabbed.at + by as f64;
+            let at = pulled.clamp(0.0, room);
+            clocks().grabbed.set(Grabbed { at: if touch { pulled } else { at }, ..grabbed });
             self.ratio = ratio;
-            let mut to = [0.0; 2];
-            to[i] = at * ratio - self.raw[i];
-            self.pull(to, now);
+            let mut moved = [0.0; 2];
+            moved[i] = by as f64 * ratio;
+            self.note(moved, now);
             // The end is wherever the list turns out to end.
-            if at == room { move_to(&self.el, axis, f64::INFINITY); self.raw[i] = raw(&self.el, axis); self.shown[i] = self.raw[i] }
+            move_to(&self.el, axis, if at == room { f64::INFINITY } else { at * ratio });
+            let edge = raw(&self.el, axis);
+            (self.raw[i], self.shown[i]) = (edge, edge);
+            if touch && pulled != at {
+                let mut to = [None; 2];
+                to[i] = Some(edge + (pulled - at).signum() * band((pulled - at).abs(), self.el.size(axis) as f64) * BAR_GIVE);
+                self.show(to);
+            }
         })
     }
     pub fn release(&mut self, now: f64) {
@@ -293,10 +325,11 @@ impl Fling {
         let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         untrack(|| for (i, a) in self.ways() {
-            let v = match (self.trail.first(), self.trail.last()) { (Some(a), Some(b)) if b.0 - a.0 >= 8.0 => (b.1[i] - a.1[i]) / (now - a.0), _ => 0.0 };
-            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
-            self.velocity[i] = (v / self.ratio).clamp(-FASTEST, FASTEST);
             self.raw[i] = raw(&self.el, a);
+            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
+            let v = (self.speed(i, now) / self.ratio).clamp(-FASTEST, FASTEST);
+            let out = if v < 0.0 { self.raw[i] <= 0.0 } else { self.raw[i] >= max(&self.el, a) };
+            self.velocity[i] = if out && self.ratio != 1.0 { v.clamp(-BAR_FASTEST, BAR_FASTEST) } else { v };
             self.shown[i] = self.raw[i];
         });
         self.held = false;
@@ -320,13 +353,13 @@ impl Fling {
     fn step_along(&mut self, i: usize, a: Axis, dt: f64) -> bool {
         let (max, raw, velocity) = (max(&self.el, a), &mut self.raw[i], &mut self.velocity[i]);
         let edge = raw.clamp(0.0, max);
-        if *raw != edge {
-            const STIFF: f64 = 0.012;
+        // Thrown back in faster than the spring would bring it, it glides on past the edge.
+        let thrown = *velocity * (*raw - edge) < 0.0 && velocity.abs() > STIFF * (*raw - edge).abs();
+        if *raw != edge && !thrown {
             let (x, decay) = (*raw - edge, libm::exp(-STIFF * dt));
             let c = *velocity + STIFF * x;
             *velocity = (*velocity - STIFF * c * dt) * decay;
             let next = (x + c * dt) * decay;
-            // Settle at the edge rather than crossing back over it.
             *raw = if next.abs() < 0.3 || next * x < 0.0 { edge } else { edge + next };
             *raw != edge
         } else {

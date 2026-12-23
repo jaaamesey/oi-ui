@@ -144,6 +144,76 @@ fn the_scroll_bar_can_be_dragged() {
     assert!(top(&h) < at && top(&h) > at - 200.0);
 }
 
+/// Pulled past the edge and flicked back in one motion, a list goes on the way it was flicked, from either end.
+#[test]
+fn a_flick_back_from_past_the_edge_keeps_going() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..300).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
+    for (way, pulls, flicks) in [(1.0, 12, 4), (1.0, 3, 3), (1.0, 12, 2), (-1.0, 12, 4), (-1.0, 3, 3)] {
+        h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: -1e6 * way });
+        h.wait(1000.0);
+        let rest = top(&h);
+        let mut y = 300.0;
+        h.send(Down { id: 1, x: 100.0, y, touch: true, shift: false });
+        for i in 0..pulls + flicks { y += if i < pulls { 15.0 * way } else { -20.0 * way }; h.wait(16.0); h.send(Move { id: 1, x: 100.0, y, touch: true }) }
+        h.send(Up { id: 1, x: 100.0, y, touch: true });
+        h.wait(3000.0);
+        let gone = (rest - top(&h)) * way;
+        assert!(gone > 250.0, "way {way}, pulled {pulls}, flicked {flicks}: went {gone}");
+    }
+    // The finger rolling back a little as it lifts doesn't turn the flick round, or stop it.
+    h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy: -1e6 });
+    let rest = top(&h);
+    h.send(Down { id: 1, x: 100.0, y: 300.0, touch: true, shift: false });
+    for y in [280.0, 260.0, 240.0, 220.0, 222.0] { h.wait(16.0); h.send(Move { id: 1, x: 100.0, y, touch: true }) }
+    h.send(Up { id: 1, x: 100.0, y: 222.0, touch: true });
+    h.wait(3000.0);
+    assert!(rest - top(&h) > 400.0, "went {}", rest - top(&h));
+}
+
+/// A finger can pull the scroll bar a little past its ends, or throw it there, and it comes back. A mouse can't.
+#[test]
+fn the_scroll_bar_gives_a_little_at_the_ends() {
+    use oi_ui::stage::Event::*;
+    let mut h = open(400.0, &(0..60).map(|i| format!("-{i}")).collect::<Vec<_>>().join("\n"));
+    let top = |h: &oi_ui::headless::Harness| h.get("todos").rect.y;
+    let start = top(&h);
+    for touch in [true, false] {
+        let grab = |h: &mut oi_ui::headless::Harness| {
+            // It shows once there's been some scrolling.
+            for dy in [40.0, -1e6] { h.send(Wheel { x: 200.0, y: 300.0, dx: 0.0, dy }) }
+            h.send(Down { id: 1, x: 394.0, y: 12.0, touch, shift: false });
+            h.wait(200.0);
+        };
+        grab(&mut h);
+        for y in [-20.0, -60.0, -100.0] { h.wait(16.0); h.send(Move { id: 1, x: 394.0, y, touch }) }
+        let past = top(&h) - start;
+        if touch { assert!(past > 8.0 && past < 40.0, "pulled {past} past the top") } else { assert_eq!(past, 0.0) }
+        h.send(Up { id: 1, x: 394.0, y: -100.0, touch });
+        let mut most = 0.0f32;
+        for _ in 0..80 { h.wait(16.0); most = most.max(top(&h) - start) }
+        assert!(most < 80.0, "came {most} past the top");
+        assert_eq!(top(&h), start, "and comes back");
+
+        // Thrown at the bottom.
+        grab(&mut h);
+        h.send(Move { id: 1, x: 394.0, y: 5000.0, touch });
+        h.wait(300.0);
+        h.send(Up { id: 1, x: 394.0, y: 5000.0, touch });
+        h.wait(1500.0);
+        let end = top(&h);
+        grab(&mut h);
+        let bottom = h.stage.window.peek().h;
+        for i in 1..=8 { h.wait(16.0); h.send(Move { id: 1, x: 394.0, y: 12.0 + bottom * i as f32 / 8.0, touch }) }
+        h.send(Up { id: 1, x: 394.0, y: 12.0 + bottom, touch });
+        let mut most = end - top(&h);
+        for _ in 0..120 { h.wait(16.0); most = most.max(end - top(&h)) }
+        if touch { assert!(most > 8.0 && most < 90.0, "thrown {most} past the end") } else { assert!(most <= 0.0, "{most}") }
+        assert_eq!(top(&h), end, "and comes back");
+    }
+}
+
 /// The promise the layout rests on, held to a whole app: whatever happens, no value is worked out twice for one frame.
 #[test]
 fn nothing_is_solved_twice_in_a_frame() {
