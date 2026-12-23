@@ -169,6 +169,8 @@ impl Stage {
             batch(|| ());
             self.frame.peek();
             self.forget_removed();
+            let typed = crate::inserted();
+            if let Some(f) = &self.focus { typed.iter().for_each(|t| f.insert(t)) }
             let wanted = input::take_request();
             if let Some(el) = &wanted && !self.is_focused(el) {
                 if !acting && self.window.peek().touch { write(el.style.focus(), false); continue }
@@ -410,6 +412,8 @@ impl Stage {
 
     /// Focuses the nearest focusable thing on the path, or nothing.
     fn focus_target(&mut self, path: &[Rc<El>]) {
+        // Something that says it can't have focus leaves it where it is, like a key beside a text field.
+        if path.iter().take_while(|e| !is_focusable(e)).any(|e| e.style.on_click().is_some() && !val(e.style.focusable(), true)) { return }
         let el = path.iter().find(|e| is_focusable(e)).cloned();
         self.set_focus(el, false)
     }

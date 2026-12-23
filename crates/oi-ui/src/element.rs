@@ -84,7 +84,7 @@ impl<T> Clone for On<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for On<T> {}
 impl<T> On<T> {
     pub fn with(f: impl Fn(T) + 'static) -> Self { On(Signal::new(Rc::new(f))) }
-    pub fn call_with(self, v: T) { let f = self.0.peek(); batch(|| untrack(|| f(v))) }
+    pub fn call_with(self, v: impl Into<T>) { let (f, v) = (self.0.peek(), v.into()); batch(|| untrack(|| f(v))) }
 }
 impl On {
     pub fn new(f: impl Fn() + 'static) -> Self { Self::with(move |()| f()) }

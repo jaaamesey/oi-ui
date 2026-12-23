@@ -1,9 +1,13 @@
 //! The default components, written with the same `ui!` apps use. Copy one to change it.
 use crate::prelude::*;
+use alloc::{format, string::String, vec::Vec};
 
 /// How loud a button is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Look { Filled, Soft, Plain, Danger }
+
+/// 1 to however many lines there are, against the right.
+fn numbers(text: &str) -> Str { let n = text.matches('\n').count() + 1; let wide = format!("{n}").len().max(2); (1..n + 1).map(|i| format!("{i:>wide$}\n")).collect::<String>().trim_end().into() }
 
 const CHECK: &str = "M5 12.5 L10 17.5 L19 7.5";
 
@@ -68,6 +72,32 @@ ui! {
                 <stroke w=0.5 color={pal.edge_strong.mix(pal.primary, on)} />
             </>
             <FocusRing on={ring} />
+        </>
+
+    /// A few choices in a row, one of them on. Writes through to the signal it's given.
+    Tabs(names: Vec<Str>, value: Str, on_change: On = || {}) =
+        <h role=list gap=0.5 pad=0.5 r=full bg=surface_high>
+            for name in names key name { <Tab name={name} on={name == value} onClick={|| { value = name; on_change() }} /> }
+        </>
+    Tab(name: Str, on: bool, on_click: On) =
+        pal := use_ctx(Palette)
+        hovered := false
+        ring := false
+        <h role=radio checked={on} label={name} px=3 h=7 r=full justify=center onClick={on_click} hover={hovered} focusRing={ring}
+            bg={if on { pal.surface } else { Color::CLEAR }} shadow={if on { 0.5 } else { 0.0 }} ink={if on || hovered { pal.on_surface } else { pal.on_surface_dim }}>
+            <text style=label nowrap>{name}</>
+            <FocusRing on={ring} />
+        </>
+
+    /// Code to edit, its lines numbered and scrolling sideways rather than wrapping. `inks` colours it and
+    /// `marks` underlines it.
+    CodeEditor(value: Str, label: Str = "Code", selection: (usize, usize) = (0, 0), focused = false, inks: Inks = Inks::default(), marks: Marks = Marks::default(), on_enter: On = || {}) =
+        room := space.h
+        <v scroll h=fill bg=surface ink=on_surface style=code>
+            <h align=start min_h={room} py=3 gap=3>
+                <text pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
+                <textarea value={value} selection={selection} label={label} w=fill min_h={room - 6} nowrap indent="    " inks={inks} marks={marks} focus={focused} onEnter={on_enter} />
+            </>
         </>
 
     /// Shows which control the keyboard is on. Takes its container's shape.

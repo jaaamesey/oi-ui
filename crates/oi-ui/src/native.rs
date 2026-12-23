@@ -166,6 +166,7 @@ fn stored(key: &str) -> Option<PathBuf> {
 pub fn load(key: &str) -> Option<Str> {
     STORE.with(|s| s.borrow().get(key).cloned()).or_else(|| std::fs::read_to_string(stored(key)?).ok().map(Into::into))
 }
+pub fn forget(key: &str) { STORE.with(|s| s.borrow_mut().remove(key)); if let Some(file) = stored(key) { let _ = std::fs::remove_file(file); } }
 pub fn save(key: &str, value: &str) {
     if STORE.with(|s| s.borrow_mut().insert(key.into(), value.into())).is_some_and(|old| *old == *value) { return }
     let Some(file) = stored(key) else { return };

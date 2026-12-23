@@ -80,6 +80,7 @@ pub(crate) fn warn(message: &str) { dom::console::warn_1(&format!("oi-ui: {messa
 
 fn store() -> Option<dom::Storage> { window().local_storage().ok().flatten() }
 pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::into) }
+pub fn forget(key: &str) { if let Some(s) = store() { let _ = s.remove_item(key); } }
 pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
 
 /// Runs an app over the whole page. `launch!` calls this.
