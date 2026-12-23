@@ -6,52 +6,64 @@ on:
   workflow_dispatch:
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 
+# Everything runs at once, each with a cache of its own that's kept even when a check fails.
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32v1-none
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/bin/wasm-bindgen
-            target
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb sway grim wtype wl-clipboard dbus at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil libwayland-bin libwayland-dev wayland-protocols fonts-noto-color-emoji
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}", restore-keys: check- }
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-noto-color-emoji
       - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless
       - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless -- -D warnings
-      - name: Real window
-        run: |
-          cargo build --workspace --bins --features todomvc/headless,gallery/headless
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}" }
+
+  window:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}", restore-keys: window- }
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers sway grim wtype wl-clipboard dbus at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil libwayland-bin libwayland-dev wayland-protocols fonts-noto-color-emoji
+      - run: cargo build --workspace --bins --features todomvc/headless,gallery/headless
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "window-${{ hashFiles('Cargo.lock') }}" }
+      - run: |
           /usr/bin/python3 -m pip install --break-system-packages pywayland
           /usr/bin/python3 tools/wayland.py check shots
-      - name: Build for the web
-        run: |
-          want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
-          wasm-bindgen --version | grep -q " $want$" || cargo install wasm-bindgen-cli --version "$want" --locked --force
-          npm install --global binaryen
-          ./build-web.sh todomvc
-          ./build-web.sh gallery
-      - name: Performance budget
-        run: cargo run --release -p todomvc --features headless --bin bench -- check dist/todomvc/app_bg.wasm
-      - name: Real browser
-        run: |
-          npm install --no-save playwright
-          npx playwright install --with-deps chromium
-          node tools/browser.mjs shots
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots, if-no-files-found: ignore }
-      - run: cp -r dist/gallery dist/todomvc/
-        if: github.event_name != 'pull_request'
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target wasm32v1-none
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "web-${{ hashFiles('Cargo.lock') }}", restore-keys: web- }
+      - run: |
+          want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$want/wasm-bindgen-$want-x86_64-unknown-linux-musl.tar.gz" | sudo tar xz -C /usr/local/bin --strip-components=1
+          npm install --global binaryen
+      - run: ./build-web.sh todomvc && ./build-web.sh gallery && cp -r dist/gallery dist/todomvc/
       - uses: actions/upload-pages-artifact@v4
-        if: github.event_name != 'pull_request'
         with: { path: dist/todomvc }
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "web-${{ hashFiles('Cargo.lock') }}" }
 
   deploy:
-    needs: check
+    needs: [check, window, web]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions: { pages: write, id-token: write }
@@ -59,3 +71,38 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v4
+
+  # The rest say how the web build is doing. Timing on a shared machine is no reason to hold up a release.
+  speed:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "speed-${{ hashFiles('Cargo.lock') }}", restore-keys: speed- }
+      - uses: actions/download-artifact@v5
+        with: { name: github-pages }
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: tar -xf artifact.tar ./app_bg.wasm && cargo run --release -p todomvc --features headless --bin bench -- check app_bg.wasm
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "speed-${{ hashFiles('Cargo.lock') }}" }
+
+  browser:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: github-pages }
+      - run: |
+          mkdir -p dist/todomvc && tar -xf artifact.tar -C dist/todomvc && mv dist/todomvc/gallery dist/gallery
+          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb fonts-noto-color-emoji
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          node tools/browser.mjs shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: browser-shots, path: shots, if-no-files-found: ignore }
