@@ -62,15 +62,43 @@ jobs:
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "web-${{ hashFiles('Cargo.lock') }}" }
 
+  # The compiler takes longest, so it doesn't hold up the rest of the web build. It compiles the examples, which tests it.
+  repl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target wasm32v1-none
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "repl-${{ hashFiles('Cargo.lock', 'tools/repl-kit/build.py') }}", restore-keys: repl- }
+      - run: |
+          want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$want/wasm-bindgen-$want-x86_64-unknown-linux-musl.tar.gz" | sudo tar xz -C /usr/local/bin --strip-components=1
+          npm install --global binaryen
+      - run: tools/repl-kit/build.py && ./build-web.sh repl
+      - uses: actions/upload-artifact@v4
+        with: { name: repl, path: dist/repl, if-no-files-found: error }
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "repl-${{ hashFiles('Cargo.lock', 'tools/repl-kit/build.py') }}" }
+
   deploy:
-    needs: [check, window, web]
+    needs: [check, window, web, repl]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions: { pages: write, id-token: write }
     environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
     steps:
+      - uses: actions/download-artifact@v5
+        with: { name: github-pages }
+      - uses: actions/download-artifact@v5
+        with: { name: repl, path: site/repl }
+      - run: tar -xf artifact.tar -C site
+      - uses: actions/upload-pages-artifact@v4
+        with: { name: site, path: site }
       - id: deploy
         uses: actions/deploy-pages@v4
+        with: { artifact_name: site }
 
   # The rest say how the web build is doing. Timing on a shared machine is no reason to hold up a release.
   speed:
@@ -91,12 +119,14 @@ jobs:
         with: { path: "~/.cargo/registry\ntarget", key: "speed-${{ hashFiles('Cargo.lock') }}" }
 
   browser:
-    needs: web
+    needs: [web, repl]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with: { name: github-pages }
+      - uses: actions/download-artifact@v5
+        with: { name: repl, path: dist/repl }
       - run: |
           mkdir -p dist/todomvc && tar -xf artifact.tar -C dist/todomvc && mv dist/todomvc/gallery dist/gallery
           sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb fonts-noto-color-emoji
