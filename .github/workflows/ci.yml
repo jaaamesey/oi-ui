@@ -55,7 +55,12 @@ jobs:
           want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
           curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$want/wasm-bindgen-$want-x86_64-unknown-linux-musl.tar.gz" | sudo tar xz -C /usr/local/bin --strip-components=1
           npm install --global binaryen
-      - run: ./build-web.sh todomvc && ./build-web.sh gallery && cp -r dist/gallery dist/todomvc/
+      # The REPL's compiler builds beside the rest, in a target directory of its own.
+      - run: |
+          tools/repl-kit/build.py & kit=$!
+          ./build-web.sh todomvc && ./build-web.sh gallery && ./build-web.sh repl
+          wait $kit
+          cp -r dist/gallery dist/repl dist/todomvc/
       - uses: actions/upload-pages-artifact@v4
         with: { path: dist/todomvc }
       - uses: actions/cache/save@v4

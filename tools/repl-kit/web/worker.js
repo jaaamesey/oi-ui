@@ -1,0 +1,70 @@
+// The compiler's own thread: fetches it, keeps it, and gives it one program at a time.
+import { loadRustc } from "./rustc.js";
+import { createBrowserWorker } from "./kit/kernel/browser-host.js";
+
+// rustc needs 120 to 260 MiB. What it may grow to is reserved up front, which is free but in Safari and on phones.
+const { userAgent, deviceMemory = 8 } = navigator;
+const safari = /AppleWebKit/.test(userAgent) && !/Chrome\/|Chromium\//.test(userAgent);
+const phone = /Android|iPhone|iPod|Mobi/.test(userAgent);
+const thrifty = safari || phone || deviceMemory < 4;
+const limits = (phone ? [384, 256] : thrifty ? [768, 512, 384, 256] : [1024, 512]).map((mib) => mib * 16);
+
+const base = new URL("./kit/", import.meta.url);
+const kit = fetch(new URL("kit.json", base), { cache: "no-cache" }).then((r) => r.json());
+let done = 0, total = 0;
+const tell = (stage) => postMessage({ progress: { stage, done, total } });
+
+/** A file of the kit's. The big ones are named by what's in them, so one that's been here before is never fetched again. */
+async function read(name) {
+  const url = new URL(name, base), kept = name.endsWith(".lzma") && (await caches.open("oi-repl").catch(() => null));
+  const had = kept && (await kept.match(url));
+  const response = had || (await fetch(url));
+  if (!response.ok) throw new Error(`${name}: ${response.status}`);
+  if (!kept) return response.arrayBuffer();
+  const bytes = new Uint8Array((await kit).packs.find((p) => p.url === name).size);
+  let at = 0;
+  for await (const piece of pieces(response.body)) { bytes.set(piece, at); at += piece.length; done += piece.length; tell(had ? "Starting the compiler" : "Downloading the compiler") }
+  if (at !== bytes.length) throw new Error(`${name} stopped arriving`);
+  // Full disks and private windows may refuse, which only means fetching it again.
+  if (!had) kept.put(url, new Response(bytes)).catch(() => {});
+  return bytes;
+}
+async function* pieces(body) { const r = body.getReader(); for (let p; !(p = await r.read()).done; ) yield p.value }
+
+async function load() {
+  const { packs } = await kit;
+  total = packs.reduce((n, p) => n + p.size, 0);
+  const ready = await loadRustc({
+    packs, read, limits, createWorker: createBrowserWorker,
+    pool: thrifty ? 0 : 4,
+    // Safari can't stop a thread that's busy, nor free its memory, so there they run on to their next system call.
+    retireTimeout: safari ? null : 1000,
+  });
+  if (!thrifty) ready.kernel.keepWarm(ready.rustc);
+  // Older versions of the big files.
+  const kept = await caches.open("oi-repl").catch(() => null);
+  for (const r of (await kept?.keys()) ?? []) if (!packs.some((p) => r.url.endsWith(p.url))) kept.delete(r);
+  return ready;
+}
+
+let ready, wanted, running, busy = false;
+onmessage = async ({ data }) => {
+  wanted = data;
+  // What it's working on is out of date. Safari has to let it finish.
+  if (running && !safari) (await ready).kernel.kill(running);
+  if (busy) return;
+  busy = true;
+  while (wanted) {
+    const { id, source } = wanted;
+    try {
+      const { compile } = await (ready ??= load());
+      if (wanted.id !== id) continue;
+      tell("Compiling");
+      const result = await compile(source, (p) => { running = p });
+      if (wanted.id === id) { wanted = null; postMessage({ id, result }) }
+    } catch (e) { if (wanted?.id === id) { wanted = null; postMessage({ id, error: String(e?.message ?? e) }) } }
+    if (!running) ready = undefined; // It didn't load; next time may go better.
+    running = undefined;
+  }
+  busy = false;
+};

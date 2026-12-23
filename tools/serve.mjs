@@ -12,7 +12,7 @@ export async function serve(dir) {
     const path = q.url.split("?")[0].replace(/\/$/, "/index.html");
     try {
       const body = await readFile(join(dir, path));
-      r.writeHead(200, { "content-type": types[path.split(".").pop()] ?? "text/plain" }).end(body);
+      r.writeHead(200, { "content-type": types[path.split(".").pop()] ?? "text/plain", "access-control-allow-origin": "*" }).end(body);
     } catch { r.writeHead(404).end() }
   });
   await new Promise((ok) => server.listen(0, ok));
