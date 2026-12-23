@@ -17,9 +17,16 @@
   html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #f4f3fa; -webkit-text-size-adjust: none }
   @media (prefers-color-scheme: dark) { html, body { background: #111117 } }
 </style>
-<iframe id="preview" title="Preview" src="./preview.html" sandbox="allow-scripts" hidden></iframe>
+<!-- What people share runs in here, so it gets nothing of this site's: never add allow-same-origin. It's written out in place because
+     only then does the page's permission to share memory cover it. -->
+<iframe id="preview" title="Preview" sandbox="allow-scripts" hidden srcdoc='<!doctype html><html lang="en"><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Preview</title>
+  <style>html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none }</style>
+  <script type="module" src="./preview.js"></script>'></iframe>
 <script type="module">
+  import { isolate } from "./isolate.js";
   import init, { oi } from "./app.js";
+  await isolate().catch(() => {});
   const app = await init();
   app.oi_main();
   window.oi = oi; // Text views of the interface, for agents: oi("see"), oi("tree"), oi("why #12.w")
