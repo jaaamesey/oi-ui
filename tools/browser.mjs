@@ -97,7 +97,11 @@ try {
   await shot(phone.page, "web-phone");
   // Pinching in enlarges the picture and nothing else: same layout, still usable, and back out again.
   const cdp = await phone.page.context().newCDPSession(phone.page);
-  const pinch = (scaleFactor) => cdp.send("Input.synthesizePinchGesture", { x: 195, y: 300, scaleFactor });
+  // The gesture's fingers have to stay inside what's visible, which shrinks while zoomed.
+  const pinch = async (scaleFactor) => {
+    const [x, y] = await phone.page.evaluate(() => [visualViewport.width / 2, visualViewport.height / 2]);
+    await cdp.send("Input.synthesizePinchGesture", { x, y, scaleFactor });
+  };
   const zoom = () => phone.page.evaluate(() => visualViewport.scale);
   const before = await phone.see();
   await pinch(2);
@@ -105,7 +109,7 @@ try {
   await shot(phone.page, "web-zoomed");
   assert.equal(await phone.see(), before);
   await pinch(0.3);
-  assert.equal(await zoom(), 1);
+  await until(async () => (await zoom()) === 1, "and back out");
   assert.equal(await phone.see(), before);
   // Phones take the graphics device from tabs in the background.
   await phone.page.evaluate(() => window.oi("lose"));
