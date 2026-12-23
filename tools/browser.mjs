@@ -269,9 +269,9 @@ try {
   assert.match(await phone.see(), /"1 left"/);
   const text = phone.page.getByText("Water the plants", { exact: true });
   await phone.page.evaluate(() => addEventListener("touchend", () => { window.before = window.focused }, { capture: true }));
-  // Found once, as looking again on a slow machine can take longer than a double tap may.
-  const spot = await phone.centre(text);
-  await phone.page.touchscreen.tap(...spot); await phone.page.touchscreen.tap(...spot);
+  // Sent all at once, as waiting for each to be done on a slow machine can take longer than a double tap may.
+  const [tx, ty] = await phone.centre(text), fingers = await phone.page.context().newCDPSession(phone.page);
+  await Promise.all(["touchStart", "touchEnd", "touchStart", "touchEnd"].map((type) => fingers.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchStart" ? [{ x: tx, y: ty }] : [] })));
   // This field didn't exist when the finger landed, so focus has to come from inside the touch.
   assert(await phone.page.evaluate(() => window.focused > window.before), "focused during touchend");
   const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
