@@ -281,3 +281,39 @@ fn a_fill_in_a_scroller_takes_the_rest_of_the_view_or_more() {
         assert_eq!(h.get("Rest").rect.h, tall);
     }
 }
+
+/// Sizes sign up for what they read, and only for what they read the last time.
+#[test]
+fn a_size_forgets_what_it_no_longer_reads() {
+    ui! { Either(first: bool, a: Num, b: Num) = <h w=100 h=10><v w={if first { Len::U(a.0) } else { Len::U(b.0) }} h=1 /><v w=fill h=1 /></> }
+    let (first, a, b) = oi_ui::reactive::root(|| (Signal::new(true), Signal::new(Num(10.0)), Signal::new(Num(20.0))));
+    let mut h = show(800.0, 600.0, move || oi_ui::element::component(Either::props().first(first).a(a).b(b)));
+    let mut widths = |f: &dyn Fn()| { let before = computed(); f(); h.wait(0.0); (boxes(&h)[1][2], computed() - before > 0) };
+    let unit = 4.0;
+    assert_eq!(widths(&|| b.set(Num(30.0))), (10.0 * unit, false));
+    assert_eq!(widths(&|| first.set(false)), (30.0 * unit, true));
+    assert_eq!(widths(&|| a.set(Num(15.0))), (30.0 * unit, false));
+    assert_eq!(widths(&|| b.set(Num(5.0))), (5.0 * unit, true));
+    assert_eq!(widths(&|| first.set(true)), (15.0 * unit, true));
+    assert_eq!(widths(&|| a.set(Num(12.0))), (12.0 * unit, true));
+}
+
+/// Whatever comes, goes, moves or swaps places, what differs is inside what's redrawn.
+#[test]
+fn damage_covers_every_difference() {
+    use oi_ui::paint::{Clip, Cmd, Rect, damage};
+    let screen = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+    let items = std::rc::Rc::new(vec![]);
+    let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0 }, opacity: 1.0, bounds: r } };
+    let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 100.0)).collect();
+    let with = |f: &dyn Fn(&mut Vec<Cmd>)| { let mut new = old.clone(); f(&mut new); damage(&old, &new, screen) };
+    let at = |d: &[Rect], xs: &[f32]| { let mut got: Vec<f32> = d.iter().map(|r| r.x).collect(); got.sort_by(f32::total_cmp); assert_eq!(got, xs) };
+    at(&with(&|_| {}), &[]);
+    at(&with(&|n| n[2] = cmd(2, 250.0)), &[200.0, 250.0]);
+    at(&with(&|n| n.insert(3, cmd(9, 250.0))), &[250.0]);
+    at(&with(&|n| { n.remove(3); }), &[300.0]);
+    at(&with(&|n| { n.remove(0); n[4] = cmd(5, 700.0) }), &[0.0, 500.0, 700.0]);
+    at(&with(&|n| { n.pop(); n.insert(0, cmd(9, 900.0)) }), &[500.0, 900.0]);
+    at(&with(&|n| n.clear()), &[0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
+    assert_eq!(with(&|n| n.swap(1, 4)), [screen]);
+}

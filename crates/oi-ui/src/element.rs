@@ -118,18 +118,23 @@ macro_rules! props {
         /// One prop that was set.
         #[allow(non_camel_case_types)]
         pub enum Prop { $($name(Val<$t>),)* $($handler($h)),* }
+        /// One bit for each prop.
+        #[allow(non_camel_case_types)]
+        enum Bit { $($name,)* $($handler),* }
+        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
         /// Collects props while an element is written.
         impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
         impl Style {
-            $(pub fn $name(&self) -> Option<&Val<$t>> { self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
-            $(pub fn $handler(&self) -> Option<$h> { self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
+            $(pub fn $name(&self) -> Option<&Val<$t>> { if self.1 & 1 << Bit::$name as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
+            $(pub fn $handler(&self) -> Option<$h> { if self.1 & 1 << Bit::$handler as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
         }
     };
 }
 #[derive(Default)]
 pub struct Props(Vec<Prop>);
 /// The props an element was given. Most have a handful out of dozens, so only those are stored.
-pub struct Style(Box<[Prop]>);
+/// The bits say which, as layout mostly asks for ones that aren't there.
+pub struct Style(Box<[Prop]>, u128);
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
@@ -206,7 +211,7 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
-    let style = Style(props.0.into_boxed_slice());
+    let style = { let bits = props.0.iter().fold(0, |b, p| b | p.bit()); Style(props.0.into_boxed_slice(), bits) };
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
     let el = Rc::new(El {

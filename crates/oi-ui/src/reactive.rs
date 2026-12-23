@@ -68,6 +68,9 @@ struct Node {
     running: bool,
     /// Owns what's in one row of a `for`, and whether the app has written to any of that since. On an effect, whether it ever ran.
     row: bool, touched: bool,
+    /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
+    /// differs from last time. Layout and the frame are, and it hardly ever does.
+    steady: bool,
     state: State,
     name: &'static str,
     value: Option<Value>,
@@ -116,6 +119,11 @@ struct Runtime {
     free: Vec<u32>,
     observer: Option<Id>,
     owner: Option<Id>,
+    /// What the steady ones have read so far, those running inside others after them, and where the observer's begin if it's one.
+    steady: Option<usize>,
+    reads: Vec<Id>,
+    /// Room for `stale`, which runs for every value that changes.
+    todo: Vec<(Id, State)>,
     /// Nodes being evaluated right now, outermost first.
     stack: Vec<Id>,
     effects: VecDeque<Id>,
@@ -149,7 +157,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, state, name, value, compute,
+            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), state, name, value, compute,
             sources: SmallVec::new(), subs: Subs::Few(SmallVec::new()), owner, owned: Vec::new(), rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -160,21 +168,25 @@ impl Runtime {
         id
     }
     fn stale(&mut self, mut todo: Vec<(Id, State)>) {
+        self.spread(&mut todo);
+        self.todo = todo;
+    }
+    fn spread(&mut self, todo: &mut Vec<(Id, State)>) {
         while let Some((id, state)) = todo.pop() {
             let Some(n) = self.try_node(id) else { continue };
             if n.state >= state { continue }
             let was_clean = n.state == State::Clean;
             n.state = state;
             if was_clean {
-                n.subs.mark(State::Check, &mut todo);
+                n.subs.mark(State::Check, todo);
                 if n.effect { self.effects.push_back(id) }
             }
         }
     }
     fn changed(&mut self, id: Id) {
-        let mut todo = Vec::new();
+        let mut todo = core::mem::take(&mut self.todo);
         self.node(id).subs.mark(State::Dirty, &mut todo);
-        if !todo.is_empty() { self.stale(todo) }
+        self.stale(todo)
     }
     /// Remembers that the rows around a node have state worth keeping.
     fn touch(&mut self, id: Id) {
@@ -188,13 +200,35 @@ impl Runtime {
     }
     fn track(&mut self, id: Id) {
         let Some(o) = self.observer else { return };
+        if let Some(from) = self.steady {
+            // The same thing is often asked for a few times in a row.
+            if !self.reads[from..].iter().rev().take(4).any(|r| *r == id) { self.reads.push(id) }
+            return
+        }
         if o != id && self.node(id).subs.insert(o) { self.node(o).sources.push(id) }
+    }
+    /// Subscribes a steady node to what it read since `from`, and to nothing else.
+    fn subscribe(&mut self, id: Id, from: usize) {
+        let Some(old) = self.try_node(id).map(|n| core::mem::take(&mut n.sources)) else { return self.reads.truncate(from) };
+        if old[..] == self.reads[from..] { self.node(id).sources = old; return self.reads.truncate(from) }
+        let new: SmallVec<[Id; 2]> = self.reads.drain(from..).collect();
+        // Mostly something came or went in one place.
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+        for s in &new[start..new.len() - end] { if let Some(n) = self.try_node(*s) { n.subs.insert(id); } }
+        // Most of what's gone has been taken apart, and needs nothing.
+        let gone: Vec<Id> = old[start..old.len() - end].iter().copied().filter(|s| self.try_node(*s).is_some()).collect();
+        let kept: BTreeSet<Id> = if gone.len() > 8 { new.iter().copied().collect() } else { BTreeSet::new() };
+        for s in &gone { if !(if gone.len() > 8 { kept.contains(s) } else { new.contains(s) }) { self.node(*s).subs.remove(id) } }
+        self.node(id).sources = new;
     }
 }
 
 /// Subscribes the running computation to `id` and brings it up to date.
 #[track_caller]
 fn read(id: Id) -> Value {
+    let ready = rt(|r| { let n = r.node(id); if n.state != State::Clean || n.running { return None } let v = n.value.clone(); r.track(id); v });
+    if let Some(v) = ready { return v }
     refresh(id);
     rt(|r| { r.track(id); r.node(id).value.clone().expect("oi-ui: signal depends on itself") })
 }
@@ -205,9 +239,14 @@ fn refresh(id: Id) {
     if state == State::Clean { return }
     if state == State::Check {
         rt(|r| { r.stack.push(id); r.node(id).running = true });
-        let sources = rt(|r| r.node(id).sources.clone());
-        for s in sources {
-            if rt(|r| r.try_node(s).is_some()) { refresh(s) } else { rt(|r| r.node(id).state = State::Dirty) }
+        let mut at = 0;
+        // Nearly all of them are up to date, so those are passed over in one go.
+        while let Some((i, s, live)) = rt(|r| {
+            let n = r.node(id).sources.len();
+            (at..n).find_map(|i| { let s = r.node(id).sources[i]; match r.try_node(s) { Some(n) if n.state == State::Clean => None, n => Some((i, s, n.is_some())) } })
+        }) {
+            at = i + 1;
+            if live { refresh(s) } else { rt(|r| r.node(id).state = State::Dirty) }
             if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Dirty)) { break }
         }
         rt(|r| { r.stack.pop(); if let Some(n) = r.try_node(id) { n.running = false; if n.state == State::Check { n.state = State::Clean } } });
@@ -217,9 +256,10 @@ fn refresh(id: Id) {
 }
 
 fn run(id: Id) {
-    reset(id);
+    let steady = rt(|r| { let steady = r.node(id).steady; if !steady { r.unsubscribe(id) } steady });
+    clear(id);
     let (compute, prev, saved) = rt(|r| {
-        let saved = (r.observer.replace(id), r.owner.replace(id));
+        let saved = (r.observer.replace(id), r.owner.replace(id), core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())));
         r.stack.push(id);
         r.computed += 1;
         #[cfg(feature = "headless")]
@@ -235,7 +275,8 @@ fn run(id: Id) {
         let n = r.node(id);
         n.running = true;
         // Up to date from here on, so an effect that writes what it read goes stale and runs again.
-        n.state = State::Clean;
+        // A steady one doesn't, and is still subscribed to what's only now being brought up to date.
+        n.state = if steady { State::Dirty } else { State::Clean };
         (n.compute.clone(), n.value.clone(), (saved, first))
     });
     let new = match compute {
@@ -244,20 +285,22 @@ fn run(id: Id) {
         Compute::By(f) => f(prev.map(Value::shared)).map(Value::Shared),
     };
     rt(|r| {
-        let ((observer, owner), first) = saved;
+        let ((observer, owner, outer), first) = saved;
+        let from = core::mem::replace(&mut r.steady, outer);
         (r.observer, r.owner) = (observer, owner);
+        if let Some(from) = from { r.subscribe(id, from) }
         r.starting -= first as u32;
         r.stack.pop();
         let Some(n) = r.try_node(id) else { return };
         n.running = false;
+        if steady { n.state = State::Clean }
         if let Some(v) = new { n.value = Some(v); r.changed(id) }
     });
 }
 
-/// Drops everything a node created and subscribed to on its last run.
-fn reset(id: Id) {
+/// Drops everything a node created on its last run.
+fn clear(id: Id) {
     let (owned, cleanups) = rt(|r| {
-        r.unsubscribe(id);
         let n = r.node(id);
         (core::mem::take(&mut n.owned), n.rare.as_mut().map(|r| core::mem::take(&mut r.cleanups)).unwrap_or_default())
     });
@@ -267,7 +310,8 @@ fn reset(id: Id) {
 
 pub(crate) fn dispose(id: Id) {
     if rt(|r| r.try_node(id).is_none()) { return }
-    reset(id);
+    rt(|r| r.unsubscribe(id));
+    clear(id);
     if let Some(mut rare) = rt(|r| r.node(id).rare.take()) { for (_, p) in core::mem::take(&mut rare.paths) { dispose(p) } }
     let dead = rt(|r| {
         let n = r.node(id);
@@ -315,7 +359,7 @@ pub(crate) fn explain(id: Id, depth: usize) -> String {
             else { "(…)".into() }
         });
         out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name));
-        if left > 0 { for s in n.sources.clone() { go(r, s, left - 1, indent + 2, out) } }
+        if left > 0 { let mut said = BTreeSet::new(); for s in n.sources.clone().into_iter().filter(|s| said.insert(*s)) { go(r, s, left - 1, indent + 2, out) } }
     }
     let mut out = String::new();
     rt(|r| go(r, id, depth, 0, &mut out));
@@ -525,6 +569,8 @@ impl<T: 'static> Signal<T> {
     pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
         Self::named(name, f).rescaled()
     }
+    /// Signs up for what it read only once it's done. For what never writes to what it reads.
+    pub(crate) fn steady(self) -> Self { rt(|r| r.node(self.id).steady = true); self }
     /// Solved again whenever what a unit is worth changes.
     pub(crate) fn rescaled(self) -> Self { rt(|r| r.node(self.id).scaled = true); self }
 
@@ -546,6 +592,7 @@ impl<T: 'static> Signal<T> {
         if rt(|r| r.node(self.id).state != State::Clean) { refresh(self.id) }
         rt(|r| {
             r.writes += 1;
+            debug_assert!(!r.reads.contains(&self.id), "written to by layout or paint that read it: {}", r.node(self.id).name);
             if ours && r.starting == 0 { r.touch(self.id) }
             r.node(self.id).value = Some(Value::Shared(value));
             r.changed(self.id);

@@ -159,10 +159,11 @@ const SLACK: f64 = 64.0;
 struct Walk<'a> { x: f64, y: f64, clip: Clip, opacity: f32, out: &'a mut Frame }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
-pub fn walk(root: &Rc<El>) -> Frame {
+/// `last` is how much the frame before had, as this one will have much the same.
+pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
-    let mut out = Frame::default();
+    let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1) };
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     visit(root, Walk { x: 0.0, y: 0.0, clip: Clip { rect, shape: rect, r: 0.0 }, opacity: 1.0, out: &mut out });
     out
@@ -216,8 +217,15 @@ fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
 /// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     const MAX_RECTS: usize = 8;
-    let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
     let mut dirty: Vec<Rect> = Vec::new();
+    // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
+    let start = old.iter().zip(new).take_while(|(o, c)| o.id == c.id).count();
+    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(o, c)| o.id == c.id).count();
+    let (old, before_end) = old.split_at(old.len() - end);
+    let (new, after_end) = new.split_at(new.len() - end);
+    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { if !o.same(c) { dirty.push(o.bounds); dirty.push(c.bounds) } }
+    let (old, new) = (&old[start..], &new[start..]);
+    let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
     let mut seen = 0;
     let mut last = 0;
     for c in new {
@@ -247,4 +255,4 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
 }
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Frame> { Signal::memo("frame", move |_| Some(walk(&root))) }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Frame> { Signal::memo("frame", move |last: Option<&Frame>| Some(walk(&root, last.map_or((0, 0), |f| (f.cmds.len(), f.hits.len()))))).steady() }
