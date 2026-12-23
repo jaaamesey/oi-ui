@@ -367,7 +367,7 @@ fn flush() {
             *n += 1;
             if *n > 100 {
                 rt(|r| if let Some(n) = r.try_node(e) { n.state = State::Clean });
-                warn("effects keep setting each other off, so they were stopped and everything keeps its latest value. One of them writes something that changes what it read.".into());
+                warn("infinite effect loop stopped: an effect writes to a signal that it, or another effect in the loop, reads. Signals keep their latest values.".into());
                 continue
             }
         }

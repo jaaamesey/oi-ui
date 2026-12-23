@@ -23,8 +23,8 @@ async function read(name) {
   if (!kept) return response.arrayBuffer();
   const bytes = new Uint8Array((await kit).packs.find((p) => p.url === name).size);
   let at = 0;
-  for await (const piece of pieces(response.body)) { bytes.set(piece, at); at += piece.length; done += piece.length; tell(had ? "Starting the compiler" : "Downloading the compiler") }
-  if (at !== bytes.length) throw new Error(`${name} stopped arriving`);
+  for await (const piece of pieces(response.body)) { bytes.set(piece, at); at += piece.length; done += piece.length; tell(had ? "Loading compiler" : "Downloading compiler") }
+  if (at !== bytes.length) throw new Error(`${name}: download incomplete`);
   // Full disks and private windows may refuse, which only means fetching it again.
   if (!had) kept.put(url, new Response(bytes)).catch(() => {});
   return bytes;

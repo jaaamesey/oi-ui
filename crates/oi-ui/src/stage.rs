@@ -177,7 +177,7 @@ impl Stage {
             }
             if !self.frame.is_stale() && wanted.is_none() && !effects_waiting() { return }
         }
-        warn("effects keep changing the interface after every layout, so it was drawn as it stood".into());
+        warn("effects are changing the UI after every layout (possible infinite loop); drew the current state".into());
     }
 
     /// The selected text, for the clipboard.

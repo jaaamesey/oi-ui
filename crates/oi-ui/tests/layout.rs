@@ -258,7 +258,7 @@ fn an_effect_can_ask_for_room_from_the_start() {
 #[test]
 fn effects_that_set_each_other_off_are_stopped_with_a_warning() {
     let mut h = show(800.0, 600.0, mount!(Dithering));
-    assert!(warnings().iter().any(|w| w.contains("setting each other off") || w.contains("keep setting")), "{:?}", warnings());
+    assert!(warnings().iter().any(|w| w.contains("infinite effect loop")), "{:?}", warnings());
     let before = boxes(&h);
     h.wait(200.0);
     assert_eq!(boxes(&h), before, "and the picture holds still");

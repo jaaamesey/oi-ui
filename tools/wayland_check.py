@@ -101,7 +101,7 @@ def run(Desktop, shots):
         step(f"idles at {busy:.0f} ms a second, closes, and remembers")
 
         d.size, d.scale = (800, 1000), 1.5; d.output(); d.open("gallery")
-        d.get("The hills were still asleep."); d.still(); d.shot(shots / "native-pictures.png")
+        d.get("Hills at dawn."); d.still(); d.shot(shots / "native-pictures.png")
         sun = d.get("image:Dawn"); p = d.image().getpixel((round((sun[2] + sun[4] * 0.694) * 1.5), round((sun[3] + sun[5] * 0.467) * 1.5)))
         assert all(abs(a - b) < 24 for a, b in zip(p, (255, 250, 235))), f"the sun is {p}"
         step("pictures")

@@ -17,7 +17,7 @@ export async function compile(source, onProgress) {
     if (wasm && id === latest) return { wasm, errors: [] };
   }
   if (id !== latest) return { errors: [] };
-  if (!globalThis.crossOriginIsolated) throw new Error("this browser won't share memory between threads here, which the compiler needs");
+  if (!globalThis.crossOriginIsolated) throw new Error("SharedArrayBuffer isn't available. Try reloading the page, or another browser");
   if (!worker) {
     worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }) => {
@@ -27,7 +27,7 @@ export async function compile(source, onProgress) {
       waiting = null;
     };
     // Killed for its memory, most likely.
-    worker.onerror = (e) => { e.preventDefault(); waiting?.reject(new Error(e.message || "the compiler was stopped")); worker = waiting = null };
+    worker.onerror = (e) => { e.preventDefault(); waiting?.reject(new Error(e.message || "the compiler crashed, possibly out of memory")); worker = waiting = null };
   }
   return new Promise((resolve, reject) => { waiting = { id, resolve, reject, onProgress }; worker.postMessage({ id, source }) });
 }

@@ -42,11 +42,11 @@ mod run {
                 None => missing.push(name.clone()),
             }
         }
-        if !missing.is_empty() { return Err(JsValue::from_str(&format!("oi-ui doesn't have {}", missing.join(", ")))) }
+        if !missing.is_empty() { return Err(JsValue::from_str(&format!("missing from oi-ui: {}", missing.join(", ")))) }
         let imports = Object::new();
         Reflect::set(&imports, &"env".into(), &env)?;
         let instance = Instance::new(&Module::new(&Uint8Array::from(&*placed.module))?, &imports)?;
-        Reflect::get(&instance.exports(), &"oi_main".into())?.dyn_into::<Function>().map_err(|_| "The program has no `oi_ui::launch!(App)`")?.apply(&JsValue::NULL, &Array::new())?;
+        Reflect::get(&instance.exports(), &"oi_main".into())?.dyn_into::<Function>().map_err(|_| "Missing `oi_ui::launch!(App)`")?.apply(&JsValue::NULL, &Array::new())?;
         Ok(())
     }
 }

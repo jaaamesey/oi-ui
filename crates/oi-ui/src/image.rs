@@ -131,8 +131,8 @@ pub fn wanted() -> Vec<Want> { library(|l| core::mem::take(&mut l.queue)) }
 /// Hands over what was asked for, or `None` if it can't be had.
 pub fn deliver(ix: usize, got: Option<Got>) {
     if got.is_none() {
-        let name = library(|l| l.known.iter().find(|(_, i)| **i == ix).map(|(s, _)| match s { Src::At(s) => s.clone(), Src::Bytes(_) => "one that's built in".into() }));
-        crate::reactive::warn(format!("couldn't show the picture {}", name.unwrap_or_default()));
+        let name = library(|l| l.known.iter().find(|(_, i)| **i == ix).map(|(s, _)| match s { Src::At(s) => s.clone(), Src::Bytes(_) => "(embedded)".into() }));
+        crate::reactive::warn(format!("couldn't load image {}", name.unwrap_or_default()));
     }
     library(|l| {
         let Some(e) = l.all.get_mut(ix) else { return };

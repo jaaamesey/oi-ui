@@ -22,6 +22,8 @@ pub const EXAMPLES: [(&str, &str); 5] = [
 const SHARED: &str = "Shared";
 /// Where the REPL is, for links made in a window.
 const HOME: &str = "https://jaaamesey.github.io/oi-ui/repl/";
+/// Only the web has a compiler and a preview.
+const WEB: bool = cfg!(target_family = "wasm");
 /// What a phone's keyboard hides away.
 const KEYS: [&str; 13] = ["{", "}", "(", ")", "<", ">", "/", "=", ":", "\"", "|", "&", "_"];
 
@@ -95,10 +97,10 @@ ui! {
         <h px=3 py=2 gap=2 wrap>
             if wide { <text style=title color=primary role=heading>"oi"</> }
             <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={tab} />
-            if edited { <IconBtn path={BACK} label="Undo all changes to {tab}" size=8 onClick={|| source = example(tab)} /> }
+            if edited { <IconBtn path={BACK} label="Reset {tab}" size=8 onClick={|| source = example(tab)} /> }
             <h w=fill min_w={if wide { 0 } else { 75 }} justify=end gap=2>
                 if !wide { <Tabs names={["Code", "Preview"]} value={view} /> <v w=fill /> }
-                <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy a link to this" }} size=8 onClick={on_share} />
+                <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy link" }} size=8 onClick={on_share} />
                 <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
             </>
         </>
@@ -107,7 +109,7 @@ ui! {
         pal := use_ctx(Palette)
 
         <v w=fill r=lg clip bg=surface border=hairline border_color=edge>
-            <CodeEditor value={source} selection={selection} focused={typing} label="Your code" onEnter={on_run}
+            <CodeEditor value={source} selection={selection} focused={typing} label="Code editor" onEnter={on_run}
                 inks={rust::colours(source, window.dark)} marks={if fresh { underline(problems, pal.danger) } else { Marks::default() }} />
             if !problems.is_empty() {
                 <v scroll max_h=40 bg=danger_soft>
@@ -134,13 +136,13 @@ ui! {
     Preview(status: Status) =
         <v w=fill r=lg clip bg=surface border=hairline border_color=edge>
             match status {
-                Status::Idle => <Note>"Press Run to see it here."</>,
+                Status::Idle => <Note>"Press Run to see the preview."</>,
                 Status::Building(stage, done) => <Note>
                     {stage}
                     <v w=40 h=1 r=full bg=surface_high clip><v w={done * 40.0} h=1 bg=primary /></>
                 </>,
-                Status::Starting | Status::Running => <v h=fill foreign="preview"><Note>"It runs here, in a browser."</></>,
-                Status::Failed(_) => <Note>"It didn't compile."</>,
+                Status::Starting | Status::Running => <v h=fill foreign="preview">if !WEB { <Note>"The preview only works on the web."</> }</>,
+                Status::Failed(_) => <Note>"Compile error"</>,
                 Status::Stopped(why) => <Note><text color=danger>{why}</></>,
             }
         </>

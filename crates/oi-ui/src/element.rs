@@ -186,7 +186,7 @@ pub(crate) fn collect(parent: Weak<El>, f: impl FnOnce()) -> Vec<Child> {
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: impl FnOnce() + 'static) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
-    let scope = Scope::current().expect("oi-ui: elements need a component around them");
+    let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = Style(props.0.into_boxed_slice());
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(|| Signal::new(0.0));
@@ -207,7 +207,7 @@ impl El {
             let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
             let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k)), None => Content::Live(kids.into()) });
         }
-        self.content.get().expect("oi-ui: content asked what's in its own container while being built")
+        self.content.get().expect("oi-ui: content read its own container while being built")
     }
 }
 
@@ -301,7 +301,7 @@ where S::Item: Clone + PartialEq {
                 Row::Value(v) => { let s = home.run(Scope::new); (Some(s), s.run(|| Signal::new(v)), true) }
             };
             let k = key(item, if owned { Nth::At(i) } else { Nth::Item(item.id) });
-            if new.contains_key(&k) { warn("two rows of a `for` share a key, so only the first is shown".into()); continue }
+            if new.contains_key(&k) { warn("duplicate key in `for`; only the first row is shown".into()); continue }
             let row = match old.remove(&k) {
                 Some(r) if r.owned && owned => {
                     let v = item.peek();

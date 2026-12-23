@@ -144,9 +144,9 @@ try {
         addEventListener("message", (e) => { document.body.textContent = ++runs + ": " + new TextDecoder().decode(e.data.wasm); parent.postMessage({ running: true }, "*") });
         setTimeout(() => parent.postMessage({ ready: true }, "*"), 200)`,
     });
-    const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${fake.url}repl/`, "Your code");
+    const { page, centre } = await open(small ? { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true } : { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 }, `${fake.url}repl/`, "Code editor");
     const press = async (l) => small ? page.touchscreen.tap(...(await centre(l))) : click_(page, await centre(l));
-    const code = page.getByRole("textbox", { name: "Your code" }), hole = page.locator("#preview");
+    const code = page.getByRole("textbox", { name: "Code editor" }), hole = page.locator("#preview");
     // For a few frames more a slow browser still gives the preview its touches, so this may take another tap.
     const toCode = async () => { await press(page.getByRole("radio", { name: "Code" })); await until(async () => !(await hole.isVisible()), "the preview makes way") };
     const toField = () => until(async () => { await press(code); await page.waitForTimeout(50); return code.evaluate((e) => e === document.activeElement) }, "the code has focus");
@@ -175,7 +175,7 @@ try {
     await until(() => code.evaluate((e) => e.selectionStart === 9), "a problem leads to its place");
     await page.keyboard.press("ControlOrMeta+z");
     await until(async () => !(await code.inputValue()).endsWith(small ? "&" : "oops"), "undo");
-    await press(page.getByRole("button", { name: "Copy a link" }));
+    await press(page.getByRole("button", { name: "Copy link" }));
     await until(async () => (await page.evaluate(() => location.hash)).startsWith("#code="), "the link is in the address");
     // Every run gets a page of its own, in the same place, since a program can't be unloaded.
     for (const next of ["fn first() {}", "fn second() {}"]) {
@@ -201,7 +201,7 @@ try {
     await until(async () => (await code.inputValue()) === "fn a(){\nb( );\n}\n", "undo takes that back");
     const typed = await code.inputValue();
     await page.reload();
-    await page.waitForFunction(() => window.oi?.("see").includes("Your code"));
+    await page.waitForFunction(() => window.oi?.("see").includes("Code editor"));
     await until(async () => (await code.inputValue()) === typed, "a reload keeps the code");
     await page.close();
     fake.close();

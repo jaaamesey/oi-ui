@@ -27,7 +27,7 @@ export async function build(source, to) {
     if (mine !== latest) return;
     used = true;
     page.frame.contentWindow.postMessage({ wasm }, "*");
-  } catch (e) { say("stopped", `The compiler didn't start: ${e?.message ?? e}`, []) }
+  } catch (e) { say("stopped", `Compiler error: ${e?.message ?? e}`, []) }
 }
 
 addEventListener("message", ({ source, data }) => {
