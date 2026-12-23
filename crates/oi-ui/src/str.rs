@@ -5,6 +5,10 @@ use core::{fmt, ops::{AddAssign, Deref}};
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Str(Rc<str>);
 
+impl Str {
+    /// This, or something else if it's empty.
+    pub fn or(self, other: impl Into<Str>) -> Str { if self.is_empty() { other.into() } else { self } }
+}
 impl Default for Str { fn default() -> Self { "".into() } }
 impl Deref for Str { type Target = str; fn deref(&self) -> &str { &self.0 } }
 impl AsRef<str> for Str { fn as_ref(&self) -> &str { &self.0 } }

@@ -15,8 +15,13 @@ impl Lerp for f64 { fn lerp(&self, to: &f64, t: f32) -> f64 { self + (to - self)
 impl Lerp for Num { fn lerp(&self, to: &Num, t: f32) -> Num { Num(self.0.lerp(&to.0, t)) } }
 impl Lerp for Color { fn lerp(&self, to: &Color, t: f32) -> Color { self.mix(*to, Num(t)) } }
 
+/// What can be followed: anything with an in-between, and `bool`, which goes from 0 to 1.
+pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(target: Signal<Self>) -> Signal<Self::To> where Self: Sized; }
+impl<T: Lerp> Ease for T { type To = T; fn aim(target: Signal<T>) -> Signal<T> { target } }
+impl Ease for bool { type To = f32; fn aim(on: Signal<bool>) -> Signal<f32> { Signal::derive(move || on.get() as u8 as f32) } }
+
 /// Follows `target`, taking `ms` to get there. A change midway carries on from where it is.
-pub fn use_ease<T: Lerp>(target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T> { ease_from(None, target, ms.into()) }
+pub fn use_ease<T: Ease>(target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T::To> { ease_from(None, T::aim(target), ms.into()) }
 
 /// Like `use_ease`, but starts at `from`, for things that animate in as they appear.
 pub fn use_enter<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, ms: impl Into<Signal<Num>>) -> Signal<T> {

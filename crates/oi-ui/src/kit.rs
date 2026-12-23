@@ -61,7 +61,7 @@ ui! {
         hovered := false
         pressed := false
         ring := false
-        on := use_ease(if value { 1.0 } else { 0.0 }, 180)
+        on := use_ease(value, 180)
         wash := use_ease(if pressed { 0.16 } else if hovered { 0.08 } else { 0.0 }, 120)
         accent := if value { pal.primary } else { pal.on_surface_dim }
 
@@ -84,7 +84,7 @@ ui! {
         hovered := false
         ring := false
         <h role=radio checked={on} label={name} px=3 h=7 r=full justify=center onClick={on_click} hover={hovered} focusRing={ring}
-            bg={if on { pal.surface } else { Color::CLEAR }} shadow={if on { 0.5 } else { 0.0 }} ink={if on || hovered { pal.on_surface } else { pal.on_surface_dim }}>
+            bg={if on { pal.surface } else { Color::CLEAR }} shadow={if on { 0.5 } else { 0.0 }} ink={if on || hovered { on_surface } else { on_surface_dim }}>
             <text style=label nowrap>{name}</>
             <FocusRing on={ring} />
         </>

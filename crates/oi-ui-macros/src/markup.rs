@@ -135,7 +135,12 @@ fn close(t: &mut Tokens, scope: &Scope, name: &Ident) -> syn::Result<TokenStream
 }
 
 fn component_value(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
-    if let Some(mut g) = t.group('{') { return handle(&mut g, scope) }
+    if let Some(mut g) = t.group('{') {
+        if g.punct("<") { return handle(&mut g, scope) }
+        let mut e = syn::parse2(g.rest())?;
+        rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
+        return Ok(rewrite::handle(e, scope))
+    }
     if let Some(s) = string(t) { return Ok(rewrite::handle(interpolate(&[Part::Text(s)])?, scope)) }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
@@ -150,10 +155,21 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     let p = prop.to_string();
     let is = |v: TokenStream| quote!(::oi_ui::element::Val::Is(#v));
     let colour = matches!(p.as_str(), "color" | "bg" | "ink" | "border_color");
+    // Tokens come from whichever set is in scope, so an app's own set wins and typos don't compile.
+    let tokens = if colour { Some("Palette") } else if p == "r" { Some("Radii") } else if p == "style" { Some("Type") } else { None };
+    let tokens = tokens.map(|t| Ident::new(t, Span::call_site()));
     if !t.eat("=") { return Ok(is(quote!(true))) }
     if let Some(mut g) = t.group('{') {
         if p.starts_with("on_") || BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
-        return Ok(value(syn::parse2(g.rest())?, scope));
+        let mut e = syn::parse2(g.rest())?;
+        let Some(tokens) = tokens else {
+            rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
+            return Ok(value(e, scope))
+        };
+        let used = core::cell::Cell::new(false);
+        rewrite::words(&mut e, scope, &|i| { used.set(true); let key = i.to_string(); syn::parse_quote!(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()) });
+        let v = value(e, scope);
+        return Ok(if used.get() { quote!({ let __tokens = ::oi_ui::reactive::use_ctx::<#tokens>(); #v }) } else { v });
     }
     if let Some(s) = string(t) {
         if !colour { return Ok(value(interpolate(&[Part::Text(s)])?, scope)) }
@@ -171,12 +187,10 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         }
         Some(TokenTree::Ident(i)) => {
             if i == "true" || i == "false" { return Ok(is(quote!(#i))) }
-            // Tokens come from whichever set is in scope, so an app's own set wins and typos don't compile.
-            let tokens = if colour { "Palette" } else if p == "r" { "Radii" } else if p == "style" { "Type" } else {
+            let Some(tokens) = tokens else {
                 let i = if p == "edge" && i == "center" { Ident::new("middle", i.span()) } else { i };
                 return Ok(is(quote!(::oi_ui::element::kw::#i)));
             };
-            let tokens = Ident::new(tokens, Span::call_site());
             let key = i.to_string();
             Ok(quote!({
                 let __tokens = ::oi_ui::reactive::use_ctx::<#tokens>();

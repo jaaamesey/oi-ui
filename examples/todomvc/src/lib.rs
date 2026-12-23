@@ -97,7 +97,7 @@ ui! {
         hovered := false
         editing := false
         draft := ""
-        gone := use_ease(if t.done { 1.0 } else { 0.0 }, 220)
+        gone := use_ease(t.done, 220)
         commit := || {
             if editing {
                 editing = false;
@@ -142,7 +142,7 @@ ui! {
     Filters(show: Show, on_show: On<Show>) =
         <h gap=1>
             for s in [Show::All, Show::Active, Show::Completed] {
-                <btn look={if s == show { Look::Soft } else { Look::Plain }} onClick={|| on_show(s)}>{s.name()}</>
+                <btn look={if s == show { soft } else { plain }} onClick={|| on_show(s)}>{s.name()}</>
             }
         </>
 }
