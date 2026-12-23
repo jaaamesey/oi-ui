@@ -24,7 +24,7 @@ ui! {
 
     Todo(name: Str) =
         done := false
-        gone := use_ease(done, 220)
+        gone := ease(done, 220)
 
         <h px=2 py=1 gap=1>
             <check value={done} label={name} />

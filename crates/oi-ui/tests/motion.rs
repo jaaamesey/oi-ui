@@ -1,0 +1,62 @@
+//! Motion: when it starts, and hooks written where they're used.
+#![cfg(feature = "headless")]
+use oi_ui::{headless::Harness, prelude::*};
+
+ui! {
+    Moving() =
+        on := false
+        t := ease(on, 600)
+        <v>
+            <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
+            <text>"at {t * 100.0:.0}"</>
+        </>
+
+    /// The same, with the hook in every kind of place.
+    Inline() =
+        on := false
+        half := 0.5 + ease(on, 600) * 0.5
+        <v>
+            <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
+            <text opacity={1.0 - ease(on, 600) * 0.5}>"at {ease(on, 600) * 100.0:.0}"</>
+            <text>"half {half * 100.0:.0}"</>
+            <Shown at={ease(on, 600)} rest={1.0 - ease(if on { 1.0 } else { 0.0 }, 600)} />
+            if ease(on, 600) > 0.99 { "there" } else if ease(on, 300) > 0.99 { "nearly" } else { "not yet" }
+            match (ease(on, 600) * 2.0) as i32 { 0 => "first half", _ => "second half" }
+            for i in 0..(ease(on, 600) * 3.0) as usize { <text>"dot {i}"</> }
+            <v bg={ctx(Palette).primary} h=1 />
+        </>
+    Shown(at: f32, rest: f32) = <text>"shown {at * 100.0:.0} left {rest * 100.0:.0}"</>
+}
+
+fn at(h: &Harness) -> f32 { h.find("at ").unwrap().label[3..].parse().unwrap() }
+
+/// Hosts stop drawing while nothing changes. What starts after that starts then, not at the last frame.
+#[test]
+fn starts_when_asked_however_long_it_was_still() {
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Moving::props()));
+    for goal in [100.0, 0.0] {
+        h.wait(400.0);
+        let from = at(&h);
+        h.click("Go");
+        assert_eq!(at(&h), from, "jumped as it started");
+        h.wait(1000.0 / 60.0);
+        assert!((at(&h) - from).abs() < 10.0, "skipped from {from} to {}", at(&h));
+        h.wait(700.0);
+        assert_eq!(at(&h), goal);
+    }
+}
+
+#[test]
+fn hooks_work_where_theyre_used() {
+    let mut h = Harness::new(Window { w: 400.0, h: 600.0, ..Window::default() }, |_| oi_ui::__component(Inline::props()));
+    let has = |h: &Harness, s: &str| assert!(h.find(s).is_some(), "no {s:?} in\n{}", oi_ui::debug::semantics(&h.stage));
+    for s in ["at 0", "half 50", "shown 0 left 100", "not yet", "first half"] { has(&h, s) }
+    h.click("Go");
+    h.wait(100.0);
+    let mid = at(&h);
+    assert!(mid > 10.0 && mid < 60.0, "{mid}");
+    h.wait(250.0);
+    for s in ["nearly", "second half", "dot 0", "dot 1"] { has(&h, s) }
+    h.wait(400.0);
+    for s in ["at 100", "half 100", "shown 100 left 0", "there", "dot 2"] { has(&h, s) }
+}

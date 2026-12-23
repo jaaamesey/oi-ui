@@ -182,7 +182,7 @@ impl ApplicationHandler<Note> for Host {
                 })
             }
             // Something else has the pointer now, and won't say when it's let go.
-            WindowEvent::Focused(false) => self.stage.release(),
+            WindowEvent::Focused(false) => { let now = self.now(); self.stage.release(now) },
             _ => {}
         }
     }

@@ -55,6 +55,8 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
+**Motion and hooks.** `ease(on, 200)` follows a value over 200 ms. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Name your own hooks `use_..`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
+
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
 **Container queries.** `space.w` is the space a container has available, including what siblings use. It can change what's rendered as well as how it's styled. It never depends on content, so it can't cause a layout loop.
@@ -113,7 +115,7 @@ All four requests here run in parallel. When `id` changes they're sent again, an
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
-**Storage, clipboard and saving.** `draft := use_storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
+**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Debugging
 

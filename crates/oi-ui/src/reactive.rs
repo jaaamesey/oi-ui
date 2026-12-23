@@ -435,7 +435,7 @@ pub fn provide<T: 'static>(value: Signal<T>) {
 }
 
 /// The nearest provided `T`, or its default.
-pub fn use_ctx<T: Default + 'static>() -> Signal<T> {
+pub fn ctx<T: Default + 'static>() -> Signal<T> {
     let found = rt(|r| {
         let mut at = r.owner;
         while let Some(id) = at {

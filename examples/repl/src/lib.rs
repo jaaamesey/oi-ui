@@ -40,9 +40,9 @@ oi_ui::launch!(App);
 
 ui! {
     App(window: Window) =
-        tab := use_storage("tab", "Counter")
-        source := use_storage("code/{tab}", example(tab))
-        followed := use_storage("link", "")
+        tab := storage("tab", "Counter")
+        source := storage("code/{tab}", example(tab))
+        followed := storage("link", "")
         built := ""
         status := Status::Idle
         view := "Code"
@@ -106,7 +106,7 @@ ui! {
         </>
 
     Code(window: Window, source: Str, selection: (usize, usize), typing: bool, problems: Vec<Problem>, fresh: bool, on_run: On) =
-        pal := use_ctx(Palette)
+        pal := ctx(Palette)
 
         <v w=fill r=lg clip bg=surface border=hairline border_color=edge>
             <CodeEditor value={source} selection={selection} focused={typing} label="Code editor" onEnter={on_run}

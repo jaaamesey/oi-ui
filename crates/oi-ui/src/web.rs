@@ -349,7 +349,7 @@ fn listen() {
             if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
             let (id, x, y) = at(&e);
             // The first finger down means none were, whatever we last heard.
-            if e.is_primary() { host(|h| { h.stage.release(); h.touched = h.stage.focused().map(|f| f.id) }); }
+            if e.is_primary() { host(|h| { h.stage.release(now()); h.touched = h.stage.focused().map(|f| f.id) }); }
             send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
         });
         on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });

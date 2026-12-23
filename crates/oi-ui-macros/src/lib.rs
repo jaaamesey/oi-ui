@@ -5,7 +5,7 @@ mod rewrite;
 
 use parse::{Tokens, fail};
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote};
+use quote::{format_ident, quote};
 use rewrite::{Kind, Scope};
 use syn::{Pat, Type, spanned::Spanned};
 
@@ -155,7 +155,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 if tokens.clone().into_iter().next().is_some_and(|t| t.to_string() == "await") {
                     let Pat::Ident(name) = &pat else { return Err(fail(pat.span(), "an awaited value goes in one name")) };
                     if !component { return Err(fail(pat.span(), "hooks can't `await`; do it in the component and pass the value")) }
-                    let work = rewrite::expression(syn::parse2(tokens.into_iter().skip(1).collect())?, scope).0;
+                    let work = rewrite::alone(syn::parse2(tokens.into_iter().skip(1).collect())?, scope);
                     let task = format_ident!("__{}", name.ident);
                     out.extend(quote!(
                         let #task = ::oi_ui::task::start(move || true #(&& #needs.it().is_some())*, move || #work);
@@ -169,7 +169,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 }
                 let e: syn::Expr = syn::parse2(tokens)?;
                 // `save := || ..` is a callback, usable by name wherever one is wanted.
-                let (kind, v) = if matches!(e, syn::Expr::Closure(_)) { (Kind::Callback, rewrite::handle(e, scope)) } else { (Kind::Signal, rewrite::declaration(e, scope)?) };
+                let (kind, v) = if matches!(e, syn::Expr::Closure(_)) { (Kind::Callback, rewrite::handle(e, scope)) } else { (Kind::Signal, rewrite::declaration(e, scope)) };
                 rewrite::bindings(&pat).iter().for_each(|b| { scope.add(b, kind); if !needs.is_empty() { late.push((b.to_string(), needs.clone())) } });
                 v
             };
@@ -182,7 +182,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
             let last = t.done() && !component;
             let e: syn::Expr = syn::parse2(tokens)?;
             // A hook hands back the signals themselves, not their current values.
-            let e = if last { rewrite::returned(e, scope) } else { rewrite::expression(e, scope).0.into_token_stream() };
+            let e = if last { rewrite::returned(e, scope) } else { rewrite::statement(e, scope) };
             out.extend(if last { e } else { quote!(#e;) });
         }
     }

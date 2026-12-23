@@ -48,8 +48,8 @@ pub fn handle(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 fn value(e: Expr, scope: &Scope) -> TokenStream {
     let (e, uses) = rewrite::expression(e, scope);
     let span = e.span();
-    if uses.reads || (uses.calls && !is_text(&e)) { quote_spanned!(span=> ::oi_ui::element::Val::of(move || ::core::convert::Into::into(#e))) }
-    else { quote_spanned!(span=> ::oi_ui::element::Val::Is(::core::convert::Into::into(#e))) }
+    uses.before(if uses.reads || (uses.calls && !is_text(&e)) { quote_spanned!(span=> ::oi_ui::element::Val::of(move || ::core::convert::Into::into(#e))) }
+    else { quote_spanned!(span=> ::oi_ui::element::Val::Is(::core::convert::Into::into(#e))) })
 }
 fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
 
@@ -169,7 +169,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         let used = core::cell::Cell::new(false);
         rewrite::words(&mut e, scope, &|i| { used.set(true); let key = i.to_string(); syn::parse_quote!(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()) });
         let v = value(e, scope);
-        return Ok(if used.get() { quote!({ let __tokens = ::oi_ui::reactive::use_ctx::<#tokens>(); #v }) } else { v });
+        return Ok(if used.get() { quote!({ let __tokens = ::oi_ui::reactive::ctx::<#tokens>(); #v }) } else { v });
     }
     if let Some(s) = string(t) {
         if !colour { return Ok(value(interpolate(&[Part::Text(s)])?, scope)) }
@@ -193,7 +193,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             };
             let key = i.to_string();
             Ok(quote!({
-                let __tokens = ::oi_ui::reactive::use_ctx::<#tokens>();
+                let __tokens = ::oi_ui::reactive::ctx::<#tokens>();
                 ::oi_ui::element::Val::of(move || __tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get())
             }))
         }
@@ -203,7 +203,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
 
 /// `if` chains. Each arm is `(pattern it tests, what it tests, body)`.
 fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
-    let (mut keys, mut arms) = (TokenStream::new(), TokenStream::new());
+    let (mut hooks, mut keys, mut arms) = (TokenStream::new(), TokenStream::new(), TokenStream::new());
     let mut n = 0usize;
     loop {
         t.eat_word("if");
@@ -213,12 +213,14 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             let pat = Pat::parse_multi.parse2(t.until(|t| t.punct("=") && !t.punct("==")))?;
             t.expect("=")?;
             let of = t.until(Tokens::at_brace);
-            let of = rewrite::expression(syn::parse2(of)?, scope).0;
+            let (of, uses) = rewrite::expression(syn::parse2(of)?, scope);
+            hooks.extend(uses.hooks);
             keys.extend(quote!(if let #pat = #of { #n } else));
             binds = bind(&pat, &of, None, &mut inner);
         } else {
             let cond = t.until(Tokens::at_brace);
-            let cond = rewrite::expression(syn::parse2(cond)?, scope).0;
+            let (cond, uses) = rewrite::expression(syn::parse2(cond)?, scope);
+            hooks.extend(uses.hooks);
             keys.extend(quote!(if #cond { #n } else));
         }
         let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
@@ -233,13 +235,13 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         arms.extend(quote!(#n => { #body }));
         break;
     }
-    Ok(quote!(::oi_ui::element::branch(#[allow(unused_variables, irrefutable_let_patterns)] move || #keys, move |__arm| match __arm { #arms _ => {} });))
+    Ok(quote!({ #hooks ::oi_ui::element::branch(#[allow(unused_variables, irrefutable_let_patterns)] move || #keys, move |__arm| match __arm { #arms _ => {} }); }))
 }
 
 fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("match");
     let of = t.until(Tokens::at_brace);
-    let of = rewrite::expression(syn::parse2(of)?, scope).0;
+    let (of, uses) = rewrite::expression(syn::parse2(of)?, scope);
     let mut g = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
     let (mut keys, mut arms) = (TokenStream::new(), TokenStream::new());
     let mut n = 0usize;
@@ -247,7 +249,7 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let pat = Pat::parse_multi_with_leading_vert.parse2(g.until(|t| t.punct("=>") || t.word("if")))?;
         let mut plain = scope.clone();
         plain.forget(&rewrite::bindings(&pat));
-        let guard = if g.eat_word("if") { let e = g.until(|t| t.punct("=>")); let e = rewrite::expression(syn::parse2(e)?, &plain).0; Some(quote!(if #e)) } else { None };
+        let guard = if g.eat_word("if") { let e = g.until(|t| t.punct("=>")); let e = rewrite::alone(syn::parse2(e)?, &plain); Some(quote!(if #e)) } else { None };
         g.expect("=>")?;
         keys.extend(quote!(#pat #guard => #n,));
         let mut inner = scope.clone();
@@ -257,7 +259,7 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         arms.extend(quote!(#n => { #binds #body }));
         n += 1;
     }
-    Ok(quote!(::oi_ui::element::branch(#[allow(unused_variables)] move || match #of { #keys }, move |__arm| match __arm { #arms _ => {} });))
+    Ok(uses.before(quote!(::oi_ui::element::branch(#[allow(unused_variables)] move || match #of { #keys }, move |__arm| match __arm { #arms _ => {} });)))
 }
 
 /// Names bound by a pattern become signals, so the arm updates in place when only they change.
@@ -272,11 +274,11 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let item = t.ident()?;
     if !t.eat_word("in") { return Err(fail(t.span(), "expected `in`")) }
     let of = t.until(|t| t.at_brace() || t.word("key"));
-    let of = rewrite::expression(syn::parse2(of)?, scope).0;
+    let (of, uses) = rewrite::expression(syn::parse2(of)?, scope);
     let mut inner = scope.clone();
     inner.add(&item, Kind::Signal);
-    let key = if t.eat_word("key") { rewrite::expression(syn::parse2(t.until(Tokens::at_brace))?, &inner).0.into_token_stream() } else { quote!(__i) };
+    let key = if t.eat_word("key") { rewrite::alone(syn::parse2(t.until(Tokens::at_brace))?, &inner).into_token_stream() } else { quote!(__i) };
     let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
     let body = children(&mut body, &inner)?;
-    Ok(quote!(::oi_ui::element::each(move || #of, #[allow(unused_variables)] move |#item, __i| #key, #[allow(unused_variables)] move |#item| { #body });))
+    Ok(uses.before(quote!(::oi_ui::element::each(move || #of, #[allow(unused_variables)] move |#item, __i| #key, #[allow(unused_variables)] move |#item| { #body });)))
 }

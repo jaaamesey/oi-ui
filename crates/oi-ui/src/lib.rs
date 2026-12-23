@@ -72,8 +72,8 @@ pub use theme::Color;
 
 /// Everything an app needs in scope.
 pub mod prelude {
-    pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, use_storage}};
-    pub use crate::{animate::{use_ease, use_enter}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
+    pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
+    pub use crate::{animate::{ease, ease_from}, element::{Align, Len, Num, On, Role, Ui}, image::Src, kit::*, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{theme::{Palette, Radii, TextStyle, Type}, window::Window};
 }
 
@@ -136,7 +136,7 @@ pub mod storage {
     pub fn forget(key: impl AsRef<str>) { host::forget(key.as_ref()) }
 
     /// Text that's kept under `key`, and starts as `default`. When the key changes it goes over to what's kept there.
-    pub fn use_storage(key: impl Into<Signal<Str>>, default: impl Into<Signal<Str>>) -> Signal<Str> {
+    pub fn storage(key: impl Into<Signal<Str>>, default: impl Into<Signal<Str>>) -> Signal<Str> {
         let (key, default) = (key.into(), default.into());
         let kept = move || load(&*key.peek()).unwrap_or_else(|| (*default.peek()).clone());
         let (value, last) = (Signal::new(kept()), RefCell::new(key.peek()));
