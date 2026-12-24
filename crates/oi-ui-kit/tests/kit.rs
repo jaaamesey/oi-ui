@@ -422,3 +422,31 @@ fn segments_can_be_dragged_along() {
     h.tap("Week");
     assert_eq!(*v.peek(), "Week");
 }
+
+ui! {
+    Shares(at: f32, min: f32) = <h w=fill h=40><split at={at} min={min} aside={<text>"Right"</>} label="Share"><text>"Left"</></></>
+}
+#[test]
+fn a_split_keeps_both_sides_whatever_it_is_given() {
+    for (at, min) in [(2.0, 0.2), (f32::NAN, 0.2), (0.3, 0.6), (-1.0, f32::NAN)] {
+        let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| oi_ui::element::component(Shares::props().at(Signal::new(at)).min(min)));
+        let r = h.get("Share").rect;
+        assert!(r.x >= 0.0 && r.x + r.w <= 400.5, "{at} {min}: {r:?}");
+        h.click("Share");
+        for k in ["ArrowLeft", "ArrowRight", "Home", "End"] { h.key(k); }
+        let r = h.get("Share").rect;
+        assert!(r.x >= 0.0 && r.x + r.w <= 400.5, "{at} {min}: {r:?}");
+    }
+}
+/// A call that comes in isn't a choice.
+#[test]
+fn a_drag_that_is_taken_away_chooses_nothing() {
+    let out = std::rc::Rc::new(std::cell::Cell::new(None));
+    let to = out.clone();
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| { let v = Signal::new(Str::from("Day")); to.set(Some(v)); oi_ui::element::component(Span3::props().v(v)) });
+    let (a, b) = (h.get("Day").rect, h.get("Month").rect);
+    h.send(Event::Down { id: 1, x: a.x + 5.0, y: a.y + 5.0, touch: true, shift: false });
+    for i in 1..=10 { h.wait(16.0); h.send(Event::Move { id: 1, x: a.x + (b.x - a.x) * i as f32 / 10.0, y: a.y + 5.0, touch: true }) }
+    h.send(Event::Cancel { id: 1 });
+    assert_eq!(*out.get().unwrap().peek(), "Day");
+}

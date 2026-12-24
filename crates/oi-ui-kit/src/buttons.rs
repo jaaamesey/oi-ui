@@ -24,17 +24,14 @@ ui! {
     /// A button. Its label is whatever goes inside.
     Btn(on_click: On = || {}, look: Look = Look::Filled, disabled = false) =
         pal := ctx(Palette)
-        motion := ctx(Motions)
         (hovered, pressed, ring, wash) := use_feel(disabled)
         face := match look { Look::Filled => pal.primary, Look::Soft => pal.primary_soft, _ => Color::CLEAR }
         ink := match look { Look::Filled => pal.on_primary, Look::Soft => pal.on_primary_soft, Look::Danger => pal.danger, Look::Outline => pal.on_surface, _ => pal.on_surface_dim }
         // A filled face mixes towards its ink; a clear one takes a faint wash of it.
         shown := if look == Look::Filled { filled(&pal, 115.0, wash) } else if face.a == 0.0 { ink.alpha(wash).into() } else { face.mix(ink, wash).into() }
         sizes := ctx(Sizes)
-        radii := ctx(Radii)
-        round := ease(corner(if pressed { radii.sm } else { radii.full }, sizes.control), motion.lively)
 
-        <h r={round} px={sizes.pad} py=1 min_h={sizes.control} justify=center gap={sizes.gap} bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
+        <h r=full px={sizes.pad} py=1 min_h={sizes.control} justify=center gap={sizes.gap} bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
             shadow={if look == Look::Filled && !disabled { 0.5 + wash * 2.0 } else { 0.0 }} shadowColor={pal.primary.alpha(0.55)}
             role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             {children}
@@ -45,14 +42,11 @@ ui! {
     /// A square button holding one icon. `label` is what screen readers say.
     IconBtn(path: Str, label: Str, on_click: On = || {}, size: f32 = ctx(Sizes).control + 1.0, ink: Color = Color::CLEAR, disabled = false) =
         pal := ctx(Palette)
-        motion := ctx(Motions)
         (hovered, pressed, ring, wash) := use_feel(disabled)
         color := if ink.a == 0.0 { pal.on_surface_dim } else { ink }
         sizes := ctx(Sizes)
-        radii := ctx(Radii)
-        round := ease(corner(if pressed { radii.md } else { radii.full }, size), motion.lively)
 
-        <h w={size} h={size} r={round} justify=center bg={color.alpha(wash)} opacity={if disabled { 0.4 } else { 1.0 }}
+        <h w={size} h={size} r=full justify=center bg={color.alpha(wash)} opacity={if disabled { 0.4 } else { 1.0 }}
             role=button label={label} disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             <icon path={path} size={sizes.icon.min(size * 0.625)} stroke=2 color={color} />
         </>

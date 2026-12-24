@@ -178,7 +178,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. Use `fit=cover` (the default) or `fit=contain` when the box has a different aspect ratio. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `tile` both ways, `fit={tiled(8)}` with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
 **Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 
@@ -200,7 +200,51 @@ ui! {
 
 All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
-**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It only shows for the first load. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+`loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
+
+**Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it fails, the nearest `failed` around it shows instead of everything inside:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Bio(id: u32) =
+        bio := await fetch_text("users/{id}/bio")?
+        <text>{bio}</>
+
+    Card(id: u32) =
+        <v failed={|why, retry| <h role=button onClick={retry}><text>"{why}. Try again"</></>} fallback={<text>"One moment"</>}>
+            <Bio id />
+        </>
+}
+```
+
+`retry` sends only what failed. Panics aren't caught.
+
+**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+
+**Layout that takes long.** `deferred` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. Later changes only measure again what they affect, and go the same way:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Reports(rows: usize) =
+        slow := false
+        <v>
+            if slow { <text>"Working on it"</> }
+            <v deferred busy={slow} fallback={<text>"One moment"</>}>
+                for i in 0..rows eager { <text>"Line {i}"</> }
+            </>
+        </>
+}
+```
+
+- The `fallback` shows the first time, and when an `if` or `match` directly inside shows something else, unless there's `keepOld`. Otherwise the last picture stays until the new one is done, though it can't be pressed. `busy` says so once that has taken 200 ms.
+- A changing width never makes it start over. It finishes for the width it began with, shows that, and goes again.
+- Other changes can undo what's done. If at least half of the work was for nothing, at some point it does the rest in one go and warns: after 500 ms while only the `fallback` shows, or 5 seconds while the last picture does. `deadline=1000` sets that yourself, in milliseconds, and `deadline={f32::INFINITY}` never gives up. So keep what changes all the time, like a clock, outside.
+- It stops between elements, so one enormous text still takes as long as it takes, and so does creating the rows of an `eager` loop. A text field that's being typed in should stay outside.
+- Lists don't need it: they only build what's near the view.
+
+[Try it](https://jaaamesey.github.io/oi-ui/repl/) under Deferred, with a switch to see the difference.
 
 **Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.
 

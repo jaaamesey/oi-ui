@@ -54,8 +54,8 @@ pub enum Item {
     /// Only the outline of its letters if there's a `stroke`.
     Text { text: Rc<Shaped>, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Paint },
-    /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
-    Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, smooth: f32 },
+    /// The part of a picture inside `crop`, in fractions of its size, which go past 1 where it repeats. `version` tells one set of pixels from the next.
+    Image { ix: usize, version: u32, rect: Rect, crop: Rect, fit: Fit, /** Its pixels stay squares. */ pixelated: bool, r: f32, smooth: f32 },
 }
 
 /// How far a blur spreads, in pixels, from one end of a box to the other.
@@ -119,12 +119,13 @@ impl Item {
         let mut new = self.clone();
         match &mut new {
             Item::Box { rect, r, .. } | Item::Gradient { rect, r, .. } | Item::Backdrop { rect, r, .. } => { (rect.w, rect.h) = ((rect.w + w).max(0.0), (rect.h + h).max(0.0)); *r = (*r + by).clamp(0.0, rect.w.min(rect.h) / 2.0) }
-            Item::Image { rect, crop, r, .. } => {
+            Item::Image { rect, crop, fit, r, .. } => {
                 // As large as it takes to cover that, if it did before.
                 let (nw, nh) = (rect.w / crop.w.max(1e-6), rect.h / crop.h.max(1e-6));
                 let covers = crop.w < 0.9999 || crop.h < 0.9999;
                 (rect.w, rect.h) = ((rect.w + w).max(0.0), (rect.h + h).max(0.0));
-                if covers || (rect.w * nh - rect.h * nw).abs() > nw * nh * 1e-4 { let k = (rect.w / nw).max(rect.h / nh).max(1e-6); (crop.w, crop.h) = (rect.w / (nw * k), rect.h / (nh * k)); (crop.x, crop.y) = ((1.0 - crop.w) / 2.0, (1.0 - crop.h) / 2.0) }
+                if *fit == Fit::Stretch {} else if fit.repeats() != [false; 2] { *crop = fit.lay((nw, nh), rect.w, rect.h).1 }
+                else if covers || (rect.w * nh - rect.h * nw).abs() > nw * nh * 1e-4 { let k = (rect.w / nw).max(rect.h / nh).max(1e-6); (crop.w, crop.h) = (rect.w / (nw * k), rect.h / (nh * k)); (crop.x, crop.y) = ((1.0 - crop.w) / 2.0, (1.0 - crop.h) / 2.0) }
                 *r = (*r + by).clamp(0.0, rect.w.min(rect.h) / 2.0)
             }
             _ => {}
@@ -153,8 +154,8 @@ impl Item {
                 Item::Box { rect: mr(rect, rect2), r: m(*r, *r2), color: color.mix(*color2, t), stroke: m(*stroke, *stroke2), blur: m(*blur, *blur2), smooth: m(*smooth, *smooth2) },
             (Item::Backdrop { rect, r, blur, glass, smooth, .. }, Item::Backdrop { rect: rect2, r: r2, blur: blur2, glass: glass2, smooth: smooth2, .. }) =>
                 Item::Backdrop { rect: mr(rect, rect2), r: m(*r, *r2), blur: Haze { from: m(blur.from, blur2.from), to: m(blur.to, blur2.to), degrees: blur2.degrees }, glass: m(*glass, *glass2), smooth: m(*smooth, *smooth2), letters: None },
-            (Item::Image { ix, rect, crop, r, smooth, .. }, Item::Image { ix: ix2, version, rect: rect2, crop: crop2, r: r2, .. }) if ix == ix2 =>
-                Item::Image { ix: *ix, version: *version, rect: mr(rect, rect2), crop: mr(crop, crop2), r: m(*r, *r2), smooth: *smooth },
+            (Item::Image { ix, rect, crop, r, smooth, .. }, Item::Image { ix: ix2, version, rect: rect2, crop: crop2, fit, pixelated, r: r2, .. }) if ix == ix2 =>
+                Item::Image { ix: *ix, version: *version, rect: mr(rect, rect2), crop: mr(crop, crop2), fit: *fit, pixelated: *pixelated, r: m(*r, *r2), smooth: *smooth },
             _ => {
                 let ((rect, r, p, stroke, smooth), (rect2, r2, p2, stroke2, smooth2)) = (paint(a)?, paint(b)?);
                 if (stroke > 0.0) != (stroke2 > 0.0) { return None }
@@ -263,12 +264,10 @@ impl El {
         if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
             let [left, top, right, bottom] = self.pad();
             let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
-            let cover = val(s.fit(), Fit::Cover) == Fit::Cover;
-            let k = if cover { (w / nw).max(h / nh) } else { (w / nw).min(h / nh) };
-            // How much of the box it takes up, or how much of it the box shows.
-            let (fw, fh) = (nw * k, nh * k);
-            let (rect, crop) = if cover { (Rect::new(left, top, w, h), Rect::new((1.0 - w / fw) / 2.0, (1.0 - h / fh) / 2.0, w / fw, h / fh)) } else { (Rect::new(left + (w - fw) / 2.0, top + (h - fh) / 2.0, fw, fh), Rect::new(0.0, 0.0, 1.0, 1.0)) };
-            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, r: self.radius(), smooth }) }
+            let fit = val(s.fit(), Fit::Cover);
+            let (rect, crop) = fit.lay(fit.own((nw, nh)), w, h);
+            let rect = rect.at(left, top);
+            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, fit, pixelated: val(s.pixelated(), false), r: self.radius(), smooth }) }
         }
         if let Some(b) = s.border() {
             let color = val(s.border_color(), self.ink().alpha(0.2));
@@ -574,6 +573,7 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk, size: (f32, f32)) {
     let rect = Rect::new(w.x as f32, w.y as f32, size.0, size.1);
     let blur = Haze::of(s.blur());
     // Building what's inside is what shows whether there's one.
+    if el.is_covered() { return inside(el, w, rect, &[]) }
     let kids = el.children().0;
     let mask = if el.masked.get() { kids.iter().find(|k| k.mask).cloned() } else { None };
     if blur.most() > 0.0 || mask.is_some() { return apart(el, w, rect, &kids, blur, mask) }
@@ -635,9 +635,20 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     w.inert |= val(s.inert(), false);
     alone(el, &mut w, rect);
     if el.kind == Kind::Part { return }
-    if let Some(c) = el.cover() { return visit(&c, w, (c.w(), c.h())) }
-    if kids.is_empty() && !el.has_acts() { return }
-    let mut clip = *w.clip;
+    if el.is_covered() {
+        if el.keeps() && let Some(s) = &el.slow && let Some(p) = &*s.old.borrow() { return morph::redraw(p, w, rect) }
+        if let Some(c) = el.cover() { visit(&c, w, (c.w(), c.h())) }
+        return
+    }
+    if kids.is_empty() && !el.has_acts() {
+        // There's nothing to keep showing, least of all what was there before it was emptied.
+        if let Some(s) = &el.slow { s.old.take(); }
+        return
+    }
+    // What it last looked like is kept, so whatever changes that has to come by here.
+    w.late &= el.slow.is_none();
+    let (start, around) = (w.out.cmds.len(), *w.clip);
+    let mut clip = around;
     let (mut dx, mut dy) = (0.0, 0.0);
     if let Some(at) = s.snapped() { at.it(); }
     if el.scroll.is_some() || val(s.clip(), false) {
@@ -661,18 +672,20 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip: &clip, ..w.also() }, at) }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars)) }
+    // Not when it's only to check, or that would put right what it's looking for.
+    if let Some(s) = &el.slow && !w.out.all { *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect)) }
 }
 
 impl El {
     /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
-    /// through than that, as for what scrolls, is on its way somewhere, or has a layer in it.
+    /// through than that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it.
     pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
         // What's going on with elements isn't a signal. This is what says that something began.
         crate::animate::clocks().turns.it();
         let s = &self.style;
-        let more = self.scroll.is_some() || self.layer || self.mask || self.kind == Kind::Part || self.takes_part() || self.has_acts() || s.pose().is_some() || s.blur().is_some()
+        let more = self.scroll.is_some() || self.slow.is_some() || self.layer || self.mask || self.kind == Kind::Part || self.takes_part() || self.has_acts() || s.pose().is_some() || s.blur().is_some()
             || s.foreign().is_some() || s.on_save().is_some() || s.on_near_end().is_some() || s.snapped().is_some();
-        if more || self.cover().is_some() { return None }
+        if more || self.is_covered() { return None }
         let rect = Rect::new(0.0, 0.0, self.w(), self.h());
         let own = if self.draws() { self.painted().iter().map(Item::bounds).fold(rect, Rect::union) } else { rect };
         let (kids, placed) = (self.children().0, self.positions());

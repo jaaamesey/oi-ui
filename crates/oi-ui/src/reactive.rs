@@ -626,6 +626,7 @@ impl<T: 'static> Signal<T> {
     /// Writing what's already there does nothing.
     pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), true) } }
     /// Like `set`, for what isn't state of the app's own: it comes again by itself.
+    pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.id).is_some()) }
     pub(crate) fn sync(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), false) } }
 
     fn put(self, value: Shared, ours: bool) {

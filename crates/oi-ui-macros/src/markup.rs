@@ -60,7 +60,7 @@ const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", 
 const PRESS: [&str; 10] = ["on_click", "on_menu", "on_hold", "hover", "press", "focus", "focus_ring", "role", "label", "disabled"];
 const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.
-const BOUND: [&str; 7] = ["snapped", "value", "selection", "hover", "press", "focus", "focus_ring"];
+const BOUND: [&str; 8] = ["snapped", "busy", "value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
 const MARKUP: [&str; 1] = ["fallback"];
 
@@ -192,10 +192,12 @@ const WORDS: [&str; 39] = [
 /// FNV-1a.
 pub fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 fn word(i: &Ident, of: &TokenStream, prop: &Ident) -> TokenStream {
-    if WORDS.contains(&i.to_string().as_str()) { return quote!(::oi_ui::element::kw::#i) }
+    if WORDS.contains(&i.to_string().as_str()) && !(prop == "fit" && i == "stretch") { return quote!(::oi_ui::element::kw::#i) }
     let (n, h) = (camel(i), hash(&prop.to_string()));
     quote_spanned!(i.span()=> <<#of as ::oi_ui::element::Takes<#h, _>>::Prop>::#n)
 }
+/// The same for the library's own elements. `stretch` is also what a picture does.
+fn own_word(i: &Ident, prop: &str) -> TokenStream { if prop == "fit" && i == "stretch" { quote!(::oi_ui::image::Fit::Stretch) } else { quote!(::oi_ui::element::kw::#i) } }
 fn camel(i: &Ident) -> Ident {
     let mut n = String::new();
     for part in i.to_string().split('_').filter(|p| !p.is_empty()) { n.push_str(&part[..1].to_uppercase()); n.push_str(&part[1..]) }
@@ -219,6 +221,19 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
     }
 }
 
+/// `failed={|why, retry| <..>}`. Either name can be left out, and so can both.
+fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
+    let mut names = Vec::new();
+    if t.eat("||") {} else if t.eat("|") { while !t.eat("|") { names.push(t.ident()?); t.eat(","); } }
+    if names.len() > 2 { return Err(fail(names[2].span(), "it's given why it failed and how to try again, and no more")) }
+    let mut inner = scope.clone();
+    let given: Vec<_> = (0..2).map(|i| names.get(i).cloned().unwrap_or_else(|| Ident::new("_", Span::call_site()))).collect();
+    for (n, kind) in given.iter().zip([Kind::Signal, Kind::Callback]) { if *n != "_" { inner.add(n, kind) } }
+    let (why, retry) = (&given[0], &given[1]);
+    let body = children(t, &inner)?;
+    Ok(quote!(::oi_ui::element::Failed::new(move |#why, #retry| { #body })))
+}
+
 fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<TokenStream> {
     let p = prop.to_string();
     let is = |v: TokenStream| quote!(::oi_ui::element::Val::Is(#v));
@@ -229,6 +244,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     if !t.eat("=") { return Ok(is(quote!(::core::convert::Into::into(true)))) }
     if let Some(mut g) = t.group('{') {
         if p.starts_with("on_") { return Ok(rewrite::prop(syn::parse2(g.rest())?, scope, &quote!(::oi_ui::element::Props), hash(&p))) }
+        if p == "failed" { return failed(&mut g, scope) }
         if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
         let mut e = syn::parse2(g.rest())?;
         // So that it's known what these are given.
@@ -237,7 +253,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             return Ok(value(e, scope))
         }
         let Some(tokens) = tokens else {
-            rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
+            rewrite::words(&mut e, scope, &|i| syn::parse2(own_word(i, &p)).unwrap());
             return Ok(value(e, scope))
         };
         if colour { rewrite::hexes(&mut e) }
@@ -262,7 +278,8 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             if i == "true" || i == "false" { return Ok(is(quote!(::core::convert::Into::into(#i)))) }
             let Some(tokens) = tokens else {
                 let i = if p == "edge" && i == "center" { Ident::new("middle", i.span()) } else { i };
-                return Ok(is(quote!(::core::convert::Into::into(::oi_ui::element::kw::#i))));
+                let v = own_word(&i, &p);
+                return Ok(is(quote!(::core::convert::Into::into(#v))));
             };
             let key = i.to_string();
             Ok(quote!({

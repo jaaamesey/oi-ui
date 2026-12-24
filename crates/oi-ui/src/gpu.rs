@@ -522,12 +522,15 @@ impl Gpu {
                     });
                     if !fits { return false }
                 }
-                Item::Image { ix, rect, crop, r, smooth, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
+                Item::Image { ix, rect, crop, fit, pixelated, r, smooth, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
                     let (r, n) = corner(r * scale, *smooth, w, h);
-                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, crop.w, crop.h], color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, id as f32, 0.0], ..base })
+                    // Tiles are whole pixels, so that they're all alike.
+                    let ([across, down], room) = (fit.repeats(), image::room(rect, crop, scale));
+                    let shows = |on: bool, all: f32, one: f32, part: f32| if on { all / libm::roundf(one).max(1.0) } else { part };
+                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, shows(across, w, room.0, crop.w), shows(down, h, room.1, crop.h)], color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, id as f32, 0.0], more: [*pixelated as u8 as f32, 0.0, 0.0, 0.0], ..base })
                 },
                 Item::Icon { path, x, y, size, stroke, color } => {
                     let px = size * scale;

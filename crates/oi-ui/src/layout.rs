@@ -20,16 +20,17 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image::{self, Fit}, reactive::{Id, Value, property}, rows::{Across, Rows}, slow::{Phase, Why}, text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 16]);
-impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 16]) } }
+pub struct Slots([Cell<Id>; 18]);
+impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 18]) } }
+impl Slots { pub(crate) fn get(&self, slot: Slot) -> Option<Id> { Some(self.0[slot as usize].get()).filter(|id| *id != Id::NONE) } }
 #[derive(Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended, spill }
+pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended, measured, solved, spill }
 
 /// The elements inside another, and where rows that aren't built would be between them.
 #[derive(Clone)]
@@ -118,7 +119,10 @@ impl El {
         pub(crate) hint -> Rc<Shaped> = main compute_hint);
     property!(/// The text, broken into lines at the final width.
         pub(crate) lines -> Rc<Shaped> = lines compute_lines);
-    property!(/// 1 while the `fallback` shows instead of what's inside.
+    property!(/// Has it that everything in here knows how wide it wants to be, and then what size it is. See `slow.rs`.
+        pub(crate) measured -> f32 = measured compute_measured);
+    property!(pub(crate) solved -> f32 = solved compute_solved);
+    property!(/// 1 while the `fallback` shows instead of what's inside, and 2 while `failed` does.
         pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
     property!(/// How far everything in it reaches, only asked of what may be out of view.
@@ -250,7 +254,9 @@ impl El {
     pub(crate) fn size(self: &Rc<Self>, a: Axis) -> f32 { if a == X { self.w() } else { self.h() } }
 
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
-    fn waits(self: &Rc<Self>) -> bool {
+    /// `deferred` says whether one that isn't measured counts. It doesn't for what's still to go in: only what's in is measured.
+    fn waits(self: &Rc<Self>, deferred: bool) -> bool {
+        if !self.is_ready() { return deferred }
         val(self.style.waiting(), false) | match self.kind {
             Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => self.hint().pending,
             Kind::Text | Kind::Input => self.shaped().pending,
@@ -258,21 +264,34 @@ impl El {
             // Asks everything, even once the answer is known and behind fallbacks of their own, so it all loads
             // at the same time. Only a picture with a fallback is left until it's seen.
             _ => {
-                fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::Rows(r) => r.built().iter().any(late), Child::El(_) => false } }
+                fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::Rows(r) => r.built().iter().any(late), Child::El(_) | Child::Fails(..) => false } }
                 let kids = self.children();
                 let ask = kids.0.iter().filter(|k| k.kind != Kind::Img || k.style.fallback().is_none());
-                let any = ask.fold(false, |any, k| (k.waits() && k.style.fallback().is_none()) | any);
+                let any = ask.fold(false, |any, k| k.holds_up(deferred) | any);
                 any || matches!(self.content(), Content::Live(c) if c.iter().any(late))
             }
         }
     }
-    /// Once there's been something to show it stays: whatever is late after that leaves a gap of its own.
+    /// Whether what's around it has to wait for this, rather than this showing something else meanwhile.
+    fn holds_up(self: &Rc<Self>, deferred: bool) -> bool { self.waits(deferred) && self.style.fallback().is_none() && !self.has_failed() }
+    /// Whether something that's about to go in here still waits. How long measuring it takes is only known once it's in.
+    pub(crate) fn any_waits(kids: &[Child]) -> bool {
+        kids.iter().fold(false, |any, c| match c {
+            Child::Late => true, Child::El(e) => (e.kind != Kind::Img || e.style.fallback().is_none()) && e.holds_up(false),
+            Child::Slot(s) => Self::any_waits(&s.it()), Child::Rows(r) => r.built().iter().any(|c| Self::any_waits(core::slice::from_ref(c))), Child::Fails(..) => false,
+        } | any)
+    }
+    /// The first time it waits for everything. After that only values that are still to come bring the fallback back, as
+    /// when it's another page that shows: see `late`.
     /// A picture's own fallback is only about that picture, so it comes back for the next one.
     fn compute_suspended(self: &Rc<Self>) -> f32 {
-        if self.kind == Kind::Img { return self.waits() as u8 as f32 }
-        if !self.settled.get() && self.waits() { return 1.0 }
-        self.settled.set(true);
-        0.0
+        let now = if self.kind == Kind::Img { self.waits(true) as u8 as f32 } else if !self.is_ready() { 1.0 } else if self.has_failed() { 2.0 } else if self.style.fallback().is_none() { 0.0 }
+            else if self.settled.get() { self.has_late() as u8 as f32 } else { let waits = self.waits(true); self.settled.set(!waits); waits as u8 as f32 };
+        // What it was still shows while it's only being measured, unless there's something else in it now.
+        let late = self.keeps();
+        self.waits_for(Why::Slow, late);
+        self.waits_for(Why::Hidden, now > 0.0 && !late);
+        now
     }
 
     fn compute_children(self: &Rc<Self>) -> Kids {
@@ -305,8 +324,24 @@ impl El {
         (min.map(|v| px(v.get())).filter(|v| v.is_finite()).unwrap_or(0.0), max.map_or(f32::INFINITY, |v| px(v.get())))
     }
     fn limit(&self, a: Axis, v: f32) -> f32 { let (min, max) = self.limits(a); v.min(max).max(min) }
-    fn natural(&self, a: Axis, content: impl FnOnce() -> f32) -> f32 {
-        self.limit(a, content())
+    fn natural(self: &Rc<Self>, a: Axis, narrow: bool, content: impl FnOnce() -> f32) -> f32 {
+        let Some(s) = &self.slow else { return self.limit(a, content()) };
+        if *s.phase.it() >= if a == X { Phase::Widths } else { Phase::Done } {
+            let v = content();
+            if !narrow { let (w, h) = s.known.get().unwrap_or_default(); s.known.set(Some(if a == X { (v, h) } else { (w, v) })) }
+            return self.limit(a, v)
+        }
+        self.limit(a, if narrow { 0.0 } else if let Some(k) = s.known.get() { a.of((k.0 as f64, k.1 as f64)) as f32 } else { self.cover().map_or(0.0, |c| if a == X { c.max_w() } else { c.nat_h() }) })
+    }
+    fn compute_measured(self: &Rc<Self>) -> f32 {
+        for k in self.children().0.iter().filter(|k| k.slow.is_none()) { k.measured(); }
+        if self.slow.is_none() { self.max_w_of_content(); self.min_w_of_content(); }
+        0.0
+    }
+    fn compute_solved(self: &Rc<Self>) -> f32 {
+        for k in self.children().0.iter().filter(|k| k.slow.is_none()) { k.solved(); }
+        if self.slow.is_none() { self.nat_h_of_content(); }
+        0.0
     }
     pub(crate) fn wraps(&self) -> bool { self.kind == Kind::H && val(self.style.wrap(), Wrap::Off) != Wrap::Off }
     /// Which way children go.
@@ -344,7 +379,7 @@ impl El {
     }
     /// Whether a loop is all there is in here.
     pub(crate) fn is_only(self: &Rc<Self>, list: &Rows) -> bool {
-        fn only(c: &Child, list: &Rows) -> bool { match c { Child::Rows(r) => core::ptr::eq(&**r, list), Child::Slot(s) => s.it().iter().all(|c| only(c, list)), Child::El(e) => !e.in_flow(), Child::Late => true } }
+        fn only(c: &Child, list: &Rows) -> bool { match c { Child::Rows(r) => core::ptr::eq(&**r, list), Child::Slot(s) => s.it().iter().all(|c| only(c, list)), Child::El(e) => !e.in_flow(), Child::Late | Child::Fails(..) => true } }
         matches!(self.content(), Content::Live(kids) if kids.iter().all(|c| only(c, list)))
     }
     /// How much of what's inside can show at once along `a`, without asking what that is. A scroller that fits its content counts as full.
@@ -385,7 +420,11 @@ impl El {
             Len::Fit => !main && self.stretches(a, &p) && p.definite(a),
         }
     }
-    fn compute_offer_w(self: &Rc<Self>) -> f32 {
+    /// The width inside, and what it offers. One that's `deferred` has those stay as they are until it's done: see `slow.rs`.
+    pub(crate) fn free_room(self: &Rc<Self>) -> (f32, f32) { ((self.w() - self.pad_x()).max(0.0), self.free_w()) }
+    fn held(&self) -> Option<(f32, f32)> { *self.slow.as_ref()?.room.it() }
+    fn compute_offer_w(self: &Rc<Self>) -> f32 { self.held().map_or_else(|| self.free_w(), |r| r.1) }
+    fn free_w(self: &Rc<Self>) -> f32 {
         let outer = match self.parent.upgrade() {
             Some(_) if let Some(w) = self.styled(X) => w,
             Some(_) if self.layer => self.limit(X, Live::w() - if self.style.at().is_some() { 2.0 * self.margin(X) } else { 0.0 }),
@@ -427,7 +466,7 @@ impl El {
     fn compute_min_w(self: &Rc<Self>) -> f32 { self.content_width(true) }
     fn compute_max_w(self: &Rc<Self>) -> f32 { self.content_width(false) }
     fn content_width(self: &Rc<Self>, narrow: bool) -> f32 {
-        self.natural(X, || self.pad_x() + match self.kind {
+        self.natural(X, narrow, || self.pad_x() + match self.kind {
             Kind::Grid if narrow && self.scrolls(X) => 0.0,
             Kind::Grid => ends(&self.arranged(X, if narrow { Room::Least } else { Room::Most }, 0.0)),
             Kind::V | Kind::H => {
@@ -448,7 +487,7 @@ impl El {
             Kind::Icon => self.icon_size(),
             // A picture gives way before anything spills over, and keeps its shape.
             Kind::Img if narrow => 0.0,
-            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).filter(|_| !matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileY)).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
             Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }
@@ -459,10 +498,11 @@ impl El {
         let room = match (room(X), room(Y)) { (None, None) => (Live::w() * Live::scale(), 0.0), (w, h) => (w.unwrap_or(0.0), h.unwrap_or(0.0)) };
         Some(image::get(&self.style.src()?.get(), room))
     }
-    fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0) }
+    fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0).map(|n| self.fits().own(n)) }
+    fn fits(&self) -> Fit { val(self.style.fit(), Fit::Cover) }
     pub(crate) fn icon_size(&self) -> f32 { val(self.style.size(), Num(5.0)).0 * Window::unit() }
 
-    pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
+    pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { self.held().map_or_else(|| (self.w() - self.pad_x()).max(0.0), |r| r.0) }
     fn inner_h(self: &Rc<Self>) -> f32 { (self.h() - self.pad_y()).max(0.0) }
 
     fn compute_w(self: &Rc<Self>) -> f32 {
@@ -480,7 +520,7 @@ impl El {
     }
 
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
-        self.natural(Y, || self.pad_y() + match self.kind {
+        self.natural(Y, false, || self.pad_y() + match self.kind {
             Kind::V => self.total(El::nat_h),
             Kind::Grid if let Some((list, _)) = self.tiled() => list.down().map_or(0.0, |d| d.end),
             Kind::Grid => ends(&self.arranged(Y, Room::Most, self.inner_w())),
@@ -488,7 +528,7 @@ impl El {
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
-            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| if matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileX) { h } else { self.inner_w() * h / w }),
             Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }

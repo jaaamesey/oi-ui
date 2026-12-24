@@ -225,7 +225,7 @@ try {
   if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
     const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
     const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`, 2400);
-    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"]]) {
+    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Deferred", "Line 0"]]) {
       await page.getByRole("radio", { name, exact: true }).click({ force: true });
       await says(what);
     }
@@ -243,6 +243,18 @@ try {
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = on := true\n <page><switch value={on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("Mine");
+    // A field takes what's typed even while something else is being measured again.
+    await page.getByRole("textbox", { name: "Code editor" }).focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n n := 0\n name := ""\n <v align=start><v w=40 h=20 role=button label="Go" onClick={|| n += 1} /><v w=60 h=20><input value={name} label="Name" w=fill h=fill /></><text>"Hi {name}!"</><v h=40 w=fill scroll><v deferred>for i in 0..12000 eager { <text>"line {i} {n} has some words"</> }</></></> }\n`);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await says("line 1 0");
+    const { x, y } = await page.locator("#preview").boundingBox();
+    await page.mouse.click(x + 60, y + 40);
+    await page.mouse.click(x + 100, y + 120);
+    await page.keyboard.type("cd");
+    await says("Hi cd!");
+    await says("line 1 1");
     await page.close();
   }
 
@@ -276,6 +288,66 @@ try {
     await page.getByRole("button", { name: "Enable accessibility" }).evaluate((e) => e.click());
     await count(page.getByRole("checkbox"), 2);
     await count(page.getByRole("button", { name: "Enable accessibility" }), 0);
+    // Whoever needed it doesn't have to look for it again.
+    await page.reload();
+    await count(page.getByRole("button", { name: "Mark all as complete" }), 1);
+    await count(page.getByRole("button", { name: "Enable accessibility" }), 0);
+    await page.close();
+  }
+
+  // Keys go to what was pressed last, even with things of the page's own around the app.
+  {
+    const { page, see } = await open({ viewport: { width: 1000, height: 720 } }, url, "TextField", false);
+    const at = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName);
+    const line = async (what) => (await see()).split("\n").find((l) => l.includes(what));
+    const on = async (what) => until(async () => (await line(what))?.endsWith("focused"), `${what} has focus`);
+    const centre = async (what) => { const [x, y, w, h] = (await line(what)).match(/at (-?[\d.]+),(-?[\d.]+) .*?([\d.]+)[×x]([\d.]+)/).slice(1).map(Number); return [x + w / 2, y + h / 2] };
+    await until(async () => (await at()) === "INPUT", "the first field has focus");
+    await page.keyboard.type("One");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      for (const [tag, id, css] of [["input", "theirs", "left:0"], ["iframe", "frame", "left:200px"], ["button", "after", "left:600px"]]) {
+        const e = document.createElement(tag);
+        e.id = id;
+        e.style = `position:fixed;top:0;${css};width:150px;height:40px;z-index:2`;
+        if (tag === "iframe") e.srcdoc = "<body tabindex=0>hello";
+        document.body.append(e);
+      }
+    });
+    const left = async (n) => until(async () => (await see()).includes(`${n} item${n === 1 ? "" : "s"} left`), `${n} left`);
+    const box = await centre("Checkbox");
+    for (const from of ["#theirs", "#frame"]) {
+      await page.click(from);
+      await until(async () => (await at()) === from.slice(1), `${from} has focus`);
+      await page.mouse.click(...box);
+      await left(0);
+      await page.keyboard.press("Space");
+      await left(1);
+    }
+    assert.equal(await page.inputValue("#theirs"), "");
+    // The key for menus goes to what has focus, rather than to wherever the mouse is.
+    await page.evaluate(() => window.addEventListener("keydown", (e) => window.taken = e.defaultPrevented));
+    await page.keyboard.press("Shift+F10");
+    assert.equal(await page.evaluate(() => window.taken), true);
+    // Nor do they go to the button nobody sees.
+    await page.evaluate(() => document.querySelector("#oi-accessibility").focus());
+    await page.mouse.click(...box);
+    await left(0);
+    await page.keyboard.press("Space");
+    await left(1);
+    // From after the app Shift+Tab gets to the last thing in it, and Tab back out.
+    await page.focus("#theirs");
+    await page.keyboard.press("Shift+Tab");
+    await until(async () => (await see()).split("\n").some((l) => l.endsWith("focused")), "it's back in the app");
+    const last = (await see()).split("\n").find((l) => l.endsWith("focused"));
+    assert(!last.includes("Mark all") && !last.includes("TextField"), last);
+    await page.keyboard.press("Tab");
+    assert.equal(await at(), "theirs");
+    // And the same way back, now that it was Tab that left.
+    await page.keyboard.press("Shift+Tab");
+    await until(async () => (await see()).split("\n").find((l) => l.endsWith("focused")) === last, "Shift+Tab is back at the last thing");
+    await page.keyboard.press("Tab");
+    assert(!(await see()).split("\n").some((l) => l.endsWith("focused")), "nothing in the app has it any more");
     await page.close();
   }
 

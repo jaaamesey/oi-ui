@@ -151,6 +151,12 @@ impl VisitMut for Rewriter {
                     None => match self.part(&m.receiver) { Some(p) => *m.receiver = parse_quote!(#p), None => self.visit_expr_mut(&mut m.receiver) },
                 }
             }
+            // About the signal, not what it is now.
+            Expr::Call(c) if c.args.len() == 1 && name(&c.func).is_some_and(|n| n == "loading" && self.scope.get(n).is_none()) && self.place(&c.args[0]).is_some() => {
+                self.reads = true;
+                let of = self.place(&c.args[0]).unwrap();
+                *e = parse_quote_spanned!(c.span()=> ::oi_ui::task::loading(#of));
+            }
             Expr::Call(c) => {
                 self.calls = true;
                 c.args.iter_mut().for_each(|a| { filled(a); self.visit_expr_mut(a) });

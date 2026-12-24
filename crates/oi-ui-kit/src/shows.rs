@@ -72,15 +72,18 @@ ui! {
         room := (space.w.0 - 2.0).max(1.0)
         // Where on the handle it was taken hold of, which stays under the pointer.
         from: Option<f32> := None
-        set := |to: f32| at = to.clamp(min, 1.0 - min)
+        // Whatever it's given, neither side goes away.
+        least := if min.is_finite() { min.clamp(0.0, 0.5) } else { 0.2f32 }
+        part := if at.is_finite() { at.clamp(least, 1.0 - least) } else { 0.5f32 }
+        set := |to: f32| at = to.clamp(least, 1.0 - least)
         <h w=fill h=fill align=stretch>
-            <v w={room * at}>{children}</>
-            <h w=2 justify=center align=center focusable role=slider label={label} range={(at, min, 1.0 - min)} cursor=columns hover={hovered} press={pressed} focusRing={ring} axis=x
+            <v w={room * part}>{children}</>
+            <h w=2 justify=center align=center focusable role=slider label={label} range={(part, least, 1.0 - least)} cursor=columns hover={hovered} press={pressed} focusRing={ring} axis=x
                 onDoubleClick={|| at = 0.5}
-                onKey={|k| match &*k.key { "ArrowLeft" => { set(at - 0.05f32); k.take() } "ArrowRight" => { set(at + 0.05f32); k.take() } "Home" => { set(min); k.take() } "End" => { set(1.0 - min); k.take() } _ => {} }}
+                onKey={|k| match &*k.key { "ArrowLeft" => { set(part - 0.05f32); k.take() } "ArrowRight" => { set(part + 0.05f32); k.take() } "Home" => { set(least); k.take() } "End" => { set(1.0 - least); k.take() } _ => {} }}
                 onDrag={|d| {
                     let was = from.unwrap_or(d.x.0);
-                    if d.moved { set(at + (d.x.0 - was) / room) }
+                    if d.moved { set(part + (d.x.0 - was) / room) }
                     from = if d.done { None } else { Some(was) }
                 }}>
                 <v w=1 h={ease(if pressed { 14.0 } else { 8.0 }, motion.quick)} r=full bg={if pressed || ring { pal.primary } else if hovered { pal.on_surface_dim } else { pal.edge_strong }} />

@@ -11,12 +11,13 @@ pub mod share;
 use compiler::{Problem, Status, build};
 
 /// Each is a program of its own, ready to run.
-pub const EXAMPLES: [(&str, &str); 5] = [
+pub const EXAMPLES: [(&str, &str); 6] = [
     ("Counter", include_str!("examples/counter.rs")),
     ("Todos", include_str!("examples/todos.rs")),
     ("Layout", include_str!("examples/layout.rs")),
     ("Motion", include_str!("examples/motion.rs")),
     ("Words", include_str!("examples/words.rs")),
+    ("Deferred", include_str!("examples/deferred.rs")),
 ];
 /// Where code from a link goes.
 const SHARED: &str = "Shared";

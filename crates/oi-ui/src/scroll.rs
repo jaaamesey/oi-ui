@@ -298,8 +298,8 @@ fn unband(shown: f64, view: f64) -> f64 { (1.0 / (1.0 - (shown / view).min(0.99)
 
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self { Fling::over([el.clone(), el]) }
-    /// Both ways at once, for a finger that landed on `from`, whose nearest scroller is `el`.
-    pub fn grab_at(el: Rc<El>, from: &Rc<El>) -> Self { Fling::over(untrack(|| pair(&el, from))) }
+    /// Both ways at once, for a finger that landed on `from`, whose nearest scroller is `el`, and moves it by `by` first.
+    pub fn grab_at(el: Rc<El>, from: &Rc<El>, by: [f64; 2]) -> Self { Fling::over(untrack(|| pair(&el, from, by))) }
     /// Whether it moves this.
     pub fn is_on(&self, e: &Rc<El>) -> bool { self.on.iter().any(|o| Rc::ptr_eq(o, e)) }
     pub fn all(&self) -> &[Rc<El>; 2] { &self.on }
@@ -485,12 +485,12 @@ impl Drop for Fling { fn drop(&mut self) { self.moves(false) } }
 fn shown(el: &El) { clocks().scrolled.set((el.id, *clocks().now.peek())) }
 
 /// What goes sideways and what goes down for something that lands on `from`: `el`, but for the text of a field that's in it,
-/// which goes sideways on its own.
-fn pair(el: &Rc<El>, from: &Rc<El>) -> [Rc<El>; 2] {
+/// which goes sideways on its own for as long as there's more of it that way.
+fn pair(el: &Rc<El>, from: &Rc<El>, by: [f64; 2]) -> [Rc<El>; 2] {
     let mut up = core::iter::successors(Some(from.clone()), El::around);
     let Some(f) = up.find(|e| e.edit.is_some() || Rc::ptr_eq(e, el)).filter(|e| e.edit.is_some() && max(e, X) > 0.0) else { return [el.clone(), el.clone()] };
     let down = if Rc::ptr_eq(&f, el) { up.find(|e| max(e, Y) > 0.0).unwrap_or_else(|| el.clone()) } else { el.clone() };
-    [f, down]
+    [if !can(&f, X, by[0]) && can(el, X, by[0]) { el.clone() } else { f }, down]
 }
 
 /// The way most of a movement goes.
@@ -502,7 +502,7 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
     let main = mostly(by);
     untrack(|| {
         let e = core::iter::successors(Some(el.clone()), El::around).find(|e| can(e, main, by[main as usize]))?;
-        let on = pair(&e, el);
+        let on = pair(&e, el, by);
         let to = BOTH.map(|a| can(&on[a as usize], a, by[a as usize]).then(|| offset(&on[a as usize], a) + by[a as usize]));
         if Rc::ptr_eq(&on[0], &on[1]) { move_both(&e, to) } else { move_both(&on[0], [to[0], None]); move_both(&on[1], [None, to[1]]) }
         Some(e)

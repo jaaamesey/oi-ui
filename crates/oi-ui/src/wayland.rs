@@ -305,7 +305,9 @@ impl Shown {
     fn tell(&mut self, stage: &Stage) {
         let written = writes();
         if written == self.told { return }
-        self.told = written;
+        // A screen reader would lose its place in what's only being measured again.
+        let keeps = stage.keeps();
+        self.told = if keeps { u64::MAX } else { written };
         let cursor = stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -320,7 +322,7 @@ impl Shown {
         let route = stage.window.peek().route.clone();
         if self.trail.last() != Some(&route) { self.trail.push(route) }
         let scale = stage.window.peek().scale;
-        self.reader.update_if_active(|| describe(stage, scale));
+        if !keeps { self.reader.update_if_active(|| describe(stage, scale)) }
     }
 }
 

@@ -372,7 +372,7 @@ extern "C" fn main() -> ! {
     Reg(DISPCNT).set(0x0403);
     // A 1024th of the processor's speed, and one that counts how often that has gone around.
     (Reg(TIMERS + 2).set(0x83), Reg(TIMERS + 6).set(0x84));
-    oi_ui::bare::install(Host { load: saved::load, save: saved::save, forget: saved::forget, warn: log, deep });
+    oi_ui::bare::install(Host { load: saved::load, save: saved::save, forget: saved::forget, warn: log, clock: now, deep });
     let mut c = Console::new(Soft::with(Loops { fill, mask }, include_bytes!("../../../target/gameboy.pack"), unsafe { &mut *(&raw mut ROW) }));
     log(&format!("built at {} ms, {:?} bytes", now() as u32, unsafe { USED }));
     // Held-down arrows go on after a while.

@@ -256,6 +256,17 @@ fn code_goes_both_ways_at_once() {
     h.send(Event::Wheel { x: 200.0, y: 100.0, dx: 20.0, dy: 30.0 });
     assert_eq!(at(&h), (held.0 - 20.0, held.1 - 30.0));
 }
+/// A field that can't go further leaves the rest to what it's in.
+#[test]
+fn past_the_end_of_a_field_what_it_is_in_scrolls() {
+    ui! { In(text: Str) = <h scroll w=fill h=60><v w=60 /><textarea value={text} nowrap w=60 h=40 label="Code" /><v w=200 /></> }
+    for pad in [false, true] {
+        let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| oi_ui::element::component(In::props().text(Str::from("a line that doesn't fit in there at all"))));
+        let was = h.get("Code").rect.x;
+        for _ in 0..40 { h.send(if pad { Event::Pad { x: 300.0, y: 50.0, dx: 30.0, dy: 4.0 } } else { Event::Wheel { x: 300.0, y: 50.0, dx: 30.0, dy: 4.0 } }); h.wait(17.0); if pad { h.send(Event::PadUp) } }
+        assert!(h.get("Code").rect.x < was - 100.0, "pad {pad}: {} from {was}", h.get("Code").rect.x);
+    }
+}
 #[test]
 fn a_finger_that_goes_somewhere_is_not_after_the_field() {
     let (mut h, ..) = code(&"a long line that does not fit ".repeat(10));
@@ -269,4 +280,17 @@ fn a_finger_that_goes_somewhere_is_not_after_the_field() {
     let before = h.stage.focused().map(|f| f.id);
     h.swipe(200.0, 20.0, 5.0, 90.0);
     assert_eq!(h.stage.focused().map(|f| f.id), before);
+}
+/// What's pulled sideways doesn't scroll as well, however quick it is.
+#[test]
+fn a_pull_has_the_finger_to_itself() {
+    ui! { Page(gone: f32 = 0.0) = <v h=fill axis=x onPull={|p| { gone += p.by.0; p.take(p.by) }}><v scroll h=fill>for i in 0..60 { <text>"Row {i}"</> }</></> }
+    let gone = oi_ui::reactive::root(|| Signal::new(0.0));
+    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Page::props().gone(gone)));
+    let y = h.get("Row 1").rect.y;
+    h.send(Event::Down { id: 1, x: 50.0, y: 200.0, touch: true, shift: false });
+    h.wait(16.0);
+    h.send(Event::Move { id: 1, x: 250.0, y: 130.0, touch: true });
+    h.wait(16.0);
+    assert_eq!((*gone.peek() > 10.0, h.get("Row 1").rect.y), (true, y));
 }

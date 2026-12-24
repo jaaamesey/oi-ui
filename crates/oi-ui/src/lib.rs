@@ -51,6 +51,7 @@ pub mod raster;
 pub mod reactive;
 pub mod rows;
 mod scroll;
+mod slow;
 #[cfg(any(feature = "headless", all(target_os = "none", not(target_family = "wasm"))))]
 pub mod soft;
 pub mod semantics;
@@ -90,7 +91,7 @@ pub use theme::Color;
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, typing, ui, storage::{self, storage}};
-    pub use crate::{animate::{Between, Motion, after, at_once, ease, ease_from, over, spring, thrown, turning}, element::{Align, Drag, Key, Pull, Spot, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, morph::{Area, Pose, arc}, image::Src, text::{bow, circle}, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
+    pub use crate::{animate::{Between, Motion, after, at_once, ease, ease_from, over, spring, thrown, turning}, element::{Align, Drag, Key, Pull, Spot, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, morph::{Area, Pose, arc}, image::{Src, tiled}, text::{bow, circle}, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{element::fade, theme::{Motions, Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at}, window::Window};
 }
 
