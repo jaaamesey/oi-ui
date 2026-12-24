@@ -84,6 +84,29 @@ impl Item {
             Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
         }
     }
+    /// Around all that looks different if this turns into that: only the edge of a box that moved, or the letters that changed.
+    fn apart(&self, o: &Item) -> Rect {
+        let all = self.bounds().union(o.bounds());
+        match (self, o) {
+            (Item::Box { rect: a, r, color, stroke, blur, smooth }, Item::Box { rect: b, r: r2, color: c2, stroke: s2, blur: b2, smooth: m2 }) if (r, color, stroke, blur, smooth) == (r2, c2, s2, b2, m2) && (a.x, a.y) == (b.x, b.y) => {
+                // As far in as the corners, the line and the blur reach.
+                let edge = r * ROUND + stroke + blur * 1.5 + 2.0;
+                let (w, h) = (a.w.min(b.w), a.h.min(b.h));
+                if w < edge * 2.0 || h < edge * 2.0 { return all }
+                if a.w == b.w { let y = a.y + h - edge; Rect { y, h: all.bottom() - y, ..all } }
+                else if a.h == b.h { let x = a.x + w - edge; Rect { x, w: all.right() - x, ..all } }
+                else { all }
+            }
+            (Item::Text { text: a, x, y, color: Paint::Flat(c), stroke, inks }, Item::Text { text: b, x: x2, y: y2, color: Paint::Flat(c2), stroke: s2, inks: i2 }) if (x, y, stroke) == (x2, y2, s2) => {
+                let ink = |inks: &Inks, c: &Color, at: usize| inks.iter().rev().find(|i| i.0 <= at).map_or(*c, |i| i.1);
+                let Some((from, to)) = a.apart(b, |at| ink(inks, c, at) == ink(i2, c2, at)) else { return all };
+                // They may overhang their place, as in `bounds`.
+                let over = x - all.x;
+                Rect { x: x + from - over, w: to - from + over * 2.0, ..all }
+            }
+            _ => all
+        }
+    }
 }
 
 impl Item {
@@ -332,20 +355,43 @@ pub struct Cmd {
     /// What has to be drawn again as a whole when any of it is, as each pixel depends on many others.
     pub whole: Option<Rect>,
 }
+/// How far the smoothest corner reaches along the edges, for how round it is.
+const ROUND: f32 = 1.3;
+/// What a clip takes off something.
+pub(crate) type Cut = ([f32; 4], [[f32; 2]; 4], [f32; 2]);
 /// How far something blurred spreads. Past this it can't be seen.
 pub(crate) const REACH: f32 = 3.0;
 impl Cmd {
     /// All it has to do with: where it's drawn, and what it blurs or is part of.
     pub(crate) fn reach(&self) -> Rect { self.whole.map_or(self.bounds, |w| w.union(self.bounds)) }
     fn same(&self, o: &Cmd) -> bool {
-        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && self.layer == o.layer && self.whole == o.whole
+        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.layer == o.layer && self.whole == o.whole && self.cut_as(o)
+    }
+    /// Whether what's around it cuts it off in the same way, however large that is elsewhere.
+    fn cut_as(&self, o: &Cmd) -> bool { self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c)) }
+    /// The sides and corners of its clip that reach it: left, top, right and bottom, then where each corner is and how round.
+    pub(crate) fn cut(&self) -> Option<Cut> {
+        let all = self.items.iter().map(Item::bounds).reduce(Rect::union)?.at(self.x, self.y).grow(1.0);
+        let Clip { rect, shape: s, r, smooth } = self.clip;
+        let far = r * ROUND;
+        // The corners of something this small depend on its size.
+        if r > 0.0 && s.w.min(s.h) < far * 2.0 { return None }
+        let side = |reaches: bool, at: f32| if reaches { at } else { f32::MAX };
+        let (left, top, right, bottom) = (all.x < s.x + far, all.y < s.y + far, all.right() > s.right() - far, all.bottom() > s.bottom() - far);
+        let corner = |reaches: bool, x: f32, y: f32| if r > 0.0 && reaches { [x, y] } else { [f32::MAX; 2] };
+        let corners = [corner(left && top, s.x, s.y), corner(right && top, s.right(), s.y), corner(left && bottom, s.x, s.bottom()), corner(right && bottom, s.right(), s.bottom())];
+        let round = if corners.iter().any(|c| c[0] < f32::MAX) { [r, smooth] } else { [0.0; 2] };
+        Some((
+            [side(all.x < rect.x, rect.x), side(all.y < rect.y, rect.y), side(all.right() > rect.right(), rect.right()), side(all.bottom() > rect.bottom(), rect.bottom())],
+            corners, round
+        ))
     }
     /// What has to be drawn again now that this is `new`.
     fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Vec<Rect>) {
         if self.same(new) { return }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
-        let place = |c: &Cmd| (c.x, c.y, c.opacity, c.clip, c.layer.is_none() && c.whole.is_none());
-        if place(self) == place(new) && place(new).4 {
+        let place = |c: &Cmd| (c.x, c.y, c.opacity, c.layer.is_none() && c.whole.is_none());
+        if place(self) == place(new) && place(new).3 && self.cut_as(new) {
             let alike = |a: &mut dyn Iterator<Item = (&Item, &Item)>| a.take_while(|(a, b)| a == b).count();
             let start = alike(&mut self.items.iter().zip(new.items.iter()));
             let (old, now) = (&self.items[start..], &new.items[start..]);
@@ -354,6 +400,8 @@ impl Cmd {
             // What something around it blurs reaches further than what it's made of.
             let spreads = |c: &Cmd| c.items.iter().map(Item::bounds).reduce(Rect::union).is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds);
             if !rest().any(|i| matches!(i, Item::Clip(_))) && !(may_spread && (spreads(self) || spreads(new))) {
+                let (old, now) = (&old[..old.len() - end], &now[..now.len() - end]);
+                if old.len() == now.len() { return dirty.extend(old.iter().zip(now).map(|(a, b)| a.apart(b).at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0)) }
                 return dirty.extend(rest().map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0).reduce(Rect::union))
             }
         }

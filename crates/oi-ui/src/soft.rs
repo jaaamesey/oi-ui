@@ -3,7 +3,7 @@
 //! Everything is worked out in whole numbers a row at a time, so all it needs is memory for one row, and what's on screen
 //! never shows half drawn. Boxes, shadows, gradients, text and icons look as they do on a graphics card. Blurs, masks and
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
-use crate::{paint::{Clip, Cmd, Frame, Item, Laid, Layer, Rect}, raster::{Mask, Path}, stage::Drawn, text::{self, Make, Part, Placed}, theme::{self, Color, Gradient, Paint}};
+use crate::{paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect}, raster::{Mask, Path}, stage::Drawn, text::{self, Make, Part, Placed}, theme::{self, Color, Gradient, Paint}};
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use smallvec::SmallVec;
 
@@ -134,7 +134,7 @@ struct Ramp { colors: Vec<Ink>, at: (i32, i32, i32), shape: u16 }
 
 /// What a command comes to, which stays for as long as it's the same: most of them are, from one frame to the next.
 struct Made {
-    id: u32, items: Rc<Vec<Item>>, /** Everything else in it, and where what it's in goes. */ at: [u32; 26],
+    id: u32, items: Rc<Vec<Item>>, /** Everything else in it, and where what it's in goes. */ at: [u32; 26], /** All that the clip in `at` matters for. */ cut: Option<Cut>,
     /** Around all of `ops`. */ area: Small, ops: Vec<Op>, /** How many of those there are after each item. */ ends: SmallVec<[u16; 4]>, shapes: Vec<Shape>, ramps: Vec<Ramp>,
 }
 /// Part of an op that's to be drawn: whose it is, which, and whether nothing's left there of its corners, or of those that cut it off.
@@ -328,7 +328,7 @@ impl Soft {
                 Some(_) => { open.pop(); }
                 None => if let Some(place) = on {
                     let at = whereabouts(c, &place);
-                    let same = |m: &Made| m.id == c.id && m.at == at && Rc::ptr_eq(&m.items, &c.items);
+                    let same = |m: &Made| m.id == c.id && Rc::ptr_eq(&m.items, &c.items) && (m.at == at || (&m.at[..6], &m.at[16..]) == (&at[..6], &at[16..]) && m.cut.is_some() && m.cut == c.cut());
                     if !self.made.get(n).is_some_and(|m| same(m)) {
                         // Mostly it's there still, and what was before it has gone.
                         let old = (n..self.made.len()).find(|j| self.made[*j].id == c.id).map(|j| self.made.remove(j));
@@ -344,7 +344,7 @@ impl Soft {
 
     /// What a command comes to. Items that are what they were in `old` are taken from there.
     fn cmd(&mut self, c: &Cmd, (dx, dy, much, within): Place, at: [u32; 26], old: Option<Box<Made>>, screen: Area, scale: f32) -> Made {
-        let mut m = Made { id: c.id, items: c.items.clone(), at, area: [0; 4], ops: Vec::new(), ends: SmallVec::new(), shapes: Vec::new(), ramps: Vec::new() };
+        let mut m = Made { id: c.id, items: c.items.clone(), at, cut: c.cut(), area: [0; 4], ops: Vec::new(), ends: SmallVec::new(), shapes: Vec::new(), ramps: Vec::new() };
         let mut old = old.filter(|o| o.at == at);
         let snap = |v: f32| libm::roundf(v * scale) as i32;
         let whole = |r: Rect| Area { x: snap(r.x), y: snap(r.y), r: snap(r.right()), b: snap(r.bottom()) };

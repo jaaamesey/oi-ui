@@ -558,6 +558,33 @@ impl Shaped {
     pub(crate) fn ascent(&self) -> f32 { self.first().baseline }
     pub fn width(&self) -> f32 { if let Some(t) = &self.track { return t.w } self.rows.iter().map(|r| r.x + r.width).fold(0.0, f32::max) }
 
+    /// From where to where one line of text differs from another, if that's simple to tell. `alike` says whether what's at an offset
+    /// has the same colour in both.
+    pub(crate) fn apart(&self, o: &Shaped, alike: impl Fn(usize) -> bool) -> Option<(f32, f32)> {
+        let one = |s: &Shaped| s.rows.len() == 1 && s.paras.len() == 1 && s.track.is_none() && s.rows[0].tail == Tail::None && !s.paras[0].line.rtl && !s.paras[0].line.mixed;
+        let place = |s: &Shaped| (s.height, s.above, s.line_height(), s.ascent(), s.rows[0].x, s.rows[0].from, s.rows[0].gap);
+        if !one(self) || !one(o) || place(self) != place(o) { return None }
+        let (a, b, row) = (&*self.paras[0].line, &*o.paras[0].line, self.rows[0]);
+        let same = |i: usize| {
+            let (c, d) = (a.clusters[i], b.clusters[i]);
+            (c.at, c.advance, c.font, c.kind == Kind::Space) == (d.at, d.advance, d.font, d.kind == Kind::Space) && (a.run(i).px, a.run(i).make) == (b.run(i).px, b.run(i).make) && alike(c.at as usize)
+                && a.glyphs(i).iter().map(|g| (g.id, g.x, g.y)).eq(b.glyphs(i).iter().map(|g| (g.id, g.x, g.y)))
+        };
+        let (mut x, mut found) = (row.x, None);
+        for i in row.from as usize..row.to.min(o.rows[0].to) as usize {
+            let next = x + a.clusters[i].advance + if a.clusters[i].kind == Kind::Space { row.gap } else { 0.0 };
+            if !same(i) {
+                let from = found.map_or(x, |f: (f32, f32)| f.0);
+                // What comes after a letter of another width has moved.
+                if a.clusters[i].advance != b.clusters[i].advance { return Some((from, self.width().max(o.width()))) }
+                found = Some((from, next))
+            }
+            x = next
+        }
+        if row.to != o.rows[0].to { return Some((found.map_or(x, |f| f.0), self.width().max(o.width()))) }
+        found
+    }
+
     /// A line's clusters from left to right, with where each starts.
     fn across(&self, row: Row, mut f: impl FnMut(usize, f32)) {
         let line = &*self.paras[row.para as usize].line;

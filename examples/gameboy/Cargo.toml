@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [features]
 headless = ["oi-ui/headless"]
+# Logs how long each frame took, from the press that led to it, and the memory in use. That takes a few milliseconds itself.
+times = []
 
 [dependencies]
 oi-ui.workspace = true

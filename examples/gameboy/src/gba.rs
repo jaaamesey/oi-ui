@@ -387,7 +387,7 @@ extern "C" fn main() -> ! {
             let from = now();
             // Whatever is below that stack would have been written over.
             assert!(unsafe { ptr::read_volatile(&raw const __bottom as *const u32) } == 0xaaaa_aaaa, "out of stack");
-            if c.frame(from, show) { log(&format!("frame: {} ms, {:?} bytes, stack {}", (now() - from) as u32, unsafe { USED }, deepest())) }
+            if c.frame(from, show) && cfg!(feature = "times") { log(&format!("T{} {:.1} {} {}", if repeats != 0 { '!' } else { ' ' }, now() - at, unsafe { USED }.0, deepest())) }
         } else { while Reg(VCOUNT).get() != 160 {} while Reg(VCOUNT).get() == 160 {} }
     }
 }

@@ -177,3 +177,44 @@ fn moving_takes_no_walk() {
     h.click_at(now.right() - 1.0, now.y + 1.0);
     assert!(on.get());
 }
+
+ui! {
+    /// A list in a round card with a shadow, which grows with it, in a scroller that can change its size.
+    Card(n: usize, room: f32, last: i32, wide: f32) =
+        <v w=fill h=fill bg="#ffffff">
+            <v scroll h={room} pad=5>
+                <v w=50 r=3 clip shadow=1 bg="#fafafa">
+                    for i in 0..n { <h h=5 w=fill><v w=2 h=2 r=full border=0.25 borderColor="#222222" /><text>"{i} is a row {if i == 0 { last } else { 7 }} of them"</></> }
+                </>
+                <v h=2 w={wide} r=1 bg="#3355ff" />
+            </>
+        </>
+}
+
+/// Only what differs is drawn again: the edge of a card that grew, the letters that changed, and nothing that a scroller of
+/// another size doesn't cut off. And that's all there was to draw.
+#[test]
+fn only_what_differs_is_drawn_again() {
+    let (n, room, last, wide) = (Signal::new(6usize), Signal::new(70.0f32), Signal::new(11), Signal::new(25.0f32));
+    let window = || Window { w: 300.0, h: 300.0, ..Window::default() };
+    let mut h = Harness::new(window(), move |_| oi_ui::element::component(Card::props().n(n).room(room).last(last).wide(wide)));
+    let mut step = |what: &str, most: f32, set: &dyn Fn()| {
+        h.last = None;
+        set();
+        h.wait(16.0);
+        let d = h.last.as_ref().map(|d| d.damage.clone()).unwrap_or_default();
+        let area: f32 = d.iter().map(|r| r.area()).sum();
+        assert!((area > 0.0) == (most > 0.0) && area <= most, "{what}: {area} of {most}, {d:?}");
+        let at = (n.get(), room.get(), last.get(), wide.get());
+        let mut fresh = Harness::new(window(), move |_| oi_ui::element::component(Card::props().n(at.0).room(at.1).last(at.2).wide(at.3)));
+        let (is, should) = (h.pixels(), fresh.pixels());
+        let off = is.2.iter().zip(&should.2).filter(|(a, b)| a != b).count();
+        assert!(off == 0, "{what}: {off} are off, {d:?}");
+    };
+    step("a letter", 40.0 * 40.0, &|| last.set(12));
+    step("one more letter", 230.0 * 40.0, &|| last.set(123));
+    step("a longer bar", 60.0 * 24.0, &|| wide.set(32.0));
+    step("another row", 300.0 * 110.0, &|| n.set(7));
+    step("less room, but enough", 0.0, &|| room.set(65.0));
+    step("not enough", 300.0 * 150.0, &|| room.set(30.0));
+}
