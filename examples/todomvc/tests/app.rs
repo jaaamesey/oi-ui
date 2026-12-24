@@ -360,3 +360,17 @@ fn a_flick_doesnt_stumble_as_the_finger_lifts() {
     let moved = before - top(&h);
     assert!((24.0..40.0).contains(&moved), "it was going 32 a frame, then {moved}");
 }
+
+/// Whatever else is on screen, drawing it again would cost far more than the caret or the letter that changed.
+#[test]
+fn a_caret_and_a_letter_redraw_only_themselves() {
+    let mut h = open(800.0, "-Milk\n+Bread");
+    let area = |h: &Harness| h.last.as_ref().unwrap().damage.iter().map(|d| d.area()).sum::<f32>();
+    for text in ["", "E", "g"] {
+        if !text.is_empty() { h.text(text) }
+        let field = h.stage.focused().map(|f| h.stage.locate(f)).unwrap();
+        if !text.is_empty() { assert!(area(&h) <= field.area(), "{:?} for a letter", h.last.as_ref().unwrap().damage) }
+        h.wait(400.0);
+        for _ in 0..4 { h.wait(530.0); assert!(area(&h) < 100.0, "{:?} for a caret after {text:?}", h.last.as_ref().unwrap().damage) }
+    }
+}

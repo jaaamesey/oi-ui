@@ -187,6 +187,12 @@ impl Stage {
         (!damage.is_empty()).then(|| Drawn { frame, damage, window })
     }
 
+    #[cfg(all(feature = "headless", debug_assertions))]
+    pub(crate) fn damage_if_drawn_again(&self) -> Vec<Rect> {
+        let again = self.scope.run(|| paint::walk(&self.root, (0, 0)));
+        paint::damage(&self.shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h))
+    }
+
     /// What scrollers need once everything in them has its place.
     fn tidy(&mut self) {
         // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.

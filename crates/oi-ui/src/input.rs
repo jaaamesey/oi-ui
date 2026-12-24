@@ -229,8 +229,7 @@ impl El {
             for (x, y, w) in parts(from.min(to)..from.max(to)) { out.push(flat(Rect::new(x, y, w, line), if self.multiline() { 0.0 } else { 3.0 }, palette.primary.alpha(0.25))) }
         }
         if empty {
-            let hint = crate::text::shape(&val(self.style.placeholder(), "".into()), self.text_style());
-            out.push(Item::Text { text: hint, x: left, y: top, color: palette.on_surface_faint.into(), stroke: 0.0, inks: Rc::new([]) });
+            out.push(Item::Text { text: (*self.hint()).clone(), x: left, y: top, color: palette.on_surface_faint.into(), stroke: 0.0, inks: Rc::new([]) });
         } else {
             out.push(Item::Text { text: (*s).clone(), x: left, y: top, color: color.into(), stroke: 0.0, inks: self.inks() });
         }

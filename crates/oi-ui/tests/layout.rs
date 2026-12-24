@@ -298,6 +298,35 @@ fn a_size_forgets_what_it_no_longer_reads() {
     assert_eq!(widths(&|| a.set(Num(12.0))), (12.0 * unit, true));
 }
 
+ui! {
+    /// Fields of every kind, in something that scrolls and has more in it than fits, as in most apps.
+    Carets(text: Str, kind: usize) =
+        focused := true
+        <v h=fill scroll>
+            if kind == 0 { <input focus={focused} value={text} placeholder="What needs doing?" w=75 /> }
+            if kind == 1 { <input focus={focused} value={text} multiline w=30 /> }
+            if kind == 2 { <v r=4 clip pad=2 bg="#eeeeee"><input focus={focused} value={text} w=20 /></> }
+            if kind == 3 { <v h=40><v h=20 scroll><input focus={focused} value={text} multiline w=30 /><v h=50 /></></> }
+            if kind == 4 { <layer align=center justify=center><v pad=4 r=4 bg="#ffffff" shadow=2><input focus={focused} value={text} placeholder="Name" w=50 /></></> }
+            for i in 0..50 { <text>"row {i}"</> }
+        </>
+}
+
+/// Whatever it's in and whatever else is on screen, only the caret is drawn again.
+#[test]
+fn a_blink_redraws_only_the_caret() {
+    for kind in 0..5 { for text in ["", "Milk", "Milk and bread and butter and jam and honey"] { for selected in [false, true] {
+        let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Carets::props().text(Signal::new(Str::from(text))).kind(kind)));
+        if selected { h.key("Shift+ArrowLeft") }
+        h.wait(600.0);
+        for _ in 0..4 {
+            h.wait(530.0);
+            let damage = &h.last.as_ref().unwrap().damage;
+            assert!(damage.len() == 1 && damage[0].w <= 4.0 && damage[0].h < 40.0, "{kind} {text:?} {selected}: {damage:?}");
+        }
+    } } }
+}
+
 /// Whatever comes, goes, moves or swaps places, what differs is inside what's redrawn.
 #[test]
 fn damage_covers_every_difference() {

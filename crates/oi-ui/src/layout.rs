@@ -116,6 +116,8 @@ impl El {
     property!(live_children -> Rc<Kids> = children compute_children);
     property!(/// The text on one line.
         pub(crate) shaped -> Rc<Shaped> = shaped compute_shaped);
+    property!(/// What a field shows while there's nothing in it. It has no children to size, so it uses their place.
+        pub(crate) hint -> Rc<Shaped> = main compute_hint);
     property!(/// The text, broken into lines at the final width.
         pub(crate) lines -> Rc<Shaped> = lines compute_lines);
     property!(/// 1 while the `fallback` shows instead of what's inside.
@@ -241,7 +243,7 @@ impl El {
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
     fn waits(self: &Rc<Self>) -> bool {
         val(self.style.waiting(), false) | match self.kind {
-            Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
+            Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => self.hint().pending,
             Kind::Text | Kind::Input => self.shaped().pending,
             Kind::Img => self.picture().is_some_and(|p| p.pending),
             // Asks everything, even once the answer is known and behind fallbacks of their own, so it all loads
@@ -679,6 +681,7 @@ impl El {
             spans(&text, base, &parts)
         } }
     }
+    fn compute_hint(self: &Rc<Self>) -> Shaped { shape(&val(self.style.placeholder(), "".into()), self.text_style()) }
     /// What text stands on.
     fn track(&self) -> Track { Track::new(&val(self.style.path(), "".into()), Window::unit(), val(self.style.from(), Num(0.0)).0, val(self.style.align(), Align::Start)) }
     fn compute_lines(self: &Rc<Self>) -> Shaped {

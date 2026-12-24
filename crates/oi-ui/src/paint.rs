@@ -328,7 +328,26 @@ impl Cmd {
     /// All it has to do with: where it's drawn, and what it blurs or is part of.
     pub(crate) fn reach(&self) -> Rect { self.whole.map_or(self.bounds, |w| w.union(self.bounds)) }
     fn same(&self, o: &Cmd) -> bool {
-        Rc::ptr_eq(&self.items, &o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && (self.layer, self.whole) == (o.layer, o.whole)
+        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && (self.layer, self.whole) == (o.layer, o.whole)
+    }
+    /// What has to be drawn again now that this is `new`.
+    fn changed(&self, new: &Cmd, dirty: &mut Vec<Rect>) {
+        if self.same(new) { return }
+        // Only what's different in it, such as the caret of a field, if it's all where it was.
+        let place = |c: &Cmd| (c.x, c.y, c.opacity, c.clip, c.layer.is_none() && c.whole.is_none());
+        if place(self) == place(new) && place(new).4 {
+            let alike = |a: &mut dyn Iterator<Item = (&Item, &Item)>| a.take_while(|(a, b)| a == b).count();
+            let start = alike(&mut self.items.iter().zip(new.items.iter()));
+            let (old, now) = (&self.items[start..], &new.items[start..]);
+            let end = alike(&mut old.iter().rev().zip(now.iter().rev()));
+            let rest = || old[..old.len() - end].iter().chain(&now[..now.len() - end]);
+            // What something around it blurs reaches further than what it's made of.
+            let spreads = |c: &Cmd| c.items.iter().map(Item::bounds).reduce(Rect::union).is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds);
+            if !rest().any(|i| matches!(i, Item::Clip(_))) && !spreads(self) && !spreads(new) {
+                return dirty.extend(rest().map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0).reduce(Rect::union))
+            }
+        }
+        dirty.extend([self.bounds, new.bounds])
     }
 }
 
@@ -488,7 +507,7 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(o, c)| o.id == c.id).count();
     let (old, before_end) = old.split_at(old.len() - end);
     let (new, after_end) = new.split_at(new.len() - end);
-    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { if !o.same(c) { dirty.push(o.bounds); dirty.push(c.bounds) } }
+    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { o.changed(c, &mut dirty) }
     let whole: Vec<Rect> = old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect();
     let (old, new) = (&old[start..], &new[start..]);
     let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
@@ -501,7 +520,7 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
                 // Swapped paint order can change any overlap.
                 if *i < last { return alloc::vec![screen] }
                 last = *i;
-                if !o.same(c) { dirty.push(o.bounds); dirty.push(c.bounds) }
+                o.changed(c, &mut dirty)
             }
             None => dirty.push(c.bounds),
         }

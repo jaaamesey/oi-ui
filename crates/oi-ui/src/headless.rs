@@ -55,6 +55,9 @@ impl Harness {
     fn draw(&mut self) {
         let Some(d) = self.stage.draw(self.now) else { return };
         if let Some(g) = &mut self.gpu { g.draw(&d) }
+        // Whatever the app and whatever just happened: a frame with nothing new in it draws nothing.
+        #[cfg(debug_assertions)]
+        { let again = self.stage.damage_if_drawn_again(); assert!(again.is_empty(), "nothing changed, yet this would be drawn again: {again:?}") }
         self.last = Some(d);
     }
     pub fn send(&mut self, e: Event) { self.stage.event(e, self.now); self.clipboard = crate::copied().or(self.clipboard.take()); self.turn() }
