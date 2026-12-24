@@ -144,9 +144,14 @@ ui! {
             }}
             onDrag={|d| {
                 let (x, y) = (d.x.0 - size / 2.0, d.y.0 - size / 2.0);
-                if !held { under = value / max }
                 let at = libm::atan2f(y, x) / core::f32::consts::TAU + 0.25;
-                // The way round that's nearest to where it was, so that it can't jump from one end to the other.
+                if !held {
+                    under = value / max;
+                    // Away from the handle it goes to what was pressed, wherever that is. The top is the end, unless it can be at 0.
+                    let off = at + libm::roundf(under - at) - under;
+                    if off.abs() * core::f32::consts::TAU * far > band / 2.0 { under = if at < 0.0 { at + 1.0 } else if at * max < min / 2.0 { 1.0 } else { at } }
+                }
+                // From there on the way round that's nearest to where it was, so that it can't jump from one end to the other.
                 under = (at + libm::roundf(under - at)).clamp(min / max, 1.0);
                 held = !d.done;
                 set(under * max)

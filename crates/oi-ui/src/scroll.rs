@@ -88,7 +88,8 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
     // On one line it shows its start until it has focus.
     if field(el, a).is_some() { return if el.multiline() || crate::input::focused().get() == Some(el.id) { el.shift_max() as f64 } else { 0.0 } }
-    if el.scrolls(a) { (el.reach(a) - el.size(a) as f64).max(0.0) } else { 0.0 }
+    // Less than half a pixel is rounding, not something to scroll to.
+    if el.scrolls(a) { Some(el.reach(a) - el.size(a) as f64).filter(|m| *m >= 0.5).unwrap_or(0.0) } else { 0.0 }
 }
 
 /// Moves the content, and picks what to hold on to there.

@@ -233,7 +233,7 @@ ui! {
 
 See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
-**Web input and accessibility** use an invisible DOM mirror with real `<input>`s, so keyboards, IMEs, clipboard shortcuts and screen readers work. On touch screens you get the system keyboard, paste menu and selection handles. The mirror covers the visible screen plus one screen either side, and is [cheap enough](BENCHMARKS.md) to leave on.
+**Web input and accessibility** put real, invisible `<input>`s over the canvas, so keyboards, IMEs and clipboard shortcuts work. Screen readers find an "Enable accessibility" button, as in Flutter, and pressing it mirrors the rest of the interface to the DOM. Until then the browser's own find in page and tests that go by role see only the text fields; `oi("mirror on")` turns it on from a script. On touch screens you get the system keyboard, paste menu and selection handles. The mirror covers the visible screen plus one screen either side ([what it costs](BENCHMARKS.md)).
 
 **Native input and accessibility** use the desktop's input methods, clipboards and screen readers (through [AccessKit](https://accesskit.dev)). Dark mode, text size and reduced motion follow the system settings. `storage` is saved in `~/.local/share`.
 

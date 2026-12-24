@@ -36,7 +36,7 @@ async function shot(page, name) {
   seen.add(key);
 }
 
-async function open(options, at = url, ready = "TextField") {
+async function open(options, at = url, ready = "TextField", mirrored = true) {
   const page = await (await browser.newContext(options)).newPage();
   await page.addInitScript(() => {
     const focus = HTMLElement.prototype.focus;
@@ -47,6 +47,7 @@ async function open(options, at = url, ready = "TextField") {
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.goto(at);
   await page.waitForFunction((w) => window.oi?.("see").includes(w), ready, { timeout: 20000 });
+  if (mirrored) await page.evaluate(() => window.oi("mirror on"));
   const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
   return { page, centre, see: () => page.evaluate(() => window.oi("see")) };
 }
@@ -233,6 +234,39 @@ try {
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = on := true\n <page><switch value={on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("Mine");
+    await page.close();
+  }
+
+  // Until it's asked for, the page has nothing of the interface but its text fields, and Tab, Enter and Space work all the same.
+  {
+    const { page, see } = await open({ viewport: { width: 1000, height: 720 } }, url, "TextField", false);
+    const mirrored = () => page.evaluate(() => [...document.querySelectorAll("[data-oi]")].map((e) => e.tagName).join());
+    const at = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName);
+    const on = async (what) => until(async () => (await see()).split("\n").some((l) => l.includes(what) && l.endsWith("focused")), `${what} has focus`);
+    await until(async () => (await at()) === "INPUT", "the first field has focus");
+    for (const t of ["One", "Two"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
+    await until(async () => (await see()).includes("2 items left"), "typing works");
+    assert.equal(await mirrored(), "INPUT");
+    for (let i = 0; i < 4 && (await at()) !== "oi-accessibility"; i++) { await page.keyboard.press("Shift+Tab"); await page.waitForTimeout(50) }
+    await until(async () => (await at()) === "oi-accessibility", "before the first thing there's the way to turn it on");
+    await page.keyboard.press("Tab");
+    await on("Mark all as complete");
+    await page.keyboard.press("Tab");
+    await on("What needs to be done?");
+    await page.keyboard.press("Tab");
+    await on("Checkbox");
+    await page.keyboard.press("Space");
+    await until(async () => (await see()).includes("1 item left"), "Space ticks");
+    await page.keyboard.press("Enter");
+    await until(async () => (await see()).includes("2 items left"), "Enter does too");
+    // Tab gets out of the end, rather than going round for good.
+    let out = false;
+    for (let i = 0; i < 30 && !out; i++) { await page.keyboard.press("Tab"); out = !(await see()).split("\n").some((l) => l.endsWith("focused")) }
+    assert(out, "Tab leaves");
+    assert.equal(await mirrored(), "INPUT");
+    await page.getByRole("button", { name: "Enable accessibility" }).evaluate((e) => e.click());
+    await count(page.getByRole("checkbox"), 2);
+    await count(page.getByRole("button", { name: "Enable accessibility" }), 0);
     await page.close();
   }
 

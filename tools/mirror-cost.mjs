@@ -13,6 +13,7 @@ const cpu = async () => (await cdp.send("Performance.getMetrics")).metrics.find(
 await page.addInitScript((s) => localStorage.setItem("todos", s), Array.from({ length: n }, (_, i) => `-Todo number ${i}`).join("\n"));
 await page.goto(server.url);
 await page.waitForFunction(() => window.oi?.("see").includes("TextField"));
+await page.evaluate(() => window.oi("mirror on"));
 await sleep(500);
 const b = await page.getByRole("checkbox", { name: "Todo number 1", exact: true }).boundingBox();
 const all = {

@@ -372,6 +372,19 @@ fn a_knob_goes_round_and_stops_at_its_ends() {
     assert_eq!(round(5, -2, false), 1.0);
     h.key("Tab"); h.key("ArrowRight");
     assert_eq!(*v.peek(), 2.0);
+    // A press goes straight to where it is, whichever way round is shorter.
+    let mut press = |from: f32, to: f32, touch: bool| {
+        v.set(from); h.wait(900.0);
+        let (x, y) = at(to);
+        h.send(Event::Down { id: 1, x, y, touch, shift: false }); h.wait(30.0);
+        h.send(Event::Up { id: 1, x, y, touch }); h.wait(900.0);
+        *v.peek()
+    };
+    for touch in [false, true] {
+        for (from, to) in [(2.0, 10.0), (1.0, 11.0), (11.0, 1.0), (2.0, 12.0), (12.0, 12.2), (12.0, 11.8), (5.0, 12.2), (6.0, 7.0)] {
+            assert_eq!(press(from, to, touch), to.min(12.0).round(), "from {from} to {to}, touch: {touch}");
+        }
+    }
 }
 
 ui! {

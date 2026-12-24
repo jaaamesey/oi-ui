@@ -59,6 +59,9 @@ ui! {
         selection := (0, 0)
         typing := false
         wide := space.w > 200
+        // How much of the width the code gets.
+        part: f32 := storage::load("part").and_then(|p| p.parse().ok()).unwrap_or(0.5)
+        effect(|| storage::save("part", "{part}"))
 
         // Once built, goes to where there's something to see, if someone asked for it.
         start := |asked: bool| {
@@ -95,9 +98,10 @@ ui! {
 
         <v h=fill bg=background ink=on_surface pt={window.insets()[1]} pb={window.insets()[3]} onSave={save}>
             <Bar tab source view wide shared={copied == source && !source.is_empty()} onShare={share} doing={status.doing()} fresh={source == built} onRun={run} />
-            <h h=fill align=stretch gap=2 px=2 pb=2>
-                if wide || view == "Code" { <Code window source selection typing problems={status.problems()} fresh={source == built} onRun={run} /> }
-                if wide || view == "Preview" { <Preview status /> }
+            <v h=fill px=2 pb=2>
+                if wide { <split at={part} label="Resize the code" aside={<Preview status />}><Code window source selection typing problems={status.problems()} fresh={source == built} onRun={run} /></> }
+                else if view == "Code" { <Code window source selection typing problems={status.problems()} fresh={source == built} onRun={run} /> }
+                else { <Preview status /> }
             </>
         </>
 
@@ -118,7 +122,7 @@ ui! {
     Code(window: Window, source: Str, selection: (usize, usize), typing: bool, problems: Vec<Problem>, fresh: bool, on_run: On) =
         pal := ctx(Palette)
 
-        <v w=fill r=lg clip bg=surface border=hairline border_color=edge>
+        <v w=fill h=fill r=lg clip bg=surface border=hairline border_color=edge>
             <CodeEditor value={source} selection={selection} focused={typing} label="Code editor" onEnter={on_run}
                 inks={rust::colours(source, window.dark)} marks={if fresh { underline(problems, pal.danger) } else { Marks::default() }} />
             if !problems.is_empty() {
@@ -144,7 +148,7 @@ ui! {
     Key(on_click: On) = <v w=fill h=9 justify=center align=center style=code focusable=false onClick={on_click}>{children}</>
 
     Preview(status: Status) =
-        <v w=fill r=lg clip bg=surface border=hairline border_color=edge>
+        <v w=fill h=fill r=lg clip bg=surface border=hairline border_color=edge>
             match status {
                 Status::Idle => <Note>"Press Run to see the preview."</>,
                 Status::Building(stage, done) => <Note>

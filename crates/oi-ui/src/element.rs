@@ -77,7 +77,7 @@ impl Role {
     pub(crate) fn is_whole(self) -> bool { !matches!(self, Role::None | Role::TextField | Role::List | Role::ListItem | Role::Menu | Role::Dialog) }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cursor { Default, Pointer, Text }
+pub enum Cursor { Default, Pointer, Text, /** For something between two columns that moves sideways. */ Columns }
 
 /// Which side of its container a `<layer>` opens on. It goes to the other if there's no room.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -149,6 +149,8 @@ pub mod kw {
     pub const stretch: Align = Align::Stretch;
     pub const between: Align = Align::Between;
     pub const both: Scroll = Scroll::Both;
+    pub const pointer: Cursor = Cursor::Pointer;
+    pub const columns: Cursor = Cursor::Columns;
     pub const balance: Wrap = Wrap::Balance;
     pub const pretty: Wrap = Wrap::Pretty;
     pub const cover: Fit = Fit::Cover;

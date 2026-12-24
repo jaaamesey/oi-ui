@@ -62,6 +62,8 @@ pub struct Stage {
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
+    /// Whether Tab goes on to what's around the interface after the last of it, rather than back to the first.
+    pub(crate) lets_out: bool,
     /// Whether the last finger down went somewhere, and so wasn't after a field it was on.
     strayed: bool,
     mouse: (f32, f32),
@@ -106,7 +108,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, strayed: false, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
+                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, strayed: false, lets_out: false, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
             }
         })
     }
@@ -616,7 +618,11 @@ impl Stage {
         }
         if key == "Tab" && !self.focus.as_ref().is_some_and(|f| f.edit_key(key, shift, word)) {
             let mut searched = Vec::new();
-            if let Some(next) = self.next_stop(shift, &mut searched) { self.set_focus(Some(next), true) }
+            match self.next_stop(shift, &mut searched) {
+                Some(next) => self.set_focus(Some(next), true),
+                None if self.lets_out => { self.set_focus(None, false); self.left = None }
+                None => {}
+            }
             for list in searched { list.want(0..0); list.tried.set(0) }
             return
         }
@@ -700,7 +706,7 @@ impl Stage {
             go(self.trap().unwrap_or(&self.root), &mut all);
             if back { all.reverse() }
             let after = from.and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id))).map_or(0, |i| i + 1);
-            let found = all[after..].iter().chain(&all[..after]).find(|s| match s { Stop::El(e) => is_focusable(e) && self.can_tab(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
+            let found = all[after..].iter().chain(if self.lets_out && self.trap().is_none() { &[] } else { &all[..after] }).find(|s| match s { Stop::El(e) => is_focusable(e) && self.can_tab(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
             let (list, rows) = match found { Stop::El(e) => return Some(e.clone()), Stop::Rows(l, r) => (l, r) };
             let some = rows.len().min(16);
             let new = if back { rows.end - some..rows.end } else { rows.start..rows.start + some };

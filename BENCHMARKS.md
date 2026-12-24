@@ -94,7 +94,7 @@ Wall-clock times on shared CI machines swing too much to fail a build on. The us
 
 ## The DOM mirror
 
-What describing the interface to keyboards and screen readers costs, with 1000 todos and 96 elements mirrored. Main-thread CPU with it on and off, from `node tools/mirror-cost.mjs`, in a slow virtual machine:
+It's off until a screen reader's user presses "Enable accessibility". What describing the interface to them costs, with 1000 todos and 96 elements mirrored. Main-thread CPU with it on and off, from `node tools/mirror-cost.mjs`, in a slow virtual machine:
 
 | | on | off |
 |---|---:|---:|
