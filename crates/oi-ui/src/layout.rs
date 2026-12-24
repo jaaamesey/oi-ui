@@ -49,6 +49,7 @@ impl Kids {
     fn skipped(&self) -> f64 { self.skips().iter().map(|s| s.size).sum() }
 }
 local!(static NONE: Rc<Vec<Rc<El>>> = Rc::new(Vec::new()));
+local!(static NOWHERE: Rc<Placed> = Rc::default());
 impl PartialEq for Kids {
     fn eq(&self, o: &Self) -> bool { self.1 == o.1 && self.0.len() == o.0.len() && self.0.iter().zip(o.0.iter()).all(|(a, b)| Rc::ptr_eq(a, b)) }
 }
@@ -112,8 +113,7 @@ impl El {
     // A grid has cells instead of a line. It's never both, so they share a place.
     property!(cells_x -> Rc<Vec<Tile>> = main compute_cells_x);
     property!(cells_y -> Rc<Vec<Tile>> = rows compute_cells_y);
-    property!(/// Where each child goes, relative to this element.
-        pub positions -> Rc<Placed> = positions compute_positions);
+    property!(placed -> Rc<Placed> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
     property!(/// What a field shows while there's nothing in it. It has no children to size, so it uses their place.
         pub(crate) hint -> Rc<Shaped> = main compute_hint);
@@ -142,6 +142,10 @@ impl El {
     /// Child elements, with branches and loops flattened out.
     pub fn children(self: &Rc<Self>) -> Kids {
         match self.content() { Content::Fixed(k) => k.clone(), Content::Live(_) => (*self.live_children()).clone() }
+    }
+    /// Where each child goes, relative to this element. Most elements never have any, so there's nothing to keep for those.
+    pub fn positions(self: &Rc<Self>) -> Rc<Placed> {
+        match self.content() { Content::Fixed(k) if k.0.is_empty() => NOWHERE.with(|n| n.clone()), _ => self.placed() }
     }
     /// Narrowest width that doesn't cut content.
     pub fn min_w(self: &Rc<Self>) -> f32 { self.styled(X).unwrap_or_else(|| self.min_w_of_content()) }
