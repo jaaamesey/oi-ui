@@ -47,7 +47,7 @@ enum Compute {
 pub(crate) type Solve = fn(&Rc<El>, Option<Value>) -> Option<Value>;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-enum State { Clean, Check, Dirty }
+enum State { Clean, Check, Dirty, /** Taken apart, and its place free for another. */ Gone }
 
 /// Who reads a node, in order. Most have a reader or two; a colour can have thousands.
 #[derive(Default)]
@@ -64,7 +64,6 @@ impl Subs {
 
 struct Node {
     generation: Half,
-    live: bool,
     effect: bool,
     /// Depends on what a unit is worth, which isn't tracked.
     scaled: bool,
@@ -75,6 +74,8 @@ struct Node {
     /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
     /// differs from last time. Layout and the frame are, and it hardly ever does.
     steady: bool,
+    /// Only while a steady node is signed up: whether it still reads this.
+    kept: bool,
     state: State,
     name: Name,
     value: Option<Value>,
@@ -100,6 +101,9 @@ struct Rare {
     paths: Vec<(&'static str, Id)>,
 }
 impl Node {
+    /// Whether it's still what an id was given to.
+    fn is(&self, id: Id) -> bool { self.is_live() && self.generation == id.generation }
+    fn is_live(&self) -> bool { self.state != State::Gone }
     fn rare(&mut self) -> &mut Rare { self.rare.get_or_insert_default() }
     fn paths(&self) -> &[(&'static str, Id)] { self.rare.as_ref().map_or(&[], |r| &r.paths) }
 }
@@ -111,6 +115,7 @@ impl Arena {
     /// Where memory is short, so is what's left of the last one.
     const BLOCK: usize = if cfg!(all(target_os = "none", not(target_family = "wasm"))) { 16 } else { 64 };
     fn get_mut(&mut self, ix: Half) -> Option<&mut Node> { self.blocks.get_mut(ix as usize / Self::BLOCK)?.get_mut(ix as usize % Self::BLOCK) }
+    fn get(&self, ix: Half) -> Option<&Node> { self.blocks.get(ix as usize / Self::BLOCK)?.get(ix as usize % Self::BLOCK) }
     fn push(&mut self, n: Node) {
         if self.len % Self::BLOCK == 0 { self.blocks.push(Vec::with_capacity(Self::BLOCK)) }
         self.blocks.last_mut().unwrap().push(n);
@@ -153,7 +158,7 @@ local!(static RT: RefCell<Runtime> = RefCell::new(Runtime::default()));
 fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R { RT.with(|r| f(&mut r.borrow_mut())) }
 
 impl Runtime {
-    fn try_node(&mut self, id: Id) -> Option<&mut Node> { self.nodes.get_mut(id.ix).filter(|n| n.live && n.generation == id.generation) }
+    fn try_node(&mut self, id: Id) -> Option<&mut Node> { self.nodes.get_mut(id.ix).filter(|n| n.is(id)) }
     #[track_caller]
     fn node(&mut self, id: Id) -> &mut Node {
         self.try_node(id).expect("oi-ui: used a signal after the component that owns it was removed")
@@ -167,7 +172,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), state, name: Name::new(name), value, compute,
+            generation, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), kept: false, state, name: Name::new(name), value, compute,
             sources: SmallVec::new(), subs: Subs::default(), owner: owner.unwrap_or(Id::NONE), newest: Half::MAX, after: Half::MAX, before, rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -231,11 +236,12 @@ impl Runtime {
         let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
         for s in &new[start..new.len() - end] { if let Some(n) = self.try_node(*s) { n.subs.insert(id); } }
-        // Most of what's gone has been taken apart, and needs nothing.
-        let gone: Vec<Id> = old[start..old.len() - end].iter().copied().filter(|s| self.try_node(*s).is_some()).collect();
-        let mut kept = if gone.len() > 8 { new.to_vec() } else { Vec::new() };
-        kept.sort_unstable();
-        for s in &gone { if !(if gone.len() > 8 { kept.binary_search(s).is_ok() } else { new.contains(s) }) { self.node(*s).subs.remove(id) } }
+        let gone = &old[start..old.len() - end];
+        if !gone.is_empty() {
+            for s in &new { if let Some(n) = self.try_node(*s) { n.kept = true } }
+            for s in gone { if let Some(n) = self.try_node(*s).filter(|n| !n.kept) { n.subs.remove(id) } }
+            for s in &new { if let Some(n) = self.try_node(*s) { n.kept = false } }
+        }
         self.node(id).sources = new;
     }
 }
@@ -258,8 +264,8 @@ fn refresh(id: Id) {
         let mut at = 0;
         // Nearly all of them are up to date, so those are passed over in one go.
         while let Some((i, s, live)) = rt(|r| {
-            let n = r.node(id).sources.len();
-            (at..n).find_map(|i| { let s = r.node(id).sources[i]; match r.try_node(s) { Some(n) if n.state == State::Clean => None, n => Some((i, s, n.is_some())) } })
+            let of = &r.nodes.get(id.ix)?.sources;
+            of.iter().enumerate().skip(at).find_map(|(i, s)| match r.nodes.get(s.ix).filter(|n| n.is(*s)) { Some(n) if n.state == State::Clean => None, n => Some((i, *s, n.is_some())) })
         }) {
             at = i + 1;
             if live { refresh(s) } else { rt(|r| r.node(id).state = State::Dirty) }
@@ -329,7 +335,7 @@ pub(crate) fn dispose(id: Id) {
     if let Some(mut rare) = rt(|r| r.node(id).rare.take()) { for (_, p) in core::mem::take(&mut rare.paths) { dispose(p) } }
     let dead = rt(|r| {
         let n = r.node(id);
-        n.live = false;
+        n.state = State::Gone;
         let dead = (n.value.take(), core::mem::replace(&mut n.compute, Compute::Held));
         n.subs = Subs::default();
         // Used up once it would start over, as something could still hold the first id it had.
@@ -393,7 +399,7 @@ pub fn watch_repeats() -> (u32, &'static str) {
 #[cfg(feature = "headless")]
 pub fn census() -> Vec<(&'static str, usize)> {
     let mut count = alloc::collections::BTreeMap::new();
-    rt(|r| for n in r.nodes.iter().filter(|n| n.live) { *count.entry(n.name.get()).or_insert(0) += 1 });
+    rt(|r| for n in r.nodes.iter().filter(|n| n.is_live()) { *count.entry(n.name.get()).or_insert(0) += 1 });
     let mut out: Vec<_> = count.into_iter().collect();
     out.sort_by_key(|c| core::cmp::Reverse(c.1));
     out
@@ -416,7 +422,7 @@ pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<
 /// Solves every element property and container query again, for when what a unit means has changed.
 pub(crate) fn invalidate_layout() {
     rt(|r| {
-        let all = r.nodes.iter().enumerate().filter(|(_, n)| n.live && n.scaled);
+        let all = r.nodes.iter().enumerate().filter(|(_, n)| n.is_live() && n.scaled);
         let all = all.map(|(ix, n)| (Id { ix: ix as Half, generation: n.generation }, State::Dirty)).collect();
         r.stale(all)
     })
