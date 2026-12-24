@@ -122,7 +122,7 @@ impl Stage {
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.has_subscribers() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
@@ -163,7 +163,8 @@ impl Stage {
             crate::slow::begin(now);
             let clock = clocks();
             if !catch_up(now) { clock.now.set(now) }
-            let due: Vec<_> = clock.alarms.borrow_mut().extract_if(.., |a| a.0 <= now || !a.1.is_live()).collect();
+            let mut due: Vec<_> = clock.alarms.borrow_mut().extract_if(.., |a| a.0 <= now || !a.1.is_live()).collect();
+            due.sort_by(|a, b| a.0.total_cmp(&b.0));
             for (_, scope, f) in due { if scope.is_live() { batch(|| scope.run(f)) } }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
             if *clock.blink.peek() != lit { quietly(|| clock.blink.set(lit)) }

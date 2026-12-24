@@ -134,8 +134,9 @@ pub mod storage {
     use crate::native as host;
     #[cfg(target_family = "wasm")]
     use crate::web as host;
-    use crate::{Signal, Str, reactive::effect};
-    use core::cell::RefCell;
+    use crate::{Signal, Str, reactive::{effect, on_cleanup}};
+    use alloc::rc::Rc;
+    use core::cell::Cell;
 
     pub fn load(key: impl AsRef<str>) -> Option<Str> { host::load(key.as_ref()) }
     pub fn save(key: impl AsRef<str>, value: impl AsRef<str>) { host::save(key.as_ref(), value.as_ref()) }
@@ -144,14 +145,17 @@ pub mod storage {
     /// Text that's kept under `key`, and starts as `default`. When the key changes it goes over to what's kept there.
     pub fn storage(key: impl Into<Signal<Str>>, default: impl Into<Signal<Str>>) -> Signal<Str> {
         let (key, default) = (key.into(), default.into());
-        let kept = move || load(&*key.peek()).unwrap_or_else(|| (*default.peek()).clone());
-        let (value, last) = (Signal::new(kept()), RefCell::new(key.peek()));
-        effect(move || {
-            let key = key.it();
-            if last.replace(key.clone()) != key { value.set(kept()) }
-            if value.it() == default.peek() { forget(&*key) } else { save(&*key, &*value.peek()) }
+        // What was written last, and under which key: that of when it was written, which may have changed since.
+        let (last, unsaved) = (Signal::new(None::<(Str, Str)>), Rc::new(Cell::new(false)));
+        let put = { let unsaved = unsaved.clone(); move || if unsaved.take() && let Some((k, v)) = &*last.peek() { if *v == *default.peek() { forget(k) } else { save(k, v) } } };
+        { let put = put.clone(); effect(move || { last.it(); put() }) }
+        // Its effects don't run any more when it goes.
+        on_cleanup(put.clone());
+        let value = Signal::derive(move || match &*last.it() {
+            Some((k, v)) if *k == *key.it() => v.clone(),
+            _ => load(&*key.it()).unwrap_or_else(|| (*default.peek()).clone()),
         });
-        value
+        value.written(move |v| { let k = (*key.peek()).clone(); if (*last.peek()).as_ref().is_some_and(|l| l.0 != k) { put() } unsaved.set(true); last.set(Some((k, v.clone()))) })
     }
 }
 

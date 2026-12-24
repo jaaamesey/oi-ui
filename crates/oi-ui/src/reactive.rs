@@ -48,13 +48,13 @@ impl Subs {
     }
     fn remove(&mut self, id: Id) {
         match self {
-            Subs::Few(v) => if let Some(i) = v.iter().position(|s| *s == id) { v.swap_remove(i); },
+            Subs::Few(v) => if let Some(i) = v.iter().position(|s| *s == id) { v.remove(i); },
             Subs::Many(m) => { m.remove(&id); }
         }
     }
     fn is_empty(&self) -> bool { match self { Subs::Few(v) => v.is_empty(), Subs::Many(m) => m.is_empty() } }
     fn mark(&self, state: State, out: &mut Vec<(Id, State)>) {
-        match self { Subs::Few(v) => out.extend(v.iter().map(|s| (*s, state))), Subs::Many(m) => out.extend(m.iter().map(|s| (*s, state))) }
+        match self { Subs::Few(v) => out.extend(v.iter().rev().map(|s| (*s, state))), Subs::Many(m) => out.extend(m.iter().rev().map(|s| (*s, state))) }
     }
 }
 
@@ -66,6 +66,8 @@ struct Node {
     scaled: bool,
     /// Being evaluated right now.
     running: bool,
+    /// Something it had already looked at changed meanwhile.
+    late: bool,
     /// Owns what's in one row of a `for`, and whether the app has written to any of that since. On an effect, whether it ever ran.
     row: bool, touched: bool,
     /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
@@ -93,6 +95,8 @@ struct Rare {
     cleanups: Vec<Box<dyn FnOnce()>>,
     context: Vec<(TypeId, Shared)>,
     paths: Vec<(&'static str, Id)>,
+    /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
+    stays: Option<Rc<dyn Fn() -> bool>>,
 }
 impl Node {
     fn rare(&mut self) -> &mut Rare { self.rare.get_or_insert_default() }
@@ -127,6 +131,8 @@ struct Runtime {
     /// Nodes being evaluated right now, outermost first.
     stack: Vec<Id>,
     effects: VecDeque<Id>,
+    /// Effects in something that may be about to go, until layout has seen to that.
+    held: Vec<Id>,
     flushing: bool,
     batch: u32,
     warnings: Vec<String>,
@@ -159,7 +165,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), state, name, value, compute,
+            generation, live: true, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, late: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), state, name, value, compute,
             sources: SmallVec::new(), subs: Subs::Few(SmallVec::new()), owner, owned: Vec::new(), rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -176,6 +182,7 @@ impl Runtime {
     fn spread(&mut self, todo: &mut Vec<(Id, State)>) {
         while let Some((id, state)) = todo.pop() {
             let Some(n) = self.try_node(id) else { continue };
+            if n.running && n.state != State::Clean && !n.late { n.late = true; if state == State::Check || n.state == State::Dirty { n.subs.mark(State::Check, todo) } }
             if n.state >= state { continue }
             let was_clean = n.state == State::Clean;
             n.state = state;
@@ -251,8 +258,8 @@ fn refresh(id: Id) {
             if live { refresh(s) } else { rt(|r| r.node(id).state = State::Dirty) }
             if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Dirty)) { break }
         }
-        rt(|r| { r.stack.pop(); if let Some(n) = r.try_node(id) { n.running = false; if n.state == State::Check { n.state = State::Clean } } });
-        if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Clean)) { return }
+        rt(|r| { r.stack.pop(); if let Some(n) = r.try_node(id) { n.running = false; let late = core::mem::take(&mut n.late); if n.state == State::Check && !late { n.state = State::Clean } else if n.state == State::Check && n.effect { r.effects.push_back(id) } } });
+        if rt(|r| r.try_node(id).is_none_or(|n| n.state != State::Dirty)) { return }
     }
     run(id);
 }
@@ -290,18 +297,38 @@ fn run(id: Id) {
         let ((observer, owner, outer), first) = saved;
         let from = core::mem::replace(&mut r.steady, outer);
         (r.observer, r.owner) = (observer, owner);
-        if let Some(from) = from { r.subscribe(id, from) }
+        if let Some(from) = from {
+            // Read for the first time, and out of date since: it wasn't there to be told.
+            let read = r.reads[from..].to_vec();
+            if read.iter().any(|s| r.try_node(*s).is_some_and(|n| n.state != State::Clean)) && let Some(n) = r.try_node(id) { n.late = true }
+            r.subscribe(id, from)
+        }
         r.starting -= first as u32;
         r.stack.pop();
         let Some(n) = r.try_node(id) else { return };
         n.running = false;
-        if steady { n.state = State::Clean }
+        let late = core::mem::take(&mut n.late);
+        if steady { n.state = if late { State::Check } else { State::Clean } }
         if let Some(v) = new { n.value = Some(v); r.changed(id) }
     });
 }
 
+/// Has everything in there clean up, the innermost first, while all of it's still there.
+fn farewell(id: Id) {
+    let mut at = 0;
+    // One by one, as a cleanup may take some of it away itself.
+    while let Some(o) = rt(|r| r.try_node(id)?.owned.get(at).copied()) { farewell(o); at += 1 }
+    let cleanups = rt(|r| r.try_node(id).and_then(|n| n.rare.as_mut()).map(|r| core::mem::take(&mut r.cleanups)).unwrap_or_default());
+    // The last to be asked for goes first, as it may need what was there before it.
+    cleanups.into_iter().rev().for_each(|f| f());
+}
 /// Drops everything a node created on its last run.
 fn clear(id: Id) {
+    // Most own nothing.
+    if rt(|r| { let n = r.node(id); n.owned.is_empty() && n.rare.as_ref().is_none_or(|r| r.cleanups.is_empty()) }) { return }
+    rt(|r| r.batch += 1);
+    untrack(|| farewell(id));
+    rt(|r| r.batch -= 1);
     let (owned, cleanups) = rt(|r| {
         let n = r.node(id);
         (core::mem::take(&mut n.owned), n.rare.as_mut().map(|r| core::mem::take(&mut r.cleanups)).unwrap_or_default())
@@ -416,8 +443,29 @@ pub(crate) fn live_nodes() -> usize { rt(|r| r.nodes.len - r.free.len()) }
 /// Whether effects are queued, for when it's safe to run them.
 pub(crate) fn effects_waiting() -> bool { rt(|r| !r.effects.is_empty()) }
 
+/// Whether effect `e` may run. What it's in comes first, from the outside in: an effect around it may take it away
+/// when it runs again, and what the condition of an `if` rules out must never be seen inside.
+fn may_run(e: Id) -> bool {
+    let around = rt(|r| {
+        let (mut around, mut at) = (SmallVec::<[_; 4]>::new(), r.try_node(e).and_then(|n| n.owner));
+        while let Some(id) = at && let Some(n) = r.try_node(id) {
+            let stays = n.rare.as_ref().and_then(|r| r.stays.clone());
+            if stays.is_some() || n.effect && n.state != State::Clean { around.push((id, stays)) }
+            at = n.owner;
+        }
+        around
+    });
+    around.into_iter().rev().all(|(id, stays)| match stays {
+        Some(stays) => untrack(|| stays()),
+        None => { if rt(|r| r.try_node(id).is_some()) { refresh(id) } true }
+    })
+}
+/// Layout has caught up with an `if`, a `match` or a `for`, so what was held in there has gone or may run.
+pub(crate) fn release() { rt(|r| { let held = core::mem::take(&mut r.held); r.effects.extend(held) }) }
+
 fn flush() {
     if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) { return }
+    release();
     let (mut ran, mut runs) = (0, alloc::collections::BTreeMap::new());
     while let Some(e) = rt(|r| r.effects.pop_front()) {
         ran += 1;
@@ -431,6 +479,8 @@ fn flush() {
                 continue
             }
         }
+        if rt(|r| r.try_node(e).is_none_or(|n| n.state == State::Clean)) { continue }
+        if !may_run(e) { rt(|r| r.held.push(e)); continue }
         if rt(|r| r.try_node(e).is_some()) { refresh(e) }
     }
     rt(|r| r.flushing = false);
@@ -503,6 +553,8 @@ impl Scope {
     pub fn dispose(self) { dispose(self.0) }
     /// One for a row of a `for`, which notices whether the app writes to anything in it.
     pub(crate) fn row() -> Self { let s = Self::new(); rt(|r| r.node(s.0).row = true); s }
+    /// Effects inside only run while `f` says it's going to stay.
+    pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) { rt(|r| r.node(self.0).rare().stays = Some(f)) }
     pub(crate) fn touched(self) -> bool { rt(|r| r.try_node(self.0).is_some_and(|n| n.touched)) }
     pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.0).is_some()) }
     pub(crate) fn current() -> Option<Self> { rt(|r| r.owner).map(Scope) }
@@ -608,8 +660,8 @@ impl<T: 'static> Signal<T> {
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
     /// Writing what's already there does nothing.
     pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), true) } }
-    /// Like `set`, for what isn't state of the app's own: it comes again by itself.
     pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.id).is_some()) }
+    /// Like `set`, for what isn't state of the app's own: it comes again by itself.
     pub(crate) fn sync(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), false) } }
 
     fn put(self, value: Shared, ours: bool) {
@@ -653,7 +705,11 @@ impl<T: 'static> Signal<T> {
         s
     }
 
+    /// Has what's written to this go to `f` instead.
+    pub(crate) fn written(self, f: impl Fn(&T) + 'static) -> Self { rt(|r| r.node(self.id).rare().write = Some(Rc::new(move |v: Shared| f(v.downcast_ref().unwrap())))); self }
     pub(crate) fn is_stale(self) -> bool { rt(|r| r.node(self.id).state != State::Clean) }
+    /// Runs `f` as part of whatever this belongs to.
+    pub(crate) fn at_home<R>(self, f: impl FnOnce() -> R) -> R { match rt(|r| r.node(self.id).owner) { Some(o) => Scope(o).run(f), None => f() } }
     pub(crate) fn has_subscribers(self) -> bool { rt(|r| !r.node(self.id).subs.is_empty()) }
 }
 

@@ -198,7 +198,7 @@ impl<T> Clone for On<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for On<T> {}
 impl<T> On<T> {
     pub fn with(f: impl Fn(T) + 'static) -> Self { On(Signal::new(Rc::new(f))) }
-    pub fn call_with(self, v: impl Into<T>) { let (f, v) = (self.0.peek(), v.into()); batch(|| untrack(|| f(v))) }
+    pub fn call_with(self, v: impl Into<T>) { let (f, v) = (self.0.peek(), v.into()); self.0.at_home(|| batch(|| untrack(|| f(v)))) }
 }
 impl On {
     pub fn new(f: impl Fn() + 'static) -> Self { Self::with(move |()| f()) }
@@ -490,7 +490,7 @@ pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) { Scope::new().run
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
     let (home, at) = (Scope::current().unwrap(), place());
-    let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
+    let (key, shown): (Rc<dyn Fn() -> usize>, Cell<Option<(usize, Scope)>>) = (Rc::new(key), Cell::new(None));
     // Those that aren't shown, where they're kept.
     struct Arm { key: usize, scope: Scope, kids: Rc<Vec<Child>> }
     let kept: RefCell<Vec<Arm>> = RefCell::default();
@@ -506,7 +506,11 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         let ahead = next.take().and_then(|a| { if a.key == k { return Some(a) } hold(false); if keeps() { put(&a.kids, true); kept.borrow_mut().push(a) } else { a.scope.dispose() } None });
         if shown.get().is_some_and(|s| s.0 == k) { return None }
         let again = ahead.or_else(|| { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) }.inspect(|a| put(&a.kids, false)));
-        let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new); Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
+        let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new);
+            // One that's kept goes on, though it isn't shown.
+            let (key, of) = (key.clone(), at.parent.clone());
+            scope.stays(Rc::new(move || key() == k || of.upgrade().is_some_and(|p| p.style.keep().is_some_and(Val::get))));
+            Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
         if shown.get().is_some() && at.parent.upgrade().is_some_and(|p| p.style.keep_old().is_some_and(Val::get)) {
             let mut failed = Vec::new();
             crate::slow::failures(kids.iter(), &mut failed);
@@ -521,6 +525,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             } else { old.dispose() }
         }
         shown.set(Some((k, scope)));
+        release();
         Some(kids)
     })))
 }

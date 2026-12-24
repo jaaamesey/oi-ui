@@ -107,7 +107,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         let tiles = (parent.kind == Kind::Grid).then(|| Box::new(Tiles { turn: OnceCell::new(), across: OnceCell::new(), whole: Signal::new(false), odd: Cell::new(false), rows: RefCell::default() }));
         let list = Rc::new(Rows { tiles, scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0), fresh: Cell::new(0) });
         let items = Box::new(Loop { source: self, build, seen: Rc::new(Items { rows: Vec::new(), keys: Vec::new() }) });
-        let own = Rc::new(RefCell::new(Own { list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None, solved: false, middle: 0..0, stayed: BTreeSet::new(), down: None, guess: 0.0 }));
+        let own = Rc::new_cyclic(|me: &Weak<RefCell<Own>>| RefCell::new(Own { stays: { let me = me.clone(); Rc::new(move || me.upgrade().is_none_or(|o| o.borrow().items.is_current())) }, list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None, solved: false, middle: 0..0, stayed: BTreeSet::new(), down: None, guess: 0.0 }));
         if let Some(t) = &list.tiles {
             let (own, all) = (own.clone(), Rc::downgrade(&list));
             // Which item is in which row is settled before any of them is built, as their widths go by it.
@@ -333,6 +333,8 @@ trait Ask {
     /// Takes up a new set of items, if there's one.
     fn next(&mut self) -> Option<Moves>;
     fn share_a_key(&self, i: usize, j: usize) -> bool;
+    /// Whether what the items are is what it was when they were last taken up.
+    fn is_current(&self) -> bool;
     fn make(&self, i: usize, home: &Scope, place: Place) -> Kept;
     /// Brings a row up to date with item `i`. False if it can't be.
     fn keep(&self, i: usize, row: &Kept) -> bool;
@@ -348,6 +350,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
         Some(Moves { new: new.len(), head, tail, to: matching(head..old.len() - tail, head..new.len() - tail, &|a, b| old[a].cmp(&old[b]), &|a, b| old[a].cmp(&new[b])) })
     }
     fn share_a_key(&self, i: usize, j: usize) -> bool { self.seen.keys[i].cmp(&self.seen.keys[j]) == Ordering::Equal }
+    fn is_current(&self) -> bool { Rc::ptr_eq(&self.seen, &self.source.items.it()) }
     fn make(&self, i: usize, home: &Scope, mut place: Place) -> Kept {
         let scope = home.run(Scope::row);
         let (item, owned) = match &self.seen.rows[i] { Row::Item(s) => (*s, false), Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
@@ -388,6 +391,8 @@ fn sorted(mut all: Vec<usize>, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<
 type Placed = (Rc<Across>, Option<Rc<Known>>, Rc<Down>);
 /// What only the loop itself needs.
 struct Own {
+    /// Given to each row: whether they're all sure to stay.
+    stays: Rc<dyn Fn() -> bool>,
     list: Rc<Rows>, home: Scope, place: Place, items: Box<dyn Ask>, /** How many rows there are. */ n: usize,
     kept: BTreeMap<usize, Kept>, /** Whether that's other rows than last time. */ moved: bool, forget: Box<dyn Fn() -> bool>, /** As it was last time. */ known: Option<Rc<Known>>,
     /// Whether there have been rows before. Those in the middle weren't there until now, but for some that stayed.
@@ -402,6 +407,7 @@ impl Own {
             // Only looked for among a screenful or so, or it would be most of the work.
             if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) { warn("two rows of a `for` share a key, so either may end up with the other's state".into()) }
             let row = self.items.make(i, &self.home, self.place.clone());
+            row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) { for c in &row.kids { if let Child::El(e) = c { e.quiet.set(true) } } }
             if let Some(t) = &self.list.tiles {
@@ -424,7 +430,7 @@ impl Own {
         self.moved = true;
     }
     /// Takes up new items, if there are any.
-    fn turn(&mut self) -> bool { let Some(moves) = self.items.next() else { return false }; self.follow(moves); true }
+    fn turn(&mut self) -> bool { let Some(moves) = self.items.next() else { return false }; self.follow(moves); release(); true }
     /// Builds a row of a grid if need be. True if it's not as tall as it was taken to be.
     fn tile(&mut self, i: usize, across: &Across) -> bool {
         self.build(i);

@@ -3,7 +3,7 @@
 //! Work starts as soon as the component that wants it is built, and starts over when a signal it read
 //! changes. What needs the value is built once it's there, and a `fallback` around it covers for it, as it
 //! does for fonts and pictures. All of a fallback's contents are asked for at once, so they load together.
-use crate::{Signal, Str, element::{Child, On, bind, place, push}, reactive::{Id, batch, effect, on_cleanup, warn}};
+use crate::{Signal, Str, element::{Child, On, bind, place, push}, reactive::{Id, Scope, batch, effect, on_cleanup, warn}};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, sync::Arc, task::Wake, vec::Vec};
 use core::{cell::RefCell, future::{Future, poll_fn}, pin::Pin, sync::atomic::{AtomicBool, Ordering::Relaxed}, task::{Context, Poll, Waker}};
 
@@ -19,7 +19,7 @@ impl Wake for Bell {
     }
 }
 
-struct Task { work: Option<Pin<Box<dyn Future<Output = ()>>>>, bell: Arc<Bell> }
+struct Task { work: Option<Pin<Box<dyn Future<Output = ()>>>>, bell: Arc<Bell>, home: Scope }
 #[derive(Default)]
 struct Tasks { all: BTreeMap<u32, Task>, made: u32 }
 local!(static TASKS: RefCell<Tasks> = RefCell::new(Tasks::default()));
@@ -38,7 +38,7 @@ fn step(id: u32) {
 pub(crate) fn woken() -> bool { tasks(|t| t.all.values().any(|t| t.bell.0.load(Relaxed))) }
 pub(crate) fn run() {
     let ready: Vec<u32> = tasks(|t| t.all.iter().filter(|(_, t)| t.bell.0.load(Relaxed)).map(|(id, _)| *id).collect());
-    ready.into_iter().for_each(step);
+    for id in ready { if let Some(home) = tasks(|t| t.all.get(&id).map(|t| t.home)) { batch(|| home.run(|| step(id))) } }
 }
 
 /// What `await ..?` takes the value out of. Whatever else it is goes to the nearest `failed`.
@@ -75,7 +75,8 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(wh
         if let Some(why) = why { why.sync(None) }
         let id = tasks(|t| {
             t.made += 1;
-            t.all.insert(t.made, Task { work: Some(Box::pin(async move { done(work.await) })), bell: Arc::new(Bell(AtomicBool::new(false))) });
+            let me = t.made;
+            t.all.insert(t.made, Task { work: Some(Box::pin(async move { let v = work.await; if tasks(|t| t.all.contains_key(&me)) { done(v) } })), bell: Arc::new(Bell(AtomicBool::new(false))), home: Scope::current().unwrap() });
             t.made
         });
         on_cleanup(move || drop(tasks(|t| t.all.remove(&id))));
