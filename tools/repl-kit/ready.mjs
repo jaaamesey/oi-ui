@@ -17,11 +17,16 @@ const { compile } = await loadRustc({
 });
 mkdirSync(at("kit/ready"), { recursive: true });
 let failed = false;
+// What a program can be placed into, or it would only turn out in the browser that something isn't there.
+const host = new Set(WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(at("kit/host/oi_bg.wasm")))).map((e) => e.name.replace(/^.*?(?=7___rustc)/, "")));
+const ours = new Set(["__linear_memory", "__indirect_function_table"]);
 for (const path of examples) {
   const source = readFileSync(path, "utf8"), start = performance.now();
   const { wasm, errors } = await compile(source);
   for (const e of errors) console.log(`${path}:${e.line}:${e.col}: ${e.level}: ${e.message}`);
   if (!wasm) { failed = true; continue }
+  const missing = WebAssembly.Module.imports(new WebAssembly.Module(wasm)).map((i) => i.name).filter((n) => !ours.has(n) && !host.has(n.replace(/^.*?(?=7___rustc)/, "")));
+  if (missing.length) { failed = true; console.log(`${path}: missing from the host: ${missing.join(", ")}`); continue }
   const name = createHash("sha256").update(source).digest("hex").slice(0, 16);
   writeFileSync(at(`kit/ready/${name}.wasm`), wasm);
   kit.ready.push(name);

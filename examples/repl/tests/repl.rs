@@ -138,3 +138,23 @@ mod examples {
     } }
     all!(counter "Counter" "Double", todos "Todos" "Buy milk", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest");
 }
+
+#[test]
+fn the_middle_can_be_moved() {
+    let mut h = open(1200.0, 800.0, "");
+    let r = h.get("Resize the code").rect;
+    assert!((r.x + r.w / 2.0 - 600.0).abs() < 1.0);
+    let (x, y) = (r.x + r.w / 2.0, 400.0);
+    let to = |h: &mut Harness, by: f32| {
+        h.send(oi_ui::stage::Event::Down { id: 0, x, y, touch: false, shift: false });
+        for i in 1..=10 { h.wait(16.0); h.send(oi_ui::stage::Event::Move { id: 0, x: x + by * i as f32 / 10.0, y, touch: false }) }
+        h.send(oi_ui::stage::Event::Up { id: 0, x: x + by, y, touch: false });
+        h.wait(300.0);
+    };
+    to(&mut h, 200.0);
+    let now = h.get("Resize the code").rect;
+    assert!((now.x - r.x - 200.0).abs() < 1.0, "{} from {}", now.x, r.x);
+    assert!(h.get("Code editor").rect.right() < now.x + 0.5);
+    let h = open(1200.0, 800.0, "");
+    assert!((h.get("Resize the code").rect.x - now.x).abs() < 1.0, "it's kept");
+}

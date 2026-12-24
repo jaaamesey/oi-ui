@@ -63,6 +63,31 @@ ui! {
     /// A hairline between things in a column.
     Divider() = <v h=hairline bg=edge />
 
+    /// Two things side by side, and a handle between them to share the width out by: `<split at={part} aside={<Preview />}><Code /></split>`.
+    /// `at` is the first one's part of it, and neither gets less than `min`. The arrow keys move it too, and a double click puts it in the middle.
+    Split(at: f32 = 0.5, aside: Ui, label: Str = "Resize", min: f32 = 0.2) =
+        pal := ctx(Palette)
+        motion := ctx(Motions)
+        (hovered, pressed, ring, _wash) := use_feel(false)
+        room := (space.w.0 - 2.0).max(1.0)
+        // Where on the handle it was taken hold of, which stays under the pointer.
+        from: Option<f32> := None
+        set := |to: f32| at = to.clamp(min, 1.0 - min)
+        <h w=fill h=fill align=stretch>
+            <v w={room * at}>{children}</>
+            <h w=2 justify=center align=center focusable role=slider label={label} range={(at, min, 1.0 - min)} cursor=columns hover={hovered} press={pressed} focusRing={ring} axis=x
+                onDoubleClick={|| at = 0.5}
+                onKey={|k| match &*k.key { "ArrowLeft" => { set(at - 0.05f32); k.take() } "ArrowRight" => { set(at + 0.05f32); k.take() } "Home" => { set(min); k.take() } "End" => { set(1.0 - min); k.take() } _ => {} }}
+                onDrag={|d| {
+                    let was = from.unwrap_or(d.x.0);
+                    if d.moved { set(at + (d.x.0 - was) / room) }
+                    from = if d.done { None } else { Some(was) }
+                }}>
+                <v w=1 h={ease(if pressed { 14.0 } else { 8.0 }, motion.quick)} r=full bg={if pressed || ring { pal.primary } else if hovered { pal.on_surface_dim } else { pal.edge_strong }} />
+            </>
+            <v w=fill>{aside}</>
+        </>
+
     /// Things that belong together.
     Card(look: Frame = Frame::Raised, pad: f32 = ctx(Sizes).card, gap: f32 = ctx(Sizes).card_gap) =
         pal := ctx(Palette)

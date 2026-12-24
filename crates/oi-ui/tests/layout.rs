@@ -359,3 +359,13 @@ fn damage_covers_every_difference() {
     new[5] = cmd(5, 700.0);
     assert_eq!(damage(&old, &new, screen).len(), 2);
 }
+
+ui! { Barely(h: f32) = <v scroll w=40 h=20 label="box" role=list><v h={h} /></> }
+#[test]
+fn what_only_rounding_makes_too_tall_gets_no_scroll_bar() {
+    for (tall, bar) in [(20.0, false), (20.05, false), (21.0, true)] {
+        let h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| oi_ui::element::component(Barely::props().h(tall)));
+        let bars = h.last.as_ref().unwrap().frame.cmds.iter().flat_map(|c| c.items.iter()).filter(|i| matches!(i, oi_ui::paint::Item::Box { rect, .. } if rect.w == 4.0)).count();
+        assert_eq!(bars == 1, bar, "{tall}: {bars}");
+    }
+}

@@ -1,6 +1,6 @@
-//! The browser host: a canvas that fills the page, and an invisible DOM mirror of what the interface
-//! means. The mirror is the accessibility tree, and its text inputs are the real ones, so keyboards,
-//! input methods, dictation, autocorrect and the clipboard all work natively.
+//! The browser host: a canvas that fills the page, and over it invisible text inputs, which are the real
+//! ones, so keyboards, input methods, dictation, autocorrect and the clipboard all work natively. Screen
+//! readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
 use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Foreign, Stage}, text::{self, Full}, window::Window};
 use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -9,8 +9,11 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
 
 struct Host {
-    /// Whether the page mirrors everything, or only the field being typed in. For measuring what it costs.
+    /// Whether the page mirrors everything, or only text fields. That's until someone presses `offer`, which is there for screen readers.
     whole: bool,
+    offer: dom::HtmlElement,
+    /// Whether Tab has been to `offer`, which nobody can see, so it goes there once.
+    offered: bool,
     stage: Stage,
     /// `None` while the browser has taken the graphics device away.
     screen: Option<Screen>,
@@ -124,14 +127,20 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none");
     for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
     body.append_child(&pad).unwrap();
-    let mirror = make("div", "position:fixed;inset:0;overflow:clip;pointer-events:none");
+    let mirror = make("div", "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none");
+    mirror.set_attribute("tabindex", "-1").unwrap();
+    // All over the page, so a finger that's feeling around finds it anywhere, and before anything else in it.
+    let offer = make("button", "position:fixed;inset:0;width:100%;height:100%;opacity:0;border:0;pointer-events:none");
+    for (k, v) in [("id", "oi-accessibility"), ("type", "button"), ("aria-label", "Enable accessibility")] { offer.set_attribute(k, v).unwrap() }
+    body.insert_before(&offer, body.first_child().as_ref()).unwrap();
     body.append_child(&mirror).unwrap();
     let moved = make("div", "position:absolute;left:0;top:0");
     mirror.append_child(&moved).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: true, stage, screen, canvas, pad, mirror, moved, shift: (0.0, 0.0), nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
+    stage.lets_out = true;
+    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: false, offer, offered: false, stage, screen, canvas, pad, mirror, moved, shift: (0.0, 0.0), nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
     listen();
     frame(now());
     Ok(())
@@ -343,23 +352,30 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
 }
 
 fn listen() {
-    let Some((pad, mirror)) = host(|h| (h.pad.clone(), h.mirror.clone())) else { return };
+    let Some((pad, mirror, offer)) = host(|h| (h.pad.clone(), h.mirror.clone(), h.offer.clone())) else { return };
+    on(&offer, "click", |_: dom::Event| { host(|h| { h.reflect(true); let _ = h.mirror.focus(); }); });
     let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
     let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
+    // While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
+    let hold = |on: bool| if let Some(b) = document().body() { let _ = if on { b.style().set_property("--oi-foreign", "none") } else { b.style().remove_property("--oi-foreign").map(|_| ()) }; };
     for target in [&pad, &mirror] {
         let c = pad.clone();
         on(target, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
+            // In a frame, or keys would go on to the page around it.
+            if !document().has_focus().unwrap_or(true) { let _ = window().focus(); }
             if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
             let (id, x, y) = at(&e);
             // The first finger down means none were, whatever we last heard.
             if e.is_primary() { host(|h| { h.stage.release(now()); h.touched = h.stage.focused().map(|f| f.id) }); }
+            hold(true);
             send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
         });
         on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
         on(target, "pointerup", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
+            hold(false);
             send(Event::Up { id, x, y, touch: touch(&e) });
             host(|h| h.lifted = (x, y));
         });
@@ -370,7 +386,7 @@ fn listen() {
             e.prevent_default();
             if !host(|h| h.stage.window.peek().touch).unwrap_or(false) { send(Event::Menu { x, y }) }
         });
-        on(target, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
+        on(target, "pointercancel", move |e: dom::PointerEvent| { hold(false); send(Event::Cancel { id: e.pointer_id() }) });
     }
     on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
@@ -412,6 +428,7 @@ fn listen() {
         // The browser would break the line itself, but not indent it.
         let taken = long && (key == "Enter" || key == "Tab" && !(e.ctrl_key() || e.alt_key() || e.meta_key()) && host(|h| h.stage.focused().is_some_and(|f| f.style.indent().is_some())) == Some(true));
         if taken { e.prevent_default() }
+        else if plain(&e) && matches!(&*key, "Tab" | "Enter" | " ") && host(|h| !h.whole) == Some(true) { return unmirrored(&e, &key, field.is_some()) }
         let ours = taken || if field.is_some() { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown") };
         // Tab, Enter and Space go by the element that has focus on the page.
         let ours = ours || !matches!(&*key, "Tab" | "Enter" | " ") && host(|h| h.stage.wants_keys()) == Some(true) && (field.is_none() || key.starts_with("Arrow") && !matches!(&*key, "ArrowLeft" | "ArrowRight"));
@@ -442,6 +459,32 @@ fn listen() {
         on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
     }
     for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
+}
+
+fn plain(e: &dom::KeyboardEvent) -> bool { !(e.ctrl_key() || e.alt_key() || e.meta_key()) }
+/// Tab, Enter and Space while the page has no elements of its own for them to go by.
+fn unmirrored(e: &dom::KeyboardEvent, key: &str, field: bool) {
+    let Some((pad, offer, offered, idle)) = host(|h| (h.pad.clone(), h.offer.clone(), h.offered, h.stage.focused().is_none())) else { return };
+    let Some(on) = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok()) else { return };
+    let (offering, nowhere) = (on.id() == offer.id(), on.id() == pad.id() || on.tag_name() == "BODY");
+    // Something of the page's own, which we've no part in.
+    if !offering && !nowhere && id_of(Some(on.into())).is_none() { return }
+    let go = || send(Event::Key { key: key.into(), shift: e.shift_key(), word: false });
+    if key != "Tab" {
+        if offering || field && key == " " { return }
+        e.prevent_default();
+        if key == "Enter" || !e.repeat() || idle { go() }
+        return
+    }
+    if offering && e.shift_key() { return }
+    let to_offer = || { host(|h| h.offered = true); e.prevent_default(); let _ = offer.focus(); };
+    if nowhere && idle && !offered && !e.shift_key() { return to_offer() }
+    host(|h| h.offered = true);
+    go();
+    if host(|h| h.stage.focused().is_some()) == Some(true) { e.prevent_default(); if offering { let _ = offer.blur(); } }
+    else if e.shift_key() { to_offer() }
+    // It goes on from the last thing here.
+    else { let _ = pad.focus(); }
 }
 
 fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
@@ -551,7 +594,7 @@ impl Host {
             let Some(e) = find(f) else { continue };
             let (r, c) = (f.rect, f.clip);
             let _ = e.remove_attribute("hidden");
-            e.set_attribute("style", &format!("position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
+            e.set_attribute("style", &format!("position:fixed;z-index:1;pointer-events:var(--oi-foreign,auto);border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
                 r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r)).unwrap()
         }
         self.foreign = now
@@ -567,17 +610,25 @@ impl Host {
         let cursor = self.stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
-            let name = match cursor { Cursor::Default => "default", Cursor::Pointer => "pointer", Cursor::Text => "text" };
+            let name = match cursor { Cursor::Default => "default", Cursor::Pointer => "pointer", Cursor::Text => "text", Cursor::Columns => "col-resize" };
             self.pad.style().set_property("cursor", name).unwrap();
         }
         let (route, location) = (self.stage.window.peek().route.clone(), window().location());
         if location.hash().unwrap_or_default().trim_start_matches('#') != &*route { let _ = location.set_hash(&route); }
     }
 
+    /// Mirrors everything, or only text fields.
+    fn reflect(&mut self, whole: bool) {
+        (self.whole, self.stage.lets_out, self.synced.1) = (whole, !whole, u64::MAX);
+        if whole { self.offer.remove() } else { document().body().unwrap().insert_before(&self.offer, document().body().unwrap().first_child().as_ref()).unwrap(); }
+        self.sync(now())
+    }
+
     fn sync_mirror(&mut self) {
         let _quiet = Quiet::new();
-        let mut now = semantics::nearby(&self.stage);
-        if !self.whole { now.retain(|n| n.role == Role::TextField) }
+        // Tab goes past fields on their own, as we take it where the interface says. The buttons over a phone's keyboard go by the page.
+        let mut now = if self.whole { semantics::nearby(&self.stage) } else { semantics::fields(&self.stage) };
+        if !self.whole && !self.stage.native_fields { now.iter_mut().for_each(|n| n.stop = false) }
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
         self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
         self.follow(&now);
@@ -611,11 +662,11 @@ impl Host {
 
     fn sync_focus(&self) {
         let _quiet = Quiet::new();
-        let Some(f) = self.stage.focused() else {
+        // What has focus may have nothing on the page that could.
+        let Some((f, (e, _))) = self.stage.focused().and_then(|f| Some((f, self.nodes.get(&f.id)?))) else {
             if let Some(a) = document().active_element().filter(|a| a.has_attribute("data-oi")) { let _ = a.unchecked_ref::<dom::HtmlElement>().blur(); }
             return
         };
-        let Some((e, _)) = self.nodes.get(&f.id) else { return };
         if document().active_element().as_ref() != Some(e.as_ref()) {
             let o = dom::FocusOptions::new();
             o.set_prevent_scroll(true);
@@ -684,7 +735,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     said(n.checked, |o| o.checked, if n.role == Role::Tab { "aria-selected" } else { "aria-checked" });
     said(n.expanded, |o| o.expanded, "aria-expanded");
     if let Some(r) = n.range.filter(|_| old.is_none_or(|o| o.range != n.range)) { for (k, v) in [("aria-valuemin", r.from), ("aria-valuemax", r.to), ("aria-valuenow", r.at)] { e.set_attribute(k, &format!("{v}")).unwrap() } }
-    if n.stop != old.is_none_or(|o| o.stop) { if n.stop { let _ = e.remove_attribute("tabindex"); } else if e.tag_name() == "BUTTON" { e.set_attribute("tabindex", "-1").unwrap() } }
+    if n.stop != old.is_none_or(|o| o.stop) { if n.stop { let _ = e.remove_attribute("tabindex"); } else if e.tag_name() == "BUTTON" || input_of(e).is_some() { e.set_attribute("tabindex", "-1").unwrap() } }
     if n.disabled != old.is_some_and(|o| o.disabled) { if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); } }
     if let (Some(v), Some(i)) = (&n.value, input_of(e)) { put(i, v) }
 }
@@ -721,7 +772,7 @@ pub fn oi(command: &str) -> String {
             "tree" => crate::debug::tree(&h.stage),
             "see" => crate::debug::semantics(&h.stage),
             "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
-            "mirror" => { h.whole = rest != "off"; rest.into() }
+            "mirror" => { h.reflect(rest != "off"); rest.into() }
             "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "destroyed the GPU device; it should recover automatically".into() }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
             "stats" => format!("{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), image::describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),

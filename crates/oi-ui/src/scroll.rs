@@ -57,8 +57,11 @@ pub(crate) fn is_in(el: &Rc<El>, of: &Rc<El>) -> bool { path(el, of).is_some() }
 /// Where an element starts in one around it, if it's still in there.
 pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> { Some(path(el, of)?.split_last()?.1.iter().map(|e| a.of(e.offset())).sum()) }
 
+/// The text of a field goes sideways under a finger as content does.
+fn field(el: &El, a: Axis) -> Option<&crate::input::Edit> { el.edit.as_deref().filter(|_| a == X) }
 /// How far the content has moved, wherever that is.
 fn raw(el: &Rc<El>, a: Axis) -> f64 {
+    if let Some(e) = field(el, a) { return e.shift.get() as f64 }
     let Some(s) = &el.scroll else { return 0.0 };
     let spot = s.spots[a as usize].it();
     let from_row = || {
@@ -79,16 +82,23 @@ fn raw(el: &Rc<El>, a: Axis) -> f64 {
 fn is_moved(el: &El) -> bool { el.scroll.as_ref().is_some_and(|s| s.moved.get() > 0) }
 /// How far the content has moved, kept in range unless a finger or bounce is moving it.
 pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
+    if field(el, a).is_some() { return el.shift() as f64 }
     if !el.scrolls(a) { return 0.0 }
     let at = raw(el, a);
     if at == 0.0 || is_moved(el) { at } else { at.clamp(0.0, max(el, a)) }
 }
-pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 { if el.scrolls(a) { (el.reach(a) - el.size(a) as f64).max(0.0) } else { 0.0 } }
+pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
+    // On one line it shows its start until it has focus.
+    if field(el, a).is_some() { return if el.multiline() || crate::input::focused().get() == Some(el.id) { el.shift_max() as f64 } else { 0.0 } }
+    // Less than half a pixel is rounding, not something to scroll to.
+    if el.scrolls(a) { Some(el.reach(a) - el.size(a) as f64).filter(|m| *m >= 0.5).unwrap_or(0.0) } else { 0.0 }
+}
 
 /// Moves the content, and picks what to hold on to there.
 fn go(el: &Rc<El>, a: Axis, to: f64) { let mut both = [None; 2]; both[a as usize] = Some(to); go_both(el, both) }
 /// Both ways in one go, so no rows are built for a place that's only passed through.
 fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
+    if let Some(e) = field(el, X) { if let Some(to) = to[0] { e.shift.set(to as f32) } return }
     let Some(s) = &el.scroll else { return };
     let spots = BOTH.map(|a| to[a as usize].map(|to| spot(el, s, a, to)));
     for (s, spot) in s.spots.iter().zip(spots) { if let Some(spot) = spot { s.set(spot) } }
@@ -260,7 +270,7 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
 
 /// Finger scrolling, on glass or a trackpad, with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
 pub(crate) struct Fling {
-    pub el: Rc<El>, pub held: bool, /** Whether its scroller counts this one. */ moving: bool,
+    pub el: Rc<El>, /** What goes each way: the same, or a field in it whose text goes sideways. */ on: [Rc<El>; 2], pub held: bool, /** Whether its scroller counts this one. */ moving: bool,
     /// Which ways it can go. For each: where the finger has it, where that put it, and how fast it's going.
     goes: [bool; 2], raw: [f64; 2], shown: [f64; 2], velocity: [f64; 2],
     last: f64,
@@ -289,9 +299,15 @@ fn band(over: f64, view: f64) -> f64 { (1.0 - 1.0 / (over * 0.55 / view + 1.0)) 
 fn unband(shown: f64, view: f64) -> f64 { (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55 }
 
 impl Fling {
-    pub fn grab(el: Rc<El>) -> Self {
-        let goes = BOTH.map(|a| untrack(|| max(&el, a)) > 0.0);
-        let mut f = Fling { el, moving: false, held: true, goes, raw: [0.0; 2], shown: [0.0; 2], velocity: [0.0; 2], last: 0.0, ratio: 1.0, trail: Vec::new(), aim: None, sent: false, from: None };
+    pub fn grab(el: Rc<El>) -> Self { Fling::over([el.clone(), el]) }
+    /// Both ways at once, for a finger that landed on `from`, whose nearest scroller is `el`.
+    pub fn grab_at(el: Rc<El>, from: &Rc<El>) -> Self { Fling::over(untrack(|| pair(&el, from))) }
+    /// Whether it moves this.
+    pub fn is_on(&self, e: &Rc<El>) -> bool { self.on.iter().any(|o| Rc::ptr_eq(o, e)) }
+    pub fn all(&self) -> &[Rc<El>; 2] { &self.on }
+    fn over(on: [Rc<El>; 2]) -> Self {
+        let goes = BOTH.map(|a| untrack(|| max(&on[a as usize], a)) > 0.0);
+        let mut f = Fling { el: on[1].clone(), on, moving: false, held: true, goes, raw: [0.0; 2], shown: [0.0; 2], velocity: [0.0; 2], last: 0.0, ratio: 1.0, trail: Vec::new(), aim: None, sent: false, from: None };
         f.catch();
         f
     }
@@ -308,29 +324,29 @@ impl Fling {
     pub fn halt(&mut self) { self.trail.clear() }
     fn moves(&mut self, on: bool) {
         if core::mem::replace(&mut self.moving, on) == on { return }
-        if let Some(s) = &self.el.scroll { s.moved.set(if on { s.moved.get() + 1 } else { s.moved.get() - 1 }) }
+        for el in &self.on { if let Some(m) = el.edit.as_ref().map(|e| &e.moved).or(el.scroll.as_ref().map(|s| &s.moved)) { m.set(if on { m.get() + 1 } else { m.get() - 1 }) } }
     }
     fn ways(&self) -> impl Iterator<Item = (usize, Axis)> + use<> { let goes = self.goes; BOTH.into_iter().enumerate().filter(move |(i, _)| goes[*i]) }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
         untrack(|| {
             // Whatever isn't being moved yet may be out of range without showing it.
-            let at = BOTH.map(|a| offset(&self.el, a));
+            let at = BOTH.map(|a| offset(&self.on[a as usize], a));
             self.moves(true);
             (self.held, self.velocity, self.ratio) = (true, [0.0; 2], 1.0);
             self.trail.clear();
             (self.aim, self.sent) = (None, false);
             if let Some((a, to)) = snaps(&self.el) { self.from = rest_near(&self.el, a, to, at[a as usize]).map(|r| r.0) }
             for (i, a) in self.ways() {
-                let (at, max, view) = (at[i], max(&self.el, a), self.el.size(a) as f64);
-                if raw(&self.el, a) != at { go(&self.el, a, at) }
+                let (at, max, view) = (at[i], max(&self.on[i], a), self.on[i].size(a) as f64);
+                if raw(&self.on[i], a) != at { go(&self.on[i], a, at) }
                 self.raw[i] = if at < 0.0 { -unband(-at, view) } else if at > max { max + unband(at - max, view) } else { at };
                 self.shown[i] = at;
             }
         })
     }
     /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
-    fn keep_up(&mut self) { for (i, a) in self.ways() { let by = raw(&self.el, a) - self.shown[i]; self.raw[i] += by; self.shown[i] += by } }
+    fn keep_up(&mut self) { for (i, a) in self.ways() { let by = raw(&self.on[i], a) - self.shown[i]; self.raw[i] += by; self.shown[i] += by } }
     pub fn drag(&mut self, by: [f64; 2], now: f64) { untrack(|| { self.keep_up(); self.pull(by, now) }) }
     fn note(&mut self, by: [f64; 2], now: f64) {
         let pulled = self.trail.last().map_or([0.0; 2], |t| t.1);
@@ -355,7 +371,7 @@ impl Fling {
         let mut to = [None; 2];
         for (i, a) in self.ways() {
             self.raw[i] += by[i];
-            let (raw, max, view) = (self.raw[i], max(&self.el, a), self.el.size(a) as f64);
+            let (raw, max, view) = (self.raw[i], max(&self.on[i], a), self.on[i].size(a) as f64);
             to[i] = Some(if raw < 0.0 { -band(-raw, view) } else if raw > max { max + band(raw - max, view) } else { raw });
         }
         self.show(to);
@@ -391,10 +407,10 @@ impl Fling {
         let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         untrack(|| for (i, a) in self.ways() {
-            self.raw[i] = raw(&self.el, a);
+            self.raw[i] = raw(&self.on[i], a);
             // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
             let v = (self.speed(i, now) / self.ratio).clamp(-FASTEST, FASTEST);
-            let out = if v < 0.0 { self.raw[i] <= 0.0 } else { self.raw[i] >= max(&self.el, a) };
+            let out = if v < 0.0 { self.raw[i] <= 0.0 } else { self.raw[i] >= max(&self.on[i], a) };
             self.velocity[i] = if out && self.ratio != 1.0 { v.clamp(-BAR_FASTEST, BAR_FASTEST) } else { v };
             self.shown[i] = self.raw[i];
         });
@@ -427,7 +443,7 @@ impl Fling {
     }
     fn step_along(&mut self, i: usize, a: Axis, dt: f64) -> bool {
         let aim = self.aim.and_then(|n| { let (along, to) = snaps(&self.el)?; (along == a).then(|| rest_of(&self.el, a, to, n)) });
-        let (max, raw, velocity) = (max(&self.el, a), &mut self.raw[i], &mut self.velocity[i]);
+        let (max, raw, velocity) = (max(&self.on[i], a), &mut self.raw[i], &mut self.velocity[i]);
         if let Some(to) = aim {
             // A spring that never swings past, stiffer if it has to be for that.
             let x = *raw - to;
@@ -459,13 +475,25 @@ impl Fling {
     }
     fn show(&mut self, to: [Option<f64>; 2]) {
         let to: [_; 2] = core::array::from_fn(|i| to[i].filter(|to| self.shown[i] != *to));
-        if to != [None; 2] { go_both(&self.el, to); shown(&self.el) }
-        for (i, a) in self.ways() { self.shown[i] = raw(&self.el, a) }
+        if to != [None; 2] {
+            if Rc::ptr_eq(&self.on[0], &self.on[1]) { go_both(&self.el, to) } else { for (i, a) in self.ways() { if let Some(to) = to[i] { go(&self.on[i], a, to) } } }
+            shown(&self.el)
+        }
+        for (i, a) in self.ways() { self.shown[i] = raw(&self.on[i], a) }
     }
 }
 impl Drop for Fling { fn drop(&mut self) { self.moves(false) } }
 
 fn shown(el: &El) { clocks().scrolled.set((el.id, *clocks().now.peek())) }
+
+/// What goes sideways and what goes down for something that lands on `from`: `el`, but for the text of a field that's in it,
+/// which goes sideways on its own.
+fn pair(el: &Rc<El>, from: &Rc<El>) -> [Rc<El>; 2] {
+    let mut up = core::iter::successors(Some(from.clone()), El::around);
+    let Some(f) = up.find(|e| e.edit.is_some() || Rc::ptr_eq(e, el)).filter(|e| e.edit.is_some() && max(e, X) > 0.0) else { return [el.clone(), el.clone()] };
+    let down = if Rc::ptr_eq(&f, el) { up.find(|e| max(e, Y) > 0.0).unwrap_or_else(|| el.clone()) } else { el.clone() };
+    [f, down]
+}
 
 /// The way most of a movement goes.
 pub(crate) fn mostly(by: [f64; 2]) -> Axis { if by[0].abs() > by[1].abs() { X } else { Y } }
@@ -476,7 +504,9 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
     let main = mostly(by);
     untrack(|| {
         let e = core::iter::successors(Some(el.clone()), El::around).find(|e| can(e, main, by[main as usize]))?;
-        move_both(&e, BOTH.map(|a| can(&e, a, by[a as usize]).then(|| offset(&e, a) + by[a as usize])));
+        let on = pair(&e, el);
+        let to = BOTH.map(|a| can(&on[a as usize], a, by[a as usize]).then(|| offset(&on[a as usize], a) + by[a as usize]));
+        if Rc::ptr_eq(&on[0], &on[1]) { move_both(&e, to) } else { move_both(&on[0], [to[0], None]); move_both(&on[1], [None, to[1]]) }
         Some(e)
     })
 }

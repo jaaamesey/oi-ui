@@ -309,7 +309,7 @@ impl Shown {
         let cursor = stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
-            self.window.set_cursor(match cursor { Cursor::Default => CursorIcon::Default, Cursor::Pointer => CursorIcon::Pointer, Cursor::Text => CursorIcon::Text });
+            self.window.set_cursor(match cursor { Cursor::Default => CursorIcon::Default, Cursor::Pointer => CursorIcon::Pointer, Cursor::Text => CursorIcon::Text, Cursor::Columns => CursorIcon::ColResize });
         }
         let caret = stage.caret().map(|r| [r.x, r.y, r.w, r.h]);
         if caret != self.writing {

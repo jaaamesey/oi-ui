@@ -1,6 +1,6 @@
 // Compiles programs in the page: rustc, on a thread of its own, fetched when it's first needed.
 const kit = new URL("./kit/", import.meta.url);
-const ready = fetch(new URL("kit.json", kit), { cache: "no-cache" }).then((r) => r.json()).then((k) => k.ready, () => []);
+const made = fetch(new URL("kit.json", kit), { cache: "no-cache" }).then((r) => r.json()).catch(() => ({ ready: [] }));
 let worker, latest = 0, waiting;
 
 /** Resolves to `{ wasm, errors }`: something for preview.js to run unless there are errors, which may also be mere warnings.
@@ -12,8 +12,9 @@ export async function compile(source, onProgress) {
   // The examples come compiled, by the same compiler.
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   const name = Array.from(new Uint8Array(digest).subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
-  if ((await ready).includes(name)) {
-    const r = await fetch(new URL(`ready/${name}.wasm`, kit)), wasm = r.ok && new Uint8Array(await r.arrayBuffer());
+  const { ready, host } = await made;
+  if (ready.includes(name)) {
+    const r = await fetch(new URL(`ready/${name}.wasm?${host}`, kit)), wasm = r.ok && new Uint8Array(await r.arrayBuffer());
     if (wasm && id === latest) return { wasm, errors: [] };
   }
   if (id !== latest) return { errors: [] };

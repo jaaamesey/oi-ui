@@ -30,18 +30,26 @@ fn text_in(el: &Rc<El>, out: &mut String) {
 }
 
 /// Everything that's built, on screen or not.
-pub fn semantics(stage: &Stage) -> Vec<Node> { collect(stage, None) }
+pub fn semantics(stage: &Stage) -> Vec<Node> { collect(stage, View { rect: None, fields: false }) }
+
+/// What to look at: where, and whether only at text fields.
+#[derive(Clone, Copy)]
+struct View { rect: Option<Rect>, fields: bool }
 
 /// What's on screen and one screen either side, and whatever has focus. Moving focus scrolls, so
 /// stepping through a long list keeps bringing in more of it.
-pub fn nearby(stage: &Stage) -> Vec<Node> {
+pub fn nearby(stage: &Stage) -> Vec<Node> { near(stage, false) }
+/// Only the text fields of those.
+#[cfg(target_family = "wasm")]
+pub(crate) fn fields(stage: &Stage) -> Vec<Node> { near(stage, true) }
+fn near(stage: &Stage, fields: bool) -> Vec<Node> {
     let window = stage.window.peek();
-    let mut out = collect(stage, Some(Rect::new(-window.w, -window.h, window.w * 3.0, window.h * 3.0)));
-    if let Some(f) = stage.focused() && !out.iter().any(|n| n.id == f.id) { out.push(crate::reactive::untrack(|| describe(stage, f, role(f), stage.locate(f)))) }
+    let mut out = collect(stage, View { rect: Some(Rect::new(-window.w, -window.h, window.w * 3.0, window.h * 3.0)), fields });
+    if let Some(f) = stage.focused().filter(|f| !fields || f.edit.is_some()) && !out.iter().any(|n| n.id == f.id) { out.push(crate::reactive::untrack(|| describe(stage, f, role(f), stage.locate(f)))) }
     out
 }
 
-fn collect(stage: &Stage, view: Option<Rect>) -> Vec<Node> {
+fn collect(stage: &Stage, view: View) -> Vec<Node> {
     let mut out = Vec::new();
     crate::reactive::untrack(|| {
         // While something has to be dealt with first, there's nothing behind it.
@@ -72,23 +80,24 @@ fn describe(stage: &Stage, el: &Rc<El>, role: Role, rect: Rect) -> Node {
     }
 }
 
-fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: Option<Rect>, out: &mut Vec<Node>) {
+fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: View, out: &mut Vec<Node>) {
     let by = el.moved();
     let at = (at.0 + by.0, at.1 + by.1);
     let role = role(el);
+    let mut say = |role| if !view.fields || role == Role::TextField { out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h()))) };
     if val(el.style.opacity(), Num(1.0)).0 <= 0.0 && role == Role::None { return }
     // A text with links in it is read bit by bit. A heading is one thing, and then what's in it.
     let parts = el.kind == Kind::Text && !el.children().0.is_empty();
-    if parts && role != Role::Text { out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h()))) }
+    if parts && role != Role::Text { say(role) }
     else if role != Role::None && !parts {
-        out.push(describe(stage, el, role, Rect::new(at.0 as f32, at.1 as f32, el.w(), el.h())));
+        say(role);
         if role.is_whole() { return }
     }
     if let Some(c) = el.cover() { return visit(stage, &c, at, view, out) }
     // Where this element's own corner would be if what's in it hadn't moved.
     let (left, top) = (at.0 - offset(el, X), at.1 - offset(el, Y));
     let (kids, placed) = (el.children().0, el.positions());
-    let range = view.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &placed.at, || ((v.x as f64 - left, v.y as f64 - top), (v.right() as f64 - left, v.bottom() as f64 - top))));
+    let range = view.rect.map_or(0..kids.len(), |v| crate::paint::near(el, &kids, &placed.at, || ((v.x as f64 - left, v.y as f64 - top), (v.right() as f64 - left, v.bottom() as f64 - top))));
     for i in range {
         let (k, (x, y)) = (&kids[i], placed.at[i]);
         if parts && role != Role::Text && k.style.on_click().is_none() { continue }
