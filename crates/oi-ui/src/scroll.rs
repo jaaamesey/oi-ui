@@ -40,8 +40,6 @@ pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f6
     let spot = el.scroll.as_ref()?.spots[a as usize].it();
     spot.pins.iter().find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list))).map(|p| (p.row.get(), p.past.get()))
 }
-/// How far it has scrolled, while it holds on to no row at all.
-pub(crate) fn unpinned(el: &Rc<El>, a: Axis) -> Option<f64> { let spot = el.scroll.as_ref()?.spots[a as usize].it(); spot.pins.is_empty().then_some(spot.at) }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
     for s in &el.scroll.as_ref().unwrap().spots { for p in s.peek().pins.iter().filter(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list))) { let (row, lower) = to(p.row.get()); p.row.set(row); p.past.set(p.past.get() - lower) } }
