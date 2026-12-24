@@ -3,7 +3,7 @@
 //! Everything is worked out in whole numbers a row at a time, so all it needs is memory for one row, and what's on screen
 //! never shows half drawn. Boxes, shadows, gradients, text and icons look as they do on a graphics card. Blurs, masks and
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
-use crate::{paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect}, raster::{Mask, Path}, stage::Drawn, text::{self, Make, Part, Placed}, theme::{self, Color, Gradient, Paint}};
+use oi_ui::{paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect}, raster::{Mask, Path}, stage::Drawn, text::{self, Make, Part, Placed}, theme::{self, Color, Gradient, Paint}};
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use smallvec::SmallVec;
 
@@ -182,7 +182,7 @@ impl Ready {
 fn name(kind: u8, parts: &[&[u8]]) -> u64 { parts.iter().fold(kind as u64 ^ 0xcbf2_9ce4_8422_2325, |h, p| p.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) ^ p.len() as u64) }
 impl Corner { fn name(self) -> u64 { name(0, &[&self.r.to_le_bytes(), &self.line.to_le_bytes(), &self.blur.to_le_bytes(), &self.w.to_le_bytes(), &self.h.to_le_bytes()]) } }
 impl Look {
-    fn name(&self, id: u32, shift: u8) -> u64 { let (m, features) = self.make.name(); name(1, &[&self.font.to_le_bytes(), &m, features.as_bytes(), &self.px.to_bits().to_le_bytes(), &self.stroke.to_bits().to_le_bytes(), &id.to_le_bytes(), &[shift]]) }
+    fn name(&self, id: u32, shift: u8) -> u64 { let m = self.make; name(1, &[&self.font.to_le_bytes(), &m.weight.to_le_bytes(), &m.width.to_le_bytes(), &m.slant.to_le_bytes(), &m.optical.to_le_bytes(), m.features.as_bytes(), &self.px.to_bits().to_le_bytes(), &self.stroke.to_bits().to_le_bytes(), &id.to_le_bytes(), &[shift]]) }
     fn draw(&self, id: u32, shift: u8) -> Option<Stamp> {
         let g = Placed { font: self.font, make: self.make, id, px: self.px, x: 0.0, y: 0.0, turn: 0.0, at: 0 };
         text::draw(&g, self.px, (shift as f32 / 2.0, 0.0), if self.stroke > 0.0 { Part::Stroke(self.stroke) } else { Part::Fill }).filter(|p| !p.colored).map(|p| Stamp::new(p.mask))
@@ -190,9 +190,9 @@ impl Look {
 }
 
 impl Soft {
-    pub fn new(loops: Loops) -> Self { Soft { loops, ..Soft::default() } }
     /// With what `pack` made on another machine. Whatever isn't in there is drawn here, once it's needed.
     /// `row` is where rows are drawn, best in the fastest memory there is. It has to have room for all of one.
+    #[cfg(target_os = "none")]
     pub fn with(loops: Loops, pack: &'static [u8], row: &'static mut [Pixel]) -> Self { Soft { loops, ready: Ready(pack), room: Some(row), ..Soft::default() } }
     /// Every letter, corner and icon this has drawn, for a slower machine to start with.
     #[cfg(feature = "headless")]
@@ -350,7 +350,7 @@ impl Soft {
         let whole = |r: Rect| Area { x: snap(r.x), y: snap(r.y), r: snap(r.right()), b: snap(r.bottom()) };
         let (cx, cy) = (c.x + dx, c.y + dy);
         let mut inside = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(screen);
-        let round = if c.clip.r > 0.0 { c.clip.at(dx, dy) } else { within };
+        let round = if c.clip.r > 0.0 { moved(&c.clip, dx, dy) } else { within };
         let clip = if round.r > 0.0 { let a = whole(round.shape); self.shape(&mut m, Corner::new(a, round.r * scale, 0, 0.0), a) } else { NONE };
         let much_of = |c: Color| (c.a * much * 32.0 + 0.5) as u32;
         for (n, item) in c.items.iter().enumerate() {
@@ -503,7 +503,7 @@ impl Shape {
         x >= a.x && r <= a.r && y >= a.y && b <= a.b && (x >= a.x + k.w && r <= a.r - k.w || y >= a.y + k.h && b <= a.b - k.h)
     }
 }
-impl Clip { fn at(self, x: f32, y: f32) -> Self { Clip { rect: self.rect.at(x, y), shape: self.shape.at(x, y), ..self } } }
+fn moved(c: &Clip, x: f32, y: f32) -> Clip { Clip { rect: c.rect.at(x, y), shape: c.shape.at(x, y), ..*c } }
 
 const STEPS: usize = 64;
 fn ramp(g: &Gradient, a: Area, shape: u16) -> Ramp {

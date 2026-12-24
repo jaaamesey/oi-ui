@@ -167,7 +167,7 @@ pub(crate) fn pick(c: char, name: &str, mut has: impl FnMut(u16, &'static [u8]) 
     })
 }
 /// Lets text fall back on fonts installed on this computer, which the host then has to find.
-#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+#[cfg(native)]
 pub fn seek_system(on: bool) { library(|l| l.system = on) }
 fn covered(r: &[(u32, u32)], c: u32) -> bool { let i = r.partition_point(|r| r.0 <= c); i > 0 && c <= r[i - 1].1 }
 
@@ -178,11 +178,11 @@ pub(crate) fn data(ix: u16) -> &'static [u8] { library(|l| l.fonts[ix as usize].
 /// Whether the full shaper is here: `None` while it's coming.
 pub(crate) fn shaper() -> Option<bool> {
     // Nor could it be fetched.
-    #[cfg(all(target_os = "none", not(target_family = "wasm")))]
+    #[cfg(bare)]
     return Some(false);
-    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
+    #[cfg(native)]
     if !HOLD.with(core::cell::Cell::get) { return Some(true) }
-    #[cfg(any(target_family = "wasm", not(target_os = "none")))]
+    #[cfg(not(bare))]
     library(|l| match l.shaper {
         Some(State::Ready) => Some(true),
         Some(State::Failed) => Some(false),
@@ -190,7 +190,7 @@ pub(crate) fn shaper() -> Option<bool> {
         None => { l.shaper = Some(State::Asked); l.queue.push((Want::Shaper, "shaper.wasm".into())); None }
     })
 }
-#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+#[cfg(native)]
 local!(static HOLD: core::cell::Cell<bool> = core::cell::Cell::new(false));
 /// Has native builds, which link the shaper, wait for it as the web does.
 #[cfg(feature = "headless")]

@@ -1,6 +1,6 @@
 //! Drawing only what changed gives the same pixels as drawing everything, for what's cut off, blurred, posed or set in odd ways.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, paint::Rect, prelude::*, soft::{Loops, Soft}, stage::{Drawn, Event}};
+use oi_ui::{headless::Harness, paint::Rect, prelude::*, stage::Event};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -84,34 +84,7 @@ fn change(h: &mut Harness, s: &State, texts: bool, seed: &mut u32) -> String {
     format!("{what} by {r}")
 }
 
-fn in_software(texts: bool) {
-    for (scale, mut seed) in [(1.0f32, 7u32), (1.25, 5), (1.5, 99), (2.0, 3)] {
-        let (mut h, s) = scene(texts, scale);
-        let (w, high) = ((W * scale) as usize, (H * scale) as usize);
-        let paint = |soft: &mut Soft, d: &Drawn, to: &mut [u16]| soft.draw(d, |x, y, row| to[y * w + x..][..row.len()].copy_from_slice(row));
-        let (mut soft, mut screen) = (Soft::new(Loops::default()), vec![0u16; w * high]);
-        h.stage.redraw();
-        for step in 0..120 {
-            let what = if step > 0 { change(&mut h, &s, texts, &mut seed) } else { "nothing".into() };
-            for _ in 0..1 + step % 3 {
-                h.now += 16.0;
-                let drawn = h.stage.draw(h.now);
-                if let Err(e) = h.stage.is_up_to_date() { panic!("scale {scale}, step {step}, {what}: {e}") }
-                let Some(d) = drawn else { continue };
-                paint(&mut soft, &d, &mut screen);
-                let mut fresh = vec![0u16; w * high];
-                paint(&mut Soft::new(Loops::default()), &Drawn { frame: d.frame.clone(), damage: vec![Rect::new(0.0, 0.0, W, H)], window: d.window.clone() }, &mut fresh);
-                if let Some(i) = (0..w * high).find(|i| screen[*i] != fresh[*i]) { panic!("scale {scale}, step {step}, {what}: {}, {} is {:x} instead of {:x}, damage {:?}", (i % w) as f32 / scale, (i / w) as f32 / scale, screen[i], fresh[i], d.damage) }
-            }
-        }
-    }
-}
-#[test]
-fn boxes_in_software() { in_software(false) }
-#[test]
-fn texts_in_software() { in_software(true) }
-
-/// Whether what's on the GPU's screen is what drawing all of it again gives. No time passes, so whatever moves stays where it is.
+/// Whether what's on screen is what drawing all of it again gives. No time passes, so whatever moves stays where it is.
 fn is_as_new(h: &mut Harness) -> Result<(), String> {
     // What fades is rounded twice, which may come out one apart.
     let is = h.pixels().2;
@@ -121,26 +94,27 @@ fn is_as_new(h: &mut Harness) -> Result<(), String> {
     h.wait(1e-6);
     assert!(h.last.as_ref().is_some_and(|d| d.damage == [Rect::new(0.0, 0.0, d.window.w, d.window.h)]), "it isn't all drawn again");
     let (w, _, should) = h.pixels();
+    if is == should { return Ok(()) }
     let off: Vec<usize> = (0..is.len()).filter(|i| is[*i].abs_diff(should[*i]) > 1).collect();
     let Some(first) = off.first().map(|i| i / 4) else { return Ok(()) };
     Err(format!("{} are off by up to {}, first {}, {}", off.len(), off.iter().map(|i| is[*i].abs_diff(should[*i])).max().unwrap(), first % w as usize, first / w as usize))
 }
 
-/// The same on the GPU, where reading the screen back takes longer.
-#[test]
-fn on_the_gpu() {
-    for texts in [false, true] {
-        for (scale, mut seed) in [(1.0f32, 21u32), (1.5, 8)] {
-            let (mut h, s) = scene(texts, scale);
-            h.pixels();
-            for step in 0..30 {
-                let what = change(&mut h, &s, texts, &mut seed);
-                h.wait(16.0);
-                if let Err(e) = is_as_new(&mut h) { panic!("scale {scale}, step {step}, {what}: {e}") }
-            }
+fn stays_right(texts: bool) {
+    for (scale, mut seed) in [(1.0f32, 7u32), (1.25, 5), (1.5, 99), (2.0, 3)] {
+        let (mut h, s) = scene(texts, scale);
+        h.pixels();
+        for step in 0..50 {
+            let what = change(&mut h, &s, texts, &mut seed);
+            h.wait(16.0 * (1 + step % 3) as f64);
+            if let Err(e) = is_as_new(&mut h) { panic!("scale {scale}, step {step}, {what}: {e}") }
         }
     }
 }
+#[test]
+fn boxes() { stays_right(false) }
+#[test]
+fn texts() { stays_right(true) }
 
 ui! {
     /// Rounder than round, a shadow that's wider than its box is far from the edge, and lines much closer than their letters are tall.

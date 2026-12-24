@@ -9,16 +9,16 @@ use core::{cell::{Cell, RefCell}, ops::Range};
 use smallvec::SmallVec;
 use ttf_parser::{Face, GlyphId, Tag, gpos::{Device, PairAdjustment, PositioningSubtable, ValueRecord}, gsub::{LigatureSubstitution, SingleSubstitution, SubstitutionSubtable}, opentype_layout::LayoutTable};
 
-#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+#[cfg(bare)]
 use crate::bare as host;
 #[cfg(target_family = "wasm")]
 use crate::web as host;
-#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+#[cfg(native)]
 use oi_ui_shaper::{Glyph as Full, NO_FONT, Shaper};
-#[cfg(any(target_family = "wasm", target_os = "none"))]
+#[cfg(not(native))]
 pub(crate) const NO_FONT: u16 = u16::MAX;
 /// As `oi-ui-shaper` has it.
-#[cfg(any(target_family = "wasm", target_os = "none"))]
+#[cfg(not(native))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Full { pub font: i32, pub id: i32, pub at: i32, pub level: i32, pub advance: i32, pub x: i32, pub y: i32 }
@@ -56,15 +56,12 @@ pub struct Placed { pub font: u16, pub make: Make, pub id: u32, pub px: f32, pub
 
 /// Which of a font's many shapes: where it is along each of its axes, and which OpenType features are on.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct Make { pub weight: u16, /** These are in tenths. */ width: u16, slant: i16, optical: u16, features: &'static str }
+pub struct Make { pub weight: u16, /** These are in tenths. */ pub width: u16, pub slant: i16, pub optical: u16, pub features: &'static str }
 impl Make {
     fn of(s: &TextStyle) -> Make {
         let tenths = |v: f32| libm::roundf(v * 10.0);
         Make { weight: libm::roundf(s.weight).clamp(1.0, 1000.0) as u16, width: tenths(s.width) as u16, slant: tenths(s.slant) as i16, optical: tenths(s.optical) as u16, features: s.features }
     }
-    /// All there is to it, to tell one from another by.
-    #[cfg(any(feature = "headless", all(target_os = "none", not(target_family = "wasm"))))]
-    pub(crate) fn name(self) -> ([u8; 8], &'static str) { let ([a, b], [c, d], [e, f], [g, h]) = (self.weight.to_le_bytes(), self.width.to_le_bytes(), self.slant.to_le_bytes(), self.optical.to_le_bytes()); ([a, b, c, d, e, f, g, h], self.features) }
     fn axes(self) -> impl Iterator<Item = (&'static str, f32)> {
         let tenth = |v: f32| v / 10.0;
         [("wght", self.weight as f32), ("wdth", tenth(self.width as f32)), ("slnt", -tenth(self.slant as f32)), ("opsz", tenth(self.optical as f32))].into_iter().filter(|a| a.1 != 0.0)
@@ -108,7 +105,7 @@ struct Context {
     /// Boxed, as a map keeps room for more than there are.
     cuts: BTreeMap<(u16, Make), Option<Box<Cut>>>,
     drawn: Vec<Str>,
-    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
+    #[cfg(native)]
     shaper: Shaper,
     /// Fonts the shaper has been given.
     given: Vec<u16>,
@@ -204,14 +201,14 @@ impl Context {
         for f in fonts.iter().map(|f| f[0]).filter(|f| *f != NO_FONT) {
             if self.given.contains(&f) { continue }
             self.given.push(f);
-            #[cfg(not(any(target_family = "wasm", target_os = "none")))]
+            #[cfg(native)]
             self.shaper.add(f as usize, font::data(f).to_vec());
-            #[cfg(any(target_family = "wasm", target_os = "none"))]
+            #[cfg(not(native))]
             host::shaper_font(f, font::data(f));
         }
-        #[cfg(not(any(target_family = "wasm", target_os = "none")))]
+        #[cfg(native)]
         return self.shaper.shape(text, fonts, &makes);
-        #[cfg(any(target_family = "wasm", target_os = "none"))]
+        #[cfg(not(native))]
         host::shape(text, fonts, &makes)
     }
 }
@@ -616,7 +613,7 @@ impl Shaped {
 
     pub fn glyphs(&self, f: impl FnMut(Placed)) { self.glyphs_in(0.0..self.height, f) }
     /// Those on the lines that reach into a stretch of its height, with a line to spare for tall letters.
-    pub(crate) fn glyphs_in(&self, y: Range<f32>, mut f: impl FnMut(Placed)) {
+    pub fn glyphs_in(&self, y: Range<f32>, mut f: impl FnMut(Placed)) {
         let row = |y: f32| ((y + self.above) / self.line_height()).max(0.0) as usize;
         let on = if self.track.is_some() { 0..self.rows.len() } else { row(y.start).saturating_sub(1)..(row(y.end) + 2).min(self.rows.len()) };
         for (row, (left, width, y)) in self.rows.iter().zip(self.lines()).take(on.end).skip(on.start) {
@@ -896,10 +893,10 @@ impl Track {
 
 /// What's drawn of a glyph: all of it, a line this wide along its edge, or how far each pixel is inside.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Part { Fill, Stroke(f32), Field }
+pub enum Part { Fill, Stroke(f32), Field }
 
-/// Draws one glyph for the atlas, `shift` pixels along and down.
-pub(crate) fn draw(g: &Placed, px: f32, shift: (f32, f32), part: Part) -> Option<Picture> {
+/// Draws one glyph, `shift` pixels along and down.
+pub fn draw(g: &Placed, px: f32, shift: (f32, f32), part: Part) -> Option<Picture> {
     CONTEXT.with(|c| {
         let cx = &mut *c.borrow_mut();
         if g.font == SYSTEM {

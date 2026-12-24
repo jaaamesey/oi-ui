@@ -1,5 +1,5 @@
-//! What an app needs from a machine without an operating system, such as a game console. That one owns the screen, the
-//! buttons and `main`, so it runs a `Stage` itself and draws with `soft`; this is only what the library asks of it.
+//! What an app needs from a machine without an operating system. That app owns the screen, the
+//! buttons and `main`, so it runs a `Stage` itself and draws what that gives; this is only what the library asks of it.
 //!
 //! There has to be one thread, and nothing that interrupts it may call into the library.
 use crate::{Str, text::Full};

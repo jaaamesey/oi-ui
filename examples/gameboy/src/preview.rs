@@ -1,7 +1,6 @@
 //! The same thing on any computer: each argument is a row of buttons to press, and `target/gameboy.ppm` how it looks after.
 //! `pack` uses all of the app instead, and keeps what that drew for the ROM.
-use crate::console::{Console, H, W};
-use oi_ui::soft::Soft;
+use crate::{console::{Console, H, W}, soft::Soft};
 
 pub fn main() {
     let (mut c, mut px, mut now) = (Console::new(Soft::default()), vec![0u16; W * H], 0.0);

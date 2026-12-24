@@ -998,8 +998,10 @@ name = "gameboy"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "libm",
  "oi-ui",
  "oi-ui-kit",
+ "smallvec",
  "todomvc",
 ]
 

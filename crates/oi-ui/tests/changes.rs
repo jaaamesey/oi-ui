@@ -1,6 +1,6 @@
 //! Drawing what changed is the same as drawing everything.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, paint::Rect, prelude::*, soft::{Loops, Soft}, stage::{Drawn, Event}};
+use oi_ui::{headless::Harness, prelude::*, stage::Event};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -55,11 +55,8 @@ fn scene(scale: f32) -> (Harness, State) {
 fn whatever_changes_it_is_as_if_drawn_from_scratch() {
     for (scale, mut seed) in [(1.0f32, 7u32), (1.0, 99), (1.5, 3), (1.25, 12)] {
         let (mut h, s) = scene(scale);
-        let (w, high) = ((W * scale) as usize, (H * scale) as usize);
-        let paint = |soft: &mut Soft, d: &Drawn, to: &mut [u16]| soft.draw(d, |x, y, row| to[y * w + x..][..row.len()].copy_from_slice(row));
-        let (mut soft, mut screen) = (Soft::new(Loops::default()), vec![0u16; w * high]);
-        h.stage.redraw();
-        for step in 0..200 {
+        h.pixels();
+        for step in 0..100 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let (what, r) = ((seed >> 16) % 10, seed >> 20);
             if step > 0 { match what {
@@ -72,16 +69,14 @@ fn whatever_changes_it_is_as_if_drawn_from_scratch() {
                 6 => s.haze.set((r % 3) as f32),
                 _ => h.stage.event(Event::Wheel { x: 20.0, y: 100.0, dx: 0.0, dy: (r % 60) as f32 * 0.75 - 20.0 }, h.now),
             } }
-            for _ in 0..1 + r % 3 {
-                h.now += 16.0;
-                let drawn = h.stage.draw(h.now);
-                if let Err(e) = h.stage.is_up_to_date() { panic!("scale {scale}, step {step}, change {what}: {e}") }
-                let Some(d) = drawn else { continue };
-                paint(&mut soft, &d, &mut screen);
-                let mut fresh = vec![0u16; w * high];
-                paint(&mut Soft::new(Loops::default()), &Drawn { frame: d.frame.clone(), damage: vec![Rect::new(0.0, 0.0, W, H)], window: d.window.clone() }, &mut fresh);
-                if let Some(i) = (0..w * high).find(|i| screen[*i] != fresh[*i]) { panic!("scale {scale}, step {step}, change {what}: {}, {} is {:x} instead of {:x}, damage {:?}", i % w, i / w, screen[i], fresh[i], d.damage) }
-            }
+            h.wait(16.0 * (1 + r % 3) as f64);
+            let is = h.pixels().2;
+            h.stage.redraw();
+            h.wait(1e-6);
+            let (w, _, should) = h.pixels();
+            // What fades is rounded twice, which may come out one apart.
+            let off = if is == should { None } else { (0..is.len()).find(|i| is[*i].abs_diff(should[*i]) > 1) };
+            if let Some(i) = off { panic!("scale {scale}, step {step}, change {what}: {}, {} is {} instead of {}", i / 4 % w as usize, i / 4 / w as usize, is[i], should[i]) }
         }
     }
 }

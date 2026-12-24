@@ -367,7 +367,7 @@ pub struct Cmd {
 /// How far the smoothest corner reaches along the edges, for how round it is.
 const ROUND: f32 = 1.3;
 /// What a clip takes off something.
-pub(crate) type Cut = ([f32; 4], [[f32; 2]; 4], [f32; 2]);
+pub type Cut = ([f32; 4], [[f32; 2]; 4], [f32; 2]);
 /// How far something blurred spreads. Past this it can't be seen.
 pub(crate) const REACH: f32 = 3.0;
 impl Cmd {
@@ -379,7 +379,7 @@ impl Cmd {
     /// Whether what's around it cuts it off in the same way, however large that is elsewhere.
     fn cut_as(&self, o: &Cmd) -> bool { self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c)) }
     /// The sides and corners of its clip that reach it: left, top, right and bottom, then where each corner is and how round.
-    pub(crate) fn cut(&self) -> Option<Cut> {
+    pub fn cut(&self) -> Option<Cut> {
         let all = self.items.iter().map(Item::bounds).reduce(Rect::union)?.at(self.x, self.y).grow(1.0);
         let Clip { rect, shape: s, r, smooth } = self.clip;
         let far = r * ROUND;

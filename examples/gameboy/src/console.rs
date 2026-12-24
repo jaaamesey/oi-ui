@@ -1,6 +1,6 @@
 //! What there is of a host: buttons in, rows of pixels out.
-use crate::app::App;
-use oi_ui::{soft::{Pixel, Soft}, stage::{Event, Stage}, window::Window};
+use crate::{app::App, soft::{Pixel, Soft}};
+use oi_ui::{stage::{Event, Stage}, window::Window};
 
 pub const W: usize = 240;
 pub const H: usize = 160;

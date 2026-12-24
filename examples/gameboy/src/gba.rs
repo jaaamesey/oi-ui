@@ -3,7 +3,8 @@
 use crate::console::{Console, W};
 use alloc::{format, string::String};
 use core::{arch::{asm, global_asm}, fmt::Write, ptr};
-use oi_ui::{bare::Host, soft::{Ink, Loops, Pixel, Soft}, Str};
+use crate::soft::{Ink, Loops, Pixel, Soft};
+use oi_ui::{bare::Host, Str};
 
 // The cartridge's header first. Where Nintendo's logo goes there's nothing: emulators start without it.
 global_asm!(r#"

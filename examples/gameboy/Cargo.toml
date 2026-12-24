@@ -19,6 +19,8 @@ times = []
 oi-ui.workspace = true
 oi-ui-kit.workspace = true
 todomvc = { path = "../todomvc" }
+libm = "0.2"
+smallvec = { version = "1", default-features = false, features = ["union"] }
 
 [target.'cfg(all(target_os = "none", not(target_family = "wasm")))'.dependencies]
 dlmalloc = "0.2"

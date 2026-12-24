@@ -8,19 +8,12 @@ use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet, VecDeque}, format, rc:
 use core::{any::{Any, TypeId}, cell::RefCell, marker::PhantomData};
 use smallvec::SmallVec;
 
-/// Half of what tells nodes apart. Ids are much of what the graph is made of, so on machines without an OS, where memory is
-/// short, there can only be 65,535 nodes.
-#[cfg(not(all(target_os = "none", not(target_family = "wasm"))))]
+/// Half of what tells nodes apart, of which each node has about ten. Without an operating system memory is short, and 65,535
+/// nodes are plenty.
+#[cfg(not(bare))]
 type Half = u32;
-#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+#[cfg(bare)]
 type Half = u16;
-/// What a node is called, for warnings and agents. Those same machines have neither the room nor anyone to tell.
-#[derive(Clone, Copy)]
-struct Name(#[cfg(not(all(target_os = "none", not(target_family = "wasm"))))] &'static str);
-#[cfg(not(all(target_os = "none", not(target_family = "wasm"))))]
-impl Name { fn new(name: &'static str) -> Self { Name(name) } fn get(self) -> &'static str { self.0 } }
-#[cfg(all(target_os = "none", not(target_family = "wasm")))]
-impl Name { fn new(_: &'static str) -> Self { Name() } fn get(self) -> &'static str { "" } }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Id { ix: Half, generation: Half }
@@ -77,7 +70,7 @@ struct Node {
     /// Only while a steady node is signed up: whether it still reads this.
     kept: bool,
     state: State,
-    name: Name,
+    name: &'static str,
     value: Option<Value>,
     compute: Compute,
     sources: SmallVec<[Id; 2]>,
@@ -115,8 +108,7 @@ impl Node {
 #[derive(Default)]
 struct Arena { blocks: Vec<Vec<Node>>, len: usize }
 impl Arena {
-    /// Where memory is short, so is what's left of the last one.
-    const BLOCK: usize = if cfg!(all(target_os = "none", not(target_family = "wasm"))) { 16 } else { 64 };
+    const BLOCK: usize = 64;
     fn get_mut(&mut self, ix: Half) -> Option<&mut Node> { self.blocks.get_mut(ix as usize / Self::BLOCK)?.get_mut(ix as usize % Self::BLOCK) }
     fn get(&self, ix: Half) -> Option<&Node> { self.blocks.get(ix as usize / Self::BLOCK)?.get(ix as usize % Self::BLOCK) }
     fn push(&mut self, n: Node) {
@@ -182,7 +174,7 @@ impl Runtime {
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), kept: false, state, name: Name::new(name), value, compute,
+            generation, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), kept: false, state, name, value, compute,
             sources: SmallVec::new(), subs: Subs::default(), owner: owner.unwrap_or(Id::NONE), newest: Half::MAX, after: Half::MAX, before, rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
@@ -312,7 +304,7 @@ fn run(id: Id) {
             let (epoch, most, _) = r.repeats;
             let n = r.node(id);
             n.runs = if n.runs.0 == epoch { (epoch, n.runs.1 + 1) } else { (epoch, 1) };
-            if n.runs.1 > most { r.repeats = (epoch, r.node(id).runs.1, r.node(id).name.get()) }
+            if n.runs.1 > most { r.repeats = (epoch, r.node(id).runs.1, r.node(id).name) }
         }
         let n = r.node(id);
         let first = n.effect && !core::mem::replace(&mut n.touched, true);
@@ -401,8 +393,8 @@ fn remove(id: Id) {
 impl Runtime {
     fn describe(&mut self, ids: &[Id]) -> String {
         let names: Vec<_> = ids.iter().map(|i| match self.node(*i) {
-            Node { name, compute: Compute::Of(el, _), .. } => el.upgrade().map_or(String::new(), |e| format!("#{}.{}", e.id, name.get())),
-            n => n.name.get().into(),
+            Node { name, compute: Compute::Of(el, _), .. } => el.upgrade().map_or(String::new(), |e| format!("#{}.{}", e.id, name)),
+            n => n.name.into(),
         }).collect();
         names.join(" → ")
     }
@@ -431,7 +423,7 @@ pub(crate) fn explain(id: Id, depth: usize) -> String {
             else if let Some(s) = v.downcast_ref::<crate::Str>() { format!("{s:?}") }
             else { "(…)".into() }
         });
-        out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name.get()));
+        out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name));
         if left > 0 { let mut said = BTreeSet::new(); for s in n.sources.clone().into_iter().filter(|s| said.insert(*s)) { go(r, s, left - 1, indent + 2, out) } }
     }
     let mut out = String::new();
@@ -452,7 +444,7 @@ pub fn watch_repeats() -> (u32, &'static str) {
 #[cfg(feature = "headless")]
 pub fn census() -> Vec<(&'static str, usize)> {
     let mut count = alloc::collections::BTreeMap::new();
-    rt(|r| for n in r.nodes.iter().filter(|n| n.is_live()) { *count.entry(n.name.get()).or_insert(0) += 1 });
+    rt(|r| for n in r.nodes.iter().filter(|n| n.is_live()) { *count.entry(n.name).or_insert(0) += 1 });
     let mut out: Vec<_> = count.into_iter().collect();
     out.sort_by_key(|c| core::cmp::Reverse(c.1));
     out
@@ -714,7 +706,7 @@ impl<T: 'static> Signal<T> {
         if rt(|r| r.node(self.id).state != State::Clean) { refresh(self.id) }
         rt(|r| {
             r.writes += 1;
-            debug_assert!(!r.reads.contains(&self.id), "written to by layout or paint that read it: {}", r.node(self.id).name.get());
+            debug_assert!(!r.reads.contains(&self.id), "written to by layout or paint that read it: {}", r.node(self.id).name);
             if ours && r.starting == 0 { r.touch(self.id) }
             r.node(self.id).value = Some(Value::Shared(value));
             r.changed(self.id);

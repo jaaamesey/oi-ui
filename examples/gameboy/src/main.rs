@@ -5,6 +5,8 @@ extern crate alloc;
 mod app;
 #[cfg(any(feature = "headless", target_os = "none"))]
 mod console;
+#[cfg(any(feature = "headless", target_os = "none"))]
+mod soft;
 #[cfg(all(target_os = "none", not(target_family = "wasm")))]
 mod gba;
 #[cfg(all(feature = "headless", not(target_os = "none")))]

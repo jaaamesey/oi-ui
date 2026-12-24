@@ -77,7 +77,7 @@ impl Paint {
 impl Gradient {
     /// The colours along it in `n` steps, multiplied by their alpha.
     #[cfg(not(oi_outline))]
-    pub(crate) fn ramp(&self, n: usize) -> alloc::vec::Vec<[u8; 4]> {
+    pub fn ramp(&self, n: usize) -> alloc::vec::Vec<[u8; 4]> {
         let stops: alloc::vec::Vec<_> = self.stops.iter().map(|s| (s.0.lab(), s.1)).collect();
         (0..n).map(|i| {
             let at = i as f32 / (n - 1) as f32;

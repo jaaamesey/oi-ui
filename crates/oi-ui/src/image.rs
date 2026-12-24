@@ -199,7 +199,7 @@ pub fn describe() -> String {
 }
 
 /// Averages RGBA down to a smaller size.
-#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+#[cfg(native)]
 pub(crate) fn shrink(from: &[u8], (iw, ih): (usize, usize), (w, h): (usize, usize)) -> Vec<u8> {
     let span = |at: usize, n: usize, of: usize| { let a = (at * of / n).min(of - 1); a..((at + 1) * of / n).clamp(a + 1, of) };
     let mut out = Vec::with_capacity(w * h * 4);
