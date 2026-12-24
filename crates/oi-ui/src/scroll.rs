@@ -55,8 +55,11 @@ pub(crate) fn is_in(el: &Rc<El>, of: &Rc<El>) -> bool { path(el, of).is_some() }
 /// Where an element starts in one around it, if it's still in there.
 pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> { Some(path(el, of)?.split_last()?.1.iter().map(|e| a.of(e.offset())).sum()) }
 
+/// The text of a field goes sideways under a finger as content does.
+fn field(el: &El, a: Axis) -> Option<&crate::input::Edit> { el.edit.as_ref().filter(|_| a == X) }
 /// How far the content has moved, wherever that is.
 fn raw(el: &Rc<El>, a: Axis) -> f64 {
+    if let Some(e) = field(el, a) { return e.shift.get() as f64 }
     let Some(s) = &el.scroll else { return 0.0 };
     let spot = s.spots[a as usize].it();
     let from_row = || {
@@ -77,16 +80,22 @@ fn raw(el: &Rc<El>, a: Axis) -> f64 {
 fn is_moved(el: &El) -> bool { el.scroll.as_ref().is_some_and(|s| s.moved.get() > 0) }
 /// How far the content has moved, kept in range unless a finger or bounce is moving it.
 pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
+    if field(el, a).is_some() { return el.shift() as f64 }
     if !el.scrolls(a) { return 0.0 }
     let at = raw(el, a);
     if at == 0.0 || is_moved(el) { at } else { at.clamp(0.0, max(el, a)) }
 }
-pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 { if el.scrolls(a) { (el.reach(a) - el.size(a) as f64).max(0.0) } else { 0.0 } }
+pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
+    // On one line it shows its start until it has focus.
+    if field(el, a).is_some() { return if el.multiline() || crate::input::focused().get() == Some(el.id) { el.shift_max() as f64 } else { 0.0 } }
+    if el.scrolls(a) { (el.reach(a) - el.size(a) as f64).max(0.0) } else { 0.0 }
+}
 
 /// Moves the content, and picks what to hold on to there.
 fn go(el: &Rc<El>, a: Axis, to: f64) { let mut both = [None; 2]; both[a as usize] = Some(to); go_both(el, both) }
 /// Both ways in one go, so no rows are built for a place that's only passed through.
 fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
+    if let Some(e) = field(el, X) { if let Some(to) = to[0] { e.shift.set(to as f32) } return }
     let Some(s) = &el.scroll else { return };
     let spots = BOTH.map(|a| to[a as usize].map(|to| spot(el, s, a, to)));
     for (s, spot) in s.spots.iter().zip(spots) { if let Some(spot) = spot { s.set(spot) } }
@@ -306,7 +315,7 @@ impl Fling {
     pub fn halt(&mut self) { self.trail.clear() }
     fn moves(&mut self, on: bool) {
         if core::mem::replace(&mut self.moving, on) == on { return }
-        if let Some(s) = &self.el.scroll { s.moved.set(if on { s.moved.get() + 1 } else { s.moved.get() - 1 }) }
+        if let Some(m) = self.el.edit.as_ref().map(|e| &e.moved).or(self.el.scroll.as_ref().map(|s| &s.moved)) { m.set(if on { m.get() + 1 } else { m.get() - 1 }) }
     }
     fn ways(&self) -> impl Iterator<Item = (usize, Axis)> + use<> { let goes = self.goes; BOTH.into_iter().enumerate().filter(move |(i, _)| goes[*i]) }
     /// Stops dead, exactly where the content is on screen, past an edge or not.

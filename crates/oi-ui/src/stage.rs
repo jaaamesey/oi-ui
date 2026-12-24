@@ -31,7 +31,7 @@ pub enum Event {
     Focus(u32), Activate(u32), Blur,
 }
 
-struct Press { id: i32, touch: bool, x: f32, y: f32, last: (f32, f32), target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, /** The field whose text the finger is moving sideways, and where it was. */ slide: Option<(Rc<El>, f32)>, bar: Option<Bar>, drag: Option<Dragging>, pull: Option<Pulling>, /** When it landed, and whether it has stayed there for long enough to mean something else. */ since: f64, held: bool }
+struct Press { id: i32, touch: bool, x: f32, y: f32, last: (f32, f32), target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, bar: Option<Bar>, drag: Option<Dragging>, pull: Option<Pulling>, /** When it landed, and whether it has stayed there for long enough to mean something else. */ since: f64, held: bool }
 /// An element that wants to know of a finger before what's in it scrolls, and how far that has come lately.
 struct Pulling { el: Rc<El>, on: On<Pull>, axis: Axis, trail: Vec<(f64, f32)> }
 /// An element being dragged, or that may be. `from` is where it started to move.
@@ -59,8 +59,6 @@ pub struct Stage {
     focus: Option<Rc<El>>,
     /// What had it last, from where Tab goes on. And the field and caret that were last scrolled to.
     left: Option<u32>, followed: Option<(u32, usize)>,
-    /// Whether the last finger down moved a text sideways.
-    slid: bool,
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
@@ -106,7 +104,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, left: None, followed: None, slid: false, hovered: Vec::new(), press: None, fling: None, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
+                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
             }
         })
     }
@@ -138,7 +136,7 @@ impl Stage {
     /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
     #[cfg(target_family = "wasm")]
     pub(crate) fn tapped_field(&self, x: f32, y: f32) -> bool {
-        self.fling.is_none() && !self.slid && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
+        self.fling.is_none() && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -308,7 +306,6 @@ impl Stage {
             p.drag = p.drag.take().filter(|d| alive(&d.el));
             p.pull = p.pull.take().filter(|d| alive(&d.el));
             p.bar = p.bar.take().filter(|b| alive(&b.el));
-            p.slide = p.slide.take().filter(|s| alive(&s.0));
             if p.path.is_empty() { self.press = None }
         }
         if self.fling.as_ref().is_some_and(|f| !alive(&f.el)) { self.fling = None }
@@ -367,7 +364,7 @@ impl Stage {
         match e {
             Event::Down { id, x, y, touch, shift } => {
                 if self.press.is_some() { return }
-                (self.slid, self.keyed) = (false, false);
+                self.keyed = false;
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned() {
                     // What came after it lies over it.
@@ -384,14 +381,14 @@ impl Stage {
                     scroll::grab_bar(el, *axis, true);
                     self.fling = Some(Fling::grab(el.clone()));
                     let bar = Some(Bar { el: el.clone(), axis: *axis, since: self.now, held: true });
-                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, slide: None, bar, drag: None, pull: None, since: self.now, held: false });
+                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, bar, drag: None, pull: None, since: self.now, held: false });
                     return
                 }
                 let bar = bar.map(|(el, axis)| Bar { el, axis, since: self.now, held: false });
                 // A finger landing on a moving list stops it, and means nothing else.
                 if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| Rc::ptr_eq(e, &f.el))) {
                     f.catch();
-                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, slide: None, bar, drag: None, pull: None, since: self.now, held: false });
+                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, bar, drag: None, pull: None, since: self.now, held: false });
                     return
                 }
                 self.fling = None;
@@ -414,7 +411,7 @@ impl Stage {
                 let drag = path.iter().take_while(|e| e.edit.is_none()).find_map(|e| Some((e, e.style.on_drag()?))).filter(|d| !val(d.0.style.disabled(), false));
                 let mut drag = drag.map(|(e, on)| Dragging { el: e.clone(), on, axis: e.style.axis().map(Val::get), moved: false, from: (x, y), down: (x, y), trail: Vec::new() });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) { d.note(self.now, x, y); self.dragged(d, false) }
-                self.press = Some(Press { id, touch, x, y, last: (x, y), target, path, selecting, scrolling: false, slide: None, bar, drag, pull: None, since: self.now, held: false });
+                self.press = Some(Press { id, touch, x, y, last: (x, y), target, path, selecting, scrolling: false, bar, drag, pull: None, since: self.now, held: false });
             }
             Event::Move { id, x, y, touch } => {
                 if !touch { let path = self.path_at(x, y); self.hover(path) }
@@ -442,15 +439,7 @@ impl Stage {
                     self.press.as_mut().unwrap().last = (x, y);
                     return
                 }
-                if let Some((f, last)) = &mut p.slide { f.shift_by(*last - x); *last = x; return }
                 let across = (x - p.x).abs();
-                if p.touch && !p.scrolling && across > 8.0 && across > (y - p.y).abs() && let Some(f) = p.path.iter().find(|e| e.edit.is_some()) && f.shift_by(p.x - x) {
-                    self.slid = true;
-                    p.slide = Some((f.clone(), x));
-                    p.target = None;
-                    for e in &p.path { write(e.style.press(), false) }
-                    return
-                }
                 let main = if across > (y - p.y).abs() { Axis::X } else { Axis::Y };
                 let el = || p.path.iter().find(|e| scroll::max(e, main) > 0.0);
                 let pull = || p.path.iter().find_map(|e| Some(Pulling { on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?, el: e.clone(), axis: main, trail: Vec::new() }));
@@ -491,7 +480,7 @@ impl Stage {
                     return
                 }
                 if let Some(f) = &mut self.fling { f.release(self.now); return }
-                if p.slide.is_some() || p.pull.is_some() { return }
+                if p.pull.is_some() { return }
                 let path = self.path_at(x, y);
                 if p.held && (p.x - x).abs().max((p.y - y).abs()) > 8.0 {
                     let on = path.iter().find(|e| is_target(e)).filter(|_| path.last().is_some_and(|e| e.layer)).filter(|e| !val(e.style.disabled(), false)).cloned();
@@ -522,14 +511,12 @@ impl Stage {
             Event::Leave => self.hover(Vec::new()),
             Event::Wheel { x, y, dx, dy } => {
                 let path = self.path_at(x, y);
-                if slide(&path, dx, dy) { return }
                 if let Some(e) = path.first() { self.fling = None; self.rolled = scroll::scroll_by(e, [dx as f64, dy as f64]).filter(|e| e.style.snap().is_some()).map(|e| (e, self.now)) }
             }
             Event::Pad { x, y, dx, dy } => if self.press.is_none() {
                 let by = [dx as f64, dy as f64];
                 if !self.fling.as_ref().is_some_and(|f| f.held) {
                     let path = self.path_at(x, y);
-                    if slide(&path, dx, dy) { return }
                     self.fling = path.first().and_then(|e| scroll::under(e, by)).map(Fling::grab)
                 }
                 if let Some(f) = &mut self.fling { f.drag(by, self.now) }
@@ -746,14 +733,12 @@ impl Stage {
 fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s { s.sync(v) } }
 /// Apps ask for focus by the same signal, so that is.
 fn focused(e: &El, v: bool) { if let Some(s) = e.style.focus() { s.set(v) } }
-/// Moves the text of a field sideways, if that's the way most of this goes and it can.
-fn slide(path: &[Rc<El>], dx: f32, dy: f32) -> bool { dx.abs() > dy.abs() && path.iter().find(|e| e.edit.is_some()).is_some_and(|f| f.shift_by(dx)) }
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
 impl Press {
     /// Whether staying put could still mean something.
-    fn waits(&self) -> bool { self.touch && !self.held && !self.scrolling && self.slide.is_none() && self.bar.is_none() && self.drag.as_ref().is_none_or(|d| !d.moved) && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0 && self.path.iter().any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()) }
+    fn waits(&self) -> bool { self.touch && !self.held && !self.scrolling && self.bar.is_none() && self.drag.as_ref().is_none_or(|d| !d.moved) && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0 && self.path.iter().any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()) }
 }
 /// What shows that the keyboard is on something: that, and whatever around it can't have focus itself.
 fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> { let id = e.id; around(Some(e.clone())).into_iter().filter(move |e| e.id == id || !is_focusable(e)) }

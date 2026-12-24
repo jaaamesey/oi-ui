@@ -9,6 +9,8 @@ pub struct Edit {
     pub at: Signal<(usize, usize)>,
     /// How far the text has moved left to show what doesn't fit.
     pub(crate) shift: Signal<f32>,
+    /// How many fingers and glides are moving it, and may take it past an edge.
+    pub(crate) moved: Cell<u32>,
     /// How far along the caret wants to be while it goes up and down.
     goal: Cell<Option<f32>>,
     /// What an input method is still working on, which is underlined.
@@ -31,7 +33,7 @@ struct Step { at: usize, old: Str, new: Str, carets: (usize, usize) }
 impl History { const MOST: usize = 1000; }
 
 impl Edit {
-    pub(crate) fn new(at: Option<Signal<(usize, usize)>>) -> Self { Edit { at: at.unwrap_or_else(|| Signal::new((0, 0))), shift: Signal::new(0.0), goal: Cell::new(None), marked: Signal::new((0, 0)), history: Default::default(), set: RefCell::new(None) } }
+    pub(crate) fn new(at: Option<Signal<(usize, usize)>>) -> Self { Edit { at: at.unwrap_or_else(|| Signal::new((0, 0))), shift: Signal::new(0.0), moved: Cell::new(0), goal: Cell::new(None), marked: Signal::new((0, 0)), history: Default::default(), set: RefCell::new(None) } }
     pub fn select(&self, anchor: usize, focus: usize) {
         self.goal.set(None);
         if *self.at.peek() != (anchor, focus) { self.at.set((anchor, focus)) }
@@ -184,14 +186,7 @@ impl El {
     fn view_h(self: &Rc<Self>) -> f32 { core::iter::successors(self.parent.upgrade(), |p| p.parent.upgrade()).find(|p| p.scroll.is_some()).map_or(self.h(), |p| p.h().min(self.h())) }
     /// How far the text can move left. The caret takes some room at the end.
     pub(crate) fn shift_max(self: &Rc<Self>) -> f32 { if self.wraps_text() { 0.0 } else { (self.shaped().reach() + 2.0 - self.room()).max(0.0) } }
-    pub(crate) fn shift(self: &Rc<Self>) -> f32 { self.edit.as_ref().map_or(0.0, |e| e.shift.get().min(self.shift_max())) }
-    /// Moves the text sideways. False if it can't go that way.
-    pub(crate) fn shift_by(self: &Rc<Self>, by: f32) -> bool {
-        let (Some(edit), old) = (&self.edit, self.shift()) else { return false };
-        let new = (old + by).clamp(0.0, self.shift_max());
-        if new != old { edit.shift.set(new) }
-        new != old
-    }
+    pub(crate) fn shift(self: &Rc<Self>) -> f32 { self.edit.as_ref().map_or(0.0, |e| if e.moved.get() > 0 { e.shift.get() } else { e.shift.get().min(self.shift_max()) }) }
 
     /// Text offset under a point in the element's own coordinates.
     pub(crate) fn offset_at(self: &Rc<Self>, x: f32, y: f32) -> usize {

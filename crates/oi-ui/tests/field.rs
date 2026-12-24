@@ -187,3 +187,24 @@ fn a_place_for_something_foreign() {
     h.wait(16.0);
     assert!(h.stage.foreign().is_empty());
 }
+
+/// Where the caret at the start of the text is drawn, which goes with it.
+fn start(h: &Harness) -> f32 { -h.get("Code").field.as_ref().unwrap().shift }
+#[test]
+fn text_goes_on_gliding_sideways_when_a_finger_lets_go() {
+    let (mut h, ..) = code(&"a long line that does not fit ".repeat(40));
+    h.swipe(300.0, 20.0, -120.0, 5.0);
+    let lifted = start(&h);
+    assert!((-150.0..-90.0).contains(&lifted), "{lifted}");
+    h.wait(100.0);
+    let on = start(&h);
+    assert!(on < lifted - 40.0, "{on} after {lifted}");
+    h.wait(3000.0);
+    let rest = start(&h);
+    assert!(rest < on - 40.0);
+    // Past the edge it gives, and comes back.
+    for _ in 0..8 { h.swipe(100.0, 20.0, 250.0, 0.0) }
+    assert!(start(&h) > 0.0);
+    h.wait(3000.0);
+    assert_eq!(start(&h), 0.0);
+}
