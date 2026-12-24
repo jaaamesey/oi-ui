@@ -253,8 +253,8 @@ ui! {
         picked := 0
         <card pad=0><v h=64 r=xl squircle clip><pages at={deep}>
             match deep {
-                0 => <v h=fill bg=surface pad=4 gap=1><text role=heading style=title>"Places"</>
-                    for i in 0..4 { <entry title={VIEWS[i].name} onClick={|| { picked = i; deep = 1 }} /> }
+                0 => <v h=fill bg=surface pt=4 gap=1><text px=4 role=heading style=title>"Places"</>
+                    <v scroll h=fill px=4 pb=4 gap=1>for i in 0..4 { <entry title={VIEWS[i].name} onClick={|| { picked = i; deep = 1 }} /> }</>
                 </>
                 _ => <v h=fill pad=5 justify=end bg={VIEWS[picked].paint()} ink="#ffffff">
                     <text style=display w=fill>{VIEWS[picked].name}</>

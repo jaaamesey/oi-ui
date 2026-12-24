@@ -164,7 +164,8 @@ def host():
     def build(*link):
         out = run("cargo", f"+{NIGHTLY}", "rustc", "-q", "--message-format=json-render-diagnostics",
                   "-p", "repl-host", "--lib", "--crate-type=cdylib", "--release", "--target=wasm32v1-none", "--",
-                  "-Clink-arg=--growable-table", "-Clink-arg=--export-table", *(f"-Clink-arg={a}" for a in link), cwd=ROOT, env=env, stdout=subprocess.PIPE).stdout
+                  # Whole, because the host itself uses nothing of the kit, and what nobody uses is left out.
+                  "-Zpre-link-args=--whole-archive", "-Clink-arg=--growable-table", "-Clink-arg=--export-table", *(f"-Clink-arg={a}" for a in link), cwd=ROOT, env=env, stdout=subprocess.PIPE).stdout
         made = {}
         for m in map(json.loads, out.splitlines()):
             if m["reason"] == "compiler-artifact": made.setdefault(m["target"]["name"].replace("-", "_"), []).extend(map(Path, m["filenames"]))
@@ -219,7 +220,7 @@ def main(examples):
     shutil.copy(WORK / "unpack/wasm32v1-none/release/repl_unpack.wasm", KIT / "unpack.wasm")
     for f in ("kernel.js", "fs.js", "thread-worker.js", "browser-host.js", "LICENSE"): shutil.copy(fetch(KERNEL + f), KIT / "kernel" / f)
     shutil.copy(fetch(SITE + "dist/licenses.html"), KIT / "licenses.html")
-    (KIT / "kit.json").write_text(json.dumps({"packs": packs, "ready": []}))
+    (KIT / "kit.json").write_text(json.dumps({"packs": packs, "ready": [], "host": hashlib.sha256((KIT / "host/oi_bg.wasm").read_bytes()).hexdigest()[:12]}))
     shutil.copytree(Path(__file__).with_name("web"), OUT, dirs_exist_ok=True)
     run("node", Path(__file__).with_name("ready.mjs"), OUT, *examples)
     for f in sorted(p for p in KIT.rglob("*") if p.is_file()): print(f"{f.stat().st_size:>10}  {f.relative_to(OUT)}")

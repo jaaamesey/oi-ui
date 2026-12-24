@@ -220,6 +220,22 @@ try {
     fake.close();
   }
 
+  // And with the real ones: every example runs, and so does something that has yet to be compiled.
+  if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
+    const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
+    const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`, 2400);
+    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"]]) {
+      await page.getByRole("radio", { name, exact: true }).click({ force: true });
+      await says(what);
+    }
+    await page.getByRole("textbox", { name: "Code editor" }).focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = on := true\n <page><switch value={on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await says("Mine");
+    await page.close();
+  }
+
   // An app in a sandboxed frame has no storage, which mustn't stop it.
   {
     const page = await (await browser.newContext()).newPage();
