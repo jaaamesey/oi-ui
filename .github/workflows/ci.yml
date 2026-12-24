@@ -66,9 +66,11 @@ jobs:
   # The ROM, and an emulator for the page it's on.
   gameboy:
     runs-on: ubuntu-latest
+    # Later ones can't build their own `compiler_builtins` for a processor this old.
+    env: { RUSTUP_TOOLCHAIN: "1.97.0" }
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal --component rust-src
+      - run: rustup toolchain install 1.97.0 --profile minimal --component rust-src
       - uses: actions/cache/restore@v4
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "gameboy-${{ hashFiles('Cargo.lock', 'examples/gameboy/web/*') }}", restore-keys: gameboy- }
