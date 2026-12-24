@@ -65,8 +65,8 @@ struct Opened { sheet: usize, at: usize, behind: Option<usize> }
 fn ending(cmds: &[Cmd], at: usize) -> Form {
     let mut deep = 0;
     for c in &cmds[at..] {
-        match c.layer { Some(Layer::Open) => deep += 1, Some(_) => deep -= 1, None => {} }
-        if deep == 0 { return if let Some(Layer::Pose(f, _)) = c.layer { f } else { STILL } }
+        match c.layer.as_deref().copied() { Some(Layer::Open) => deep += 1, Some(_) => deep -= 1, None => {} }
+        if deep == 0 { return if let Some(Layer::Pose(f, _)) = c.layer.as_deref().copied() { f } else { STILL } }
     }
     STILL
 }
@@ -629,8 +629,8 @@ impl Gpu {
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
         for (n, c) in frame.frame.cmds.iter().enumerate() {
-            let inside = c.whole.or(c.layer.map(|_| c.bounds)).is_none_or(|w| w.intersect(*d).area() > 0.0);
-            match c.layer {
+            let inside = c.whole.or(c.layer.as_ref().map(|_| c.bounds)).is_none_or(|w| w.intersect(*d).area() > 0.0);
+            match c.layer.as_deref().copied() {
                 Some(Layer::Open) => {
                     last = None;
                     let shows = inside && open.last().is_none_or(|o| o.is_some());

@@ -228,7 +228,8 @@ impl El {
 }
 
 /// What's different from the last frame. If anything has to move for that, it's drawn again.
-pub(crate) fn compare(last: &Frame, next: &Frame) -> bool {
+pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
+    let (shown, last) = (last, &last.laid);
     let clocks = clocks();
     let tags = &clocks.tags;
     let marks = &next.marks;
@@ -264,7 +265,7 @@ pub(crate) fn compare(last: &Frame, next: &Frame) -> bool {
     let mut flown: BTreeSet<u32> = BTreeSet::new();
     let picture = |m: &Mark, but: &BTreeSet<u32>| {
         let but: Vec<&Range<usize>> = last.marks.iter().filter(|i| i.el.id != m.el.id && but.contains(&i.el.id) && i.is_in(m)).map(|i| &i.at).collect();
-        let cmds = last.cmds[m.at.clone()].iter().enumerate().filter(|(i, _)| !but.iter().any(|r| r.contains(&(i + m.at.start)))).map(|(_, c)| {
+        let cmds = shown.cmds[m.at.clone()].iter().enumerate().filter(|(i, _)| !but.iter().any(|r| r.contains(&(i + m.at.start)))).map(|(_, c)| {
             let id = tags.ids.get();
             tags.ids.set((id + 1) % (1 << 22));
             Cmd { id: SPARE | id, ..c.clone() }
@@ -327,15 +328,15 @@ fn posed(id: u32, mut w: Walk, rect: Rect, pose: &Pose, draw: impl FnOnce(Walk))
         if opacity == 1.0 { return moved(w) }
         // Fades as one, unless it's a single thing anyway, or shows what's behind it, which it couldn't apart from that.
         w.out.cmds.push(end(id | 5 << 28, &w, rect, rect, opacity, Layer::Open));
-        moved(Walk { opacity: 1.0, ..w.also() });
+        moved(Walk { opacity: 1.0, late: false, ..w.also() });
         let whole = w.opacity;
         let own = &mut w.out.cmds[from + 1..];
         if own.len() == 1 && own[0].items.len() == 1 || own.iter().any(|c| c.items.iter().any(|i| i.behind().is_some())) {
             let mut deep = 0;
             for c in own {
-                if matches!(c.layer, Some(Layer::Close(_) | Layer::Pose(..) | Layer::Mask(_))) { deep -= 1 }
+                if matches!(c.layer.as_deref(), Some(Layer::Close(_) | Layer::Pose(..) | Layer::Mask(_))) { deep -= 1 }
                 if deep == 0 { c.opacity *= opacity * whole }
-                if c.layer == Some(Layer::Open) { deep += 1 }
+                if c.layer.as_deref() == Some(&Layer::Open) { deep += 1 }
             }
             w.out.cmds.remove(from);
             shift(w.out, from, -1);
@@ -346,7 +347,7 @@ fn posed(id: u32, mut w: Walk, rect: Rect, pose: &Pose, draw: impl FnOnce(Walk))
     formed(id, w, Form::new(pose, rect), opacity, pose.blur.max(0.0) * u, draw)
 }
 /// Something was put in or taken out ahead of what these have drawn.
-fn shift(out: &mut Frame, from: usize, by: isize) {
+fn shift(out: &mut Draft, from: usize, by: isize) {
     for m in out.marks.iter_mut().rev() {
         if m.over { continue }
         if m.at.start <= from { if m.at.start < from { break } continue }
@@ -356,14 +357,14 @@ fn shift(out: &mut Frame, from: usize, by: isize) {
     }
 }
 pub(crate) const STILL: Form = Form { m: [1.0, 0.0, 0.0, 1.0], to: [0.0; 2], far: [0.0; 2], adds: false };
-fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd { Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: opacity * w.opacity, bounds: all, layer: Some(layer), whole: Some(whole) } }
+fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd { Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: opacity * w.opacity, bounds: all, layer: Some(alloc::boxed::Box::new(layer)), whole: Some(whole) } }
 
 fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl FnOnce(Walk)) {
     let (from, hits) = (w.out.cmds.len(), w.out.hits.len());
     let screen = Rect::new(0.0, 0.0, Live::w(), Live::h());
     w.out.cmds.push(end(id | 5 << 28, &w, screen, screen, opacity, Layer::Open));
     // All of it, as what's cut off here may still show where it goes.
-    draw(Walk { clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, spread: 0.0, ..w.also() });
+    draw(Walk { clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, spread: 0.0, late: false, ..w.also() });
     // Pressed where it's drawn, as well as boxes can say.
     for h in &mut w.out.hits[hits..] { h.rect = form.bounds(h.rect); h.clip = form.bounds(h.clip).intersect(w.clip.rect) }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
@@ -392,7 +393,7 @@ fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
     let mut deep = 0;
     for c in p {
         let mut c = c.clone();
-        if matches!(c.layer, Some(Layer::Close(_) | Layer::Pose(..) | Layer::Mask(_))) { deep -= 1 }
+        if matches!(c.layer.as_deref(), Some(Layer::Close(_) | Layer::Pose(..) | Layer::Mask(_))) { deep -= 1 }
         (c.x, c.y) = (c.x + dx, c.y + dy);
         // Within something drawn apart, that's what fades and is cut off.
         if deep == 0 { c.opacity *= w.opacity }
@@ -405,8 +406,8 @@ fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
         c.bounds = c.bounds.at(dx, dy).grow(w.spread);
         if deep == 0 { c.clip.rect = c.clip.rect.intersect(w.clip.rect); if c.layer.is_none() { c.bounds = c.bounds.intersect(w.clip.rect) } }
         c.whole = c.whole.map(|r| r.at(dx, dy));
-        if let Some(Layer::Pose(f, _)) = &mut c.layer { *f = f.along(dx, dy) }
-        if c.layer == Some(Layer::Open) { deep += 1 }
+        if let Some(Layer::Pose(f, _)) = c.layer.as_deref_mut() { *f = f.along(dx, dy) }
+        if c.layer.as_deref() == Some(&Layer::Open) { deep += 1 }
         // Everything between its two ends stays, or they'd no longer match.
         if deep > 0 || c.layer.is_some() || c.bounds.area() > 0.0 { w.out.cmds.push(c) }
     }
@@ -481,6 +482,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
     let clips = val(s.clip(), false) || el.scroll.is_some();
     let (pose, is) = (s.pose().map(Val::get), s.on().map(Val::get));
     let flies = el.acts.borrow_mut().as_mut().and_then(|a| { let t = a.fly.as_ref()?.run.t(); if t.is_none() { a.fly = None } t });
+    w.late &= flies.is_none() && !el.acts.borrow().as_ref().is_some_and(|a| a.swap.is_some());
     let enter = el.acts.borrow_mut().as_mut().and_then(|a| { let t = a.enter.as_ref()?.t(); if t.is_none() { a.enter = None } t }).and_then(|t| Some(s.enter()?.get().at(t)));
     let all = |w: Walk| {
         // All that's posed is posed as one.
@@ -489,7 +491,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
     };
     let (from, marked) = (w.out.cmds.len(), w.out.marks.len());
     let clip = w.clip;
-    let mark = |out: &mut Frame, at: Range<usize>, rect: Rect, r: f32, field: u32, moving, over: bool| {
+    let mark = |out: &mut Draft, at: Range<usize>, rect: Rect, r: f32, field: u32, moving, over: bool| {
         if !el.takes_part() { return }
         let leave = s.leave().filter(|_| is.is_none()).map(|l| {
             let way = l.get();
@@ -545,7 +547,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
                 all(w.also());
                 let new = core::mem::replace(&mut w.out.cmds, before);
                 let same = alike(&old.cmds, &new, by);
-                let put = |out: &mut Frame, mut new: Vec<Cmd>| { let n = out.cmds.len(); out.cmds.append(&mut new); for m in &mut out.marks[marked..] { if let Some(m) = Rc::get_mut(m).filter(|m| !m.over) { m.at = m.at.start + n..m.at.end + n } } };
+                let put = |out: &mut Draft, mut new: Vec<Cmd>| { let n = out.cmds.len(); out.cmds.append(&mut new); for m in &mut out.marks[marked..] { if let Some(m) = Rc::get_mut(m).filter(|m| !m.over) { m.at = m.at.start + n..m.at.end + n } } };
                 if same { put(w.out, new) } else { mix(el.id | 1 << 23, w.also(), t, |w| again(&old.cmds, old.clip, by, w), |w| put(w.out, new)) }
             } else {
                 let fade = || way(|t| Pose::new().fade(t));
@@ -573,7 +575,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
 }
 
 /// Draws what goes over the rest of what it's in. `marked` is how many marks there were before that.
-pub(crate) fn put_over(out: &mut Frame, mut own: Vec<Cmd>, marked: usize) {
+pub(crate) fn put_over(out: &mut Draft, mut own: Vec<Cmd>, marked: usize) {
     if own.is_empty() { return }
     let n = out.cmds.len();
     out.cmds.append(&mut own);

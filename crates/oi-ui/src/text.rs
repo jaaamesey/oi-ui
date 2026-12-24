@@ -9,12 +9,16 @@ use core::{cell::{Cell, RefCell}, ops::Range};
 use smallvec::SmallVec;
 use ttf_parser::{Face, GlyphId, Tag, gpos::{Device, PairAdjustment, PositioningSubtable, ValueRecord}, gsub::{LigatureSubstitution, SingleSubstitution, SubstitutionSubtable}, opentype_layout::LayoutTable};
 
-#[cfg(not(target_family = "wasm"))]
-use oi_ui_shaper::{Glyph as Full, NO_FONT, Shaper};
+#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+use crate::bare as host;
 #[cfg(target_family = "wasm")]
+use crate::web as host;
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+use oi_ui_shaper::{Glyph as Full, NO_FONT, Shaper};
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 pub(crate) const NO_FONT: u16 = u16::MAX;
 /// As `oi-ui-shaper` has it.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Full { pub font: i32, pub id: i32, pub at: i32, pub level: i32, pub advance: i32, pub x: i32, pub y: i32 }
@@ -58,6 +62,9 @@ impl Make {
         let tenths = |v: f32| libm::roundf(v * 10.0);
         Make { weight: libm::roundf(s.weight).clamp(1.0, 1000.0) as u16, width: tenths(s.width) as u16, slant: tenths(s.slant) as i16, optical: tenths(s.optical) as u16, features: s.features }
     }
+    /// All there is to it, to tell one from another by.
+    #[cfg(any(feature = "headless", all(target_os = "none", not(target_family = "wasm"))))]
+    pub(crate) fn name(self) -> ([u8; 8], &'static str) { let ([a, b], [c, d], [e, f], [g, h]) = (self.weight.to_le_bytes(), self.width.to_le_bytes(), self.slant.to_le_bytes(), self.optical.to_le_bytes()); ([a, b, c, d, e, f, g, h], self.features) }
     fn axes(self) -> impl Iterator<Item = (&'static str, f32)> {
         let tenth = |v: f32| v / 10.0;
         [("wght", self.weight as f32), ("wdth", tenth(self.width as f32)), ("slnt", -tenth(self.slant as f32)), ("opsz", tenth(self.optical as f32))].into_iter().filter(|a| a.1 != 0.0)
@@ -92,15 +99,16 @@ const EMOJI: f32 = 1.25;
 
 /// A font at one weight.
 struct Cut {
-    face: Face<'static>, em: f32, kern: Vec<Vec<PairAdjustment<'static>>>, liga: Vec<LigatureSubstitution<'static>>,
+    /** Boxed as it's a big one, and what sets text goes deep already. */ face: Box<Face<'static>>, em: f32, kern: Vec<Vec<PairAdjustment<'static>>>, liga: Vec<LigatureSubstitution<'static>>,
     /** Glyphs that others stand in for. */ swaps: Vec<SingleSubstitution<'static>>, /** Whether what's asked for takes the full shaper. */ hard: bool, /** Leant over by this much for want of an axis. */ lean: f32,
     /** Glyph and width of each ASCII character. */ ascii: Box<[Option<(u16, u16)>; 128]>,
 }
 #[derive(Default)]
 struct Context {
-    cuts: BTreeMap<(u16, Make), Option<Cut>>,
+    /// Boxed, as a map keeps room for more than there are.
+    cuts: BTreeMap<(u16, Make), Option<Box<Cut>>>,
     drawn: Vec<Str>,
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
     shaper: Shaper,
     /// Fonts the shaper has been given.
     given: Vec<u16>,
@@ -123,9 +131,14 @@ fn swap(s: &SingleSubstitution, g: GlyphId) -> GlyphId {
     }
 }
 
+/// Apart, so that the room it takes on the stack is given back at once.
+#[inline(never)]
+fn parse(data: &'static [u8]) -> Option<Box<Face<'static>>> { Face::parse(data, 0).ok().map(Box::new) }
+
 impl Cut {
-    fn new(data: &'static [u8], make: Make) -> Option<Cut> {
-        let mut face = Face::parse(data, 0).ok()?;
+    #[inline(never)]
+    fn new(data: &'static [u8], make: Make) -> Option<Box<Cut>> {
+        let mut face = parse(data)?;
         let mut lean = make.slant as f32 / 10.0;
         for (name, v) in make.axes() { if face.variation_axes().into_iter().any(|a| a.tag == tag(name)) { let _ = face.set_variation(tag(name), v); if name == "slnt" { lean = 0.0 } } }
         let lookups = |t: LayoutTable<'static>, name: &str| {
@@ -143,7 +156,11 @@ impl Cut {
             }
         }
         let kern = if off("kern") { Vec::new() } else { kern };
-        Some(Cut { em: face.units_per_em() as f32, face, kern, liga, swaps, hard, lean: libm::tanf(lean.to_radians()), ascii: Box::new([None; 128]) })
+        let trim = |mut v: Vec<PairAdjustment<'static>>| { v.shrink_to_fit(); v };
+        let kern = kern.into_iter().map(trim).collect();
+        liga.shrink_to_fit();
+        swaps.shrink_to_fit();
+        Some(Box::new(Cut { em: face.units_per_em() as f32, face, kern, liga, swaps, hard, lean: libm::tanf(lean.to_radians()), ascii: Box::new([None; 128]) }))
     }
     fn glyph(&mut self, c: char) -> Option<(u16, u16)> {
         let (face, swaps) = (&self.face, &self.swaps);
@@ -176,7 +193,7 @@ impl Cut {
 
 impl Context {
     fn cut(&mut self, font: u16, make: Make, data: impl FnOnce() -> &'static [u8]) -> Option<&mut Cut> {
-        self.cuts.entry((font, make)).or_insert_with(|| Cut::new(data(), make)).as_mut()
+        self.cuts.entry((font, make)).or_insert_with(|| Cut::new(data(), make)).as_deref_mut()
     }
     fn pick(&mut self, c: char, make: Make, font: &str) -> Pick { font::pick(c, font, |ix, data| self.cut(ix, make, || data).is_some_and(|k| k.glyph(c).is_some())) }
 
@@ -187,15 +204,15 @@ impl Context {
         for f in fonts.iter().map(|f| f[0]).filter(|f| *f != NO_FONT) {
             if self.given.contains(&f) { continue }
             self.given.push(f);
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(not(any(target_family = "wasm", target_os = "none")))]
             self.shaper.add(f as usize, font::data(f).to_vec());
-            #[cfg(target_family = "wasm")]
-            crate::web::shaper_font(f, font::data(f));
+            #[cfg(any(target_family = "wasm", target_os = "none"))]
+            host::shaper_font(f, font::data(f));
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "none")))]
         return self.shaper.shape(text, fonts, &makes);
-        #[cfg(target_family = "wasm")]
-        crate::web::shape(text, fonts, &makes)
+        #[cfg(any(target_family = "wasm", target_os = "none"))]
+        host::shape(text, fonts, &makes)
     }
 }
 

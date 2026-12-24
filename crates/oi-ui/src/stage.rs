@@ -51,9 +51,9 @@ pub struct Stage {
     scope: Scope,
     pub window: Signal<Window>,
     root: Rc<El>,
-    frame: Signal<paint::Frame>,
+    frame: Signal<Rc<paint::Laid>>, looks: Signal<Vec<Rc<Vec<paint::Item>>>>,
     /// What the host last put on screen.
-    shown: Rc<paint::Frame>,
+    shown: Rc<paint::Frame>, /** What it has of `looks`. */ styled: Rc<Vec<Rc<Vec<paint::Item>>>>,
     last_size: (f32, f32, f32),
     now: f64,
     focus: Option<Rc<El>>,
@@ -104,8 +104,9 @@ impl Stage {
                 provide(Signal::new(Motions::default()));
                 make(Kind::V, false, Props::default(), Weak::new(), Box::new(move || app(window)))
             });
+            let frame = paint::frame_node(root.clone());
             Stage {
-                scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
+                scope, window, frame, looks: paint::looks_node(frame), styled: Rc::default(), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
                 focus: None, left: None, followed: None, slid: false, hovered: Vec::new(), press: None, fling: None, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
             }
         })
@@ -113,13 +114,13 @@ impl Stage {
     /// Everything foreign in the last frame.
     pub fn foreign(&self) -> Vec<Foreign> {
         let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect, clip: h.rect.intersect(h.clip), r: h.el.radius() });
-        self.shown.hits.iter().filter_map(of).collect()
+        self.shown.laid.hits.iter().filter_map(of).collect()
     }
     pub fn root(&self) -> &Rc<El> { &self.root }
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
@@ -177,24 +178,33 @@ impl Stage {
             self.settle(false);
         }
         collect_garbage();
-        let frame = self.frame.peek();
+        let (laid, looks) = (self.frame.peek(), self.looks.peek());
         let window = (*self.window.peek()).clone();
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
-        crate::image::seen(&frame.cmds, window.scale);
-        let damage = if size == self.last_size { if Rc::ptr_eq(&self.shown, &frame) { return None } else { paint::damage(&self.shown.cmds, &frame.cmds, screen) } } else { alloc::vec![screen] };
-        self.last_size = size;
-        self.shown = frame.clone();
-        (!damage.is_empty()).then(|| Drawn { frame, damage, window })
+        if size == self.last_size && Rc::ptr_eq(&self.styled, &looks) { return None }
+        // Mostly everything is where it was, and only looks different.
+        let mut damage = Vec::new();
+        if Rc::ptr_eq(&self.shown.laid, &laid) { damage = self.shown.restyle(&looks, screen) } else {
+            let mut new = Rc::new(laid.first());
+            new.restyle(&looks, screen);
+            if size == self.last_size { damage = paint::damage(&self.shown.cmds, &new.cmds, screen) }
+            self.shown = new
+        }
+        if size != self.last_size { damage = alloc::vec![screen] }
+        crate::image::seen(&self.shown.cmds, window.scale);
+        (self.last_size, self.styled) = (size, looks);
+        (!damage.is_empty()).then(|| Drawn { frame: self.shown.clone(), damage, window })
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
     pub(crate) fn damage_if_drawn_again(&self) -> Vec<Rect> {
-        let again = self.scope.run(|| paint::walk(&self.root, (0, 0)));
-        paint::damage(&self.shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h))
+        let again = self.scope.run(|| paint::walk(&self.root, [0; 3]));
+        paint::damage(&self.shown.cmds, &again.first().cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h))
     }
 
     /// What scrollers need once everything in them has its place.
     fn tidy(&mut self) {
+        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.shown.laid, &self.frame.peek()) { return }
         // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
         for _ in 0..4 {
             let frame = self.frame.peek();
@@ -213,7 +223,7 @@ impl Stage {
     /// Sets transitions going for what has changed since the last frame, which is then drawn as it is when they've only begun.
     fn turn(&mut self) {
         let frame = self.frame.peek();
-        if Rc::ptr_eq(&frame, &self.shown) { return }
+        if Rc::ptr_eq(&self.shown.laid, &frame) { return }
         if untrack(|| crate::morph::compare(&self.shown, &frame)) {
             quietly(|| clocks().turns.set(*clocks().turns.peek() + 1));
             self.settle(false)
@@ -237,7 +247,7 @@ impl Stage {
         crate::task::run();
         for _ in 0..16 {
             batch(|| ());
-            self.frame.peek();
+            self.looks.peek();
             self.forget_removed();
             let typed = crate::inserted();
             if let Some(f) = &self.focus { typed.iter().for_each(|t| match t { crate::Edit::Insert(t) => f.insert(t), crate::Edit::Rewrite(t, at) => f.rewrite(t, *at) }) }
@@ -246,8 +256,8 @@ impl Stage {
                 if !acting && self.window.peek().touch { focused(el, false); continue }
                 self.set_focus(Some(el.clone()), true)
             }
-            if !self.frame.is_stale() && self.trap_focus(acting) { continue }
-            if !self.frame.is_stale() && wanted.is_none() && !effects_waiting() { return }
+            if !self.looks.is_stale() && self.trap_focus(acting) { continue }
+            if !self.looks.is_stale() && wanted.is_none() && !effects_waiting() { return }
         }
         warn("effects are changing the UI after every layout (possible infinite loop); drew the current state".into());
     }
@@ -290,6 +300,9 @@ impl Stage {
     pub fn selected(&self) -> Option<Str> { self.focus.as_ref()?.selected() }
     /// Where the caret is, while a text field has focus.
     pub fn caret(&self) -> Option<Rect> { let f = self.focus.as_ref().filter(|f| f.edit.is_some())?; let r = self.locate(f); Some(f.caret_rect().at(r.x, r.y)) }
+
+    /// Whether what has focus takes text.
+    pub fn typing(&self) -> bool { self.focus.as_ref().is_some_and(|f| f.edit.is_some()) }
 
     fn is_focused(&self, el: &Rc<El>) -> bool { self.focus.as_ref().is_some_and(|f| Rc::ptr_eq(f, el)) }
 
@@ -716,7 +729,7 @@ impl Stage {
             let after = from.and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id))).map_or(0, |i| i + 1);
             let found = all[after..].iter().chain(&all[..after]).find(|s| match s { Stop::El(e) => is_focusable(e) && self.can_tab(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
             let (list, rows) = match found { Stop::El(e) => return Some(e.clone()), Stop::Rows(l, r) => (l, r) };
-            let some = rows.len().min(16);
+            let some = rows.len().min(crate::rows::AHEAD);
             let new = if back { rows.end - some..rows.end } else { rows.start..rows.start + some };
             let old = list.wanted();
             // Carries on where the last few ended, and lets go of those if it's somewhere else.

@@ -659,14 +659,14 @@ impl El {
         ends.fold(if a == self.along() { placed.end } else { 0.0 }, f64::max) + self.pad()[if a == X { 2 } else { 3 }] as f64
     }
 
-    /// Text style: this element's, or the nearest container's, with `size` and `weight` applied.
-    pub(crate) fn text_style(&self) -> crate::theme::TextStyle { self.text_style_for(self.scope) }
-    /// Where no container says, it's the `body` of the `Type` around the text itself.
-    fn text_style_for(&self, text: crate::reactive::Scope) -> crate::theme::TextStyle {
-        let up = || self.parent.upgrade().map_or_else(|| text.run(crate::reactive::ctx::<crate::theme::Type>).it().body, |p| p.text_style_for(text));
-        let mut style = self.style.style().map_or_else(up, Val::get);
-        if self.kind == Kind::Icon { return style }
-        self.style.restyle(&mut style);
+    /// Text style: this element's, or the nearest container's, with every `size` and `weight` on the way applied. Where no
+    /// container says, it's the `body` of the `Type` around the text itself.
+    pub(crate) fn text_style(&self) -> crate::theme::TextStyle {
+        let above = |e: &El| if e.style.style().is_none() { e.parent.upgrade() } else { None };
+        let way: smallvec::SmallVec<[Rc<El>; 16]> = core::iter::successors(above(self), |e| above(e)).collect();
+        let said = way.last().map_or(&self.style, |e| &e.style).style();
+        let mut style = said.map_or_else(|| self.scope.run(crate::reactive::ctx::<crate::theme::Type>).it().body, Val::get);
+        for e in way.iter().rev().map(|e| &**e).chain([self]).filter(|e| e.kind != Kind::Icon) { e.style.restyle(&mut style) }
         style
     }
     /// Whether this is a field that breaks its text into lines, rather than scrolling along them.

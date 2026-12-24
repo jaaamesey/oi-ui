@@ -1,0 +1,25 @@
+[package]
+name = "gameboy"
+description = "TodoMVC on a Game Boy Advance, drawn by oi-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "gameboy"
+path = "src/main.rs"
+
+[features]
+headless = ["oi-ui/headless"]
+
+[dependencies]
+oi-ui.workspace = true
+oi-ui-kit.workspace = true
+todomvc = { path = "../todomvc" }
+
+[target.'cfg(all(target_os = "none", not(target_family = "wasm")))'.dependencies]
+dlmalloc = "0.2"
+
+[lints]
+workspace = true

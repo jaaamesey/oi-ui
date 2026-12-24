@@ -200,7 +200,7 @@ impl El {
     }
     pub(crate) fn word_at(self: &Rc<Self>, x: f32, y: f32) -> Range<usize> { word_around(&self.text_value(), self.offset_at(x, y)) }
 
-    pub(crate) fn paint_input(self: &Rc<Self>, out: &mut Vec<Item>, left: f32, top: f32, color: Color) {
+    pub(crate) fn paint_input(self: &Rc<Self>, out: &mut crate::paint::Items, left: f32, top: f32, color: Color) {
         let edit = self.edit.as_ref().unwrap();
         let s = self.lines();
         let focused = focused().it().is_some_and(|f| f == self.id);
@@ -229,9 +229,9 @@ impl El {
             for (x, y, w) in parts(from.min(to)..from.max(to)) { out.push(flat(Rect::new(x, y, w, line), if self.multiline() { 0.0 } else { 3.0 }, palette.primary.alpha(0.25))) }
         }
         if empty {
-            out.push(Item::Text { text: (*self.hint()).clone(), x: left, y: top, color: palette.on_surface_faint.into(), stroke: 0.0, inks: Rc::new([]) });
+            out.push(Item::Text { text: self.hint(), x: left, y: top, color: palette.on_surface_faint.into(), stroke: 0.0, inks: Rc::new([]) });
         } else {
-            out.push(Item::Text { text: (*s).clone(), x: left, y: top, color: color.into(), stroke: 0.0, inks: self.inks() });
+            out.push(Item::Text { text: s.clone(), x: left, y: top, color: color.into(), stroke: 0.0, inks: self.inks() });
         }
         for (r, color) in val(self.style.marks(), Rc::new([])).iter() {
             let r = r.start.min(s.end())..r.end.min(s.end());

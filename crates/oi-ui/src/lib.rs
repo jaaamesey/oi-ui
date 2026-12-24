@@ -1,30 +1,33 @@
 //! oi-ui: Own Interface. Reactivity, layout and rendering as one graph.
 #![no_std]
+// Some of it is only for graphics cards and clipboards.
+#![cfg_attr(all(target_os = "none", not(target_family = "wasm")), allow(dead_code))]
 extern crate alloc;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
 extern crate std;
 
-/// Per-thread state with `std`, plain statics on single-threaded wasm. Anything else needs `std`.
-#[cfg(not(target_family = "wasm"))]
+/// Per-thread state with `std`, plain statics on what has only one thread: wasm, and machines without an OS.
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
 macro_rules! local {
     (static $n:ident: $t:ty = $e:expr) => { std::thread_local!(static $n: $t = $e;); };
 }
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 macro_rules! local {
     (static $n:ident: $t:ty = $e:expr) => { static $n: $crate::Local<$t> = $crate::Local::new(|| $e); };
 }
 
 pub(crate) use local;
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 struct Local<T> { cell: core::cell::OnceCell<T>, init: fn() -> T }
-// SAFETY: wasm without atomics has one thread, checked below.
-#[cfg(target_family = "wasm")]
+// SAFETY: wasm without atomics has one thread, checked below. So has a machine without an OS, as long as nothing
+// that interrupts it calls into here: see `bare`.
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 #[expect(unsafe_code, reason = "only `std` has a safe way to keep what isn't `Sync` in a static")]
 unsafe impl<T> Sync for Local<T> {}
 #[cfg(all(target_family = "wasm", target_feature = "atomics"))]
 compile_error!("oi-ui's runtime is single-threaded; build without wasm atomics");
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 impl<T> Local<T> {
     const fn new(init: fn() -> T) -> Self { Local { cell: core::cell::OnceCell::new(), init } }
     fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R { f(self.cell.get_or_init(self.init)) }
@@ -34,7 +37,7 @@ pub mod animate;
 pub mod debug;
 pub mod element;
 pub mod font;
-#[cfg(not(oi_outline))]
+#[cfg(not(any(oi_outline, all(target_os = "none", not(target_family = "wasm")))))]
 pub mod gpu;
 pub mod image;
 pub mod grid;
@@ -48,6 +51,8 @@ pub mod raster;
 pub mod reactive;
 pub mod rows;
 mod scroll;
+#[cfg(any(feature = "headless", all(target_os = "none", not(target_family = "wasm"))))]
+pub mod soft;
 pub mod semantics;
 pub mod stage;
 mod str;
@@ -58,8 +63,16 @@ pub mod window;
 
 #[cfg(feature = "headless")]
 pub mod headless;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
 pub mod native;
+#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+pub mod bare;
+#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+pub(crate) use bare::deep;
+/// Elsewhere there's enough stack for anything.
+#[cfg(not(all(target_os = "none", not(target_family = "wasm"))))]
+#[inline(always)]
+pub(crate) fn deep<R>(f: impl FnOnce() -> R) -> R { f() }
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_family = "wasm")]
@@ -99,7 +112,7 @@ macro_rules! launch {
         #[allow(unsafe_code)] // A name of its own is what the page calls it by, and could clash with another's.
         pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
         /// Opens the app in a window, until that's closed.
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "none")))]
         pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
     };
 }
@@ -107,7 +120,9 @@ macro_rules! launch {
 fn log(message: &str) {
     #[cfg(target_family = "wasm")]
     web::warn(message);
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(target_os = "none", not(target_family = "wasm")))]
+    bare::warn(message);
+    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
     std::eprintln!("oi-ui: {message}");
 }
 
@@ -129,7 +144,9 @@ pub(crate) fn inserted() -> alloc::vec::Vec<Edit> { INSERTED.with(|c| c.take()) 
 /// Small values that outlive the app. The browser's local storage on the web, and a file
 /// each in the user's data folder for an app with a window. Tests keep them in memory.
 pub mod storage {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(target_os = "none", not(target_family = "wasm")))]
+    use crate::bare as host;
+    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
     use crate::native as host;
     #[cfg(target_family = "wasm")]
     use crate::web as host;

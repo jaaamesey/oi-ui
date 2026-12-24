@@ -1,8 +1,8 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, morph::{self, Field, Form, Mark}, image::Fit, layout::{Axis::*, px, val}, reactive::Signal, scroll, text::Shaped, theme::{Color, Gradient, Paint, Palette}, window::{Live, Window}};
-use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
-use core::ops::Range;
+use crate::{Str, element::*, morph::{self, Field, Form, Mark}, image::Fit, layout::{Axis::*, px, val}, reactive::{Signal, untrack}, scroll, text::Shaped, theme::{Color, Gradient, Paint, Palette}, window::{Live, Window}};
+use alloc::{boxed, collections::BTreeMap, rc::Rc, vec::Vec};
+use core::{cell::RefCell, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
@@ -43,14 +43,14 @@ pub enum Item {
     Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Paint },
     /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
     /// Or through letters, whose text starts at the corner of `rect`.
-    Backdrop { rect: Rect, r: f32, blur: Haze, glass: f32, smooth: f32, letters: Option<Shaped> },
+    Backdrop { rect: Rect, r: f32, blur: Haze, glass: f32, smooth: f32, letters: Option<Rc<Shaped>> },
     /// Shapes of glass that run into each other once they're within `by`, with the shadows they cast together.
     Fused { shapes: Vec<Drop>, by: f32, blur: f32, glass: f32, shadow: Option<(f32, Color)> },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
     /// Only the outline of its letters if there's a `stroke`.
-    Text { text: Shaped, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
+    Text { text: Rc<Shaped>, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
     Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Paint },
     /// The part of a picture inside `crop`, in fractions of its size. `version` tells one set of pixels from the next.
     Image { ix: usize, version: u32, rect: Rect, crop: Rect, r: f32, smooth: f32 },
@@ -146,12 +146,14 @@ pub(crate) fn shadows(depth: f32, glow: bool) -> impl Iterator<Item = (f32, f32,
     [(depth * 0.5, depth * 1.5, 0.05, 0.0), (depth * 4.0, depth * 12.0, if glow { 0.45 } else { 0.10 }, -depth * 1.5)].into_iter().skip(glow as usize)
 }
 
+/// What an element draws, while that's being put together.
+pub(crate) type Items = smallvec::SmallVec<[Item; 4]>;
+
 impl El {
-    /// What this element draws itself, if anything.
-    fn paint(self: &Rc<Self>) -> Option<Rc<Vec<Item>>> {
+    /// Whether this element draws anything itself.
+    fn draws(&self) -> bool {
         let s = &self.style;
-        let draws = !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some();
-        draws.then(|| self.painted())
+        !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some()
     }
 
     /// Text colour set by the nearest container that chose one.
@@ -194,9 +196,17 @@ impl El {
         (!shapes.is_empty()).then(|| Item::Fused { shapes, by: px(val(self.style.fuse(), Len::U(0.0))), blur: wide, glass: thick, shadow })
     }
 
+    /// Kept for as long as the element is, so it takes no more room than there are items: usually one.
     pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
+        let items = self.items();
+        // What `collect` makes has room for four at least.
+        let mut out = Vec::with_capacity(items.len());
+        out.extend(items);
+        out
+    }
+    fn items(self: &Rc<Self>) -> Items {
         let s = &self.style;
-        let mut out = Vec::new();
+        let mut out = Items::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
         let smooth = val(s.squircle(), Num(0.0)).0;
         let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, smooth };
@@ -212,7 +222,7 @@ impl El {
         // Glass shows some of its own, however clear.
         if glass > 0.0 { blur = Haze::even(blur.most().max(0.25)) }
         if fused {} else if self.kind == Kind::Text && glass > 0.0 {
-            let ([left, top, ..], text) = (self.pad(), (*self.lines()).clone());
+            let ([left, top, ..], text) = (self.pad(), self.lines());
             // As far as letters may stick out.
             let rect = Rect::new(left, top, text.width(), text.height);
             out.push(Item::Backdrop { rect, r: 0.0, blur, glass, smooth, letters: Some(text) })
@@ -246,7 +256,7 @@ impl El {
                 let stroke = px(Len::U(val(s.stroke(), Num(0.0)).0));
                 let (paint, color) = (paint(), color());
                 // Letters of glass are only tinted if there's a colour.
-                if s.glass().is_none() || s.color().is_some() { out.push(Item::Text { text: (*lines).clone(), x: left, y: top, color: paint, stroke, inks: self.span_inks(color) }) }
+                if s.glass().is_none() || s.color().is_some() { out.push(Item::Text { text: lines.clone(), x: left, y: top, color: paint, stroke, inks: self.span_inks(color) }) }
                 let mut under = |part: Range<usize>, share: f32, y: f32, thick: f32, color: Color| {
                     let parts = lines.stretches(part);
                     // The line crosses each line of text in turn.
@@ -318,7 +328,7 @@ pub enum Layer { Open, Close(Haze), /** Ends an `Open` too: what's around it sta
 #[derive(Clone)]
 pub struct Cmd {
     pub id: u32, pub items: Rc<Vec<Item>>, pub x: f32, pub y: f32, pub clip: Clip, pub opacity: f32, pub bounds: Rect,
-    pub layer: Option<Layer>,
+    /** Few have one, so it's kept apart. */ pub layer: Option<boxed::Box<Layer>>,
     /// What has to be drawn again as a whole when any of it is, as each pixel depends on many others.
     pub whole: Option<Rect>,
 }
@@ -328,10 +338,10 @@ impl Cmd {
     /// All it has to do with: where it's drawn, and what it blurs or is part of.
     pub(crate) fn reach(&self) -> Rect { self.whole.map_or(self.bounds, |w| w.union(self.bounds)) }
     fn same(&self, o: &Cmd) -> bool {
-        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && (self.layer, self.whole) == (o.layer, o.whole)
+        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.clip == o.clip && self.layer == o.layer && self.whole == o.whole
     }
     /// What has to be drawn again now that this is `new`.
-    fn changed(&self, new: &Cmd, dirty: &mut Vec<Rect>) {
+    fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Vec<Rect>) {
         if self.same(new) { return }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
         let place = |c: &Cmd| (c.x, c.y, c.opacity, c.clip, c.layer.is_none() && c.whole.is_none());
@@ -343,7 +353,7 @@ impl Cmd {
             let rest = || old[..old.len() - end].iter().chain(&now[..now.len() - end]);
             // What something around it blurs reaches further than what it's made of.
             let spreads = |c: &Cmd| c.items.iter().map(Item::bounds).reduce(Rect::union).is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds);
-            if !rest().any(|i| matches!(i, Item::Clip(_))) && !spreads(self) && !spreads(new) {
+            if !rest().any(|i| matches!(i, Item::Clip(_))) && !(may_spread && (spreads(self) || spreads(new))) {
                 return dirty.extend(rest().map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0).reduce(Rect::union))
             }
         }
@@ -353,11 +363,46 @@ impl Cmd {
 
 pub struct Hit { pub el: Rc<El>, pub rect: Rect, pub clip: Rect }
 
+/// What a walk has found so far, in paint order.
 #[derive(Default)]
-pub struct Frame {
+pub(crate) struct Draft {
     pub cmds: Vec<Cmd>, pub hits: Vec<Hit>, /** What lies over the rest, lowest first. */ pub layers: Vec<Rc<El>>,
     /// What takes part in transitions, and what's on its way over the rest of what it's in.
-    pub(crate) marks: Vec<Rc<Mark>>, pub(crate) over: Vec<Cmd>,
+    pub marks: Vec<Rc<Mark>>, pub over: Vec<Cmd>,
+    /// What can look different without anything else being any different, and which command it is.
+    late: Vec<(usize, Rc<El>)>,
+}
+/// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
+/// without another walk over all there is.
+pub struct Laid {
+    pub hits: Vec<Hit>, pub layers: Vec<Rc<El>>, pub(crate) marks: Vec<Rc<Mark>>, late: Vec<(usize, Rc<El>)>,
+    /// These go to the first frame that shows it, and how many there were.
+    cmds: RefCell<Vec<Cmd>>, many: usize,
+}
+/// What's on screen.
+#[derive(Clone)]
+pub struct Frame { pub cmds: Vec<Cmd>, pub laid: Rc<Laid> }
+impl Default for Frame { fn default() -> Self { Laid::of(Draft::default()).first() } }
+impl Laid {
+    fn of(d: Draft) -> Rc<Self> { Rc::new(Laid { hits: d.hits, layers: d.layers, marks: d.marks, late: d.late, many: d.cmds.len(), cmds: RefCell::new(d.cmds) }) }
+    pub(crate) fn first(self: &Rc<Self>) -> Frame { Frame { cmds: self.cmds.take(), laid: self.clone() } }
+}
+impl Frame {
+    /// Gives what looks different now its new look, and says what to draw again.
+    pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Rc<Vec<Item>>], screen: Rect) -> Vec<Rect> {
+        let mut dirty = Vec::new();
+        for (i, items) in self.laid.clone().late.iter().map(|l| l.0).zip(looks) {
+            if Rc::ptr_eq(&self.cmds[i].items, items) { continue }
+            let c = &mut Rc::make_mut(self).cmds[i];
+            let (bounds, whole) = extent(items, c.x, c.y, 0.0, c.clip.rect).unwrap_or((Rect::new(c.x, c.y, 0.0, 0.0), None));
+            let new = Cmd { items: items.clone(), bounds, whole, ..c.clone() };
+            c.changed(&new, false, &mut dirty);
+            dirty.extend(c.whole.into_iter().chain(whole).filter(|_| c.whole != whole));
+            *c = new
+        }
+        if dirty.is_empty() { return dirty }
+        merge(dirty, self.cmds.iter().filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect(), screen)
+    }
 }
 
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
@@ -367,38 +412,47 @@ pub(crate) struct Walk<'a> {
     pub x: f64, pub y: f64, pub clip: Clip, pub opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ pub spread: f32, /** Whether pointers go through it. */ pub inert: bool,
     /// What it's in as far as transitions go, how far that has moved it from where it belongs, and whether it only comes into view, rather than into being.
     pub field: Field, pub drift: (f64, f64), pub quiet: bool,
+    /// Whether what this draws only matters to itself. Around anything drawn apart, how large that is follows from what's in it.
+    pub late: bool,
     /// Those found so far, and where each goes.
-    pub layers: &'a mut Vec<(Rc<El>, (f64, f64))>, pub out: &'a mut Frame,
+    pub layers: &'a mut Vec<(Rc<El>, (f64, f64))>, pub out: &'a mut Draft,
 }
 impl Walk<'_> { pub(crate) fn also(&mut self) -> Walk<'_> { Walk { layers: self.layers, out: self.out, ..*self } } }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 /// `last` is how much the frame before had, as this one will have much the same.
-pub fn walk(root: &Rc<El>, last: (usize, usize)) -> Frame {
+pub(crate) fn walk(root: &Rc<El>, last: [usize; 3]) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
-    let mut out = Frame { cmds: Vec::with_capacity(last.0), hits: Vec::with_capacity(last.1), ..Frame::default() };
+    let mut out = Draft { cmds: Vec::with_capacity(last[0]), hits: Vec::with_capacity(last[1]), late: Vec::with_capacity(last[2]), ..Draft::default() };
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
     let field = Field { id: 0, clip };
-    let over = |out: &mut Frame| { let over = core::mem::take(&mut out.over); morph::put_over(out, over, 0) };
-    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, layers: &mut layers, out: &mut out });
+    let over = |out: &mut Draft| { let over = core::mem::take(&mut out.over); morph::put_over(out, over, 0) };
+    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
     over(&mut out);
     // Each can have more in it.
     let mut i = 0;
     while let Some((el, (x, y))) = layers.get(i).cloned() {
         out.layers.push(el.clone());
-        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, layers: &mut layers, out: &mut out });
+        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
         over(&mut out);
         i += 1;
     }
-    morph::over(Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: true, field, drift: (0.0, 0.0), quiet: false, layers: &mut layers, out: &mut out });
-    out
+    morph::over(Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: true, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
+    // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
+    let Draft { late, cmds, .. } = &mut out;
+    late.retain_mut(|(i, el)| {
+        if cmds.get(*i).is_none_or(|c| c.id != el.id) { match cmds.iter().position(|c| c.id == el.id) { Some(at) => *i = at, None => { el.painted(); return false } } }
+        true
+    });
+    Laid::of(out)
 }
 
-fn visit(el: &Rc<El>, mut w: Walk) {
+fn visit(el: &Rc<El>, w: Walk) { crate::deep(|| visiting(el, w)) }
+fn visiting(el: &Rc<El>, mut w: Walk) {
     let s = &el.style;
     let (dx, dy) = el.moved();
     (w.x, w.y) = (w.x + dx, w.y + dy);
@@ -426,17 +480,17 @@ fn apart(el: &Rc<El>, mut w: Walk, blur: Haze, mask: Option<Rc<El>>) {
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     // What's just outside the clip still shows once it has spread.
     let clip = Clip { rect: wide, shape: wide, r: 0.0, smooth: 0.0 };
-    let edge = |w: &Walk, id, layer, all: Rect| Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(layer), whole: (reach > 0.0).then_some(all) };
+    let edge = |w: &Walk, id, layer, all: Rect| Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(boxed::Box::new(layer)), whole: (reach > 0.0).then_some(all) };
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
-    inside(el, Walk { clip, opacity: 1.0, spread, ..w.also() }, rect);
+    inside(el, Walk { clip, opacity: 1.0, spread, late: false, ..w.also() }, rect);
     let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else { w.out.cmds.truncate(from); return };
     if all.intersect(w.clip.rect).area() <= 0.0 { w.out.cmds.truncate(from); return }
     w.out.cmds[from] = edge(&w, el.id | 1 << 30, Layer::Open, all);
     if let Some(m) = mask {
         w.out.cmds.push(edge(&w, m.id | 1 << 30, Layer::Open, all));
-        visit(&m, Walk { clip, opacity: 1.0, spread, inert: true, ..w.also() });
+        visit(&m, Walk { clip, opacity: 1.0, spread, inert: true, late: false, ..w.also() });
         w.out.cmds.push(edge(&w, m.id | 3 << 30, Layer::Mask(val(m.style.out(), false)), all));
     }
     w.out.cmds.push(edge(&w, el.id | 3 << 30, Layer::Close(blur), all));
@@ -447,7 +501,12 @@ crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let s = &el.style;
     w.inert |= val(s.inert(), false);
-    if let Some(items) = el.paint() { push(&mut w, el.id, items) }
+    if el.draws() {
+        let at = w.out.cmds.len();
+        if w.late { push(&mut w, el.id, untrack(|| el.painted())) }
+        // Something that doesn't show may once it's painted differently, and then has to find its place among the rest.
+        if w.out.cmds.len() > at { w.out.late.push((at, el.clone())) } else { push(&mut w, el.id, el.painted()) }
+    }
     if el.kind == Kind::Part {
         // It has a place for each line it's on, rather than one around all of them.
         let at = el.offset();
@@ -490,24 +549,26 @@ pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], from: (f64, f64)
 }
 
 fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
-    let Some(bounds) = items.iter().map(Item::bounds).reduce(Rect::union) else { return };
     let (x, y) = (w.x as f32, w.y as f32);
-    let bounds = bounds.at(x, y).grow(w.spread).intersect(w.clip.rect);
-    if bounds.area() <= 0.0 { return }
+    let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else { return };
+    w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole })
+}
+/// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
+fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
+    let bounds = items.iter().map(Item::bounds).reduce(Rect::union)?.at(x, y).grow(spread).intersect(clip);
     let behind = items.iter().find_map(Item::behind).map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
-    w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole: behind })
+    (bounds.area() > 0.0).then_some((bounds, behind))
 }
 
 /// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
-    const MAX_RECTS: usize = 8;
     let mut dirty: Vec<Rect> = Vec::new();
     // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
     let start = old.iter().zip(new).take_while(|(o, c)| o.id == c.id).count();
     let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(o, c)| o.id == c.id).count();
     let (old, before_end) = old.split_at(old.len() - end);
     let (new, after_end) = new.split_at(new.len() - end);
-    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { o.changed(c, &mut dirty) }
+    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { o.changed(c, true, &mut dirty) }
     let whole: Vec<Rect> = old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect();
     let (old, new) = (&old[start..], &new[start..]);
     let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
@@ -520,7 +581,7 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
                 // Swapped paint order can change any overlap.
                 if *i < last { return alloc::vec![screen] }
                 last = *i;
-                o.changed(c, &mut dirty)
+                o.changed(c, true, &mut dirty)
             }
             None => dirty.push(c.bounds),
         }
@@ -529,17 +590,24 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
         let now: alloc::collections::BTreeSet<u32> = new.iter().map(|c| c.id).collect();
         dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
     }
+    merge(dirty, whole, screen)
+}
+fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
+    const MAX_RECTS: usize = 8;
     let mut merged: Vec<Rect> = Vec::new();
     fn add(merged: &mut Vec<Rect>, mut d: Rect) {
         // Join what overlaps or nearly touches; keep far corners apart.
         while let Some(i) = merged.iter().position(|m| m.grow(8.0).intersect(d).area() > 0.0) { d = d.union(merged.swap_remove(i)) }
         merged.push(d);
     }
-    for d in dirty { add(&mut merged, d) }
+    for d in dirty { if d.area() > 0.0 { add(&mut merged, d) } }
     while let Some(w) = whole.iter().find(|w| merged.iter().any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))) { add(&mut merged, *w) }
     let area: f32 = merged.iter().map(|r| r.area()).sum();
     if merged.len() > MAX_RECTS || area > screen.area() * 0.5 { alloc::vec![screen] } else { merged }
 }
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Frame> { Signal::memo("frame", move |last: Option<&Frame>| Some(walk(&root, last.map_or((0, 0), |f| (f.cmds.len(), f.hits.len()))))).steady() }
+/// There's room for a few more than last time, as one too many takes twice the room.
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8])))).steady() }
+/// How each of what's `late` in there looks now.
+pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Rc<Vec<Item>>>> { Signal::memo("looks", move |_| Some(frame.it().late.iter().map(|l| l.1.painted()).collect())).steady() }

@@ -28,6 +28,7 @@ ui! {
 | `crates/oi-ui-kit` | components: buttons, switches, sliders, fields, menus, dialogs and more |
 | `examples/components` | all of them, with their tokens to play with |
 | `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
+| `examples/gameboy` | TodoMVC on a Game Boy Advance, drawn by its processor |
 | `examples/gallery` | image loading |
 | `examples/virtualisation` | a feed of 100,000 posts and a spreadsheet, scrolled hard |
 | `examples/repl` | the [browser REPL](examples/repl/README.md) |
@@ -51,7 +52,7 @@ This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `w
 Tests:
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
 ```
 
 ## How it works

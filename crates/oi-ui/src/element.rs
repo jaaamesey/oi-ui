@@ -320,7 +320,8 @@ pub struct El {
     pub index: Cell<usize>,
     pub(crate) scope: Scope,
     pub(crate) slots: Slots,
-    pub(crate) edit: Option<crate::input::Edit>,
+    /// Boxed, as few elements are fields.
+    pub(crate) edit: Option<Box<crate::input::Edit>>,
     /// The `fallback`, once it has been needed, and whether that's over.
     cover: OnceCell<Rc<El>>,
     pub(crate) settled: Cell<bool>,
@@ -348,16 +349,17 @@ pub(crate) fn place() -> Place { CURSOR.with(|k| k.borrow().at.clone()) }
 pub(crate) fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
 
 pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
-    let saved = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), core::mem::take(&mut k.out)) });
+    // Whatever is being collected around this waits at the start of the same list.
+    let (saved, from) = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), k.out.len()) });
     untrack(f);
-    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved.0; core::mem::replace(&mut k.out, saved.1) })
+    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved; k.out.split_off(from) })
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = props.done();
-    let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
+    let edit = (kind == Kind::Input).then(|| Box::new(crate::input::Edit::new(style.selection())));
     let scroll = style.scroll().is_some().then(Box::default);
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
     let kind = if layer || mask { Kind::V } else { kind };

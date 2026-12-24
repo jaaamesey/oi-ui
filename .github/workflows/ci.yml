@@ -18,8 +18,8 @@ jobs:
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}", restore-keys: check- }
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-noto-color-emoji
-      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless
-      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless -- -D warnings
+      - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
+      - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless -- -D warnings
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}" }

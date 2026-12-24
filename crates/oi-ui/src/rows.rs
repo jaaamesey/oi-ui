@@ -132,6 +132,17 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     }
 }
 
+/// Whether there's so little memory that no more rows may be built than show, as on machines without a system.
+pub(crate) const SHORT: bool = cfg!(all(target_os = "none", not(target_family = "wasm")));
+/// How many rows Tab has built at a time, while it looks for one with something to focus.
+pub(crate) const AHEAD: usize = if SHORT { 1 } else { 16 };
+/// How far past the view rows are built, and how much further than the view they're kept. A screen more on every side when it
+/// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
+/// drawn, and the rest is for screen readers. Where memory is `SHORT` there are none of those either.
+fn spare(view: f64, both: bool) -> (f64, f64) {
+    if SHORT { (0.0, 1.0) } else if both { (16.0, view / 2.0) } else { (view, view * 2.0) }
+}
+
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
 #[derive(Default)]
 struct Sizes { all: Vec<f32>, /** What's known in each block, and how many are. */ blocks: Vec<(f64, u32)>, sum: f64, count: u32 }
@@ -219,6 +230,24 @@ impl Rows {
     /// The scroller to build only the near rows for, if there's one and nothing needs them all.
     pub(crate) fn window(&self) -> Option<Rc<El>> { if (self.eager)() { None } else { self.home.upgrade()?.window() } }
     pub(crate) fn axis(&self) -> Axis { self.axis }
+    /// How far down a scroller this starts at least, going by what's above it: where it is exactly depends on the rows there are.
+    fn lead(self: &Rc<Self>, scroller: &Rc<El>) -> f64 {
+        let Some(home) = self.home.upgrade() else { return 0.0 };
+        let start = |e: &Rc<El>| e.pad()[if self.axis == Axis::X { 0 } else { 1 }] as f64;
+        let sum = |e: &Rc<El>, before: &[Rc<El>]| if e.along() != self.axis || e.kind == Kind::Grid { 0.0 } else {
+            before.iter().filter(|b| b.in_flow()).map(|b| if self.axis == Axis::X { b.min_w() } else { b.nat_h() } as f64 + e.gap() as f64).sum::<f64>()
+        };
+        let mut before = Vec::new();
+        if let Content::Live(kids) = home.content() { for k in kids.iter() { match k { Child::Rows(r) if Rc::ptr_eq(r, self) => break, k => k.flatten(&mut before, &mut Vec::new()) } } }
+        let (mut lead, mut at) = (start(&home) + sum(&home, &before), home);
+        while !Rc::ptr_eq(&at, scroller) {
+            let Some(up) = at.parent.upgrade() else { return 0.0 };
+            let kids = up.children().0;
+            lead += start(&up) + sum(&up, kids.iter().position(|k| Rc::ptr_eq(k, &at)).map_or(&[], |i| &kids[..i]));
+            at = up
+        }
+        lead
+    }
     pub(crate) fn flatten(self: &Rc<Self>, out: &mut Vec<Rc<El>>, skips: &mut Vec<Skip>) {
         let (built, mut next) = (self.built(), 0);
         let skip = |rows: Range<usize>, size: f64, before: usize| (!rows.is_empty()).then(|| Skip { before, size, list: self.clone(), rows });
@@ -461,7 +490,7 @@ impl Own {
         for i in had { stale |= self.tile(i, &across) }
         let same = |w: &Placed| Rc::ptr_eq(&w.0, &across) && match (&w.1, &known) { (Some(a), Some(b)) => Rc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() };
         let mut down = was.filter(|w| !stale && same(w)).map_or_else(|| self.place_down(&across), |w| w.2);
-        let (more, keep) = if scroller.scrolls(Axis::X) { (16.0, view / 2.0) } else { (view, view * 2.0) };
+        let (more, keep) = spare(view, scroller.scrolls(Axis::X));
         let near = |d: &Down, i: usize, by: f64| { let (c, top) = (d.cells[i], d.cells[at].at as f64 + past); (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by };
         loop {
             let new: Vec<usize> = (0..n).filter(|i| !self.kept.contains_key(i) && near(&down, *i, more)).collect();
@@ -537,25 +566,23 @@ impl Own {
         if n > 0 && let Some(across) = across && let Some(s) = self.list.window() { self.solve_tiles(across, &home, &s, s.view(a) as f64) }
         else if self.list.tiles.is_some() { self.down = None; for i in 0..n { self.build(i) } }
         else if n > 0 && let Some((view, scroller)) = window {
-            let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or((0, 0.0));
+            // Rows are built as if the first was at the top of the view, unless each one counts.
+            let above = || if SHORT { scroll::unpinned(&scroller, a).map_or(0.0, |at| (at - self.list.lead(&scroller)).min(0.0)) } else { 0.0 };
+            let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or_else(|| (0, above()));
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
-            // Both ways at once, a screen more on every side would be nine of them. So only what shows, and a
-            // shadow's reach: rows are always there before they're drawn, and the rest is for screen readers.
-            let (more, keep) = if scroller.scrolls(a.other()) { (16.0, view / 2.0) } else { (view, view * 2.0) };
+            let (more, keep) = spare(view, scroller.scrolls(a.other()));
+            // What's far off goes first, so that there are never the old rows and the new ones at once.
+            let far = |list: &Rows, i: usize| { let zero = list.before(at) + past; list.before(i + 1) - zero < -keep || list.before(i) - zero > view + keep };
+            let mut held = None;
+            for i in self.kept.keys().copied().collect::<Vec<_>>() { if i != at && far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } }
             while to < n && (y < view + more || to == at) { y += self.size(to, gap); to += 1 }
             y = -past;
             while from > 0 && y > -more { from -= 1; y -= self.size(from, gap) }
             let also = (*self.list.also.it()).clone();
             for i in also.start..also.end.min(n) { self.size(i, gap); }
             let others: Vec<usize> = self.kept.keys().copied().filter(|i| !(from..to).contains(i) && !also.contains(i)).collect();
-            let zero = self.list.before(at) + past;
-            let mut held = None;
-            for i in others {
-                let (top, bottom) = (self.list.before(i) - zero, self.list.before(i + 1) - zero);
-                let far = bottom < -keep || top > view + keep;
-                if far && self.can_go(i, &home, &mut held) { self.drop(i) } else { self.size(i, gap); }
-            }
+            for i in others { if far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } else { self.size(i, gap); } }
         } else { for i in 0..n { self.build(i) } }
 
         let mut gaps = Vec::with_capacity(self.kept.len() + 1);
