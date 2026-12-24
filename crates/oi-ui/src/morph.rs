@@ -213,7 +213,7 @@ impl Mark { fn is_in(&self, o: &Mark) -> bool { o.at.start <= self.at.start && s
 #[derive(Default)]
 pub(crate) struct Tags { over: RefCell<Vec<Ghost>>, begun: Cell<bool>, ids: Cell<u32> }
 /// The transition this is in, or 0, and what that can draw on.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(crate) struct Field { pub id: u32, pub clip: Clip }
 
 /// Set in the names of what's drawn by nothing that's still there.

@@ -199,7 +199,7 @@ impl Stage {
     #[cfg(all(feature = "headless", debug_assertions))]
     #[doc(hidden)]
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
-        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3], true));
+        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3]));
         let (again, shown) = (laid.first(), &self.shown);
         let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
         if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }

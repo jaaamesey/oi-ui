@@ -383,10 +383,6 @@ pub(crate) struct Draft {
     pub marks: Vec<Rc<Mark>>, pub over: Vec<Cmd>,
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
-    /// How many things in it scroll.
-    scrollers: usize,
-    /// Only for something that's to be kept.
-    track: Option<Track>,
 }
 /// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
 /// without another walk over all there is.
@@ -432,40 +428,16 @@ pub(crate) struct Walk<'a> {
     pub field: Field, pub drift: (f64, f64), pub quiet: bool,
     /// Whether what this draws only matters to itself. Around anything drawn apart, how large that is follows from what's in it.
     pub late: bool,
-    /// Whether to go through all of it: nothing in it is to take what it kept, or to keep any.
-    pub whole: bool,
     /// Those found so far, and where each goes.
     pub layers: &'a mut Vec<(Rc<El>, (f64, f64))>, pub out: &'a mut Draft,
 }
 impl Walk<'_> {
     pub(crate) fn also(&mut self) -> Walk<'_> { Walk { layers: self.layers, out: self.out, ..*self } }
-    fn at(&self) -> At { let Walk { x, y, clip, opacity, spread, inert, field, drift, quiet, late, .. } = *self; At { x, y, clip, opacity, spread, inert, field, drift, quiet, late } }
-    /// Adds what was found from some other place, which only moves it.
-    fn add(self, Found { out, layers }: &Found, from: At) {
-        let n = self.out.cmds.len();
-        let (dx, dy) = (self.x - from.x, self.y - from.y);
-        self.out.late.extend(out.late.iter().map(|l| Late { cmd: n + l.cmd, el: l.el.clone(), from: l.from.map(|(x, y)| (x + dx, y + dy)) }));
-        self.layers.extend_from_slice(layers);
-        if (self.x, self.y, self.clip) == (from.x, from.y, from.clip) {
-            self.out.cmds.extend_from_slice(&out.cmds);
-            return self.out.hits.extend_from_slice(&out.hits)
-        }
-        let by = |r: Rect| r.at(dx as f32, dy as f32);
-        // The clip around all of it stays. One of its own goes along, but for corners that are from around it.
-        let clip = |c: Clip| if c == from.clip { self.clip } else {
-            let outer = (c.shape, c.r, c.smooth) == (from.clip.shape, from.clip.r, from.clip.smooth);
-            if outer { Clip { rect: by(c.rect), ..self.clip } } else { Clip { rect: by(c.rect), shape: by(c.shape), ..c } }
-        };
-        let places = out.track.iter().flat_map(|t| &t.places);
-        self.out.cmds.extend(out.cmds.iter().zip(places).map(|(c, at)| Cmd { x: (at.0 + dx) as f32, y: (at.1 + dy) as f32, clip: clip(c.clip), bounds: by(c.bounds), whole: c.whole.map(by), ..c.clone() }));
-        self.out.hits.extend(out.hits.iter().map(|h| Hit { rect: by(h.rect), clip: if h.clip == from.clip.rect { self.clip.rect } else { by(h.clip) }, ..h.clone() }))
-    }
 }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 /// `last` is how much the frame before had, as this one will have much the same.
-/// `whole` goes through all there is, rather than take what parts have kept.
-pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], whole: bool) -> Rc<Laid> {
+pub(crate) fn walk(root: &Rc<El>, last: [usize; 3]) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
@@ -475,17 +447,17 @@ pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], whole: bool) -> Rc<Laid> {
     let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
     let field = Field { id: 0, clip };
     let over = |out: &mut Draft| { let over = core::mem::take(&mut out.over); morph::put_over(out, over, 0) };
-    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, whole, layers: &mut layers, out: &mut out });
+    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
     over(&mut out);
     // Each can have more in it.
     let mut i = 0;
     while let Some((el, (x, y))) = layers.get(i).cloned() {
         out.layers.push(el.clone());
-        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, whole, layers: &mut layers, out: &mut out });
+        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
         over(&mut out);
         i += 1;
     }
-    morph::over(Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: true, field, drift: (0.0, 0.0), quiet: false, late: true, whole, layers: &mut layers, out: &mut out });
+    morph::over(Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: true, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
     // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
     let Draft { late, cmds, .. } = &mut out;
     late.retain_mut(|l| {
@@ -495,99 +467,7 @@ pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], whole: bool) -> Rc<Laid> {
     Laid::of(out)
 }
 
-/// Goes through an element, unless it has kept what that found and nothing in it has changed.
-fn visit(el: &Rc<El>, mut w: Walk) {
-    if w.whole { return crate::deep(|| visiting(el, w)) }
-    if el.keeps.get() {
-        let (found, from) = kept(el, w.at());
-        if let Some(found) = &*found { return w.add(found, from) }
-        el.keeps.set(false)
-    }
-    let sizes = |w: &Walk| (w.out.cmds.len() + w.out.hits.len(), (w.out.marks.len(), w.out.over.len(), w.out.scrollers));
-    let (n, moving) = sizes(&w);
-    crate::deep(|| visiting(el, w.also()));
-    let (after, still) = sizes(&w);
-    // The largest parts that are small enough: what holds more than that is gone through, for the parts in it. The same goes for
-    // what holds something that scrolls, as what's in there moves by itself.
-    if moving == still && KEPT.contains(&after.saturating_sub(n)) { el.keeps.set(true) }
-}
-/// How many things something has to draw or be pressed for it to keep them. Any fewer are found as fast as they're looked up.
-const KEPT: Range<usize> = 6..49;
-
-/// What an element kept: where it was then, and a node with what was found there.
-pub(crate) struct Kept { at: At, found: Signal<Option<Found>> }
-/// All of `Walk` that what's found depends on.
-#[derive(Clone, Copy, PartialEq)]
-struct At { x: f64, y: f64, clip: Clip, opacity: f32, spread: f32, inert: bool, field: Field, drift: (f64, f64), quiet: bool, late: bool }
-struct Found { out: Draft, layers: Vec<(Rc<El>, (f64, f64))> }
-/// What's noted along the way about something that may be kept, so that all of it can be moved without going through it again.
-struct Track {
-    /// What cuts it off from outside. A clip inside goes along with it, and so does whatever that hides.
-    outer: Rect,
-    /// Where each command is, as exactly as that's known. What's next to it may be found some other way, and has to end up on the same pixel.
-    places: Vec<(f64, f64)>,
-    /// Around all there is, whether or not it shows.
-    around: Option<Rect>,
-    /// Whether where it is makes a difference, across and down: some of it was cut off or left out, or takes its place from
-    /// something else.
-    fixed: [bool; 2],
-}
-impl Draft {
-    /// Something takes up this much, within that clip.
-    fn takes(&mut self, all: Rect, clip: Rect) {
-        let Some(t) = self.track.as_mut().filter(|t| t.outer == clip) else { return };
-        for ((f, a), c) in t.fixed.iter_mut().zip(sides(all)).zip(sides(clip)) { *f |= !holds(c, a) }
-        t.around = Some(t.around.map_or(all, |a| a.union(all)))
-    }
-    /// Something is left out because of that clip.
-    fn omits(&mut self, clip: Rect) { if self.track.as_ref().is_some_and(|t| t.outer == clip) { self.fix() } }
-    fn fix(&mut self) { if let Some(t) = &mut self.track { t.fixed = [true; 2] } }
-}
-/// From where to where it goes, across and down.
-fn sides(r: Rect) -> [(f32, f32); 2] { [(r.x, r.right()), (r.y, r.bottom())] }
-fn holds(c: (f32, f32), a: (f32, f32)) -> bool { a.0 >= c.0 && a.1 <= c.1 }
-impl Found {
-    /// Whether it would be the same here, but for where it is.
-    fn fits(&self, was: At, now: At) -> bool {
-        if (At { x: was.x, y: was.y, clip: was.clip, ..now }) != was || !self.layers.is_empty() { return false }
-        let Some(t) = &self.out.track else { return false };
-        let by = [now.x - was.x, now.y - was.y];
-        let (was, now) = (sides(was.clip.rect), sides(now.clip.rect));
-        let around = t.around.map(sides);
-        // One way it may have moved and the other not, as when it's scrolled.
-        (0..2).all(|a| by[a] == 0.0 && was[a] == now[a] || !t.fixed[a] && around.is_none_or(|r| holds(now[a], (r[a].0 + by[a] as f32, r[a].1 + by[a] as f32))))
-    }
-}
-
-/// What's in an element, found from there. The node reads all that the walk did, so it's out of date when any of that is. It's
-/// `None` if this isn't to be kept after all.
-fn kept(el: &Rc<El>, at: At) -> (Rc<Option<Found>>, At) {
-    let (found, from) = {
-        let mut kept = el.kept.borrow_mut();
-        match &mut *kept {
-            Some(k) => {
-                if k.at != at && (k.found.is_stale() || !k.found.peek().as_ref().as_ref().is_some_and(|f| f.fits(k.at, at))) { k.at = at; k.found.outdate() }
-                (k.found, k.at)
-            }
-            None => {
-                let me = Rc::downgrade(el);
-                let found = el.scope.run(|| Signal::memo("kept", move |_| Some(me.upgrade().and_then(|el| find(&el)))).steady());
-                *kept = Some(boxed::Box::new(Kept { at, found }));
-                (found, at)
-            }
-        }
-    };
-    (found.it(), from)
-}
-fn find(el: &Rc<El>) -> Option<Found> {
-    Window::signal().it();
-    crate::animate::clocks().turns.it();
-    let At { x, y, clip, opacity, spread, inert, field, drift, quiet, late } = el.kept.borrow().as_ref()?.at;
-    let (mut out, mut layers) = (Draft { track: Some(Track { outer: clip.rect, places: Vec::new(), around: None, fixed: [false; 2] }), ..Draft::default() }, Vec::new());
-    crate::deep(|| visiting(el, Walk { x, y, clip, opacity, spread, inert, field, drift, quiet, late, whole: true, layers: &mut layers, out: &mut out }));
-    // What takes part in transitions is told apart by where it is among the rest.
-    (out.marks.is_empty() && out.over.is_empty() && out.scrollers == 0 && out.cmds.len() + out.hits.len() < KEPT.end).then_some(Found { out, layers })
-}
+fn visit(el: &Rc<El>, w: Walk) { crate::deep(|| visiting(el, w)) }
 fn visiting(el: &Rc<El>, mut w: Walk) {
     let s = &el.style;
     let loose = w.late && el.is_loose();
@@ -598,7 +478,7 @@ fn visiting(el: &Rc<El>, mut w: Walk) {
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 { return }
     w.quiet |= el.quiet.take();
-    if el.takes_part() || s.pose().is_some() || el.has_acts() { w.out.fix(); return morph::play(el, w) }
+    if el.takes_part() || s.pose().is_some() || el.has_acts() { return morph::play(el, w) }
     shown(el, w)
 }
 pub(crate) fn shown(el: &Rc<El>, w: Walk) {
@@ -615,7 +495,6 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk) {
 /// Draws an element apart, to be blurred or masked. Its opacity is that of the whole.
 fn apart(el: &Rc<El>, mut w: Walk, blur: Haze, mask: Option<Rc<El>>) {
     let reach = blur.most() * REACH;
-    w.out.fix();
     let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     // What's just outside the clip still shows once it has spread.
@@ -667,9 +546,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let mut clip = w.clip;
     let (mut dx, mut dy) = (0.0, 0.0);
     if let Some(at) = s.snapped() { at.it(); }
-    w.out.scrollers += el.scroll.is_some() as usize;
     if el.scroll.is_some() || val(s.clip(), false) {
-        w.out.takes(rect, clip.rect);
         clip = clip.within(el, rect);
         (dx, dy) = (scroll::offset(el, X), scroll::offset(el, Y));
     }
@@ -677,7 +554,6 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     let c = clip.rect;
     let (from, to) = ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy));
     let near = near(el, &kids, &placed.at, from, to);
-    if near.len() < kids.len() { w.out.omits(clip.rect) }
     for i in near {
         let (x, y) = placed.at[i];
         if kids[i].mask { continue }
@@ -700,9 +576,7 @@ pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], from: (f64, f64)
 
 fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
     let (x, y) = (w.x as f32, w.y as f32);
-    if w.out.track.is_some() && let Some(all) = items.iter().map(Item::bounds).reduce(Rect::union) { w.out.takes(all.at(x, y).grow(w.spread), w.clip.rect) }
     let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else { return };
-    if let Some(t) = &mut w.out.track { t.places.push((w.x, w.y)) }
     w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
@@ -760,6 +634,6 @@ fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
 /// There's room for a few more than last time, as one too many takes twice the room.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8]), false))).steady() }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8])))).steady() }
 /// How each of what's `late` in there looks now.
 pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.iter().map(Late::look).collect())).steady() }

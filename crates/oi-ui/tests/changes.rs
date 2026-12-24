@@ -1,4 +1,4 @@
-//! What's kept from one frame to the next is never out of date, and what's drawn from it is the same as drawing everything.
+//! Drawing what changed is the same as drawing everything.
 #![cfg(feature = "headless")]
 use oi_ui::{headless::Harness, paint::Rect, prelude::*, soft::{Loops, Soft}, stage::{Drawn, Event}};
 use std::{cell::Cell, rc::Rc};
@@ -18,7 +18,6 @@ ui! {
             <v h=40 scroll r=4 bg="#dddddd">
                 for i in 0..n {
                     <h h=6 gap=1 bg={if i % 2 == 0 { Color::hex(0xffeeddff) } else { Color::hex(0xddffeeff) }} onClick={|| ()} role=button label={format!("row {}", i)}>
-                        // From too few to be worth keeping to too many.
                         for j in 0..(if i == 1 { many } else { 4 }) { <v w=1 h=4 bg="#444444" dx={if j == 2 { x * 0.2 } else { 0.0 }} /> }
                         if i % 5 == 0 { <v w=9 h=4 r=1 clip bg="#ff8800"><v w=20 h=2 bg="#222222" dx={x} /></> } else { <v w=9 h=4 r=1 clip bg="#ff8800"><v w=4 h=2 bg="#222222" /></> }
                         if i == 2 { <v w=8 h=4 blur={haze}><v w=4 h=4 bg="#ff0000" /><v w=4 h=4 bg="#00ff00" /></> }
@@ -50,7 +49,7 @@ fn scene(scale: f32) -> (Harness, State) {
     (h, from.get().unwrap())
 }
 
-/// Hundreds of changes, one or a few frames apart. After each, all that's kept has to be as if it was found from the start, and the
+/// Hundreds of changes, one or a few frames apart. After each, what's shown has to be as if it was found from the start, and the
 /// pixels have to be those of drawing all of it.
 #[test]
 fn whatever_changes_it_is_as_if_drawn_from_scratch() {

@@ -142,8 +142,8 @@ fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
 }
 
 ui! {
-    /// Rows large enough to be kept, one of which changes, with something that only moves in another.
-    Kept(n: usize, x: f32, on: bool, up: f32) =
+    /// Rows of things, with something that only moves in one of them.
+    Movers(n: usize, x: f32, on: bool, up: f32) =
         <v h=fill scroll>
             <v h={up} />
             for i in 0..n {
@@ -161,7 +161,7 @@ ui! {
 #[test]
 fn moving_takes_no_walk() {
     let (x, on) = (Signal::new(0.0f32), Signal::new(false));
-    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Kept::props().n(5usize).x(x).on(on).up(0.0f32)));
+    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Movers::props().n(5usize).x(x).on(on).up(0.0f32)));
     let before = h.last.as_ref().unwrap().frame.laid.clone();
     let was = h.get("mover 0").rect;
     x.set(20.0);
@@ -176,20 +176,4 @@ fn moving_takes_no_walk() {
     assert!(!on.get(), "nothing's there any more");
     h.click_at(now.right() - 1.0, now.y + 1.0);
     assert!(on.get());
-}
-
-/// Whatever changes in or around what's kept, it ends up the same as if it had been there from the start.
-#[test]
-fn what_is_kept_is_never_stale() {
-    let props = |n: Signal<usize>, x: Signal<f32>, on: Signal<bool>, up: Signal<f32>| Kept::props().n(n).x(x).on(on).up(up);
-    let (n, x, on, up) = (Signal::new(5usize), Signal::new(0.0f32), Signal::new(false), Signal::new(0.0f32));
-    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(props(n, x, on, up)));
-    let steps: [&dyn Fn(); 8] = [&|| on.set(true), &|| x.set(7.0), &|| up.set(3.0), &|| on.set(false), &|| n.set(7), &|| { x.set(0.0); on.set(true) }, &|| n.set(2), &|| up.set(0.0)];
-    for (i, step) in steps.iter().enumerate() {
-        step();
-        h.wait(16.0);
-        let at = (n.get(), x.get(), on.get(), up.get());
-        let mut fresh = Harness::new(Window::default(), move |_| oi_ui::element::component(Kept::props().n(at.0).x(at.1).on(at.2).up(at.3)));
-        assert!(h.pixels() == fresh.pixels(), "step {i}");
-    }
 }
