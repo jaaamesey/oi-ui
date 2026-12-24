@@ -148,11 +148,11 @@ impl El {
         match self.content() { Content::Fixed(k) if k.0.is_empty() => NOWHERE.with(|n| n.clone()), _ => self.placed() }
     }
     /// Narrowest width that doesn't cut content.
-    pub fn min_w(self: &Rc<Self>) -> f32 { self.styled(X).unwrap_or_else(|| self.min_w_of_content()) }
+    pub fn min_w(self: &Rc<Self>) -> f32 { self.own_size(X).unwrap_or_else(|| self.min_w_of_content()) }
     /// Width with nothing wrapped.
-    pub fn max_w(self: &Rc<Self>) -> f32 { self.styled(X).unwrap_or_else(|| self.max_w_of_content()) }
+    pub fn max_w(self: &Rc<Self>) -> f32 { self.own_size(X).unwrap_or_else(|| self.max_w_of_content()) }
     /// Height the content wants at the final width.
-    pub fn nat_h(self: &Rc<Self>) -> f32 { self.styled(Y).unwrap_or_else(|| self.nat_h_of_content()) }
+    pub fn nat_h(self: &Rc<Self>) -> f32 { self.own_size(Y).unwrap_or_else(|| self.nat_h_of_content()) }
     /// Final width.
     pub fn w(self: &Rc<Self>) -> f32 {
         let Some(p) = self.parent.upgrade() else { return Live::w() };
@@ -166,7 +166,7 @@ impl El {
             })
         }
         if !self.in_flow() { return p.w() }
-        if p.kind != Kind::H && let Some(w) = self.styled(X) { return w }
+        if let Some(w) = if p.kind != Kind::H && self.stretches(X, &p) { self.styled(X) } else { self.own_size(X) } { return w }
         self.shared_w()
     }
     /// Final height.
@@ -239,6 +239,11 @@ impl El {
     fn shares_height(&self) -> bool { matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y) }
     /// A size that style alone decides.
     fn styled(&self, a: Axis) -> Option<f32> { match self.len(a) { l @ (Len::U(_) | Len::Hairline) => Some(self.limit(a, px(l))), _ => None } }
+
+    /// The same, and an icon's, which has nothing in it to ask. It may still be stretched.
+    fn own_size(&self, a: Axis) -> Option<f32> {
+        self.styled(a).or_else(|| (self.kind == Kind::Icon && self.slow.is_none() && matches!(self.len(a), Len::Fit)).then(|| self.limit(a, self.icon_size() + if a == X { self.pad_x() } else { self.pad_y() })))
+    }
 
     /// A property's node by name, if it has one.
     pub(crate) fn property_id(&self, name: &str) -> Option<Id> {

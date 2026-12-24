@@ -46,6 +46,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     let shadowed = params.iter().any(|p| p.name == "space");
     if !shadowed { scope.add(&Ident::new("space", Span::call_site()), Kind::Space) }
     let uses_space = !shadowed && body.mentions("space");
+    let uses_children = body.mentions("children");
     let body = statements(&mut body, &mut scope, is_component)?;
     let space = uses_space.then(|| { let s = Ident::new("space", name.span()); quote!(let #s = ::oi_ui::element::space();) });
 
@@ -83,6 +84,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     // The type is said twice, as only then may it be private.
     let takes = params.iter().filter(|p| p.kind != Kind::Ui).map(|p| { let (h, ty) = (markup::hash(&p.name.to_string()), &p.ty); quote!(impl ::oi_ui::element::Takes<#h, #ty> for #name<#(#on),*> { type Prop = #ty; }) });
     let children = Ident::new("children", Span::call_site());
+    let children = uses_children.then(|| quote!(let #children = self.__children.unwrap_or_else(|| ::oi_ui::element::Ui::new(|| ()));));
     Ok(quote! {
         #attrs #[allow(non_upper_case_globals)]
         pub struct #name<#(const #flags: bool = true),*> { #(#names: ::core::option::Option<#types>,)* __children: ::core::option::Option<::oi_ui::element::Ui> }
@@ -97,7 +99,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
             #[allow(unused_variables, clippy::clone_on_copy)] // What's read is copied out, whatever it is.
             fn build(self) {
                 #(#unpack)*
-                let #children = self.__children.unwrap_or_else(|| ::oi_ui::element::Ui::new(|| ()));
+                #children
                 #space #body
             }
         }

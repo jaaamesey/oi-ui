@@ -14,8 +14,8 @@ pub struct Window {
     pub dark: bool, pub reduced_motion: bool,
     /// Whether it was a finger that last pointed at something, rather than a mouse or trackpad.
     pub touch: bool,
-    /// How many screens of a long list are built past what shows, on either side of it. Less of them takes less memory, and more of
-    /// the work is done while scrolling.
+    /// How many screens of a long list are built past what shows, on either side of it. A screen reader can
+    /// read on into those, and they take memory.
     pub ahead: f32,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,

@@ -137,8 +137,8 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
 /// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
 /// drawn, and the rest is for screen readers.
 fn spare(view: f64, both: bool) -> (f64, f64) {
-    let ahead = if both { 0.0 } else { Live::ahead() as f64 };
-    ((view * ahead).max(16.0), view * (ahead * 2.0).max(0.5))
+    let (build, keep) = if both { (0.0, 0.5) } else { let ahead = Live::ahead() as f64; (ahead, ahead * 2.0) };
+    ((view * build).max(16.0), (view * keep).max(16.0))
 }
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.

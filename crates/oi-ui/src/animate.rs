@@ -39,10 +39,10 @@ impl Between for f32 { fn between<A: End>(self, from: A, to: impl End<As = A::As
 impl Between for Num { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As { self.0.between(from, to) } }
 
 /// What can be followed: anything with an in-between, whole numbers, and `bool`, which goes from 0 to 1.
-pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(target: Signal<Self>) -> Signal<Self::To> where Self: Sized; }
-impl<T: Lerp> Ease for T { type To = T; fn aim(target: Signal<T>) -> Signal<T> { target } }
-impl Ease for i32 { type To = Num; fn aim(to: Signal<i32>) -> Signal<Num> { Signal::derive(move || to.get().into()) } }
-impl Ease for bool { type To = f32; fn aim(on: Signal<bool>) -> Signal<f32> { Signal::derive(move || on.get() as u8 as f32) } }
+pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(&self) -> Self::To; }
+impl<T: Lerp> Ease for T { type To = T; fn aim(&self) -> T { self.clone() } }
+impl Ease for i32 { type To = Num; fn aim(&self) -> Num { (*self).into() } }
+impl Ease for bool { type To = f32; fn aim(&self) -> f32 { *self as u8 as f32 } }
 
 /// How something gets from one value to another: a function of the milliseconds since it set off that says how much
 /// of the way it has come, or `None` once it's there. It may go past 1 on the way, as springs do.
@@ -65,6 +65,14 @@ impl From<f64> for Motion { fn from(ms: f64) -> Self { Num::from(ms).into() } }
 macro_rules! signals { ($($t:ty),*) => { $(impl From<$t> for Signal<Motion> { fn from(ms: $t) -> Self { Signal::new(ms.into()) } }
     impl From<Signal<$t>> for Signal<Motion> { fn from(ms: Signal<$t>) -> Self { Signal::derive(move || ms.get().into()) } })* }; }
 signals!(Num, i32, f32, f64);
+/// How to move: the same always, or up to a signal. Fixed ones take no place in the graph.
+#[derive(Clone)]
+pub enum How { Always(Motion), By(Signal<Motion>) }
+impl How { fn now(&self) -> Motion { match self { How::Always(m) => m.clone(), How::By(s) => (*s.peek()).clone() } } }
+impl From<Motion> for How { fn from(m: Motion) -> Self { How::Always(m) } }
+impl<T> From<Signal<T>> for How where Signal<T>: Into<Signal<Motion>> { fn from(m: Signal<T>) -> Self { How::By(m.into()) } }
+macro_rules! hows { ($($t:ty),*) => { $(impl From<$t> for How { fn from(ms: $t) -> Self { How::Always(ms.into()) } })* }; }
+hows!(Num, i32, f32, f64);
 
 /// Takes `ms`, along a curve of your own: `over(300, |t| t * t)`. The curve is given how much of the time has gone and
 /// says how much of the way that is, both from 0 to 1.
@@ -111,22 +119,22 @@ pub fn thrown(ms: impl Into<Num>, speed: impl Into<Num>) -> Motion {
 
 /// Follows `target`. `motion` says how: milliseconds, a `spring`, or anything else a `Motion` can be. A change midway
 /// carries on from where it is, and as fast as it was going.
-pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<Signal<Motion>>) -> Signal<T::To> { follow(None, T::aim(target), motion.into()) }
+pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<How>) -> Signal<T::To> { follow(None, move || target.it().aim(), motion.into()) }
 
 /// Like `ease`, but starts at `from`, for things that animate in as they appear.
-pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion: impl Into<Signal<Motion>>) -> Signal<T> {
-    follow(Some((*from.into().peek()).clone()), target, motion.into())
+pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion: impl Into<How>) -> Signal<T> {
+    follow(Some((*from.into().peek()).clone()), move || target.get(), motion.into())
 }
 
 /// A way being gone: where to, since when, and how.
 struct Leg<T> { to: T, since: f64, motion: Motion }
 
-fn follow<T: Lerp>(from: Option<T>, target: Signal<T>, motion: Signal<Motion>) -> Signal<T> {
+fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: How) -> Signal<T> {
     // Where it set off from, and the ways it's going. After a change midway the old one goes on underneath as the new
     // one takes over, so there's no jolt.
     let state: RefCell<Option<(T, Vec<Leg<T>>)>> = RefCell::new(None);
     Signal::named("ease", move || {
-        let (to, clock) = (target.get(), clocks());
+        let (to, clock) = (target(), clocks());
         let now = *clock.now.peek();
         let mut state = state.borrow_mut();
         let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
@@ -134,7 +142,7 @@ fn follow<T: Lerp>(from: Option<T>, target: Signal<T>, motion: Signal<Motion>) -
             // One that never got going leaves nothing behind.
             if legs.last().is_some_and(|l| l.since == now) { legs.pop(); }
         }
-        if *legs.last().map_or(&*from, |l| &l.to) != to { legs.push(Leg { to: to.clone(), since: now, motion: (*motion.peek()).clone() }) }
+        if *legs.last().map_or(&*from, |l| &l.to) != to { legs.push(Leg { to: to.clone(), since: now, motion: motion.now() }) }
         if Live::reduced_motion() { (*from, *legs) = (to.clone(), Vec::new()); return to }
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
