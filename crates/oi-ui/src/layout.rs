@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -114,8 +114,6 @@ impl El {
     property!(/// Where each child goes, relative to this element.
         pub positions -> Rc<Placed> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
-    property!(/// The text on one line.
-        pub(crate) shaped -> Rc<Shaped> = shaped compute_shaped);
     property!(/// What a field shows while there's nothing in it. It has no children to size, so it uses their place.
         pub(crate) hint -> Rc<Shaped> = main compute_hint);
     property!(/// The text, broken into lines at the final width.
@@ -123,6 +121,15 @@ impl El {
     property!(/// 1 while the `fallback` shows instead of what's inside.
         pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
+
+    /// The text on one line.
+    pub(crate) fn shaped(self: &Rc<Self>) -> Rc<Shaped> {
+        let v = property(&self.slots.0[Slot::shaped as usize], "shaped", self, |el, old| {
+            let old = old.as_ref().and_then(|o| match o { Value::Shared(o) => o.downcast_ref::<Shaped>(), _ => None });
+            el.compute_shaped(old).filter(|new| old != Some(new)).map(|new| Value::Shared(Rc::new(new)))
+        });
+        match v { Value::Shared(v) => v.downcast().unwrap(), _ => unreachable!() }
+    }
 
     // Only values that combine something are stored. The rest follow directly from style or a neighbour.
 
@@ -672,13 +679,14 @@ impl El {
     /// Whether this is a field that breaks its text into lines, rather than scrolling along them.
     pub(crate) fn wraps_text(&self) -> bool { self.multiline() && !val(self.style.nowrap(), false) }
     pub(crate) fn multiline(&self) -> bool { self.edit.is_some() && val(self.style.multiline(), false) }
-    fn compute_shaped(self: &Rc<Self>) -> Shaped {
-        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => {
+    /// Nothing if it's still `old`.
+    fn compute_shaped(self: &Rc<Self>, old: Option<&Shaped>) -> Option<Shaped> {
+        match &self.edit { Some(e) => Some(e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style())), None => {
             let (text, base) = (val(self.style.label(), "".into()), self.text_style());
-            let Some(parts) = self.style.spans().map(Val::get) else { return shape(&text, base) };
+            let Some(parts) = self.style.spans().map(Val::get) else { return shape_unless(old, text, base) };
             let mut end = 0;
             let parts: Vec<_> = parts.iter().map(|p| { end += p.text.get().len(); let mut s = p.style.style().map_or(base, Val::get); p.style.restyle(&mut s); (end, s) }).collect();
-            spans(&text, base, &parts)
+            Some(spans(&text, base, &parts))
         } }
     }
     fn compute_hint(self: &Rc<Self>) -> Shaped { shape(&val(self.style.placeholder(), "".into()), self.text_style()) }

@@ -335,6 +335,8 @@ pub struct El {
     pub(crate) scroll: Option<Box<Scroller>>,
     /// What's going on with it, whether it has been seen, whether that was by coming into view, and whether it's put away.
     pub(crate) acts: RefCell<Option<Box<Acts>>>, pub(crate) met: Cell<bool>, pub(crate) quiet: Cell<bool>, pub(crate) away: Cell<bool>,
+    /// What the last walk found in it, and whether it's one to keep that.
+    pub(crate) kept: RefCell<Option<Box<crate::paint::Kept>>>, pub(crate) keeps: Cell<bool>,
 }
 
 /// Where new elements go while a component builds.
@@ -365,7 +367,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false), kept: RefCell::default(), keeps: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);

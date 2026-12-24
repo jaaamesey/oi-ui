@@ -140,3 +140,56 @@ fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
         }
     }
 }
+
+ui! {
+    /// Rows large enough to be kept, one of which changes, with something that only moves in another.
+    Kept(n: usize, x: f32, on: bool, up: f32) =
+        <v h=fill scroll>
+            <v h={up} />
+            for i in 0..n {
+                <v w=60 h=8 opacity={if on && i == 1 { 0.5 } else { 1.0 }}>
+                    for j in 0..6 { <v w=4 h=1 bg={if on && i == 2 && j == 3 { RED } else { BLUE }} /> }
+                    <v w=5 h=1><v w=5 h=1 bg="#ff0000" dx={if i == 0 { x } else { 0.0 }} onClick={|| on = !on} role=button label={format!("mover {}", i)} /></>
+                    if on && i == 3 { <v w=9 h=1 bg="#ff0000" /> }
+                </>
+            }
+        </>
+}
+
+/// Something with nothing in it that moves has only where it was and where it is drawn again, without another walk, and is
+/// pressed where it is now.
+#[test]
+fn moving_takes_no_walk() {
+    let (x, on) = (Signal::new(0.0f32), Signal::new(false));
+    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Kept::props().n(5usize).x(x).on(on).up(0.0f32)));
+    let before = h.last.as_ref().unwrap().frame.laid.clone();
+    let was = h.get("mover 0").rect;
+    x.set(20.0);
+    h.wait(16.0);
+    let d = h.last.as_ref().unwrap();
+    assert!(std::rc::Rc::ptr_eq(&before, &d.frame.laid), "it was all walked again");
+    // Where it was and where it is, and a pixel around those.
+    assert!(d.damage.len() == 2 && d.damage.iter().all(|r| r.w <= was.w + 2.0 && r.h <= was.h + 2.0), "{:?}", d.damage);
+    let now = h.get("mover 0").rect;
+    assert!(now.x > was.x && now.y == was.y);
+    h.click_at(was.x + 1.0, was.y + 1.0);
+    assert!(!on.get(), "nothing's there any more");
+    h.click_at(now.right() - 1.0, now.y + 1.0);
+    assert!(on.get());
+}
+
+/// Whatever changes in or around what's kept, it ends up the same as if it had been there from the start.
+#[test]
+fn what_is_kept_is_never_stale() {
+    let props = |n: Signal<usize>, x: Signal<f32>, on: Signal<bool>, up: Signal<f32>| Kept::props().n(n).x(x).on(on).up(up);
+    let (n, x, on, up) = (Signal::new(5usize), Signal::new(0.0f32), Signal::new(false), Signal::new(0.0f32));
+    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(props(n, x, on, up)));
+    let steps: [&dyn Fn(); 8] = [&|| on.set(true), &|| x.set(7.0), &|| up.set(3.0), &|| on.set(false), &|| n.set(7), &|| { x.set(0.0); on.set(true) }, &|| n.set(2), &|| up.set(0.0)];
+    for (i, step) in steps.iter().enumerate() {
+        step();
+        h.wait(16.0);
+        let at = (n.get(), x.get(), on.get(), up.get());
+        let mut fresh = Harness::new(Window::default(), move |_| oi_ui::element::component(Kept::props().n(at.0).x(at.1).on(at.2).up(at.3)));
+        assert!(h.pixels() == fresh.pixels(), "step {i}");
+    }
+}

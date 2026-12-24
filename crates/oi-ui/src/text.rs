@@ -48,7 +48,7 @@ enum Tail { None, Hyphen, Dots }
 
 /// Text ready to draw, before or after wrapping.
 #[derive(Clone)]
-pub struct Shaped { paras: SmallVec<[Para; 1]>, rows: SmallVec<[Row; 1]>, /** A hyphen and an ellipsis, once a line ends in one. */ tails: Option<Rc<[Line; 2]>>, track: Option<Rc<Track>>, /** How much is cut off above the capitals. */ above: f32, pub min: f32, pub max: f32, pub height: f32, /** Some of it is blank while its font is on the way. */ pub pending: bool }
+pub struct Shaped { paras: SmallVec<[Para; 1]>, rows: SmallVec<[Row; 1]>, /** A hyphen and an ellipsis, once a line ends in one. */ tails: Option<Rc<[Line; 2]>>, track: Option<Rc<Track>>, /** What it was set from, if that's known. */ from: Option<Rc<(crate::Str, TextStyle, f32)>>, /** How much is cut off above the capitals. */ above: f32, pub min: f32, pub max: f32, pub height: f32, /** Some of it is blank while its font is on the way. */ pub pending: bool }
 impl PartialEq for Shaped { fn eq(&self, o: &Self) -> bool { self.paras == o.paras && self.rows == o.rows && self.track == o.track && self.above == o.above } }
 
 /// A glyph where it's drawn, with `y` on the baseline.
@@ -357,6 +357,14 @@ fn unit(s: &str) -> usize {
 }
 
 pub fn shape(text: &str, style: TextStyle) -> Shaped { reshape(text, style, &[], None) }
+/// The same, unless that's what `old` is already. Setting text takes long, and what it reads often changes without it saying anything else.
+pub(crate) fn shape_unless(old: Option<&Shaped>, text: crate::Str, style: TextStyle) -> Option<Shaped> {
+    let from = (text, style, scale());
+    if old.is_some_and(|o| !o.pending && o.from.as_deref() == Some(&from)) { return None }
+    let mut s = shape(&from.0, style);
+    s.from = Some(Rc::new(from));
+    Some(s)
+}
 /// Text in more than one style: `spans` has where each ends. The first decides how tall lines are.
 pub(crate) fn spans(text: &str, style: TextStyle, spans: &[(usize, TextStyle)]) -> Shaped { reshape(text, style, spans, None) }
 
@@ -390,7 +398,7 @@ pub(crate) fn reshape(text: &str, style: TextStyle, spans: &[(usize, TextStyle)]
     // Rounded up so a box sized from its text never wraps that text.
     let max = libm::ceilf(most(|l| l.width).max(paras.last().map_or(0.0, |p| p.line.width + p.line.spaces)));
     let tails = text.contains(SOFT).then(|| tails(style));
-    let mut s = Shaped { rows: SmallVec::new(), min: libm::ceilf(most(|l| l.min)), max, height: 0.0, paras, pending, tails, track: None, above: 0.0 };
+    let mut s = Shaped { rows: SmallVec::new(), min: libm::ceilf(most(|l| l.min)), max, height: 0.0, paras, pending, tails, track: None, from: None, above: 0.0 };
     s.breaks(f32::INFINITY, Set::default());
     s
 }
@@ -893,4 +901,20 @@ impl ttf_parser::OutlineBuilder for Pen {
     fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) { let (c, p) = (self.at(a, b), self.at(x, y)); self.path.quad_to(c, p) }
     fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) { let (a, b, p) = (self.at(a, b), self.at(c, d), self.at(x, y)); self.path.cubic_to(a, b, p) }
     fn close(&mut self) { self.path.close() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_text_is_only_set_once() {
+        let style = TextStyle::default();
+        let s = shape_unless(None, "Milk".into(), style).unwrap();
+        assert!(shape_unless(Some(&s), "Milk".into(), style).is_none());
+        assert!(shape_unless(Some(&s), "Bread".into(), style).is_some());
+        assert!(shape_unless(Some(&s), "Milk".into(), TextStyle { size: style.size + 1.0, ..style }).is_some());
+        // Its font may have come since.
+        assert!(shape_unless(Some(&Shaped { pending: true, ..s }), "Milk".into(), style).is_some());
+    }
 }

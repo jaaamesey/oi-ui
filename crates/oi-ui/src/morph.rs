@@ -213,7 +213,7 @@ impl Mark { fn is_in(&self, o: &Mark) -> bool { o.at.start <= self.at.start && s
 #[derive(Default)]
 pub(crate) struct Tags { over: RefCell<Vec<Ghost>>, begun: Cell<bool>, ids: Cell<u32> }
 /// The transition this is in, or 0, and what that can draw on.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Field { pub id: u32, pub clip: Clip }
 
 /// Set in the names of what's drawn by nothing that's still there.
@@ -221,6 +221,12 @@ const SPARE: u32 = 1 << 29;
 
 impl El {
     pub(crate) fn takes_part(&self) -> bool { let s = &self.style; s.enter().is_some() || s.leave().is_some() || s.shared().is_some() || s.on().is_some() }
+    /// Whether moving it changes nothing but where it's drawn itself: there's nothing in it, and nothing going on. What isn't drawn
+    /// has nobody else to ask where it is, so that's part of the walk.
+    pub(crate) fn is_loose(self: &Rc<Self>) -> bool {
+        let s = &self.style;
+        (s.dx().is_some() || s.dy().is_some()) && self.draws() && s.pose().is_none() && s.blur().is_none() && !self.takes_part() && !self.has_acts() && self.scroll.is_none() && self.cover().is_none() && self.children().0.is_empty()
+    }
     pub(crate) fn has_acts(&self) -> bool { self.acts.borrow().is_some() }
     /// Whether it's still part of the interface, rather than gone or put away.
     pub(crate) fn is_here(self: &Rc<Self>) -> bool { self.scope.is_live() && !core::iter::successors(Some(self.clone()), |e| e.parent.upgrade()).any(|e| e.away.get()) }
@@ -366,7 +372,7 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
     // All of it, as what's cut off here may still show where it goes.
     draw(Walk { clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, spread: 0.0, late: false, ..w.also() });
     // Pressed where it's drawn, as well as boxes can say.
-    for h in &mut w.out.hits[hits..] { h.rect = form.bounds(h.rect); h.clip = form.bounds(h.clip).intersect(w.clip.rect) }
+    for h in &mut w.out.hits[hits..] { h.put(|r| form.bounds(r), w.clip.rect) }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
     let k = form.m[0];
     if blur == 0.0 && form.far == [0.0; 2] && form.m[1..3] == [0.0; 2] && k == form.m[3] && k > 0.0 && let Some(c) = w.out.cmds.get(from + 1) && c.layer.is_none() && c.items.iter().any(|i| i.behind().is_some()) && c.items.iter().all(Item::spans) {

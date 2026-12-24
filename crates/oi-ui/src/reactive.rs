@@ -606,6 +606,8 @@ impl<T: 'static> Signal<T> {
     }
     /// Signs up for what it read only once it's done. For what never writes to what it reads.
     pub(crate) fn steady(self) -> Self { rt(|r| r.node(self.id).steady = true); self }
+    /// Has it solved again when it's next read, for one that depends on something that isn't a signal. Who reads it isn't told.
+    pub(crate) fn outdate(self) { rt(|r| r.node(self.id).state = State::Dirty) }
     /// Solved again whenever what a unit is worth changes.
     pub(crate) fn rescaled(self) -> Self { rt(|r| r.node(self.id).scaled = true); self }
 

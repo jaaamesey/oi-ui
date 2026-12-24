@@ -51,9 +51,9 @@ pub struct Stage {
     scope: Scope,
     pub window: Signal<Window>,
     root: Rc<El>,
-    frame: Signal<Rc<paint::Laid>>, looks: Signal<Vec<Rc<Vec<paint::Item>>>>,
+    frame: Signal<Rc<paint::Laid>>, looks: Signal<Vec<paint::Look>>,
     /// What the host last put on screen.
-    shown: Rc<paint::Frame>, /** What it has of `looks`. */ styled: Rc<Vec<Rc<Vec<paint::Item>>>>,
+    shown: Rc<paint::Frame>, /** What it has of `looks`. */ styled: Rc<Vec<paint::Look>>,
     last_size: (f32, f32, f32),
     now: f64,
     focus: Option<Rc<El>>,
@@ -113,7 +113,7 @@ impl Stage {
     }
     /// Everything foreign in the last frame.
     pub fn foreign(&self) -> Vec<Foreign> {
-        let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect, clip: h.rect.intersect(h.clip), r: h.el.radius() });
+        let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect(), clip: h.rect().intersect(h.clip), r: h.el.radius() });
         self.shown.laid.hits.iter().filter_map(of).collect()
     }
     pub fn root(&self) -> &Rc<El> { &self.root }
@@ -197,9 +197,20 @@ impl Stage {
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
-    pub(crate) fn damage_if_drawn_again(&self) -> Vec<Rect> {
-        let again = self.scope.run(|| paint::walk(&self.root, [0; 3]));
-        paint::damage(&self.shown.cmds, &again.first().cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h))
+    #[doc(hidden)]
+    pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
+        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3], true));
+        let (again, shown) = (laid.first(), &self.shown);
+        let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
+        if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }
+        let hits = |l: &paint::Laid| l.hits.iter().map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
+        let (now, then) = (hits(&laid), hits(&shown.laid));
+        // What only moved is rounded once more.
+        let near = |a: Rect, b: Rect| [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.01);
+        let other = now.iter().zip(&then).find(|(a, b)| a.0 != b.0 || !near(a.1, b.1) || !near(a.2, b.2));
+        if now.len() != then.len() || other.is_some() { return Err(alloc::format!("nothing changed, yet something is pressed elsewhere: {other:?}")) }
+        if laid.layers.iter().map(|l| l.id).ne(shown.laid.layers.iter().map(|l| l.id)) { return Err("nothing changed, yet the layers differ".into()) }
+        Ok(())
     }
 
     /// What scrollers need once everything in them has its place.
@@ -359,10 +370,10 @@ impl Stage {
     /// The element under a point, then its ancestors.
     fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
         let frame = self.frame.peek();
-        let hit = frame.hits.iter().rev().find(|h| h.rect.contains(x, y) && h.clip.contains(x, y));
+        let hit = frame.hits.iter().rev().find(|h| h.rect().contains(x, y) && h.clip.contains(x, y));
         around(hit.map(|h| h.el.clone()))
     }
-    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits.iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect) }
+    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits.iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect()) }
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {

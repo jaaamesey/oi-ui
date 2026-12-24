@@ -4,7 +4,8 @@
 //! never shows half drawn. Boxes, shadows, gradients, text and icons look as they do on a graphics card. Blurs, masks and
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
 use crate::{paint::{Clip, Cmd, Frame, Item, Laid, Layer, Rect}, raster::{Mask, Path}, stage::Drawn, text::{self, Make, Part, Placed}, theme::{self, Color, Gradient, Paint}};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use smallvec::SmallVec;
 
 /// Red in the lowest five bits, then green, then blue.
 pub type Pixel = u16;
@@ -56,7 +57,6 @@ impl Area {
     fn cut(self, o: Area) -> Area { Area { x: self.x.max(o.x), y: self.y.max(o.y), r: self.r.min(o.r), b: self.b.min(o.b) } }
     fn grow(self, by: i32) -> Area { Area { x: self.x - by, y: self.y - by, r: self.r + by, b: self.b + by } }
     fn empty(self) -> bool { self.r <= self.x || self.b <= self.y }
-    fn holds(self, o: Area) -> bool { o.x >= self.x && o.y >= self.y && o.r <= self.r && o.b <= self.b }
 }
 
 /// A Gaussian edge, from inside to outside, by a logistic approximation of its integral.
@@ -115,8 +115,13 @@ struct Shape { data: Much, k: Corner, area: Area }
 /// How far things are from where they were laid out, how much of them shows, and what they're cut down to.
 type Place = (f32, f32, f32, Clip);
 /// Something to lay over the pixels in an area. A screen has hundreds, so they're small, and the shapes are kept apart.
-struct Op { area: [i16; 4], /** The box that cuts it off, if one does. */ clip: u16, much: u8, ink: Ink, what: What }
+#[derive(Clone)]
+struct Op { area: Small, /** The box that cuts it off, if one does. */ clip: u16, much: u8, ink: Ink, what: What }
+type Small = [i16; 4];
+fn both(a: Small, b: Small) -> Small { [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])] }
+fn none(a: Small) -> bool { a[2] <= a[0] || a[3] <= a[1] }
 const NONE: u16 = u16::MAX;
+#[derive(Clone)]
 enum What {
     Plain,
     Box(u16),
@@ -127,11 +132,14 @@ enum What {
 /// Colours from one end to the other: where it starts, and how much further it is a pixel along and down, in 65536ths. It can have a shape.
 struct Ramp { colors: Vec<Ink>, at: (i32, i32, i32), shape: u16 }
 
-/// A letter of some text, where it goes on the screen.
-struct Spot { stamp: Rc<Stamp>, x: i16, y: i16, ink: Ink, much: u8 }
-/// A text, which stays where it is for many frames: whose it is, what it was painted from, and all that where its letters go
-/// depends on.
-struct Run { id: u32, items: Rc<Vec<Item>>, n: usize, at: [f32; 5], spots: Vec<Spot> }
+/// What a command comes to, which stays for as long as it's the same: most of them are, from one frame to the next.
+struct Made {
+    id: u32, items: Rc<Vec<Item>>, /** Everything else in it, and where what it's in goes. */ at: [u32; 26],
+    /** Around all of `ops`. */ area: Small, ops: Vec<Op>, /** How many of those there are after each item. */ ends: SmallVec<[u16; 4]>, shapes: Vec<Shape>, ramps: Vec<Ramp>,
+}
+/// Part of an op that's to be drawn: whose it is, which, and whether nothing's left there of its corners, or of those that cut it off.
+#[derive(Clone, Copy)]
+struct Piece { of: u16, op: u16, area: Small, plain: bool, whole: bool }
 
 /// What letters that are drawn alike have in common.
 #[derive(Clone, Copy, PartialEq)]
@@ -144,11 +152,12 @@ struct Letter { key: u32, seen: bool, stamp: Option<Rc<Stamp>> }
 const BUDGET: usize = 16 << 10;
 
 #[derive(Default)]
+#[expect(clippy::vec_box, reason = "they're large, and one coming or going moves all after it")]
 pub struct Soft {
     loops: Loops, ready: Ready,
-    corners: Vec<(Corner, Much)>, looks: Vec<Look>, letters: Vec<Letter>, icons: Vec<(u64, Option<Rc<Stamp>>)>, runs: Vec<Run>, /** The frame those are from. */ laid: Option<Rc<Laid>>,
+    corners: Vec<(Corner, Much)>, looks: Vec<Look>, letters: Vec<Letter>, icons: Vec<(u64, Option<Rc<Stamp>>)>, /** In the order they're drawn in. */ made: Vec<Box<Made>>, /** The frame those are from. */ laid: Option<Rc<Laid>>, /** What a pixel was when those were made. */ scale: f32,
     /** How many bytes of masks there are, and how many there may be. */ held: usize, most: usize,
-    ops: Vec<Op>, shapes: Vec<Shape>, ramps: Vec<Ramp>, /** Which of them there are in a row, from where to where. */ parts: Vec<(usize, i32, i32)>, row: Vec<Pixel>, room: Option<&'static mut [Pixel]>, some: Vec<u8>,
+    /** What there is in an area, from the top down. */ there: Vec<Piece>, /** Which of them there are in a row, from where to where. */ parts: Vec<(usize, i32, i32)>, row: Vec<Pixel>, room: Option<&'static mut [Pixel]>, some: Vec<u8>,
 }
 
 /// Drawn beforehand on some faster machine, by `pack`: how many there are, the names of all of them in order and where each
@@ -204,24 +213,19 @@ impl Soft {
     pub fn draw(&mut self, d: &Drawn, mut put: impl FnMut(usize, usize, &[Pixel])) {
         let scale = d.window.scale;
         let screen = Area { x: 0, y: 0, r: (d.window.w * scale) as i32, b: (d.window.h * scale) as i32 };
-        if self.laid.as_ref().is_none_or(|l| !Rc::ptr_eq(l, &d.frame.laid)) {
-            self.runs.retain(|r| d.frame.cmds.iter().any(|c| c.id == r.id));
-            self.laid = Some(d.frame.laid.clone())
-        }
+        if !cfg!(feature = "headless") && self.held > self.most.max(BUDGET) { self.forget() }
+        if self.scale != scale { (self.laid, self.scale) = (None, scale); self.made.clear() }
+        self.make(&d.frame, screen, scale);
         for rect in &d.damage {
             let area = Area { x: libm::floorf(rect.x * scale) as i32, y: libm::floorf(rect.y * scale) as i32, r: libm::ceilf(rect.right() * scale) as i32, b: libm::ceilf(rect.bottom() * scale) as i32 }.cut(screen);
             if area.empty() { continue }
-            if !cfg!(feature = "headless") && self.held > self.most.max(BUDGET) { self.forget() }
-            self.prepare(&d.frame, area, scale);
-            self.rows(area, &mut put);
-            // Many are only needed for the whole screen.
-            if self.ops.len() > 64 { (self.ops, self.shapes) = Default::default() } else { self.ops.clear() }
-            self.shapes.clear();
-            self.ramps.clear()
+            self.rows(area, &mut put)
         }
     }
 
     fn forget(&mut self) {
+        // It's all made again, which is also what shows which letters are still in use.
+        (self.made, self.laid) = (Vec::new(), None);
         self.corners.clear();
         self.icons.clear();
         self.letters.retain_mut(|l| core::mem::take(&mut l.seen));
@@ -231,42 +235,88 @@ impl Soft {
         self.most = self.held * 3 / 2
     }
 
+    /// Finds what there is in an area, from the top down to whatever covers all of it.
+    fn find(&mut self, all: Small) {
+        self.there.clear();
+        for (of, m) in self.made.iter().enumerate().rev() {
+            if none(both(m.area, all)) { continue }
+            for (i, o) in m.ops.iter().enumerate().rev() {
+                let area = both(o.area, all);
+                if none(area) { continue }
+                // Clear of the corners there's nothing to cut off, and in the middle of a box nothing but its colour.
+                let whole = o.clip == NONE || m.shapes[o.clip as usize].within(area);
+                let plain = match o.what { What::Plain => true, What::Box(b) => { let s = &m.shapes[b as usize]; s.k.line == 0 && s.k.blur == 0 && s.within(area) } _ => false };
+                self.there.push(Piece { of: of as u16, op: i as u16, area, plain, whole });
+                if plain && whole && o.much >= 32 && area == all { return }
+            }
+        }
+    }
+
     fn rows(&mut self, area: Area, put: &mut impl FnMut(usize, usize, &[Pixel])) {
-        let (ops, shapes, ramps, parts, loops) = (&self.ops, &self.shapes[..], &self.ramps[..], &mut self.parts, self.loops);
+        let all = [area.x, area.y, area.r, area.b].map(|v| v as i16);
+        self.find(all);
+        let (there, made, parts, loops) = (&self.there, &self.made, &mut self.parts, self.loops);
         let wide = (area.r - area.x) as usize;
         let row = match &mut self.room { Some(r) => &mut r[..wide], None => { self.row.resize(wide, 0); &mut self.row[..wide] } };
+        // Until some row the same things are in the same places, and if none of them has a shape there, that's one row many times.
+        let (mut until, mut still) = (area.y, false);
         for y in area.y..area.b {
-            // From the top down, what's left of each around what lies over it.
-            let mut over = (0, 0);
-            for (i, op) in ops.iter().enumerate().rev().filter(|(_, o)| y as i16 >= o.area[1] && (y as i16) < o.area[3]) {
-                let (x, r) = (op.area[0] as i32, op.area[2] as i32);
-                if over.0 >= over.1 { parts.push((i, x, r)) } else {
-                    if x < over.0 { parts.push((i, x, r.min(over.0))) }
-                    if r > over.1 { parts.push((i, x.max(over.1), r)) }
-                }
-                if let Some(s) = op.solid(y, shapes) {
-                    // Together if they touch, or else the wider.
-                    if s.0 <= over.1 && over.0 <= s.1 && over.0 < over.1 { over = (over.0.min(s.0), over.1.max(s.1)) } else if s.1 - s.0 > over.1 - over.0 { over = s }
+            let new = y == until;
+            if new {
+                until = area.b;
+                still = true;
+                parts.clear();
+                // From the top down, what's left of each around what lies over it.
+                let mut over = (0, 0);
+                for (i, t) in there.iter().enumerate() {
+                    let (top, end) = (t.area[1] as i32, t.area[3] as i32);
+                    if y >= end { continue }
+                    if y < top { until = until.min(top); continue }
+                    until = until.min(end);
+                    let (m, (x, r)) = (&made[t.of as usize], (t.area[0] as i32, t.area[2] as i32));
+                    let op = &m.ops[t.op as usize];
+                    let mut turns = |s: &Shape| { let (from, to) = (s.area.y + s.k.h, s.area.b - s.k.h); let next = if y < from { from } else if y < to { to } else { i32::MAX }; until = until.min(next); y >= from && y < to };
+                    let middle = t.plain || match op.what { What::Box(b) => turns(&m.shapes[b as usize]), _ => false };
+                    let uncut = t.whole || turns(&m.shapes[op.clip as usize]);
+                    let from = parts.len();
+                    if over.0 >= over.1 { parts.push((i, x, r)) } else {
+                        if x < over.0 { parts.push((i, x, r.min(over.0))) }
+                        if r > over.1 { parts.push((i, x.max(over.1), r)) }
+                    }
+                    still &= parts.len() == from || middle && uncut;
+                    if op.much >= 32 && t.whole && let Some(s) = if t.plain { Some((x, r)) } else { op.solid(middle, (x, r), &m.shapes) } {
+                        // Together if they touch, or else the wider.
+                        if s.0 <= over.1 && over.0 <= s.1 && over.0 < over.1 { over = (over.0.min(s.0), over.1.max(s.1)) } else if s.1 - s.0 > over.1 - over.0 { over = s }
+                    }
                 }
             }
-            for (i, x, r) in parts.drain(..).rev() { ops[i].row(x, y, &mut row[(x - area.x) as usize..(r - area.x) as usize], &mut self.some, loops, (shapes, ramps)) }
+            if new || !still {
+                for &(i, x, r) in parts.iter().rev() {
+                    let (t, row) = (&there[i], &mut row[(x - area.x) as usize..(r - area.x) as usize]);
+                    let m = &made[t.of as usize];
+                    let op = &m.ops[t.op as usize];
+                    if t.plain && t.whole { (loops.fill)(row, op.ink, op.much as u32) } else { op.row((x, y), row, &mut self.some, loops, t.whole, (&m.shapes, &m.ramps)) }
+                }
+            }
             put(area.x as usize, y as usize, row)
         }
     }
 
-    /// Works out everything there is in one area, from the last thing on that covers all of it.
-    fn prepare(&mut self, frame: &Frame, area: Area, scale: f32) {
+    /// Brings what every command comes to up to date with a frame.
+    fn make(&mut self, frame: &Frame, screen: Area, scale: f32) {
         // Everything drawn apart, with where it goes and how much of it shows. `None` leaves it out.
         let mut open: Vec<Option<Place>> = Vec::new();
-        let near = Rect::new(area.x as f32 / scale, area.y as f32 / scale, (area.r - area.x) as f32 / scale, (area.b - area.y) as f32 / scale);
-        let (mut deep, mut first) = (0, None);
-        let from = frame.cmds.iter().rposition(|c| match c.layer.as_deref().copied() { Some(Layer::Open) => { deep -= 1; false } Some(_) => { deep += 1; false } None => deep == 0 && { first = c.hides(near); first.is_some() } }).unwrap_or(0);
-        let mut first = first.unwrap_or(0);
-        for (n, c) in frame.cmds.iter().enumerate().skip(from) {
-            let on = open.last().copied().unwrap_or(Some((0.0, 0.0, 1.0, Clip { rect: Rect::new(-1e6, -1e6, 2e6, 2e6), shape: near, r: 0.0, smooth: 0.0 })));
+        let all = Rect::new(-1e6, -1e6, 2e6, 2e6);
+        // If everything is where it was, all that can differ is what's in a command, and how far that has moved by itself.
+        let still = self.laid.as_ref().is_some_and(|l| Rc::ptr_eq(l, &frame.laid));
+        if !still { self.laid = Some(frame.laid.clone()) }
+        let mut n = 0;
+        for (i, c) in frame.cmds.iter().enumerate() {
+            if still && c.layer.is_none() && self.made.get(n).is_some_and(|m| m.id == c.id && Rc::ptr_eq(&m.items, &c.items) && m.at[..2] == [c.x.to_bits(), c.y.to_bits()]) { n += 1; continue }
+            let on = open.last().copied().unwrap_or(Some((0.0, 0.0, 1.0, Clip { rect: all, shape: all, r: 0.0, smooth: 0.0 })));
             match c.layer.as_deref().copied() {
                 Some(Layer::Open) => {
-                    let end = ending(&frame.cmds, n);
+                    let end = ending(&frame.cmds, i);
                     open.push(match (on, end) {
                         (_, Some(Layer::Mask(_))) | (None, _) => None,
                         (Some((x, y, much, _)), end) => {
@@ -276,20 +326,43 @@ impl Soft {
                     })
                 }
                 Some(_) => { open.pop(); }
-                None => if let Some((x, y, much, within)) = on && c.bounds.at(x, y).intersect(near).area() > 0.0 { self.cmd(c, (x, y, much * c.opacity, within), area, scale, core::mem::take(&mut first)) },
+                None => if let Some(place) = on {
+                    let at = whereabouts(c, &place);
+                    let same = |m: &Made| m.id == c.id && m.at == at && Rc::ptr_eq(&m.items, &c.items);
+                    if !self.made.get(n).is_some_and(|m| same(m)) {
+                        // Mostly it's there still, and what was before it has gone.
+                        let old = (n..self.made.len()).find(|j| self.made[*j].id == c.id).map(|j| self.made.remove(j));
+                        let new = match old { Some(m) if same(&m) => m, old => Box::new(self.cmd(c, place, at, old, screen, scale)) };
+                        self.made.insert(n, new)
+                    }
+                    n += 1
+                }
             }
         }
+        self.made.truncate(n)
     }
 
-    fn cmd(&mut self, c: &Cmd, (dx, dy, much, within): Place, area: Area, scale: f32, first: usize) {
+    /// What a command comes to. Items that are what they were in `old` are taken from there.
+    fn cmd(&mut self, c: &Cmd, (dx, dy, much, within): Place, at: [u32; 26], old: Option<Box<Made>>, screen: Area, scale: f32) -> Made {
+        let mut m = Made { id: c.id, items: c.items.clone(), at, area: [0; 4], ops: Vec::new(), ends: SmallVec::new(), shapes: Vec::new(), ramps: Vec::new() };
+        let mut old = old.filter(|o| o.at == at);
         let snap = |v: f32| libm::roundf(v * scale) as i32;
         let whole = |r: Rect| Area { x: snap(r.x), y: snap(r.y), r: snap(r.right()), b: snap(r.bottom()) };
         let (cx, cy) = (c.x + dx, c.y + dy);
-        let mut inside = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(area);
+        let mut inside = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(screen);
         let round = if c.clip.r > 0.0 { c.clip.at(dx, dy) } else { within };
-        let clip = if round.r > 0.0 { let a = whole(round.shape); self.shape(Corner::new(a, round.r * scale, 0, 0.0), a) } else { NONE };
+        let clip = if round.r > 0.0 { let a = whole(round.shape); self.shape(&mut m, Corner::new(a, round.r * scale, 0, 0.0), a) } else { NONE };
         let much_of = |c: Color| (c.a * much * 32.0 + 0.5) as u32;
-        for (n, item) in c.items.iter().enumerate().skip(first) {
+        for (n, item) in c.items.iter().enumerate() {
+            m.ends.push(m.ops.len() as u16);
+            // Only text takes long enough for that to matter.
+            if matches!(item, Item::Clip(_)) { old = old.filter(|o| o.items.get(n) == Some(item)) }
+            if let (Item::Text { .. }, Some(o)) = (item, &old) && o.items.get(n) == Some(item) {
+                let from = o.ends[n] as usize;
+                let to = o.ends.get(n + 1).map_or(o.ops.len(), |e| *e as usize);
+                m.ops.extend_from_slice(&o.ops[from..to]);
+                continue
+            }
             let (what, at, color) = match item {
                 Item::Clip(rect) => { inside = inside.cut(whole(rect.at(cx, cy))); continue }
                 Item::Box { rect, r, color, stroke, blur, .. } => {
@@ -302,23 +375,23 @@ impl Soft {
                         let k = Corner::new(a, r * scale, line, blur * scale);
                         let a = a.grow(k.spread());
                         if a.cut(inside).empty() { continue }
-                        (What::Box(self.shape(k, a)), a, *color)
+                        (What::Box(self.shape(&mut m, k, a)), a, *color)
                     }
                 }
                 Item::Gradient { rect, r, colors, stroke, .. } => {
                     let a = whole(rect.at(cx, cy));
                     if a.cut(inside).empty() { continue }
                     let k = Corner::new(a, r * scale, if *stroke > 0.0 { snap(*stroke).max(1) } else { 0 }, 0.0);
-                    let shape = self.shape(k, a);
-                    self.ramps.push(ramp(colors, a, shape));
-                    (What::Ramp(self.ramps.len() as u16 - 1), a, Color::rgb(0))
+                    let shape = self.shape(&mut m, k, a);
+                    m.ramps.push(ramp(colors, a, shape));
+                    (What::Ramp(m.ramps.len() as u16 - 1), a, Color::rgb(0))
                 }
                 Item::Fused { shapes, .. } => {
                     for s in shapes {
                         let a = whole(s.rect.at(cx, cy));
                         let k = Corner::new(a, s.r * scale, 0, 0.0);
-                        let what = What::Box(self.shape(k, a));
-                        self.push(what, a.cut(inside), Ink::new(s.color), much_of(s.color), clip, area)
+                        let what = What::Box(self.shape(&mut m, k, a));
+                        m.push(what, a.cut(inside), Ink::new(s.color), much_of(s.color), clip)
                     }
                     continue
                 }
@@ -333,64 +406,40 @@ impl Soft {
                     // Icons are drawn on a grid of 24.
                     let k = size * scale / 24.0;
                     let on = name(2, &[path.as_bytes(), &k.to_bits().to_le_bytes(), &(stroke * scale).to_bits().to_le_bytes()]);
-                    let Some(m) = self.icon(on, || { let p = Path::svg(path, k); if *stroke > 0.0 { p.stroke(stroke * scale) } else { p.fill() } }) else { continue };
-                    let (x, y) = (snap(cx + x) + m.left as i32, snap(cy + y) + m.top as i32);
-                    let a = m.area(x, y);
-                    (What::Mask(m, x as i16, y as i16), a, color.first())
+                    let Some(stamp) = self.icon(on, || { let p = Path::svg(path, k); if *stroke > 0.0 { p.stroke(stroke * scale) } else { p.fill() } }) else { continue };
+                    let (x, y) = (snap(cx + x) + stamp.left as i32, snap(cy + y) + stamp.top as i32);
+                    let a = stamp.area(x, y);
+                    (What::Mask(stamp, x as i16, y as i16), a, color.first())
                 }
                 Item::Text { text, x, y, color, stroke, inks } => {
-                    let at = [cx + x, cy + y, c.clip.rect.y + dy, c.clip.rect.h, much];
-                    let known = self.runs.iter().position(|r| r.id == c.id && r.n == n);
-                    let run = match known {
-                        Some(i) if self.runs[i].at == at && (Rc::ptr_eq(&self.runs[i].items, &c.items) || self.runs[i].items[n] == *item) => i,
-                        _ => {
-                            let top = at[2] - at[1];
-                            let ink = color.first();
-                            let (plain, line) = ((Ink::new(ink), much_of(ink)), whole(Rect::new(at[0], at[1], text.width(), text.height)));
-                            let colors = match color { Paint::Gradient(g) => Some(ramp(g, line, NONE)), _ => None };
-                            let mut spots = Vec::new();
-                            text.glyphs_in(top..top + at[3], |g| {
-                                let (ink, much) = inks.partition_point(|i| i.0 <= g.at).checked_sub(1).map_or(plain, |i| (Ink::new(inks[i].1), much_of(inks[i].1)));
-                                // Letters stand on whole pixels, and halves of them across.
-                                let (halves, y) = (libm::floorf((at[0] + g.x) * scale * 2.0 + 0.5) as i32, snap(at[1] + g.y));
-                                let Some(stamp) = self.letter(&g, g.px * scale, (halves & 1) as u8, stroke * scale) else { return };
-                                let (x, y) = ((halves >> 1) + stamp.left as i32, y + stamp.top as i32);
-                                // A gradient has one colour for each letter, from its middle.
-                                let ink = colors.as_ref().map_or(ink, |r| r.colors[along(r.at, x + stamp.w as i32 / 2 - line.x, y + stamp.h as i32 / 2 - line.y)]);
-                                if let (Ok(x), Ok(y)) = (x.try_into(), y.try_into()) { spots.push(Spot { stamp, x, y, ink, much: much as u8 }) }
-                            });
-                            spots.shrink_to_fit();
-                            let run = Run { id: c.id, items: c.items.clone(), n, at, spots };
-                            // It may only have moved, or say something else now.
-                            if let Some(i) = known { self.runs[i] = run; i } else { self.runs.push(run); self.runs.len() - 1 }
-                        }
-                    };
-                    let spots = core::mem::take(&mut self.runs[run].spots);
-                    for s in &spots {
-                        let a = s.stamp.area(s.x as i32, s.y as i32).cut(inside);
-                        if !a.empty() { self.push(What::Mask(s.stamp.clone(), s.x, s.y), a, s.ink, s.much as u32, clip, area) }
-                    }
-                    self.runs[run].spots = spots;
+                    let (x, y, high) = (cx + x, cy + y, c.clip.rect.h);
+                    let top = c.clip.rect.y + dy - y;
+                    let ink = color.first();
+                    let (plain, line) = ((Ink::new(ink), much_of(ink)), whole(Rect::new(x, y, text.width(), text.height)));
+                    let colors = match color { Paint::Gradient(g) => Some(ramp(g, line, NONE)), _ => None };
+                    text.glyphs_in(top..top + high, |g| {
+                        let (ink, much) = inks.partition_point(|i| i.0 <= g.at).checked_sub(1).map_or(plain, |i| (Ink::new(inks[i].1), much_of(inks[i].1)));
+                        // Letters stand on whole pixels, and halves of them across.
+                        let (halves, y) = (libm::floorf((x + g.x) * scale * 2.0 + 0.5) as i32, snap(y + g.y));
+                        let Some(stamp) = self.letter(&g, g.px * scale, (halves & 1) as u8, stroke * scale) else { return };
+                        let (x, y) = ((halves >> 1) + stamp.left as i32, y + stamp.top as i32);
+                        // A gradient has one colour for each letter, from its middle.
+                        let ink = colors.as_ref().map_or(ink, |r| r.colors[along(r.at, x + stamp.w as i32 / 2 - line.x, y + stamp.h as i32 / 2 - line.y)]);
+                        let a = stamp.area(x, y).cut(inside);
+                        if !a.empty() { m.push(What::Mask(stamp, x as i16, y as i16), a, ink, much, clip) }
+                    });
                     continue
                 }
                 Item::Backdrop { .. } | Item::Image { .. } => continue,
             };
-            self.push(what, at.cut(inside), Ink::new(color), much_of(color), clip, area)
+            m.push(what, at.cut(inside), Ink::new(color), much_of(color), clip)
         }
+        m.ops.shrink_to_fit();
+        m.area = m.ops.iter().map(|o| o.area).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
+        m
     }
 
-    fn push(&mut self, what: What, at: Area, ink: Ink, much: u32, clip: u16, all: Area) {
-        if at.empty() || much == 0 { return }
-        // Clear of the corners there's nothing to cut off, and in the middle of a box nothing but its colour.
-        let within = |i: u16| { let Shape { k, area: a, .. } = &self.shapes[i as usize]; Area { x: a.x + k.w, r: a.r - k.w, ..*a }.holds(at) || Area { y: a.y + k.h, b: a.b - k.h, ..*a }.holds(at) };
-        let clip = if clip != NONE && within(clip) { NONE } else { clip };
-        let what = match what { What::Box(i) if { let k = self.shapes[i as usize].k; k.line == 0 && k.blur == 0 } && within(i) => What::Plain, w => w };
-        // Whatever is under this can't be seen.
-        if matches!(what, What::Plain) && much >= 32 && clip == NONE && at == all { self.ops.clear() }
-        self.ops.push(Op { area: [at.x, at.y, at.r, at.b].map(|v| v as i16), clip, ink, much: much as u8, what })
-    }
-
-    fn shape(&mut self, k: Corner, area: Area) -> u16 {
+    fn shape(&mut self, m: &mut Made, k: Corner, area: Area) -> u16 {
         let data = match self.corners.iter().find(|c| c.0 == k) {
             Some(c) => c.1.clone(),
             None => {
@@ -399,8 +448,8 @@ impl Soft {
                 data
             }
         };
-        self.shapes.push(Shape { data, k, area });
-        self.shapes.len() as u16 - 1
+        m.shapes.push(Shape { data, k, area });
+        m.shapes.len() as u16 - 1
     }
     fn icon(&mut self, on: u64, draw: impl FnOnce() -> Option<Mask>) -> Option<Rc<Stamp>> {
         if let Some(i) = self.icons.iter().find(|i| i.0 == on) { return i.1.clone() }
@@ -435,19 +484,24 @@ fn ending(cmds: &[Cmd], at: usize) -> Option<Layer> {
     }
     None
 }
-impl Cmd {
-    /// Which of its items lets nothing under it show in some part of the screen, if one does.
-    fn hides(&self, near: Rect) -> Option<usize> {
-        // Most aren't even near, which two numbers show.
-        let plain = |i: &Item| matches!(i, Item::Box { rect, r, stroke, blur, color, .. } if *stroke <= 0.0 && *blur <= 0.0 && color.a >= 1.0 && clear(rect.at(self.x, self.y), *r, near));
-        if self.bounds.y > near.y || self.bounds.x > near.x || self.opacity < 1.0 || !self.bounds.holds(near) || !self.clip.rect.holds(near) || self.clip.r > 0.0 && !clear(self.clip.shape, self.clip.r, near) { return None }
-        self.items.iter().take_while(|i| !matches!(i, Item::Clip(_))).position(plain)
+/// All that a command comes to depends on, but for its items, in bits: comparing those takes no arithmetic.
+fn whereabouts(c: &Cmd, (dx, dy, much, within): &Place) -> [u32; 26] {
+    let mut out = [0; 26];
+    let clip = |c: &Clip| [c.rect.x, c.rect.y, c.rect.w, c.rect.h, c.shape.x, c.shape.y, c.shape.w, c.shape.h, c.r, c.smooth];
+    for (o, v) in out.iter_mut().zip([c.x, c.y, c.opacity, *dx, *dy, *much].into_iter().chain(clip(&c.clip)).chain(clip(within))) { *o = v.to_bits() }
+    out
+}
+impl Made {
+    fn push(&mut self, what: What, at: Area, ink: Ink, much: u32, clip: u16) {
+        if !at.empty() && much > 0 { self.ops.push(Op { area: [at.x, at.y, at.r, at.b].map(|v| v as i16), clip, ink, much: much as u8, what }) }
     }
 }
-/// Whether something is in a box, away from its corners.
-fn clear(shape: Rect, r: f32, it: Rect) -> bool {
-    let within = |dx: f32, dy: f32| it.x >= shape.x + dx && it.right() <= shape.right() - dx && it.y >= shape.y + dy && it.bottom() <= shape.bottom() - dy;
-    within(r, 0.0) || r > 0.0 && within(0.0, r)
+impl Shape {
+    /// Whether that's clear of its corners.
+    fn within(&self, at: Small) -> bool {
+        let (Shape { k, area: a, .. }, [x, y, r, b]) = (self, at.map(|v| v as i32));
+        x >= a.x && r <= a.r && y >= a.y && b <= a.b && (x >= a.x + k.w && r <= a.r - k.w || y >= a.y + k.h && b <= a.b - k.h)
+    }
 }
 impl Clip { fn at(self, x: f32, y: f32) -> Self { Clip { rect: self.rect.at(x, y), shape: self.shape.at(x, y), ..self } } }
 
@@ -498,20 +552,17 @@ fn across(data: &[u8], k: Corner, a: Area, x: i32, y: i32, mut each: impl FnMut(
 }
 
 impl Op {
-    /// Where nothing shows through it in a row.
-    fn solid(&self, y: i32, shapes: &[Shape]) -> Option<(i32, i32)> {
-        if self.much < 32 || self.clip != NONE { return None }
-        let (x, r) = match &self.what {
-            What::Plain => return Some((self.area[0] as i32, self.area[2] as i32)),
-            What::Box(i) if { let k = shapes[*i as usize].k; k.line == 0 && k.blur == 0 } => { let Shape { k, area: a, .. } = &shapes[*i as usize]; if y >= a.y + k.h && y < a.b - k.h { (a.x, a.r) } else { (a.x + k.w, a.r - k.w) } }
-            _ => return None
-        };
-        let (x, r) = (x.max(self.area[0] as i32), r.min(self.area[2] as i32));
+    /// Where nothing shows through it in a row between `x` and `r`, for a box, which may be past its corners.
+    fn solid(&self, middle: bool, (x, r): (i32, i32), shapes: &[Shape]) -> Option<(i32, i32)> {
+        let What::Box(i) = self.what else { return None };
+        let Shape { k, area: a, .. } = &shapes[i as usize];
+        if k.line > 0 || k.blur > 0 { return None }
+        let (x, r) = if middle { (x.max(a.x), r.min(a.r)) } else { (x.max(a.x + k.w), r.min(a.r - k.w)) };
         (r > x).then_some((x, r))
     }
-    fn row(&self, x: i32, y: i32, row: &mut [Pixel], some: &mut Vec<u8>, loops: Loops, (shapes, ramps): (&[Shape], &[Ramp])) {
+    fn row(&self, (x, y): (i32, i32), row: &mut [Pixel], some: &mut Vec<u8>, loops: Loops, whole: bool, (shapes, ramps): (&[Shape], &[Ramp])) {
         let (n, all_of) = (row.len(), self.much as u32);
-        let cut = (self.clip != NONE).then(|| &shapes[self.clip as usize]).filter(|s| y < s.area.y + s.k.h || y >= s.area.b - s.k.h);
+        let cut = (!whole).then(|| &shapes[self.clip as usize]).filter(|s| y < s.area.y + s.k.h || y >= s.area.b - s.k.h);
         match &self.what {
             What::Plain if cut.is_none() => (loops.fill)(row, self.ink, all_of),
             What::Mask(m, left, top) if cut.is_none() => {
