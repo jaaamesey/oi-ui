@@ -76,24 +76,34 @@ ui! {
             for o in options key=o { <Radio label={o} on={o == value} disabled={disabled} onClick={|| { value = o; on_change() }} /> }
         </>
 
-    /// A few choices next to each other, all as wide, with what marks the one that's on sliding between them. Writes through to the signal it's given.
+    /// A few choices next to each other, all as wide, with what marks the one that's on sliding between them. It can be dragged along. Writes through to the signal it's given.
     Segments(names: Vec<Str>, value: Str, label: Str = "", on_change: On = || {}) =
         motion := ctx(Motions)
         which := names.iter().position(|n| *n == value).unwrap_or(0) as f32
-        at := ease(which, motion.quick)
-        late := ease(which, motion.lively)
-        <grid h={ctx(Sizes).control + 1.0} pad=1 r=full bg=surface_high role=list label={label} arrows cols={names.len()} rows=1>
+        // Where a finger or the pointer has it, counted in choices.
+        under: f32 := 0.0
+        held := false
+        at := ease(if held { under } else { which }, if held { Motion::from(60) } else { motion.quick })
+        late := ease(if held { under } else { which }, if held { Motion::from(120) } else { motion.lively })
+        near := if held { libm::roundf(under) } else { which } as usize
+        <grid h={ctx(Sizes).control + 1.0} pad=1 r=full bg=surface_high role=list label={label} arrows cols={names.len()} rows=1
+            axis=x onDrag={|d| if d.moved && !names.is_empty() {
+                under = ((d.x.0 - 1.0) / (d.w.0 - 2.0).max(0.1) * names.len() as f32 - 0.5).clamp(0.0, names.len() as f32 - 1.0);
+                held = !d.done;
+                let i = libm::roundf(under) as usize;
+                if d.done && names[i] != value { value = names[i]; on_change() }
+            }}>
             <Mark at={at} late={late} of={names.len()} />
-            for i in 0..names.len() { <Segment i={i} name={names[i]} on={names[i] == value} onClick={|| { value = names[i]; on_change() }} /> }
+            for i in 0..names.len() { <Segment i={i} name={names[i]} on={names[i] == value} lit={i == near} onClick={|| { value = names[i]; on_change() }} /> }
         </>
     /// Its back follows its front, so it stretches on the way like something wet.
     Mark(at: f32, late: f32, of: usize) =
         one := space.w.0 / of.max(1) as f32
         <v col=0 row=0 r=full bg=surface shadow=0.75 dx={at.min(late) * one} w={(1.0 + (at - late).abs()) * one} />
-    Segment(i: usize, name: Str, on: bool, on_click: On) =
+    Segment(i: usize, name: Str, on: bool, lit: bool, on_click: On) =
         (hovered, _pressed, ring, _wash) := use_feel(false)
         <h col={i} row=0 px=3 r=full justify=center role=radio label={name} checked={on} onClick={on_click} hover={hovered} focusRing={ring}
-            ink={if on || hovered { on_surface } else { on_surface_dim }}>
+            ink={if lit || hovered { on_surface } else { on_surface_dim }}>
             <text style=label nowrap>{name}</>
             <FocusRing on={ring} />
         </>

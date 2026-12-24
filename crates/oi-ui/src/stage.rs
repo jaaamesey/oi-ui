@@ -62,6 +62,8 @@ pub struct Stage {
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
+    /// Whether the last finger down went somewhere, and so wasn't after a field it was on.
+    strayed: bool,
     mouse: (f32, f32),
     /// Layers that want to be dealt with first, and what had focus before each.
     traps: Vec<(Rc<El>, Option<Rc<El>>)>,
@@ -104,7 +106,7 @@ impl Stage {
             });
             Stage {
                 scope, window, frame: paint::frame_node(root.clone()), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
+                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, strayed: false, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
             }
         })
     }
@@ -136,7 +138,7 @@ impl Stage {
     /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
     #[cfg(target_family = "wasm")]
     pub(crate) fn tapped_field(&self, x: f32, y: f32) -> bool {
-        self.fling.is_none() && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
+        self.fling.is_none() && !self.strayed && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -224,7 +226,7 @@ impl Stage {
             let clocks = clocks();
             let mut held = clocks.held.borrow_mut();
             held.clear();
-            held.extend(self.focus.iter().chain(self.press.iter().flat_map(|p| p.path.first().into_iter().chain(&p.target))).chain(self.hovered.first()).chain(self.fling.iter().map(|f| &f.el)).cloned());
+            held.extend(self.focus.iter().chain(self.press.iter().flat_map(|p| p.path.first().into_iter().chain(&p.target))).chain(self.hovered.first()).chain(self.fling.iter().flat_map(|f| f.all())).cloned());
         }
         crate::task::run();
         for _ in 0..16 {
@@ -308,7 +310,7 @@ impl Stage {
             p.bar = p.bar.take().filter(|b| alive(&b.el));
             if p.path.is_empty() { self.press = None }
         }
-        if self.fling.as_ref().is_some_and(|f| !alive(&f.el)) { self.fling = None }
+        if self.fling.as_ref().is_some_and(|f| !f.all().iter().all(alive)) { self.fling = None }
     }
 
     pub fn set_focus(&mut self, el: Option<Rc<El>>, ring: bool) {
@@ -364,7 +366,7 @@ impl Stage {
         match e {
             Event::Down { id, x, y, touch, shift } => {
                 if self.press.is_some() { return }
-                self.keyed = false;
+                (self.keyed, self.strayed) = (false, false);
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned() {
                     // What came after it lies over it.
@@ -386,7 +388,7 @@ impl Stage {
                 }
                 let bar = bar.map(|(el, axis)| Bar { el, axis, since: self.now, held: false });
                 // A finger landing on a moving list stops it, and means nothing else.
-                if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| Rc::ptr_eq(e, &f.el))) {
+                if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| f.is_on(e))) {
                     f.catch();
                     self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, bar, drag: None, pull: None, since: self.now, held: false });
                     return
@@ -432,6 +434,7 @@ impl Stage {
                 }
                 let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
                 let by = (x - p.last.0, y - p.last.1);
+                self.strayed |= p.touch && (x - p.x).abs().max((y - p.y).abs()) > 8.0;
                 if let Some(b) = p.bar.as_ref().filter(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, touch, now) } p.last = (x, y); return }
                 if p.held {
                     // With a menu that opened under it, it can go straight on to what it wants there.
@@ -441,11 +444,12 @@ impl Stage {
                 }
                 let across = (x - p.x).abs();
                 let main = if across > (y - p.y).abs() { Axis::X } else { Axis::Y };
-                let el = || p.path.iter().find(|e| scroll::max(e, main) > 0.0);
+                // The other way if nothing goes this one, so long as the finger does.
+                let el = || [main, main.other()].into_iter().filter(|a| *a == main || across.min((y - p.y).abs()) > 8.0).find_map(|a| p.path.iter().find(|e| scroll::max(e, a) > 0.0));
                 let pull = || p.path.iter().find_map(|e| Some(Pulling { on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?, el: e.clone(), axis: main, trail: Vec::new() }));
                 if p.touch && !p.scrolling && across.max((y - p.y).abs()) > 8.0 && let (el, pull) = (el().cloned(), pull()) && (el.is_some() || pull.is_some()) {
                     // The finger is scrolling, so it's no longer pressing anything.
-                    if self.fling.is_none() { self.fling = el.map(Fling::grab) }
+                    if self.fling.is_none() { self.fling = el.map(|el| Fling::grab_at(el, &p.path[0])) }
                     p.pull = pull;
                     p.scrolling = true;
                     p.target = None;
@@ -488,6 +492,7 @@ impl Stage {
                     if let Some(f) = on.and_then(|e| e.style.on_click()) { f.call() }
                     return
                 }
+                if touch && self.strayed && path.iter().find(|e| is_target(e)).is_some_and(|t| t.edit.is_some()) { return }
                 if touch {
                     self.focus_target(&path);
                     if let Some(t) = path.iter().find(|e| is_target(e)).filter(|t| t.edit.is_some()) {
@@ -517,7 +522,7 @@ impl Stage {
                 let by = [dx as f64, dy as f64];
                 if !self.fling.as_ref().is_some_and(|f| f.held) {
                     let path = self.path_at(x, y);
-                    self.fling = path.first().and_then(|e| scroll::under(e, by)).map(Fling::grab)
+                    self.fling = path.first().and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e)))
                 }
                 if let Some(f) = &mut self.fling { f.drag(by, self.now) }
             },

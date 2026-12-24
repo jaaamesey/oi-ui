@@ -208,3 +208,41 @@ fn text_goes_on_gliding_sideways_when_a_finger_lets_go() {
     h.wait(3000.0);
     assert_eq!(start(&h), 0.0);
 }
+#[test]
+fn code_goes_both_ways_at_once() {
+    let line = "a long line that does not fit ".repeat(10) + "\n";
+    let (mut h, ..) = code(&line.repeat(60));
+    let at = |h: &Harness| (start(h), h.get("Code").rect.y);
+    let was = at(&h);
+    h.swipe(300.0, 150.0, -90.0, -110.0);
+    let lifted = at(&h);
+    assert!(lifted.0 < was.0 - 70.0 && lifted.1 < was.1 - 90.0, "{lifted:?}");
+    h.wait(3000.0);
+    let rest = at(&h);
+    assert!(rest.0 < lifted.0 - 40.0 && rest.1 < lifted.1 - 40.0, "{rest:?} after {lifted:?}");
+    // One that lands while it glides stops both.
+    h.swipe(300.0, 150.0, -90.0, -110.0);
+    h.wait(32.0);
+    h.send(Event::Down { id: 1, x: 200.0, y: 100.0, touch: true, shift: false });
+    let held = at(&h);
+    h.wait(300.0);
+    assert_eq!(at(&h), held);
+    h.send(Event::Up { id: 1, x: 200.0, y: 100.0, touch: true });
+    // And so does a wheel or a trackpad.
+    h.send(Event::Wheel { x: 200.0, y: 100.0, dx: 20.0, dy: 30.0 });
+    assert_eq!(at(&h), (held.0 - 20.0, held.1 - 30.0));
+}
+#[test]
+fn a_finger_that_goes_somewhere_is_not_after_the_field() {
+    let (mut h, ..) = code(&"a long line that does not fit ".repeat(10));
+    h.stage.window.update(|w| w.touch = true);
+    // Mostly down, where there's nowhere to go, so it goes sideways as far as the finger did.
+    let was = start(&h);
+    h.swipe(300.0, 20.0, -60.0, 90.0);
+    assert!(start(&h) < was - 40.0);
+    let (mut h, ..) = code("short");
+    h.key("Escape");
+    let before = h.stage.focused().map(|f| f.id);
+    h.swipe(200.0, 20.0, 5.0, 90.0);
+    assert_eq!(h.stage.focused().map(|f| f.id), before);
+}

@@ -109,7 +109,7 @@ ui! {
             <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={tab} />
             if edited { <IconBtn path={BACK} label="Reset {tab}" size=8 onClick={|| source = example(tab)} /> }
             <h w=fill min_w={if wide { 0 } else { 75 }} justify=end gap=2>
-                if !wide { <Tabs names={["Code", "Preview"]} value={view} /> <v w=fill /> }
+                if !wide { <v w=42><segments names={["Code", "Preview"]} value={view} label="Show" /></> <v w=fill /> }
                 <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy link" }} size=8 onClick={on_share} />
                 <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
             </>

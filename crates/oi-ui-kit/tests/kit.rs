@@ -21,6 +21,7 @@ ui! {
         </>
     Dialogs(open: bool) = <v h=fill><btn onClick={|| open = true}>"Delete"</><dialog open={open} title="Sure?"><btn onClick={|| open = false}>"Yes"</></></>
     Toasts(open: bool, n: i32) = <v h=fill><btn onClick={|| n += 1}>"Under"</><toast open={open} text="Saved" ms=1000><btn look=plain onClick={|| n += 10}>"Undo"</></></>
+    Span3(v: Str) = <v pad=4><segments names={["Day", "Week", "Month"]} value={v} label="Span" /></>
     Tips() = <v pad=20 align=start><tip text="Keeps it"><btn>"Save"</></></>
     Shown(v: f32, open: bool) = <v pad=4 gap=4><progress value={v} /><dial value={v} label="Round" /><spinner /><expand title="More" open={open}><text>"Hidden until then"</></><v h=2 role=list label="end" /></>
 }
@@ -389,4 +390,22 @@ fn a_page_is_swiped_back_or_left_where_it_is() {
     assert_eq!(swipe(150.0, 200.0), (1, false), "only from the edge");
     assert_eq!(swipe(10.0, 60.0), (1, false), "not far enough");
     assert_eq!(swipe(10.0, 300.0), (0, true), "and it's as it was left");
+}
+
+#[test]
+fn segments_can_be_dragged_along() {
+    let out = std::rc::Rc::new(std::cell::Cell::new(None));
+    let to = out.clone();
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| { let v = Signal::new(Str::from("Day")); to.set(Some(v)); oi_ui::element::component(Span3::props().v(v)) });
+    let v = out.get().unwrap();
+    let (a, b) = (h.get("Day").rect, h.get("Month").rect);
+    let (y, from, end) = (a.y + a.h / 2.0, a.x + a.w / 2.0, b.x + b.w / 2.0);
+    h.send(Event::Down { id: 1, x: from, y, touch: true, shift: false });
+    for i in 1..=10 { h.wait(16.0); h.send(Event::Move { id: 1, x: from + (end - from) * i as f32 / 10.0, y, touch: true }) }
+    assert_eq!(*v.peek(), "Day");
+    h.send(Event::Up { id: 1, x: end, y, touch: true });
+    assert_eq!(*v.peek(), "Month");
+    // A tap still picks one.
+    h.tap("Week");
+    assert_eq!(*v.peek(), "Week");
 }
