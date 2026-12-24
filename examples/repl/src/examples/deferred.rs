@@ -11,7 +11,7 @@ ui! {
         size := 4.0
         slow := false
         // Goes back and forth for good, unless something holds up the frame.
-        swing := ease_from(0.0, 1.0, Motion::new(|ms| Some(0.5 - (ms / 400.0).cos() / 2.0)))
+        swing := ease_from(0.0, 1.0, Motion::new(|ms| { let t = (ms / 1000.0 % 2.0 - 1.0).abs(); Some(t * t * (3.0 - 2.0 * t)) }))
 
         <page width=120>
             <text role=heading style=headline>"Expensive layout"</>
