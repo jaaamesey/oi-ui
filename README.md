@@ -221,7 +221,7 @@ ui! {
 
 **Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
-**Layout that takes long.** `gradual` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. Later changes only measure again what they affect, and go the same way:
+**Layout that takes long.** `deferred` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. Later changes only measure again what they affect, and go the same way:
 
 ```rust
 use oi_ui::prelude::*;
@@ -230,7 +230,7 @@ ui! {
         slow := false
         <v>
             if slow { <text>"Working on it"</> }
-            <v gradual busy={slow} fallback={<text>"One moment"</>}>
+            <v deferred busy={slow} fallback={<text>"One moment"</>}>
                 for i in 0..rows eager { <text>"Line {i}"</> }
             </>
         </>
@@ -240,7 +240,7 @@ ui! {
 - The `fallback` shows the first time, and when an `if` or `match` directly inside shows something else, unless there's `keepOld`. Otherwise the last picture stays until the new one is done, though it can't be pressed. `busy` says so once that has taken 200 ms.
 - A changing width never makes it start over. It finishes for the width it began with, shows that, and goes again.
 - Other changes can undo what's done. After `deadline=500` milliseconds, if at least half of the work was for nothing, it does the rest in one go and warns. So keep what changes all the time, like a clock, outside. `deadline=0` gives up sooner, and `deadline={f32::INFINITY}` never does.
-- It stops between elements, so one enormous text still takes as long as it takes. A text field that's being typed in should stay outside.
+- It stops between elements, so one enormous text still takes as long as it takes, and so does creating the rows of an `eager` loop. A text field that's being typed in should stay outside.
 - Lists don't need it: they only build what's near the view.
 
 **Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.

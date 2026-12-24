@@ -166,7 +166,7 @@ fn a_failure_nobody_deals_with_is_reported() {
 ui! {
     // Every element takes as long here, and there's time for 160 of them in a frame.
     Report(of: usize, tail: Str = "end", busy: bool, keep = false) =
-        <v gradual keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
+        <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
             for i in 0..of eager { <h><text>"line {i}"</></> }
             <text>{tail}</>
         </>
@@ -236,7 +236,7 @@ fn what_it_was_can_stay_meanwhile() {
 
 #[test]
 fn without_a_fallback_the_one_around_it_waits() {
-    ui! { Around(on: bool) = <v fallback={<text>"Outer"</>}><text>"Heading"</>if on { <v gradual>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! { Around(on: bool) = <v fallback={<text>"Outer"</>}><text>"Heading"</>if on { <v deferred>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
     let on = oi_ui::reactive::root(|| Signal::new(false));
     let mut h = full(move || oi_ui::element::component(Around::props().on(on)));
     on.set(true);
@@ -249,14 +249,14 @@ fn without_a_fallback_the_one_around_it_waits() {
 /// The room it's in changing all the time doesn't have it start over. Every one it finishes shows.
 #[test]
 fn it_keeps_up_with_a_width_that_never_stops_changing() {
-    ui! { Moving(w: f32, busy: bool) = <v w={w}><v gradual busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></> }
+    ui! { Moving(w: f32, busy: bool) = <v w={w}><v deferred busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></> }
     let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
     let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy)));
     frames(&mut h, "line 1");
     let mut seen = Vec::new();
     for i in 0..60 { w.set(60.0 + (i % 20) as f32); h.wait(16.0); assert!(h.find("One moment").is_none()); if h.find("line 1").is_some() { seen.push(h.get("line 1").rect.w) } }
     assert!(seen.len() >= 5, "{seen:?}");
-    assert!(!oi_ui::reactive::warnings().iter().any(|w| w.contains("gradual")));
+    assert!(!oi_ui::reactive::warnings().iter().any(|w| w.contains("deferred")));
     // And it ends up as wide as there's room for.
     h.wait(1000.0);
     assert!(!*busy.peek() && !h.stage.is_dirty());
@@ -264,9 +264,9 @@ fn it_keeps_up_with_a_width_that_never_stops_changing() {
 }
 
 ui! {
-    Words(tail: Str, deadline: f32 = 500) = <v gradual deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
+    Words(tail: Str, deadline: f32 = 500) = <v deferred deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
     // None of it's what it was before.
-    Others(of: Vec<usize>) = <v gradual fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
+    Others(of: Vec<usize>) = <v deferred fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
 }
 /// What it says changing in every frame does, so at some point that's done in one go.
 #[test]
@@ -279,7 +279,7 @@ fn what_undoes_it_in_every_frame_meets_a_deadline() {
     let (soon, usual) = (after(100.0).unwrap(), after(500.0).unwrap());
     assert!((5..12).contains(&soon) && (28..40).contains(&usual), "{soon} {usual}");
     assert_eq!(after(f32::INFINITY), None);
-    assert!(oi_ui::reactive::warnings().iter().any(|w| w.contains("`gradual`")));
+    assert!(oi_ui::reactive::warnings().iter().any(|w| w.contains("`deferred`")));
 }
 
 /// So does its rows being other ones each time, which nothing remembers having measured.
@@ -293,7 +293,7 @@ fn what_is_made_anew_in_every_frame_meets_it_too() {
 /// Two at once both get there, even if the first is never done for long.
 #[test]
 fn one_does_not_keep_another_from_its_turn() {
-    ui! { Both(tail: Str) = <v><Words tail /><v gradual fallback={<text>"Second"</>}>for i in 0..400 eager { <text>"other {i}"</> }</></> }
+    ui! { Both(tail: Str) = <v><Words tail /><v deferred fallback={<text>"Second"</>}>for i in 0..400 eager { <text>"other {i}"</> }</></> }
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     let mut h = full(move || oi_ui::element::component(Both::props().tail(tail)));
     assert!((0..120).any(|i| { tail.set(i.to_string().into()); h.wait(16.0); h.find("other 1").is_some() }));
@@ -302,7 +302,7 @@ fn one_does_not_keep_another_from_its_turn() {
 /// Something else inside, which the last picture would be wrong about.
 #[test]
 fn another_thing_inside_brings_the_fallback_back() {
-    ui! { Tabs(at: i32, keep: bool, busy: bool) = <v gradual keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>match at { 0 => <text>"Home"</>, _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! { Tabs(at: i32, keep: bool, busy: bool) = <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>match at { 0 => <text>"Home"</>, _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
     for keep in [false, true] {
         let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
         let mut h = full(move || oi_ui::element::component(Tabs::props().at(at).keep(keep).busy(busy)));
@@ -326,8 +326,8 @@ fn what_grows_faster_than_it_is_measured_shows_too() {
 
 /// The old page doesn't wait for the size of the next one, as nothing's measured before it's in.
 #[test]
-fn a_page_with_something_gradual_in_it_takes_over() {
-    ui! { Go(at: i32) = <v keepOld>match at { 0 => <text>"Home"</>, _ => <v><v gradual>for i in 0..900 eager { <text>"line {i}"</> }</></> }</> }
+fn a_page_with_something_deferred_in_it_takes_over() {
+    ui! { Go(at: i32) = <v keepOld>match at { 0 => <text>"Home"</>, _ => <v><v deferred>for i in 0..900 eager { <text>"line {i}"</> }</></> }</> }
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Go::props().at(at)));
     at.set(1);
@@ -340,7 +340,7 @@ fn a_page_with_something_gradual_in_it_takes_over() {
 /// Presses that come between two frames all count, even if each changes what's inside.
 #[test]
 fn presses_between_frames_land() {
-    ui! { Count(n: i32) = <v gradual fallback={<text>"One moment"</>}><v role=button label="More" w=20 h=10 onClick={|| n += 1} /><text>"{n} so far"</></> }
+    ui! { Count(n: i32) = <v deferred fallback={<text>"One moment"</>}><v role=button label="More" w=20 h=10 onClick={|| n += 1} /><text>"{n} so far"</></> }
     let n = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Count::props().n(n)));
     // A frame that takes all the time there is.

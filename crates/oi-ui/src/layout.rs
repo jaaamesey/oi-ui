@@ -243,9 +243,9 @@ impl El {
     pub(crate) fn size(self: &Rc<Self>, a: Axis) -> f32 { if a == X { self.w() } else { self.h() } }
 
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
-    /// `gradual` says whether one that isn't measured counts. It doesn't for what's still to go in: only what's in is measured.
-    fn waits(self: &Rc<Self>, gradual: bool) -> bool {
-        if !self.is_ready() { return gradual }
+    /// `deferred` says whether one that isn't measured counts. It doesn't for what's still to go in: only what's in is measured.
+    fn waits(self: &Rc<Self>, deferred: bool) -> bool {
+        if !self.is_ready() { return deferred }
         val(self.style.waiting(), false) | match self.kind {
             Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
             Kind::Text | Kind::Input => self.shaped().pending,
@@ -256,13 +256,13 @@ impl El {
                 fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::Rows(r) => r.built().iter().any(late), Child::El(_) | Child::Fails(..) => false } }
                 let kids = self.children();
                 let ask = kids.0.iter().filter(|k| k.kind != Kind::Img || k.style.fallback().is_none());
-                let any = ask.fold(false, |any, k| k.holds_up(gradual) | any);
+                let any = ask.fold(false, |any, k| k.holds_up(deferred) | any);
                 any || matches!(self.content(), Content::Live(c) if c.iter().any(late))
             }
         }
     }
     /// Whether what's around it has to wait for this, rather than this showing something else meanwhile.
-    fn holds_up(self: &Rc<Self>, gradual: bool) -> bool { self.waits(gradual) && self.style.fallback().is_none() && !self.has_failed() }
+    fn holds_up(self: &Rc<Self>, deferred: bool) -> bool { self.waits(deferred) && self.style.fallback().is_none() && !self.has_failed() }
     /// Whether something that's about to go in here still waits. How long measuring it takes is only known once it's in.
     pub(crate) fn any_waits(kids: &[Child]) -> bool {
         kids.iter().fold(false, |any, c| match c {
@@ -409,7 +409,7 @@ impl El {
             Len::Fit => !main && self.stretches(a, &p) && p.definite(a),
         }
     }
-    /// The width inside, and what it offers. One that's `gradual` has those stay as they are until it's done: see `slow.rs`.
+    /// The width inside, and what it offers. One that's `deferred` has those stay as they are until it's done: see `slow.rs`.
     pub(crate) fn free_room(self: &Rc<Self>) -> (f32, f32) { ((self.w() - self.pad_x()).max(0.0), self.free_w()) }
     fn held(&self) -> Option<(f32, f32)> { *self.slow.as_ref()?.room.it() }
     fn compute_offer_w(self: &Rc<Self>) -> f32 { self.held().map_or_else(|| self.free_w(), |r| r.1) }

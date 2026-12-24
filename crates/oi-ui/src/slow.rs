@@ -1,4 +1,4 @@
-//! Layout that takes more than one frame: `<v gradual>`.
+//! Layout that takes more than one frame: `<v deferred>`.
 //!
 //! What's inside is built and measured a few elements at a time, for a few milliseconds of each frame, and only
 //! shows once all of it has its size. It stays on this thread, and nothing half done is ever drawn. That takes no
@@ -138,7 +138,7 @@ pub(crate) fn run(root: &Rc<El>) {
         // The others get what's left of it.
         let until = stuck.then(|| all(|a| a.until.replace(f64::INFINITY)));
         if stuck && !s.warned.replace(true) {
-            crate::reactive::warn(alloc::format!("`gradual` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.", el.id))
+            crate::reactive::warn(alloc::format!("`deferred` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.", el.id))
         }
         let done = solve(&el, Slot::measured, s) && {
             if was == Phase::Unknown { s.phase.sync(Phase::Widths) }

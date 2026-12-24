@@ -283,7 +283,7 @@ props! { {
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
     // Whether it's measured a bit at a time, and whether what's there stays until what takes its place is ready.
-    gradual: bool, keep_old: bool, deadline: Num,
+    deferred: bool, keep_old: bool, deadline: Num,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
@@ -390,7 +390,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
-    let slow = style.gradual().is_some_and(|g| untrack(|| g.get())).then(|| Box::new(Slow::new()));
+    let slow = style.deferred().is_some_and(|g| untrack(|| g.get())).then(|| Box::new(Slow::new()));
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
