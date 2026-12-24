@@ -14,6 +14,9 @@ pub struct Window {
     pub dark: bool, pub reduced_motion: bool,
     /// Whether it was a finger that last pointed at something, rather than a mouse or trackpad.
     pub touch: bool,
+    /// How many screens of a long list are built past what shows, on either side of it. Less of them takes less memory, and more of
+    /// the work is done while scrolling.
+    pub ahead: f32,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,
     /// Where the app is, for making links to it: this, `#` and a route. Empty in a window.
@@ -21,7 +24,7 @@ pub struct Window {
 }
 impl Default for Window {
     fn default() -> Self {
-        Window { w: 800.0, h: 600.0, scale: 1.0, ui_scale: 1.0, text_scale: 1.0, safe: [0.0; 4], dark: false, reduced_motion: false, touch: false, route: "".into(), address: "".into() }
+        Window { w: 800.0, h: 600.0, scale: 1.0, ui_scale: 1.0, text_scale: 1.0, safe: [0.0; 4], dark: false, reduced_motion: false, touch: false, ahead: 1.0, route: "".into(), address: "".into() }
     }
 }
 
@@ -38,7 +41,7 @@ macro_rules! fields {
 pub(crate) struct Live;
 impl Live {
     fn signal() -> Signal<Window> { Window::signal() }
-    fields!(w: f32, h: f32, reduced_motion: bool, touch: bool);
+    fields!(w: f32, h: f32, reduced_motion: bool, touch: bool, ahead: f32);
     /// Scales apply to everything, so rather than have everything subscribe, a change solves the layout again.
     pub fn scale() -> f32 { SCALES.with(Cell::get)[0] }
     pub fn text_scale() -> f32 { SCALES.with(Cell::get)[2] }

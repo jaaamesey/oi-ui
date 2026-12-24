@@ -754,7 +754,8 @@ impl Stage {
             let after = from.and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id))).map_or(0, |i| i + 1);
             let found = all[after..].iter().chain(if self.lets_out && self.trap().is_none() { &[] } else { &all[..after] }).find(|s| match s { Stop::El(e) => is_focusable(e) && self.can_tab(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
             let (list, rows) = match found { Stop::El(e) => return Some(e.clone()), Stop::Rows(l, r) => (l, r) };
-            let some = rows.len().min(16);
+            // Mostly the first one has something, so it starts with that.
+            let some = rows.len().min(list.tried.get().clamp(1, 16));
             let new = if back { rows.end - some..rows.end } else { rows.start..rows.start + some };
             let old = list.wanted();
             // Carries on where the last few ended, and lets go of those if it's somewhere else.

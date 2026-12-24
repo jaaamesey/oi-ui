@@ -24,6 +24,7 @@
 //! use oi_ui::prelude::*;
 //! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget { <v label="{i}" /> }</> }
 //! ```
+use crate::window::Live;
 use crate::{animate::clocks, element::*, grid::{Arrange, Ask as To, Cell as Tile, Kid, Room}, layout::{Axis, Skip, ends, px}, window::Window, list::{Each, Row}, reactive::*, scroll};
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::{Rc, Weak}, vec::Vec};
 use core::{cell::{Cell, OnceCell, RefCell}, cmp::Ordering, ops::Range};
@@ -135,7 +136,10 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
 /// How far past the view rows are built, and how much further than the view they're kept. A screen more on every side when it
 /// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
 /// drawn, and the rest is for screen readers.
-fn spare(view: f64, both: bool) -> (f64, f64) { if both { (16.0, view / 2.0) } else { (view, view * 2.0) } }
+fn spare(view: f64, both: bool) -> (f64, f64) {
+    let ahead = if both { 0.0 } else { Live::ahead() as f64 };
+    ((view * ahead).max(16.0), view * (ahead * 2.0).max(0.5))
+}
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
 #[derive(Default)]
