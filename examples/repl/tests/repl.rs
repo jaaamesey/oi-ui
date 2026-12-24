@@ -136,7 +136,7 @@ mod examples {
             )*
         }
     } }
-    all!(counter "Counter" "Double", todos "Todos" "Buy milk", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest");
+    all!(counter "Counter" "Double", todos "Todos" "Buy milk", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest", deferred "Deferred" "Expensive layout");
 }
 
 #[test]

@@ -239,9 +239,11 @@ ui! {
 
 - The `fallback` shows the first time, and when an `if` or `match` directly inside shows something else, unless there's `keepOld`. Otherwise the last picture stays until the new one is done, though it can't be pressed. `busy` says so once that has taken 200 ms.
 - A changing width never makes it start over. It finishes for the width it began with, shows that, and goes again.
-- Other changes can undo what's done. After `deadline=500` milliseconds, if at least half of the work was for nothing, it does the rest in one go and warns. So keep what changes all the time, like a clock, outside. `deadline=0` gives up sooner, and `deadline={f32::INFINITY}` never does.
+- Other changes can undo what's done. If at least half of the work was for nothing, at some point it does the rest in one go and warns: after 500 ms while only the `fallback` shows, or 5 seconds while the last picture does. `deadline=1000` sets that yourself, in milliseconds, and `deadline={f32::INFINITY}` never gives up. So keep what changes all the time, like a clock, outside.
 - It stops between elements, so one enormous text still takes as long as it takes, and so does creating the rows of an `eager` loop. A text field that's being typed in should stay outside.
 - Lists don't need it: they only build what's near the view.
+
+[Try it](https://jaaamesey.github.io/oi-ui/repl/) under Deferred, with a switch to see the difference.
 
 **Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.
 

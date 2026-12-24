@@ -27,6 +27,9 @@ use core::cell::{Cell, RefCell};
 const SLICE: f64 = 8.0;
 /// Milliseconds after which something that keeps changing is done in one go, unless `deadline` says otherwise.
 const PATIENCE: f64 = 500.0;
+/// The same while the last picture shows. Being late with the next is better than holding up everything else for it: someone
+/// dragging a slider changes this in every frame, and stops soon enough.
+const LATE: f64 = 5000.0;
 /// How much longer its slices get for every millisecond past that, if it changed at all: more may come in than fits in one.
 const MORE: f64 = 1.0 / 32.0;
 /// Milliseconds before `busy` says that what still shows is out of date. A spinner for less than that only flickers.
@@ -131,7 +134,7 @@ pub(crate) fn run(root: &Rc<El>) {
             s.since.set(now);
             s.fixed.set(false);
         }
-        let waited = now - s.since.get() - el.style.deadline().map_or(PATIENCE, |d| untrack(|| d.get()).0 as f64);
+        let waited = now - s.since.get() - el.style.deadline().map_or(if untrack(|| el.keeps()) { LATE } else { PATIENCE }, |d| untrack(|| d.get()).0 as f64);
         let slice = clock() + SLICE + if s.vain.get() > 0.0 { waited.max(0.0) * MORE } else { 0.0 };
         all(|a| { a.until.get_or_insert(slice); });
         let stuck = s.is_stuck(waited);

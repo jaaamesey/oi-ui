@@ -225,7 +225,7 @@ try {
   if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
     const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
     const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`, 2400);
-    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"]]) {
+    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Deferred", "Line 0"]]) {
       await page.getByRole("radio", { name, exact: true }).click({ force: true });
       await says(what);
     }

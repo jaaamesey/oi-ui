@@ -566,7 +566,7 @@ fn send(e: Event) {
         if let Some(t) = crate::copied() && let Ok(done) = write_text(&t) { wasm_bindgen_futures::spawn_local(async { let _ = JsFuture::from(done).await; }) }
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.
-        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() { h.sync(now()) } else { h.sync_focus() }
+        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() && !h.stage.is_scrolling() { h.sync(now()) } else { h.sync_focus() }
         if h.stage.is_dirty() { schedule() }
     });
     fetch_wanted();
@@ -589,8 +589,10 @@ fn frame(t: f64) {
         // Describing every step of a movement would cost more than drawing it.
         // A wheel moves in steps, each of which looks like the last.
         let wheeling = t - h.wheeled < 120.0;
+        // A finger that rests a moment isn't done either.
+        let held = h.stage.is_scrolling();
         // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
-        if !(moving || wheeling) || !wheeling && !h.stage.is_scrolling() && t - h.synced.0 > 150.0 { h.sync(t) }
+        if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) { h.sync(t) }
         if moving { return schedule() }
         if wheeling { after(130) }
         // Idle, apart from a blinking caret.

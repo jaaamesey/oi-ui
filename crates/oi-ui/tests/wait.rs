@@ -266,7 +266,7 @@ fn it_keeps_up_with_a_width_that_never_stops_changing() {
 ui! {
     Words(tail: Str, deadline: f32 = 500) = <v deferred deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
     // None of it's what it was before.
-    Others(of: Vec<usize>) = <v deferred fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
+    Others(of: Vec<usize>) = <v deferred deadline=500 fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
 }
 /// What it says changing in every frame does, so at some point that's done in one go.
 #[test]
@@ -280,6 +280,17 @@ fn what_undoes_it_in_every_frame_meets_a_deadline() {
     assert!((5..12).contains(&soon) && (28..40).contains(&usual), "{soon} {usual}");
     assert_eq!(after(f32::INFINITY), None);
     assert!(oi_ui::reactive::warnings().iter().any(|w| w.contains("`deferred`")));
+}
+
+/// Dragging a slider holds nothing up: what it was stays, for up to five seconds.
+#[test]
+fn what_shows_already_is_given_longer() {
+    let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
+    ui! { Usual(tail: Str) = <v deferred fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</> }
+    let mut h = full(move || oi_ui::element::component(Usual::props().tail(tail)));
+    frames(&mut h, "line 1 has");
+    let took = (0..400).position(|i| { tail.set(i.to_string().into()); h.wait(16.0); assert!(h.find("One moment").is_none()); h.find(&format!("line 1{i} has")).is_some() }).unwrap();
+    assert!((300..330).contains(&took), "{took}");
 }
 
 /// So does its rows being other ones each time, which nothing remembers having measured.
