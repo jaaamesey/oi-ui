@@ -429,14 +429,13 @@ impl Cursor<'_> {
         let (mut open, mut end) = (0, self.at);
         while let Some(token) = self.tokens.get(end) {
             let is_arrow = end > self.at && matches!(&self.tokens[end - 1], TokenTree::Punct(p) if p.as_char() == '-');
-            match token {
-                TokenTree::Punct(p) => match p.as_char() {
+            if let TokenTree::Punct(p) = token {
+                match p.as_char() {
                     ',' | '=' if open == 0 => break,
                     '<' => open += 1,
                     '>' if !is_arrow => open -= 1,
                     _ => {}
-                },
-                _ => {}
+                }
             }
             end += 1
         }
