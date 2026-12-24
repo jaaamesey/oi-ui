@@ -11,35 +11,73 @@ ui! {
         </>
     Own() =
         far := 0.0
-        <v w=10 h=10 bg="#ff0000" motion={over(100, |t| t)} enter={|t| Pose::new().fade(t)} leave={|t| Pose::new().fade(t).shift(far, 0)} />
+        <v
+            w=10
+            h=10
+            bg="#ff0000"
+            motion={over(100, |t| t)}
+            enter={|t| Pose::new().fade(t)}
+            leave={|t| Pose::new().fade(t).shift(far, 0)}
+        />
 
     /// Two places for the same thing.
     Hero(open: bool, r: Num = Num(0.0)) =
         <v w=100 h=100 bg="#000000" on={open} motion={over(100, |t| t)}>
-            if open { <v shared="it" w=80 h=80 r={r} bg="#0000ff" onClick={|| open = false} label="big" role=button /> }
-            else { <v h=50 /> <v shared="it" w=20 h=20 bg="#ff0000" onClick={|| open = true} label="small" role=button /> }
+            if open {
+                <v shared="it" w=80 h=80 r={r} bg="#0000ff" onClick={|| open = false} label="big" role=button />
+            } else {
+                <v h=50 />
+                <v shared="it" w=20 h=20 bg="#ff0000" onClick={|| open = true} label="small" role=button />
+            }
         </>
 
     /// Pages that a finger pushes along.
     Pages(page: i32, t: Num, keep: bool) =
-        <v w=100 h=100 on={page} t={t} keep={keep} enter={|t| Pose::new().slide(1 - t, 0)} leave={|t| Pose::new().slide(t - 1, 0)}>
-            if page == 0 { <v w=100 h=100 bg="#ff0000"><Count /></> } else { <v w=100 h=100 bg="#00ff00" /> }
+        <v
+            w=100
+            h=100
+            on={page}
+            t={t}
+            keep={keep}
+            enter={|t| Pose::new().slide(1 - t, 0)}
+            leave={|t| Pose::new().slide(t - 1, 0)}
+        >
+            if page == 0 {
+                <v w=100 h=100 bg="#ff0000">
+                    <Count />
+                </>
+            } else {
+                <v w=100 h=100 bg="#00ff00" />
+            }
         </>
     Count() =
         n := 0
         <v onClick={|| n = n + 1} label="{n} times" role=button w=10 h=10 />
 
     Shown(pose: Pose) =
-        <v w=fill h=fill bg="#000000"><v w=50 h=20 dx=25 dy=40 bg="#ffffff" pose={pose} /></>
+        <v w=fill h=fill bg="#000000">
+            <v w=50 h=20 dx=25 dy=40 bg="#ffffff" pose={pose} />
+        </>
 
     Order(items: Vec<i32>) =
         <v w=100 on={items} motion={over(100, |t| t)} bg="#000000">
-            for i in items key=i { <v shared="row{i}" h=10 w=fill bg={if i == 1 { Color::rgb(0xff0000) } else { Color::rgb(0x0000ff) }} /> }
+            for i in items key=i {
+                <v shared="row{i}" h=10 w=fill bg={if i == 1 { Color::rgb(0xff0000) } else { Color::rgb(0x0000ff) }} />
+            }
         </>
 
     Feed(items: Vec<i32>) =
         <v w=100 h=100 scroll bg="#000000">
-            for i in items key=i { <v h=20 w=fill bg="#ff0000" motion={over(100, |t| t)} enter={|t| Pose::new().fade(t)} leave={|t| Pose::new().fade(t)} /> }
+            for i in items key=i {
+                <v
+                    h=20
+                    w=fill
+                    bg="#ff0000"
+                    motion={over(100, |t| t)}
+                    enter={|t| Pose::new().fade(t)}
+                    leave={|t| Pose::new().fade(t)}
+                />
+            }
         </>
 }
 

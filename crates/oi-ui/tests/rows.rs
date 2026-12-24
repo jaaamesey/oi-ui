@@ -42,7 +42,9 @@ ui! {
     Feed(items: List<Item>, to: Option<usize> = None, eager = false, forget = false, more: On = || {}) =
         <v scroll h=fill onNearEnd={more}>
             <text>"Above"</>
-            <v pad=2 gap=2>for item in items key=item.id eager={eager} forget={forget} reveal={to} { <Row item /> }</>
+            <v pad=2 gap=2>
+                for item in items key=item.id eager={eager} forget={forget} reveal={to} { <Row item /> }
+            </>
             <text>"Below"</>
         </>
     Row(item: Item) =
@@ -54,7 +56,10 @@ ui! {
             <text>{"word ".repeat(item.words)}</>
             if open { <v h=20 /> }
         </>
-    Fields(n: usize) = <v scroll h=fill>for i in 0..n { <Field i /> }</>
+    Fields(n: usize) =
+        <v scroll h=fill>
+            for i in 0..n { <Field i /> }
+        </>
     Field(i: usize) =
         said := Str::from(i.to_string())
         <input value={said} label="Field {i}" />
@@ -66,15 +71,40 @@ ui! {
         </>
     Sections(n: usize) =
         <v scroll h=fill>
-            for s in 0..n { <v><text role=heading>"Part {s}"</> for i in 0..40 { <v role=listitem label="{s}.{i}" h={5 + i % 3} /> }</> }
+            for s in 0..n {
+                <v>
+                    <text role=heading>"Part {s}"</>
+                    for i in 0..40 { <v role=listitem label="{s}.{i}" h={5 + i % 3} /> }
+                </>
+            }
         </>
-    Strip(n: usize) = <h scroll h=30 w=fill align=stretch>for i in 0..n w={10 + i % 3 * 5} { <v role=listitem label="{i}" /> }</>
-    Loose(n: usize) = <h scroll h=30 w=fill>for i in 0..n { <v role=listitem label="{i}" w={10 + i % 3 * 5} h=10 /> }</>
-    Menu(n: usize) = <v h=fill align=start><v scroll max_h=50>for i in 0..n { <v role=listitem label="{i}" w=30 h=10 /> }</></>
-    Centred(n: usize) = <v scroll h=fill justify=center>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
-    Widest(n: usize) = <v scroll h=fill align=start><v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</></>
+    Strip(n: usize) =
+        <h scroll h=30 w=fill align=stretch>
+            for i in 0..n w={10 + i % 3 * 5} { <v role=listitem label="{i}" /> }
+        </>
+    Loose(n: usize) =
+        <h scroll h=30 w=fill>
+            for i in 0..n { <v role=listitem label="{i}" w={10 + i % 3 * 5} h=10 /> }
+        </>
+    Menu(n: usize) =
+        <v h=fill align=start>
+            <v scroll max_h=50>
+                for i in 0..n { <v role=listitem label="{i}" w=30 h=10 /> }
+            </>
+        </>
+    Centred(n: usize) =
+        <v scroll h=fill justify=center>
+            for i in 0..n { <v role=listitem label="{i}" h=10 /> }
+        </>
+    Widest(n: usize) =
+        <v scroll h=fill align=start>
+            <v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</>
+        </>
     Everything(n: usize) = <v h=fill>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
-    Twice() = <v scroll h=fill>for i in [1, 2, 2] key=i { <text>"Number {i}"</> }</>
+    Twice() =
+        <v scroll h=fill>
+            for i in [1, 2, 2] key=i { <text>"Number {i}"</> }
+        </>
 }
 
 fn window(w: f32, h: f32) -> Window {

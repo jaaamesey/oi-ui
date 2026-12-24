@@ -17,14 +17,28 @@ fn w(w: f32) -> Window {
 
 ui! {
     /// It fills its cell, whatever that is.
-    Box(n: usize, tall = 5) = <v role=listitem label="{n}"><v h={tall} /></>
+    Box(n: usize, tall = 5) =
+        <v role=listitem label="{n}">
+            <v h={tall} />
+        </>
 
-    Even() = <grid cols=3 gap=5>for n in 0..5 { <Box n /> }</>
+    Even() =
+        <grid cols=3 gap=5>
+            for n in 0..5 { <Box n /> }
+        </>
     Mixed() =
         <grid cols={(20, fill, fr(2), fit)} rows={each(10)}>
-            <Box n=0 /><Box n=1 /><Box n=2 /><v role=listitem label="3"><v w=15 /></>
+            <Box n=0 />
+            <Box n=1 />
+            <Box n=2 />
+            <v role=listitem label="3">
+                <v w=15 />
+            </>
         </>
-    Many() = <grid cols={at_least(30)} gap=2>for n in 0..6 { <Box n /> }</>
+    Many() =
+        <grid cols={at_least(30)} gap=2>
+            for n in 0..6 { <Box n /> }
+        </>
     /// The shape of a page.
     Areas() =
         <grid cols={(20, fill)} rows={(10, fill, 5)} h=fill>
@@ -46,16 +60,43 @@ ui! {
             <v w=10 h=5 place=center role=listitem label="mid" />
         </>
     /// As wide as what's in it, and squeezed when there's no room.
-    Hugs() = <v align=start><grid cols={(fit, fit)} gap=2 role=list label="hug"><text nowrap>"some words"</><text>"quite a few more words that can wrap"</></></>
-    Rooms() = <grid cols={(10, fill)} rows={each(10)}><v><Says /></><v><Says /></></>
+    Hugs() =
+        <v align=start>
+            <grid cols={(fit, fit)} gap=2 role=list label="hug">
+                <text nowrap>"some words"</>
+                <text>"quite a few more words that can wrap"</>
+            </>
+        </>
+    Rooms() =
+        <grid cols={(10, fill)} rows={each(10)}>
+            <v><Says /></>
+            <v><Says /></>
+        </>
     Says() = <text>"room {space.w:.0} by {space.h:.0}"</>
 
-    Ours() = <layout by={Stairs { step: 10.0 }} role=list label="stairs">for n in 0..3 { <Box n /> }</>
+    Ours() =
+        <layout by={Stairs { step: 10.0 }} role=list label="stairs">
+            for n in 0..3 { <Box n /> }
+        </>
 }
 
 ui! {
-    Bricks() = <layout by={masonry} gap=2 role=list label="wall">for tall in [10, 4, 4, 3, 5] { <Box n={tall as usize} tall /> }<Box n=0 tall={space.w.0 as i32 / 7} /></>
-    Laid(width: f32) = <v align=start w={width}><layout by={|ask: &Ask| ask.kids.iter().map(|k| Cell::new(0.0, k.most())).collect::<Vec<_>>()} role=list label="pile"><Box n=1 /><v w=12 h=7 /></></>
+    Bricks() =
+        <layout by={masonry} gap=2 role=list label="wall">
+            for tall in [10, 4, 4, 3, 5] { <Box n={tall as usize} tall /> }
+            <Box n=0 tall={space.w.0 as i32 / 7} />
+        </>
+    Laid(width: f32) =
+        <v align=start w={width}>
+            <layout
+                by={|ask: &Ask| ask.kids.iter().map(|k| Cell::new(0.0, k.most())).collect::<Vec<_>>()}
+                role=list
+                label="pile"
+            >
+                <Box n=1 />
+                <v w=12 h=7 />
+            </>
+        </>
 }
 /// Two columns, each child in the shorter one.
 fn masonry(ask: &Ask) -> Vec<Cell> {

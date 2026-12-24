@@ -11,14 +11,19 @@ ui! {
         at := 0usize
         // The arrows go around the letters, and past the first and last row on to whatever is before or after the field.
         press := |k: Key| {
-            if !typing() || k.shift { return }
+            if !typing() || k.shift {
+                return;
+            }
             let to = match &*k.key {
                 "ArrowLeft" => at / ACROSS * ACROSS + (at + ACROSS - 1) % ACROSS,
                 "ArrowRight" => at / ACROSS * ACROSS + (at + 1) % ACROSS,
                 "ArrowUp" if at >= ACROSS => at - ACROSS,
                 "ArrowDown" if at < ACROSS * 2 => at + ACROSS,
-                "Enter" => { insert(&KEYS[at / ACROSS][at % ACROSS..][..1]); at }
-                _ => return
+                "Enter" => {
+                    insert(&KEYS[at / ACROSS][at % ACROSS..][..1]);
+                    at
+                }
+                _ => return,
             };
             at = to;
             k.take()
@@ -26,7 +31,9 @@ ui! {
 
         <provide {Material::plain()}>
             <v h=fill bg=background onKey={press}>
-                <v h=fill w=fill clip><todomvc::App window /></>
+                <v h=fill w=fill clip>
+                    <todomvc::App window />
+                </>
                 if typing() { <Keys at /> }
             </>
         </>
@@ -36,7 +43,12 @@ ui! {
         pal := ctx(Palette)
         on := at % ACROSS * (1 + GAP.len())
         <v w=fill py=1 bg=surface align=center>
-            <text wrap=false style=body color=on_surface_faint inks={[(on, pal.primary), (on + 1, pal.on_surface_faint)]}>
+            <text
+                wrap=false
+                style=body
+                color=on_surface_faint
+                inks={[(on, pal.primary), (on + 1, pal.on_surface_faint)]}
+            >
                 {spread(KEYS[at / ACROSS])}
             </>
         </>

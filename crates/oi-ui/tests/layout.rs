@@ -43,13 +43,25 @@ ui! {
 
     /// The case that starts arguments: a fill inside something that fits its content.
     Pill =
-        <h align=start>
-            <v pad=2><text w=fill>"Hello"</></>
-        </>
+        <h align=start><v pad=2><text w=fill>"Hello"</></></>
 
-    Clamped = <h w=100><v w=fill max_w=10 h=1 /><v w=fill min_w=60 h=1 /><v w=fill h=1 /></>
-    Squeezed = <h w=60 gap=0><v w=20 h=1 /><text>"one two three four five six seven eight nine ten"</></>
-    Wrapped = <h wrap w=50 gap=1><v w=20 h=4 /><v w=20 h=6 /><v w=20 h=5 /></>
+    Clamped =
+        <h w=100>
+            <v w=fill max_w=10 h=1 />
+            <v w=fill min_w=60 h=1 />
+            <v w=fill h=1 />
+        </>
+    Squeezed =
+        <h w=60 gap=0>
+            <v w=20 h=1 />
+            <text>"one two three four five six seven eight nine ten"</>
+        </>
+    Wrapped =
+        <h wrap w=50 gap=1>
+            <v w=20 h=4 />
+            <v w=20 h=6 />
+            <v w=20 h=5 />
+        </>
 }
 
 macro_rules! mount {
@@ -129,7 +141,13 @@ ui! {
         </>
     A =
         tall := space.h > 100
-        <text nowrap>{if tall { "narrow" } else { "a very very very very very wide line of text that widens the column" }}</>
+        <text nowrap>
+            {if tall {
+                "narrow"
+            } else {
+                "a very very very very very wide line of text that widens the column"
+            }}
+        </>
 }
 
 #[test]
@@ -172,7 +190,11 @@ ui! {
     Many(window: Window) =
         rows := (0..200).map(|i| i).collect::<Vec<i32>>()
         <v>
-            for r in rows { <h px=2 py=1><text>"row {r}"</></> }
+            for r in rows {
+                <h px=2 py=1>
+                    <text>"row {r}"</>
+                </>
+            }
             <text>{if window.dark { "dark" } else { "light" }}</>
         </>
 }
@@ -250,7 +272,9 @@ ui! {
     Field =
         text := ""
         focused := true
-        <v w=100 h=20><input value={text} focus={focused} w=fill h=10 /></>
+        <v w=100 h=20>
+            <input value={text} focus={focused} w=fill h=10 />
+        </>
 }
 
 /// Events settle the graph themselves, so the stage has to remember that the picture is still old.
@@ -268,7 +292,13 @@ fn typing_asks_for_a_frame_and_the_caret_blinks() {
 
 ui! {
     /// An ordinary responsive grid: cards share each line, and what's in them depends on their width.
-    Grid = <h wrap w=100 gap=2><v w=45%><Tile /></><v w=45%><Tile /></><v w=fill min_w=60 h=5 /><v w=fill min_w=30 h=5 /></>
+    Grid =
+        <h wrap w=100 gap=2>
+            <v w=45%><Tile /></>
+            <v w=45%><Tile /></>
+            <v w=fill min_w=60 h=5 />
+            <v w=fill min_w=30 h=5 />
+        </>
     Tile =
         <text nowrap>{if space.w > 40 { "a tile with plenty of room" } else { "tile" }}</>
 }
@@ -288,7 +318,11 @@ fn a_wrapping_row_shares_its_lines_and_its_tiles_can_ask_how_wide_they_are() {
 
 ui! {
     /// Asking for room from an effect, while the interface is still being put together.
-    Logged = <h w=fill><v w=fill><Logger /></><v w=100 /></>
+    Logged =
+        <h w=fill>
+            <v w=fill><Logger /></>
+            <v w=100 />
+        </>
     Logger =
         seen := 0.0
         effect(|| seen = space.w.0)
@@ -297,16 +331,35 @@ ui! {
     /// The wrong way round: whether there's room depends on what's shown, which depends on that.
     Dithering =
         compact := false
-        <h w=fill h=5><v w=fill><Meter compact={compact} /></><text nowrap>{if compact { "x" } else { "a long label that takes up a great deal of room in the row" }}</></>
+        <h w=fill h=5>
+            <v w=fill><Meter compact={compact} /></>
+            <text nowrap>
+                {if compact {
+                    "x"
+                } else {
+                    "a long label that takes up a great deal of room in the row"
+                }}
+            </>
+        </>
     Meter(compact: bool) =
         effect(|| compact = space.w < 120)
         <text nowrap>"m"</>
 
     /// Nothing here bends, so what's left of the height is plain.
-    Panel = <h h=fill align=start><v h=fill><icon path="M0 0 L1 1" size=5 /><text nowrap>"A few words"</><v h=fill><Body /></></></>
+    Panel =
+        <h h=fill align=start>
+            <v h=fill>
+                <icon path="M0 0 L1 1" size=5 />
+                <text nowrap>"A few words"</>
+                <v h=fill><Body /></>
+            </>
+        </>
     Body = <text nowrap>{if space.h > 100 { "tall" } else { "short" }}</>
 
-    Page = <v scroll h=fill><Screenful /></>
+    Page =
+        <v scroll h=fill>
+            <Screenful />
+        </>
     Screenful = <v min_h={space.h}><text>"page"</></>
 }
 
@@ -340,7 +393,13 @@ fn room_is_known_wherever_nothing_bends_and_inside_a_scroller() {
 }
 
 ui! {
-    Filled(rows: u32) = <v scroll h=fill><v h=10 /><v h=fill label="Rest" role=button>for r in 0..rows { <v h=10 /> }</></>
+    Filled(rows: u32) =
+        <v scroll h=fill>
+            <v h=10 />
+            <v h=fill label="Rest" role=button>
+                for r in 0..rows { <v h=10 /> }
+            </>
+        </>
 }
 #[test]
 fn a_fill_in_a_scroller_takes_the_rest_of_the_view_or_more() {
@@ -360,7 +419,13 @@ fn a_fill_in_a_scroller_takes_the_rest_of_the_view_or_more() {
 /// Sizes sign up for what they read, and only for what they read the last time.
 #[test]
 fn a_size_forgets_what_it_no_longer_reads() {
-    ui! { Either(first: bool, a: Num, b: Num) = <h w=100 h=10><v w={if first { Len::U(a.0) } else { Len::U(b.0) }} h=1 /><v w=fill h=1 /></> }
+    ui! {
+        Either(first: bool, a: Num, b: Num) =
+            <h w=100 h=10>
+                <v w={if first { Len::U(a.0) } else { Len::U(b.0) }} h=1 />
+                <v w=fill h=1 />
+            </>
+    }
     let (first, a, b) = oi_ui::reactive::root(|| (Signal::new(true), Signal::new(Num(10.0)), Signal::new(Num(20.0))));
     let mut h = show(800.0, 600.0, move || {
         oi_ui::element::component(Either::props().first(first).a(a).b(b))
@@ -387,9 +452,26 @@ ui! {
         <v h=fill scroll>
             if kind == 0 { <input focus={focused} value={text} placeholder="What needs doing?" w=75 /> }
             if kind == 1 { <input focus={focused} value={text} multiline w=30 /> }
-            if kind == 2 { <v r=4 clip pad=2 bg="#eeeeee"><input focus={focused} value={text} w=20 /></> }
-            if kind == 3 { <v h=40><v h=20 scroll><input focus={focused} value={text} multiline w=30 /><v h=50 /></></> }
-            if kind == 4 { <layer align=center justify=center><v pad=4 r=4 bg="#ffffff" shadow=2><input focus={focused} value={text} placeholder="Name" w=50 /></></> }
+            if kind == 2 {
+                <v r=4 clip pad=2 bg="#eeeeee">
+                    <input focus={focused} value={text} w=20 />
+                </>
+            }
+            if kind == 3 {
+                <v h=40>
+                    <v h=20 scroll>
+                        <input focus={focused} value={text} multiline w=30 />
+                        <v h=50 />
+                    </>
+                </>
+            }
+            if kind == 4 {
+                <layer align=center justify=center>
+                    <v pad=4 r=4 bg="#ffffff" shadow=2>
+                        <input focus={focused} value={text} placeholder="Name" w=50 />
+                    </>
+                </>
+            }
             for i in 0..50 { <text>"row {i}"</> }
         </>
 }
@@ -521,7 +603,12 @@ fn damage_covers_every_difference() {
     assert_eq!(damage(&old, &new, screen).len(), 2);
 }
 
-ui! { Barely(h: f32) = <v scroll w=40 h=20 label="box" role=list><v h={h} /></> }
+ui! {
+    Barely(h: f32) =
+        <v scroll w=40 h=20 label="box" role=list>
+            <v h={h} />
+        </>
+}
 #[test]
 fn what_only_rounding_makes_too_tall_gets_no_scroll_bar() {
     for (tall, bar) in [(20.0, false), (20.05, false), (21.0, true)] {

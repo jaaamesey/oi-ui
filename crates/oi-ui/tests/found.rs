@@ -24,10 +24,22 @@ fn at(h: &mut Harness, x: u32, y: u32) -> [u8; 3] {
 ui! {
     Field(text: Str) = <v pad=2><input value={text} label="field" /></>
     /// Each square goes from its own colour to black.
-    Many(n: i32) = <h wrap w=100 bg="#ffffff">for i in 0..n { <v w=5 h=5 bg={linear(90, [Color::rgb(0x00aa00 + i as u32), Color::rgb(0)])} /> }</>
-    Huge(size: Num) = <v w=100 h=100 bg="#ffffff"><v h=0><icon path="M0 0h24v24H0z" size={size} color="#ff0000" /></></>
-    Results(items: Vec<i32>, more: On) = <v h=100 scroll onNearEnd={more}>for i in items key=i { <v h=10 label="{i}" /> }</>
-    List() = <v h=100 scroll>for i in 0..100 { <v h=10 label="row {i}" role=button onClick={|| ()} /> }</>
+    Many(n: i32) =
+        <h wrap w=100 bg="#ffffff">
+            for i in 0..n { <v w=5 h=5 bg={linear(90, [Color::rgb(0x00aa00 + i as u32), Color::rgb(0)])} /> }
+        </>
+    Huge(size: Num) =
+        <v w=100 h=100 bg="#ffffff">
+            <v h=0><icon path="M0 0h24v24H0z" size={size} color="#ff0000" /></>
+        </>
+    Results(items: Vec<i32>, more: On) =
+        <v h=100 scroll onNearEnd={more}>
+            for i in items key=i { <v h=10 label="{i}" /> }
+        </>
+    List() =
+        <v h=100 scroll>
+            for i in 0..100 { <v h=10 label="row {i}" role=button onClick={|| ()} /> }
+        </>
 }
 
 #[test]
@@ -128,4 +140,9 @@ fn there_can_be_many_large_letters() {
         oi_ui::reactive::warnings()
     );
 }
-ui! { Letters() = <v w=100 h=100 bg="#ffffff" ink="#000000">for i in 0..12 { <v h=0><text size={90 + i * 3} dy={-30}>"MWQ@"</></> }</> }
+ui! {
+    Letters() =
+        <v w=100 h=100 bg="#ffffff" ink="#000000">
+            for i in 0..12 { <v h=0><text size={90 + i * 3} dy={-30}>"MWQ@"</></> }
+        </>
+}

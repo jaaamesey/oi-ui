@@ -4,7 +4,10 @@ use oi_ui::{headless::Harness, prelude::*, stage::Event};
 use std::{cell::RefCell, rc::Rc};
 
 ui! {
-    Item(name: Str, on_click: On = || {}) = <h role=menuitem label={name} h=8 w=30 onClick={on_click}><text>{name}</></>
+    Item(name: Str, on_click: On = || {}) =
+        <h role=menuitem label={name} h=8 w=30 onClick={on_click}>
+            <text>{name}</>
+        </>
 
     /// A button near the bottom of a small window, and a menu it opens.
     Menus(picked: Str) =
@@ -14,7 +17,15 @@ ui! {
             <h role=button label="more" h=8 w=20 place=start expanded={open} onClick={|| open = true}>
                 if open {
                     <layer at=below role=menu label="menu" arrows onDismiss={|| open = false}>
-                        for name in ["one", "two", "three"] { <Item name={name} onClick={|| { picked = name; open = false }} /> }
+                        for name in ["one", "two", "three"] {
+                            <Item
+                                name={name}
+                                onClick={|| {
+                                    picked = name;
+                                    open = false
+                                }}
+                            />
+                        }
                     </>
                 }
             </>
@@ -29,24 +40,39 @@ ui! {
             <v h=500 />
             if open {
                 <layer align=center justify=center onDismiss={|| open = false}>
-                    <v role=dialog label="name" w=60 gap=2 pad=2><input value={name} label="your name" h=8 /><h role=button label="done" h=8 onClick={|| open = false} /></>
+                    <v role=dialog label="name" w=60 gap=2 pad=2>
+                        <input value={name} label="your name" h=8 />
+                        <h role=button label="done" h=8 onClick={|| open = false} />
+                    </>
                 </>
             }
         </>
 
     Tip() =
         over := false
-        <v pad=20><h role=button label="save" w=20 h=8 hover={over} onClick={|| {}}>
-            if over { <layer at=above align=center inert><text role=tooltip>"Saves it"</></> }
-        </></>
+        <v pad=20>
+            <h role=button label="save" w=20 h=8 hover={over} onClick={|| {}}>
+                if over {
+                    <layer at=above align=center inert>
+                        <text role=tooltip>"Saves it"</>
+                    </>
+                }
+            </>
+        </>
 
     Slide(log: On<Drag>, clicks: On) =
-        <v scroll h=fill><v h=20 /><h role=button label="thing" w=50 h=10 axis=x onDrag={|d| log(d)} onClick={clicks} /><v h=500 /></>
+        <v scroll h=fill>
+            <v h=20 />
+            <h role=button label="thing" w=50 h=10 axis=x onDrag={|d| log(d)} onClick={clicks} />
+            <v h=500 />
+        </>
 
     Choices(on: Str) =
         <v pad=2>
             <h role=button label="first" h=8 onClick={|| {}} />
-            <h arrows>for n in ["a", "b", "c"] { <h role=radio label={n} checked={n == on} w=10 h=8 onClick={|| on = n} /> }</>
+            <h arrows>
+                for n in ["a", "b", "c"] { <h role=radio label={n} checked={n == on} w=10 h=8 onClick={|| on = n} /> }
+            </>
             <h role=button label="last" h=8 onClick={|| {}} />
         </>
 }

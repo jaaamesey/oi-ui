@@ -4,7 +4,12 @@ use oi_ui::{element::Role, headless::Harness, prelude::*, semantics::semantics};
 
 ui! {
     Terms(n: i32, w: Num = 200, over: bool, role: Role = Role::Text) =
-        <v pad=4 w={w}><text role={role}>"Read our "<text onClick={|| n += 1} hover={over} underline>"terms and conditions of use"</>" and the "<text onClick={|| n += 10} color=primary>"rest"</>"."</></>
+        <v pad=4 w={w}>
+            <text role={role}>
+                "Read our " <text onClick={|| n += 1} hover={over} underline>"terms and conditions of use"</>
+                " and the " <text onClick={|| n += 10} color=primary>"rest"</> "."
+            </>
+        </>
 }
 fn terms(w: f32, role: Role) -> (Harness, Signal<i32>, Signal<bool>) {
     let out = std::rc::Rc::new(std::cell::Cell::new(None));

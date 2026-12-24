@@ -13,7 +13,7 @@ fn echo(s: impl AsRef<str>) -> Str {
 
 ui! {
     Braces(text: Str) =
-        <text>{text.contains("{")}" "{text.contains("{}")}" "{text.contains("{{")}</>
+        <text>{text.contains("{")} " " {text.contains("{}")} " " {text.contains("{{")}</>
         <text>{text.find("}").unwrap_or(99)}</>
         <text>{text.split("{}").count()}</>
         <text>{echo("name {text.len()} {1.0 / 3.0:.2}")}</>
@@ -24,16 +24,49 @@ ui! {
         soft := false
         text := "here"
         maybe: Option<Str> := None
-        <v label="box" role=button w={if on { fill } else { fit }} r={if on { full } else { none }} bg={if on { primary } else { surface }}><text>{text}</></>
-        <btn look={match on { true => danger, false => filled }} onClick={|| { text = PLACE; maybe = None }}>"const"</>
-        <btn look={if on { filled } else if plain { soft_look() } else { danger }} onClick={|| text = crate::plain(on)}>"call"</>
+        <v
+            label="box"
+            role=button
+            w={if on { fill } else { fit }}
+            r={if on { full } else { none }}
+            bg={if on { primary } else { surface }}
+        >
+            <text>{text}</>
+        </>
+        <btn
+            look={match on {
+                true => danger,
+                false => filled,
+            }}
+            onClick={|| {
+                text = PLACE;
+                maybe = None
+            }}
+        >
+            "const"
+        </>
+        <btn
+            look={if on {
+                filled
+            } else if plain {
+                soft_look()
+            } else {
+                danger
+            }}
+            onClick={|| text = crate::plain(on)}
+        >
+            "call"
+        </>
         <check value={if on { soft } else { plain }} label="mine" />
         <text>{maybe.unwrap_or("nothing".into())}</>
 
     Pairs(items: Vec<(Str, i32)>) =
         <v>
             for (name, n) in items key=name {
-                <h><text>"{name} {n} {n}"</> for (i, _) in [(n, 0), (n + 1, 0)] { <text>"{name}{i}"</> }</>
+                <h>
+                    <text>"{name} {n} {n}"</>
+                    for (i, _) in [(n, 0), (n + 1, 0)] { <text>"{name}{i}"</> }
+                </>
             }
             for (_, n) in items h={n} { <v label="{n} high" role=button /> }
         </>

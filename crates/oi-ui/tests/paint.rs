@@ -23,32 +23,72 @@ ui! {
             </>
             <v h=0><v w=6 h=6 r=full bg="#00ff00" dx={x} dy={x} /></>
             <v h=0><v w=30 h=16 dx=55 dy=2 r=6 glass=3 squircle /></>
-            <v h=0><v w=40 h=20 dx=20 dy=20 r=5 backdropBlur=3 bg="#ffffff66" shadow=2><v w=4 h=4 bg="#000000" dx={x} /></></>
-            <v h=0><v w=20 h=20 dx=70 dy=50 blur={if on { 2.0 } else { 0.0 }} opacity=0.8><v w=20 h=10 bg="#222222" /><v w=5 h=5 backdropBlur=1 bg="#ffff0055" /></></>
-            <v h=0><h w=30 h=10 dx=8 dy=64 fuse=3 gap={1.0 + x * 0.05}><v w=10 h=8 r=full glass=2 bg="#ffffff44" shadow=1 /><v w=8 h=8 r=2 squircle glass=2 backdropBlur=1 bg="#00ff0044" /></></>
+            <v h=0>
+                <v w=40 h=20 dx=20 dy=20 r=5 backdropBlur=3 bg="#ffffff66" shadow=2>
+                    <v w=4 h=4 bg="#000000" dx={x} />
+                </>
+            </>
+            <v h=0>
+                <v w=20 h=20 dx=70 dy=50 blur={if on { 2.0 } else { 0.0 }} opacity=0.8>
+                    <v w=20 h=10 bg="#222222" />
+                    <v w=5 h=5 backdropBlur=1 bg="#ffff0055" />
+                </>
+            </>
+            <v h=0>
+                <h w=30 h=10 dx=8 dy=64 fuse=3 gap={1.0 + x * 0.05}>
+                    <v w=10 h=8 r=full glass=2 bg="#ffffff44" shadow=1 />
+                    <v w=8 h=8 r=2 squircle glass=2 backdropBlur=1 bg="#00ff0044" />
+                </>
+            </>
             <v h=0><v w=60 h=12 dx=30 dy=46 backdropBlur={fade(180, 3, 0)} /></>
-            <v h=0><v w=12 h=20 dx=5 dy=36 blur={fade(0, 2, 0)}><v w=12 h=20 bg="#222222" /></></>
-            <v h=0><v w=20 h=10 dx=10 dy=2 bg="#8000ff"><mask><v w=10 h=10 r=full bg="#000000" dx={x * 0.2} /></><v w=3 h=3 bg="#ffff00" dx={x * 0.1} /></></>
-            <v h=0 w=20 dx=70 dy=5><v scroll h=20><v h=60 bg={linear(180, [RED, BLUE])} blur=2 /></></>
+            <v h=0>
+                <v w=12 h=20 dx=5 dy=36 blur={fade(0, 2, 0)}>
+                    <v w=12 h=20 bg="#222222" />
+                </>
+            </>
+            <v h=0>
+                <v w=20 h=10 dx=10 dy=2 bg="#8000ff">
+                    <mask><v w=10 h=10 r=full bg="#000000" dx={x * 0.2} /></>
+                    <v w=3 h=3 bg="#ffff00" dx={x * 0.1} />
+                </>
+            </>
+            <v h=0 w=20 dx=70 dy=5>
+                <v scroll h=20>
+                    <v h=60 bg={linear(180, [RED, BLUE])} blur=2 />
+                </>
+            </>
         </>
 
     /// Cut to a shape, by a gradient, and with a hole.
     Masks() =
         <v bg="#ffffff" h=fill>
-            <v w=25 h=25 bg="#ff0000"><mask><v w=10 h=10 bg="#000000" /></></>
-            <v w=25 h=25 bg="#ff0000"><mask bg={linear(90, ["#000000", "#00000000"])} /></>
-            <v w=25 h=25 bg="#ff0000"><mask out><v w=10 h=10 bg="#000000" /></><v h=5 bg="#0000ff" onClick={|| ()} role=button label="in" /></>
+            <v w=25 h=25 bg="#ff0000">
+                <mask><v w=10 h=10 bg="#000000" /></>
+            </>
+            <v w=25 h=25 bg="#ff0000">
+                <mask bg={linear(90, ["#000000", "#00000000"])} />
+            </>
+            <v w=25 h=25 bg="#ff0000">
+                <mask out><v w=10 h=10 bg="#000000" /></>
+                <v h=5 bg="#0000ff" onClick={|| ()} role=button label="in" />
+            </>
         </>
 
     Near() =
         <v h=fill bg="#ffffff">
-            <h fuse=5 gap=1 h=10><v w=6 h=10 r=full glass=2 bg="#ff0000" /><v w=6 h=10 r=full glass=2 bg="#ff0000" /></>
+            <h fuse=5 gap=1 h=10>
+                <v w=6 h=10 r=full glass=2 bg="#ff0000" />
+                <v w=6 h=10 r=full glass=2 bg="#ff0000" />
+            </>
             <v h=15 />
             <v h=0><v w=12 h=20 bg="#000000" /></>
             <v w=fill h=20 backdropBlur={fade(180, 5, 0)} />
         </>
 
-    Ring() = <v w=25 h=25><stroke w=3 from=0.0 sweep=0.25 color="#ff0000" /></>
+    Ring() =
+        <v w=25 h=25>
+            <stroke w=3 from=0.0 sweep=0.25 color="#ff0000" />
+        </>
 }
 
 fn open(w: f32, h: f32, scale: f32, app: impl FnOnce() + 'static) -> Harness {
@@ -190,7 +230,17 @@ ui! {
             for i in 0..n {
                 <v w=60 h=8 opacity={if on && i == 1 { 0.5 } else { 1.0 }}>
                     for j in 0..6 { <v w=4 h=1 bg={if on && i == 2 && j == 3 { RED } else { BLUE }} /> }
-                    <v w=5 h=1><v w=5 h=1 bg="#ff0000" dx={if i == 0 { x } else { 0.0 }} onClick={|| on = !on} role=button label={format!("mover {}", i)} /></>
+                    <v w=5 h=1>
+                        <v
+                            w=5
+                            h=1
+                            bg="#ff0000"
+                            dx={if i == 0 { x } else { 0.0 }}
+                            onClick={|| on = !on}
+                            role=button
+                            label={format!("mover {}", i)}
+                        />
+                    </>
                     if on && i == 3 { <v w=9 h=1 bg="#ff0000" /> }
                 </>
             }
@@ -232,10 +282,17 @@ ui! {
         <v w=fill h=fill bg="#ffffff">
             <v scroll h={room} pad=5>
                 <v w=50 r=3 clip shadow=1 bg="#fafafa">
-                    for i in 0..n { <h h=5 w=fill bg="#ffccaa"><v w=2 h=2 r=full border=0.25 borderColor="#222222" /><text>"{i} is a row {if i == 0 { last } else { 7 }} of them"</></> }
+                    for i in 0..n {
+                        <h h=5 w=fill bg="#ffccaa">
+                            <v w=2 h=2 r=full border=0.25 borderColor="#222222" />
+                            <text>"{i} is a row {if i == 0 { last } else { 7 }} of them"</>
+                        </>
+                    }
                 </>
                 <v h=2 w={wide} r=1 bg="#3355ff" />
-                <v w=20 h={tall} r=3 clip><v h=8.5 w=fill bg="#3355ff" /></>
+                <v w=20 h={tall} r=3 clip>
+                    <v h=8.5 w=fill bg="#3355ff" />
+                </>
             </>
         </>
 }
@@ -291,10 +348,27 @@ ui! {
     Beyond(by: f32, look: i32) =
         hits := 0
         <v w=fill h=fill bg="#ffffff">
-            <v h=0><v h=102 /><v w=20 h=10 bg="#00ff00" shadow=6 shadowColor="#000000" /></>
-            <v h=0><v dx=-60 dy=5 w=20 h=20><v><v h=0><v dx={by} w=10 h=10 bg="#ff0000" role=button label="far" onClick={|| hits += 1} /></></></></>
-            <v h=0><v dx=-60 dy=40 w=20 h=10 clip><v h=0><v dx=62 w=10 h=10 bg="#0000ff" /></></></>
-            <v h=0><v dx=-60 dy=70 w=20 h=10><v h=0><v w=10 h=10 bg={if look == 1 { Color::hex(0xff00ffff) } else { Color::hex(0x00ffffff) }} /></></></>
+            <v h=0>
+                <v h=102 />
+                <v w=20 h=10 bg="#00ff00" shadow=6 shadowColor="#000000" />
+            </>
+            <v h=0>
+                <v dx=-60 dy=5 w=20 h=20>
+                    <v><v h=0><v dx={by} w=10 h=10 bg="#ff0000" role=button label="far" onClick={|| hits += 1} /></></>
+                </>
+            </>
+            <v h=0>
+                <v dx=-60 dy=40 w=20 h=10 clip>
+                    <v h=0><v dx=62 w=10 h=10 bg="#0000ff" /></>
+                </>
+            </>
+            <v h=0>
+                <v dx=-60 dy=70 w=20 h=10>
+                    <v h=0>
+                        <v w=10 h=10 bg={if look == 1 { Color::hex(0xff00ffff) } else { Color::hex(0x00ffffff) }} />
+                    </>
+                </>
+            </>
             <text>"pressed {hits}"</>
         </>
 }
@@ -351,7 +425,11 @@ ui! {
     /// A lot in something that's cut off lower or higher.
     Cut(h: f32, r: f32) =
         <v w=fill h=fill bg="#ffffff">
-            <v w=fill h={h} r={r} clip bg="#ddeeff"><v h=0><v w=80 h=90 dx=5 dy=2 bg="#ff8800" /></><v h=0><v w=60 h=70 dx=10 dy=8 r=3 bg="#0088ff" /></><Stays /></>
+            <v w=fill h={h} r={r} clip bg="#ddeeff">
+                <v h=0><v w=80 h=90 dx=5 dy=2 bg="#ff8800" /></>
+                <v h=0><v w=60 h=70 dx=10 dy=8 r=3 bg="#0088ff" /></>
+                <Stays />
+            </>
         </>
     Stays() = <v gap=2>for i in 0..12 { <text>"row {i} of what stays"</> }</>
 }
@@ -401,7 +479,20 @@ ui! {
     Leaver(on: bool) =
         <v w=fill h=fill bg="#ffffff">
             <v h=104 />
-            <v h=10><v h=0>if on { <v dy=-12 w=20 h=20 bg="#ff0000" motion={over(200, |t| t)} leave={|t| Pose::new().fade(1 - t)} /> }</></>
+            <v h=10>
+                <v h=0>
+                    if on {
+                        <v
+                            dy=-12
+                            w=20
+                            h=20
+                            bg="#ff0000"
+                            motion={over(200, |t| t)}
+                            leave={|t| Pose::new().fade(1 - t)}
+                        />
+                    }
+                </>
+            </>
         </>
 }
 #[test]
@@ -433,8 +524,13 @@ ui! {
     Lined(own: bool, on: bool, r: f32) =
         line := if on { 0.5 } else { 0.0 }
         <v w=fill h=fill bg="#ffffff" pad=5>
-            if own { <v w=20 h=10 r={r} bg="#ddeeff" outline={line} outlineColor="#0044cc" /> }
-            else { <v w=20 h=10 r={r} bg="#ddeeff">if on { <stroke w=0.5 align=outside color="#0044cc" /> }</> }
+            if own {
+                <v w=20 h=10 r={r} bg="#ddeeff" outline={line} outlineColor="#0044cc" />
+            } else {
+                <v w=20 h=10 r={r} bg="#ddeeff">
+                    if on { <stroke w=0.5 align=outside color="#0044cc" /> }
+                </>
+            }
         </>
 }
 #[test]

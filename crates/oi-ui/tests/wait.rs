@@ -59,7 +59,11 @@ ui! {
 
     Pages(at: i32, keep: bool, busy: bool) =
         <v keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
-            match at { 0 => <text>"Home"</>, 1 => <Page of=1 />, _ => <Page of=2 /> }
+            match at {
+                0 => <text>"Home"</>,
+                1 => <Page of=1 />,
+                _ => <Page of=2 />,
+            }
         </>
 }
 
@@ -106,7 +110,10 @@ fn or_the_old_one_stays_until_it_is_ready() {
 fn a_field_that_is_covered_loses_focus() {
     ui! {
         Form(at: i32, name: Str = "") =
-            <v fallback={<text>"One moment"</>}><input value={name} label="Name" />if at > 0 { <Page of=1 /> }</>
+            <v fallback={<text>"One moment"</>}>
+                <input value={name} label="Name" />
+                if at > 0 { <Page of=1 /> }
+            </>
     }
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Form::props().at(at)));
@@ -120,9 +127,12 @@ fn a_field_that_is_covered_loses_focus() {
 
 #[test]
 fn what_is_out_of_date_can_say_so() {
-    ui! { Who(id: i32) =
-        name := await fetch_text("name/{id}")
-        <text opacity={if loading(name) { 0.5 } else { 1.0 }}>{name.unwrap_or_default()}{if loading(name) { "..." } else { "." }}</>
+    ui! {
+        Who(id: i32) =
+            name := await fetch_text("name/{id}")
+            <text opacity={if loading(name) { 0.5 } else { 1.0 }}>
+                {name.unwrap_or_default()} {if loading(name) { "..." } else { "." }}
+            </>
     }
     let id = oi_ui::reactive::root(|| Signal::new(1));
     let mut h = show_slowly(move || oi_ui::element::component(Who::props().id(id)));
@@ -141,7 +151,15 @@ ui! {
         body := await fetch_text("part/{of}")?
         <text>{body}</>
     Parts(shown = true) =
-        <v failed={|why, retry| <h><text>"{why}!"</><v role=button label="Again" onClick={retry} w=20 h=10 /></>} fallback={<text>"One moment"</>}>
+        <v
+            failed={|why, retry|
+                <h>
+                    <text>"{why}!"</>
+                    <v role=button label="Again" onClick={retry} w=20 h=10 />
+                </>
+            }
+            fallback={<text>"One moment"</>}
+        >
             <text>"Heading"</>
             <Part of=1 />
             <v fallback={<text>"Inner"</>}>if shown { <Part of=2 /> }</>
@@ -210,7 +228,11 @@ ui! {
             for i in 0..of eager { <h><text>"line {i}"</></> }
             <text>{tail}</>
         </>
-    Below(of: usize, tail: Str, busy: bool, keep: bool) = <v><Report of tail busy keep /><text>"after"</></>
+    Below(of: usize, tail: Str, busy: bool, keep: bool) =
+        <v>
+            <Report of tail busy keep />
+            <text>"after"</>
+        </>
 }
 fn report(of: Signal<usize>, tail: Signal<Str>, busy: Signal<bool>, keep: bool) -> Harness {
     full(move || oi_ui::element::component(Below::props().of(of).tail(tail).busy(busy).keep(keep)))
@@ -266,7 +288,14 @@ fn much_takes_a_few_frames_and_is_as_it_would_have_been() {
     assert!(took > 3, "{took}");
     assert!(!*busy.peek() && h.find("One moment").is_none());
     let line = h.get("line 1").rect.h;
-    ui! { Plain() = <v>for i in 0..900 eager { <h><text>"line {i}"</></> }<text>"end"</><text>"after"</></> }
+    ui! {
+        Plain() =
+            <v>
+                for i in 0..900 eager { <h><text>"line {i}"</></> }
+                <text>"end"</>
+                <text>"after"</>
+            </>
+    }
     let plain = full(|| oi_ui::element::component(Plain::props()));
     assert_eq!(
         (h.get("after").rect, line),
@@ -316,7 +345,13 @@ fn what_it_was_can_stay_meanwhile() {
 
 #[test]
 fn without_a_fallback_the_one_around_it_waits() {
-    ui! { Around(on: bool) = <v fallback={<text>"Outer"</>}><text>"Heading"</>if on { <v deferred>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! {
+        Around(on: bool) =
+            <v fallback={<text>"Outer"</>}>
+                <text>"Heading"</>
+                if on { <v deferred>for i in 0..900 eager { <text>"line {i}"</> }</> }
+            </>
+    }
     let on = oi_ui::reactive::root(|| Signal::new(false));
     let mut h = full(move || oi_ui::element::component(Around::props().on(on)));
     on.set(true);
@@ -329,7 +364,14 @@ fn without_a_fallback_the_one_around_it_waits() {
 /// The room it's in changing all the time doesn't have it start over. Every one it finishes shows.
 #[test]
 fn it_keeps_up_with_a_width_that_never_stops_changing() {
-    ui! { Moving(w: f32, busy: bool) = <v w={w}><v deferred busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></> }
+    ui! {
+        Moving(w: f32, busy: bool) =
+            <v w={w}>
+                <v deferred busy={busy} fallback={<text>"One moment"</>}>
+                    for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }
+                </>
+            </>
+    }
     let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
     let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy)));
     frames(&mut h, "line 1");
@@ -351,9 +393,15 @@ fn it_keeps_up_with_a_width_that_never_stops_changing() {
 }
 
 ui! {
-    Words(tail: Str, deadline: f32 = 500) = <v deferred deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
+    Words(tail: Str, deadline: f32 = 500) =
+        <v deferred deadline={deadline} fallback={<text>"One moment"</>}>
+            for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
+        </>
     // None of it's what it was before.
-    Others(of: Vec<usize>) = <v deferred deadline=500 fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
+    Others(of: Vec<usize>) =
+        <v deferred deadline=500 fallback={<text>"One moment"</>}>
+            for i in of key=i eager { <text>"line {i} has some words"</> }
+        </>
 }
 /// What it says changing in every frame does, so at some point that's done in one go.
 #[test]
@@ -379,7 +427,12 @@ fn what_undoes_it_in_every_frame_meets_a_deadline() {
 #[test]
 fn what_shows_already_is_given_longer() {
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
-    ui! { Usual(tail: Str) = <v deferred fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</> }
+    ui! {
+        Usual(tail: Str) =
+            <v deferred fallback={<text>"One moment"</>}>
+                for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
+            </>
+    }
     let mut h = full(move || oi_ui::element::component(Usual::props().tail(tail)));
     frames(&mut h, "line 1 has");
     let took = (0..400)
@@ -408,7 +461,15 @@ fn what_is_made_anew_in_every_frame_meets_it_too() {
 /// Two at once both get there, even if the first is never done for long.
 #[test]
 fn one_does_not_keep_another_from_its_turn() {
-    ui! { Both(tail: Str) = <v><Words tail /><v deferred fallback={<text>"Second"</>}>for i in 0..400 eager { <text>"other {i}"</> }</></> }
+    ui! {
+        Both(tail: Str) =
+            <v>
+                <Words tail />
+                <v deferred fallback={<text>"Second"</>}>
+                    for i in 0..400 eager { <text>"other {i}"</> }
+                </>
+            </>
+    }
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     let mut h = full(move || oi_ui::element::component(Both::props().tail(tail)));
     assert!((0..120).any(|i| {
@@ -421,7 +482,15 @@ fn one_does_not_keep_another_from_its_turn() {
 /// Something else inside, which the last picture would be wrong about.
 #[test]
 fn another_thing_inside_brings_the_fallback_back() {
-    ui! { Tabs(at: i32, keep: bool, busy: bool) = <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>match at { 0 => <text>"Home"</>, _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! {
+        Tabs(at: i32, keep: bool, busy: bool) =
+            <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
+                match at {
+                    0 => <text>"Home"</>,
+                    _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</>,
+                }
+            </>
+    }
     for keep in [false, true] {
         let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
         let mut h = full(move || oi_ui::element::component(Tabs::props().at(at).keep(keep).busy(busy)));
@@ -450,7 +519,15 @@ fn what_grows_faster_than_it_is_measured_shows_too() {
 /// The old page doesn't wait for the size of the next one, as nothing's measured before it's in.
 #[test]
 fn a_page_with_something_deferred_in_it_takes_over() {
-    ui! { Go(at: i32) = <v keepOld>match at { 0 => <text>"Home"</>, _ => <v><v deferred>for i in 0..900 eager { <text>"line {i}"</> }</></> }</> }
+    ui! {
+        Go(at: i32) =
+            <v keepOld>
+                match at {
+                    0 => <text>"Home"</>,
+                    _ => <v><v deferred>for i in 0..900 eager { <text>"line {i}"</> }</></>,
+                }
+            </>
+    }
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Go::props().at(at)));
     at.set(1);
@@ -463,7 +540,13 @@ fn a_page_with_something_deferred_in_it_takes_over() {
 /// Presses that come between two frames all count, even if each changes what's inside.
 #[test]
 fn presses_between_frames_land() {
-    ui! { Count(n: i32) = <v deferred fallback={<text>"One moment"</>}><v role=button label="More" w=20 h=10 onClick={|| n += 1} /><text>"{n} so far"</></> }
+    ui! {
+        Count(n: i32) =
+            <v deferred fallback={<text>"One moment"</>}>
+                <v role=button label="More" w=20 h=10 onClick={|| n += 1} />
+                <text>"{n} so far"</>
+            </>
+    }
     let n = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Count::props().n(n)));
     // A frame that takes all the time there is.
@@ -505,7 +588,17 @@ fn what_was_emptied_stays_gone() {
 /// More of it shows than did when the picture was taken: that's drawn too.
 #[test]
 fn a_picture_that_is_cut_off_less_shows_more() {
-    ui! { Cut(tall: f32, n: i32) = <v><v h={tall} clip><v deferred><v h=100 bg="#ff0000" />for i in 0..900 eager { <text>"line {i} {n}"</> }</></></> }
+    ui! {
+        Cut(tall: f32, n: i32) =
+            <v>
+                <v h={tall} clip>
+                    <v deferred>
+                        <v h=100 bg="#ff0000" />
+                        for i in 0..900 eager { <text>"line {i} {n}"</> }
+                    </>
+                </>
+            </>
+    }
     let (tall, n) = oi_ui::reactive::root(|| (Signal::new(10.0f32), Signal::new(0)));
     let mut h = full(move || oi_ui::element::component(Cut::props().tall(tall).n(n)));
     h.wait(1000.0);
@@ -522,11 +615,19 @@ fn a_picture_that_is_cut_off_less_shows_more() {
 ui! {
     Shown(show: bool, busy: bool) = <v>if show { <Report of=900 busy /> }</>
     Kept(at: i32, busy: bool) = <v keep>if at == 0 { <Report of=900 busy /> } else { <text>"other tab"</> }</>
-    Asks(show: bool, busy: bool) = <v>if show { <v busy={busy} fallback={<text>"One moment"</>}><Page of=1 /></> }</>
-    Two(a: i32, b: i32, busy: bool) = <v keepOld busy={busy}>
-        if a > 0 { <Page of={a} /> } else { <text>"a"</> }
-        if b > 0 { <Page of={b} /> } else { <text>"b"</> }
-    </>
+    Asks(show: bool, busy: bool) =
+        <v>
+            if show {
+                <v busy={busy} fallback={<text>"One moment"</>}>
+                    <Page of=1 />
+                </>
+            }
+        </>
+    Two(a: i32, b: i32, busy: bool) =
+        <v keepOld busy={busy}>
+            if a > 0 { <Page of={a} /> } else { <text>"a"</> }
+            if b > 0 { <Page of={b} /> } else { <text>"b"</> }
+        </>
 }
 /// Nothing's busy once it's gone.
 #[test]
@@ -583,7 +684,18 @@ fn it_is_busy_until_the_last_of_them_is_ready() {
 /// With `keep`, one that wasn't ready yet is still there for when it's asked for again.
 #[test]
 fn a_change_of_mind_loses_nothing() {
-    ui! { Mind(at: i32) = <v keep keepOld>match at { 0 => <text>"Home"</>, 1 => <v><Once />if true { <Page of=1 /> }</>, _ => <text>"Else"</> }</>
+    ui! {
+        Mind(at: i32) =
+            <v keep keepOld>
+                match at {
+                    0 => <text>"Home"</>,
+                    1 => <v>
+                        <Once />
+                        if true { <Page of=1 /> }
+                    </>,
+                    _ => <text>"Else"</>,
+                }
+            </>
         Once() =
             effect(|| MADE.with(|m| m.set(m.get() + 1)))
             <text>"once"</>
@@ -601,7 +713,13 @@ fn a_change_of_mind_loses_nothing() {
 /// A colour changes without anything having to go anywhere, which the picture that stays has to know of too.
 #[test]
 fn the_picture_that_stays_is_what_showed_last() {
-    ui! { Lit(on: bool, tail: Str) = <v deferred><v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />for i in 0..900 eager { <text>"line {i}{tail}"</> }</> }
+    ui! {
+        Lit(on: bool, tail: Str) =
+            <v deferred>
+                <v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />
+                for i in 0..900 eager { <text>"line {i}{tail}"</> }
+            </>
+    }
     let (on, tail) = oi_ui::reactive::root(|| (Signal::new(false), Signal::new(Str::from(""))));
     let mut h = full(move || oi_ui::element::component(Lit::props().on(on).tail(tail)));
     frames(&mut h, "line 1");
@@ -623,7 +741,13 @@ fn the_picture_that_stays_is_what_showed_last() {
 /// What's out of view is asked how far it reaches, which mustn't have it measured all at once.
 #[test]
 fn out_of_view_it_takes_its_time_too() {
-    ui! { Below(tail: Str) = <v h=20 clip><v h=100 /><v><v deferred>for i in 0..900 eager { <text>"line {i}{tail}"</> }</></></> }
+    ui! {
+        Below(tail: Str) =
+            <v h=20 clip>
+                <v h=100 />
+                <v><v deferred>for i in 0..900 eager { <text>"line {i}{tail}"</> }</></>
+            </>
+    }
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     let mut h = full(move || oi_ui::element::component(Below::props().tail(tail)));
     tail.set("!".into());

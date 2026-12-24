@@ -19,30 +19,87 @@ ui! {
     Scene(n: i32, many: i32, x: f32, on: bool, over: bool, haze: f32, text: Str) =
         <v w=fill h=fill bg="#ffffff" gap=1>
             <h h=8 gap=1 bg="#eeeeee" r=3>
-                <v w=6 h=6 r=full bg="#ff0000" dx={x} /><v w=6 h=6 r=2 bg="#00ff00aa" dy={x} shadow=1 /><text>{text}</>
-                <v w=6 h=6 r=1 bg={linear(90, ["#ff0000", "#0000ff"])} /><v w=6 h=6 bg="#123456" opacity={if on { 0.4 } else { 1.0 }} />
+                <v w=6 h=6 r=full bg="#ff0000" dx={x} />
+                <v w=6 h=6 r=2 bg="#00ff00aa" dy={x} shadow=1 />
+                <text>{text}</>
+                <v w=6 h=6 r=1 bg={linear(90, ["#ff0000", "#0000ff"])} />
+                <v w=6 h=6 bg="#123456" opacity={if on { 0.4 } else { 1.0 }} />
             </>
-            if on { <h h=6 bg="#ddeeff" r=2 enter={|t| Pose::new().fade(t).shift(0, 4 * (1 - t))} leave={|t| Pose::new().fade(t)}><text>"between"</><v w=5 h=5 bg="#ff00ff" dx={x * 0.5} /></> }
+            if on {
+                <h
+                    h=6
+                    bg="#ddeeff"
+                    r=2
+                    enter={|t| Pose::new().fade(t).shift(0, 4 * (1 - t))}
+                    leave={|t| Pose::new().fade(t)}
+                >
+                    <text>"between"</>
+                    <v w=5 h=5 bg="#ff00ff" dx={x * 0.5} />
+                </>
+            }
             <v h=40 scroll r=4 bg="#dddddd">
                 for i in 0..n {
-                    <h h=6 gap=1 bg={if i % 2 == 0 { Color::hex(0xffeeddff) } else { Color::hex(0xddffeeff) }} onClick={|| ()} role=button label={format!("row {}", i)}>
-                        for j in 0..(if i == 1 { many } else { 4 }) { <v w=1 h=4 bg="#444444" dx={if j == 2 { x * 0.2 } else { 0.0 }} /> }
-                        if i % 5 == 0 { <v w=9 h=4 r=1 clip bg="#ff8800"><v w=20 h=2 bg="#222222" dx={x} /></> } else { <v w=9 h=4 r=1 clip bg="#ff8800"><v w=4 h=2 bg="#222222" /></> }
-                        if i == 2 { <v w=8 h=4 blur={haze}><v w=4 h=4 bg="#ff0000" /><v w=4 h=4 bg="#00ff00" /></> }
-                        if i == 4 { <v w=4 h=4 bg="#00ffff" pose={Pose::new().shift(1, 0).scale(0.75)} onClick={|| ()} /> }
-                        if on && i == 3 { <v w=4 h=4 bg="#0000ff" enter={|t| Pose::new().scale(t)} leave={|t| Pose::new().fade(t)} /> }
-                        <v w=3 h=3 bg="#880088" dy={x * 0.1}>if on && i == 0 { <v w=1 h=1 bg="#ffffff" /> }</>
+                    <h
+                        h=6
+                        gap=1
+                        bg={if i % 2 == 0 { Color::hex(0xffeeddff) } else { Color::hex(0xddffeeff) }}
+                        onClick={|| ()}
+                        role=button
+                        label={format!("row {}", i)}
+                    >
+                        for j in 0..(if i == 1 { many } else { 4 }) {
+                            <v w=1 h=4 bg="#444444" dx={if j == 2 { x * 0.2 } else { 0.0 }} />
+                        }
+                        if i % 5 == 0 {
+                            <v w=9 h=4 r=1 clip bg="#ff8800">
+                                <v w=20 h=2 bg="#222222" dx={x} />
+                            </>
+                        } else {
+                            <v w=9 h=4 r=1 clip bg="#ff8800">
+                                <v w=4 h=2 bg="#222222" />
+                            </>
+                        }
+                        if i == 2 {
+                            <v w=8 h=4 blur={haze}>
+                                <v w=4 h=4 bg="#ff0000" />
+                                <v w=4 h=4 bg="#00ff00" />
+                            </>
+                        }
+                        if i == 4 {
+                            <v w=4 h=4 bg="#00ffff" pose={Pose::new().shift(1, 0).scale(0.75)} onClick={|| ()} />
+                        }
+                        if on && i == 3 {
+                            <v w=4 h=4 bg="#0000ff" enter={|t| Pose::new().scale(t)} leave={|t| Pose::new().fade(t)} />
+                        }
+                        <v w=3 h=3 bg="#880088" dy={x * 0.1}>
+                            if on && i == 0 { <v w=1 h=1 bg="#ffffff" /> }
+                        </>
                     </>
                 }
             </>
-            if over { <v h=0><v w=30 h=14 dx=10 dy=-30 r=3 shadow=2 bg="#ffffff" onClick={|| ()} role=button label="over it"><text>"over"</></></> }
-            <v h=20 scroll><v h=50 bg={linear(180, ["#ff0000", "#0000ff"])}><text>"in it"</></></>
+            if over {
+                <v h=0>
+                    <v w=30 h=14 dx=10 dy=-30 r=3 shadow=2 bg="#ffffff" onClick={|| ()} role=button label="over it">
+                        <text>"over"</>
+                    </>
+                </>
+            }
+            <v h=20 scroll>
+                <v h=50 bg={linear(180, ["#ff0000", "#0000ff"])}>
+                    <text>"in it"</>
+                </>
+            </>
         </>
 
     Zone(open: bool, hit: i32) =
         t := ease(open, 200)
-        <v w=fill h=fill><v h=0><v w=10 h=10 dx={t.between(0, 50)} onClick={|| hit += 1} label="zone" role=button /></></>
-    Hole(x: f32) = <v w=fill h=fill><v h=0><v w=10 h=10 dx={x} foreign="map" /></></>
+        <v w=fill h=fill>
+            <v h=0><v w=10 h=10 dx={t.between(0, 50)} onClick={|| hit += 1} label="zone" role=button /></>
+        </>
+    Hole(x: f32) =
+        <v w=fill h=fill>
+            <v h=0><v w=10 h=10 dx={x} foreign="map" /></>
+        </>
 }
 
 const W: f32 = 240.0;

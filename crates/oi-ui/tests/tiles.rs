@@ -39,23 +39,60 @@ fn tall(i: i32) -> f32 {
 ui! {
     Tile(i: i32) =
         n := 0
-        <v h={tall(i)} onClick={|| n += 1} label="tile {i} {n}" role=button><text>"{i}"</></>
+        <v h={tall(i)} onClick={|| n += 1} label="tile {i} {n}" role=button>
+            <text>"{i}"</>
+        </>
     Wall(items: Vec<i32>, x: Num = 0) =
-        <v w=90 h=100 scroll><v h={x} /><layout by={masonry} gap=2>for i in items key=i { <Tile i={i} /> }</></>
+        <v w=90 h=100 scroll>
+            <v h={x} />
+            <layout by={masonry} gap=2>
+                for i in items key=i { <Tile i={i} /> }
+            </>
+        </>
     Whole(items: Vec<i32>) =
-        <v w=90 h=100 scroll><layout by={masonry} gap=2>for i in items key=i eager { <Tile i={i} /> }</></>
+        <v w=90 h=100 scroll>
+            <layout by={masonry} gap=2>
+                for i in items key=i eager { <Tile i={i} /> }
+            </>
+        </>
     Late(items: Vec<i32>, w: Num, all: bool) =
-        <v w={w} h=100 scroll><v h=30 /><layout by={masonry} gap=2>for i in items key=i h={tall(i)} eager={all} { <v label="tile {i}" role=button onClick={|| ()} /> }</><text>"end"</></>
+        <v w={w} h=100 scroll>
+            <v h=30 />
+            <layout by={masonry} gap=2>
+                for i in items key=i h={tall(i)} eager={all} { <v label="tile {i}" role=button onClick={|| ()} /> }
+            </>
+            <text>"end"</>
+        </>
     Known(items: Vec<i32>) =
-        <v w=90 h=100 scroll><layout by={masonry} gap=2>for i in items key=i h={tall(i)} { <v label="tile {i}" role=button onClick={|| ()} /> }</></>
+        <v w=90 h=100 scroll>
+            <layout by={masonry} gap=2>
+                for i in items key=i h={tall(i)} { <v label="tile {i}" role=button onClick={|| ()} /> }
+            </>
+        </>
     Gallery(items: Vec<i32>, w: Num = 90) =
-        <grid w={w} h=100 scroll cols={at_least(20)} gap=1>for i in items key=i { <Tile i={i} /> }</>
+        <grid w={w} h=100 scroll cols={at_least(20)} gap=1>
+            for i in items key=i { <Tile i={i} /> }
+        </>
     Even(items: Vec<i32>) =
-        <v w=90 h=100 scroll><grid cols=3 rows={each(20)}>for i in items key=i { <Tile i={i} /> }</></>
+        <v w=90 h=100 scroll>
+            <grid cols=3 rows={each(20)}>
+                for i in items key=i { <Tile i={i} /> }
+            </>
+        </>
     Odd(items: Vec<i32>) =
-        <v w=90 h=100 scroll><grid cols=3>for i in items key=i { <v colSpan={if i == 5 { 2 } else { 1 }} h=10 label="tile {i}" role=button onClick={|| ()} /> }</></>
+        <v w=90 h=100 scroll>
+            <grid cols=3>
+                for i in items key=i {
+                    <v colSpan={if i == 5 { 2 } else { 1 }} h=10 label="tile {i}" role=button onClick={|| ()} />
+                }
+            </>
+        </>
     Fits(items: Vec<i32>) =
-        <v w=90 h=100 scroll><grid cols={(fit, fill)}>for i in items key=i { <v w={5 + i % 3} h=10 label="tile {i}" role=button onClick={|| ()} /> }</></>
+        <v w=90 h=100 scroll>
+            <grid cols={(fit, fill)}>
+                for i in items key=i { <v w={5 + i % 3} h=10 label="tile {i}" role=button onClick={|| ()} /> }
+            </>
+        </>
 }
 /// What an app makes, for a test to write to.
 fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
@@ -333,7 +370,12 @@ fn it_is_as_if_all_were_there() {
 }
 
 ui! {
-    Asked(items: Vec<i32>, to: Option<i32>) = <v w=90 h=100 scroll><layout by={masonry} gap=2>for i in items key=i reveal={to} { <Tile i={i} /> }</></>
+    Asked(items: Vec<i32>, to: Option<i32>) =
+        <v w=90 h=100 scroll>
+            <layout by={masonry} gap=2>
+                for i in items key=i reveal={to} { <Tile i={i} /> }
+            </>
+        </>
 }
 
 #[test]

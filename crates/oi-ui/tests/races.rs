@@ -119,9 +119,21 @@ fn superseded_work_that_is_running_does_not_answer() {
 /// The same when the new one still waits: `loading` says it's done.
 #[test]
 fn superseded_work_leaves_loading_on() {
-    ui! { Save(id: i32, gate: Gate) =
-        name := await { let (gate, me) = (gate.clone(), id); async move { gate.wait().await; if me == 1 { id = 2 } else { fetch_text("two").await; } me } }
-        <text>{name}{if loading(name) { "..." } else { "." }}</>
+    ui! {
+        Save(id: i32, gate: Gate) =
+            name := await {
+                let (gate, me) = (gate.clone(), id);
+                async move {
+                    gate.wait().await;
+                    if me == 1 {
+                        id = 2
+                    } else {
+                        fetch_text("two").await;
+                    }
+                    me
+                }
+            }
+            <text>{name} {if loading(name) { "..." } else { "." }}</>
     }
     let (id, gate) = (sig(1), Gate::default());
     let mut h = show({
@@ -172,7 +184,11 @@ fn work_in_a_row_that_goes_does_not_run() {
         Person(id: i32) =
             name := await fetch_text("name/{id}")
             <text>{name.unwrap_or_default()}</>
-        All(ids: Vec<i32>) = <v>for i in 0..ids.len() { <Person id={ids[i]} /> }<text>"end"</></>
+        All(ids: Vec<i32>) =
+            <v>
+                for i in 0..ids.len() { <Person id={ids[i]} /> }
+                <text>"end"</>
+            </>
     }
     let ids = sig(vec![1, 2, 3]);
     let mut h = show(move || oi_ui::element::component(All::props().ids(ids)));
@@ -321,8 +337,21 @@ fn a_timer_from_a_click_ends_with_its_component() {
     ui! {
         Copy() =
             copied := false
-            <v role=button label={if copied { "Copied" } else { "Copy" }} w=20 h=10 onClick={|| { copied = true; after(1000, || copied = false) }} />
-        Maybe(on: bool) = <v>if on { <Copy /> }<text>"end"</></>
+            <v
+                role=button
+                label={if copied { "Copied" } else { "Copy" }}
+                w=20
+                h=10
+                onClick={|| {
+                    copied = true;
+                    after(1000, || copied = false)
+                }}
+            />
+        Maybe(on: bool) =
+            <v>
+                if on { <Copy /> }
+                <text>"end"</>
+            </>
     }
     let on = sig(true);
     let mut h = full(move || oi_ui::element::component(Maybe::props().on(on)));
@@ -342,7 +371,11 @@ fn a_late_retry_of_something_gone_does_nothing() {
         Again(retry: On) =
             effect(|| after(500, || retry()))
             <text>"Trying again soon"</>
-        Parts(on: bool) = <v><v failed={|why, retry| <Again retry />}>if on { <Part of=1 /> }</><text>"end"</></>
+        Parts(on: bool) =
+            <v>
+                <v failed={|why, retry| <Again retry />}>if on { <Part of=1 /> }</>
+                <text>"end"</>
+            </>
     }
     let on = sig(true);
     let mut h = show(move || oi_ui::element::component(Parts::props().on(on)));
@@ -403,7 +436,12 @@ fn looking_before_the_frame_does_not_lose_effects() {
         Person(id: i32) =
             name := await fetch_text("name/{id}")
             <text>{name.unwrap_or_default()}</>
-        Maybe(on: bool) = <v fallback={<text>"Wait"</>}><text>"x"</><Person id=1 />if on { <Person id=2 /> }</>
+        Maybe(on: bool) =
+            <v fallback={<text>"Wait"</>}>
+                <text>"x"</>
+                <Person id=1 />
+                if on { <Person id=2 /> }
+            </>
     }
     let on = sig(false);
     let mut h = show(move || oi_ui::element::component(Maybe::props().on(on)));
@@ -495,7 +533,11 @@ ui! {
     Comes(n: i32) =
         n = 5555
         <v />
-    Count(n: i32, on: bool, leaves: bool) = <v align=start><v><text>"{n}"</></><v>if on && leaves { <Leaves n /> } else if on { <Comes n /> }</></>
+    Count(n: i32, on: bool, leaves: bool) =
+        <v align=start>
+            <v><text>"{n}"</></>
+            <v>if on && leaves { <Leaves n /> } else if on { <Comes n /> }</>
+        </>
 }
 /// How wide the number is as it was drawn. `find` would work out what's out of date, and so hide that.
 fn width(h: &Harness) -> f32 {
@@ -578,13 +620,16 @@ ui! {
     Notes(n: i32, seen: Log<i32>, less: i32) =
         effect(|| seen.borrow_mut().push(n - less))
         <text>"notes"</>
-    Tabs(at: i32, n: i32, seen: Log<i32>) = <v keep>if at == 0 { <Notes n seen={seen} less=0 /> } else { <text>"other"</> }</>
-    Slow(at: i32, n: i32, seen: Log<i32>) = <v keepOld>if at == 0 { <Notes n seen={seen} less=0 /> } else { <Page of={at} /> }</>
+    Tabs(at: i32, n: i32, seen: Log<i32>) =
+        <v keep>if at == 0 { <Notes n seen={seen} less=0 /> } else { <text>"other"</> }</>
+    Slow(at: i32, n: i32, seen: Log<i32>) =
+        <v keepOld>if at == 0 { <Notes n seen={seen} less=0 /> } else { <Page of={at} /> }</>
     Page(of: i32) =
         t := await fetch_text("page/{of}")
         <text>{t.unwrap_or_default()}</>
     Each(of: List<i32>, n: i32, seen: Log<i32>) = <v>for i in of { <Notes n seen={seen} less={i} /> }</>
-    Deep(a: Option<Option<i32>>, seen: Log<i32>) = <v>if a.is_some() { <v>if a.unwrap().is_some() { <One a seen={seen} /> }</> }</>
+    Deep(a: Option<Option<i32>>, seen: Log<i32>) =
+        <v>if a.is_some() { <v>if a.unwrap().is_some() { <One a seen={seen} /> }</> }</>
     One(a: Option<Option<i32>>, seen: Log<i32>) =
         effect(|| seen.borrow_mut().push(a.unwrap().unwrap()))
         <text>"one"</>
@@ -663,9 +708,20 @@ fn a_kept_arm_never_sees_its_condition_false() {
             twice := id * 2
             effect(|| seen.borrow_mut().push(twice))
             name := await fetch_text("kept/{id}")
-            <text>{name.unwrap_or_default()}{twice}</>
-        Maybe(who: Option<i32>, seen: Log<i32>) = <v keep>if who.is_some() { <v><Person id={who.unwrap()} seen={seen} /><text w={who.unwrap()}>"{who.unwrap()}!"</></> } else { <text>"Nobody"</> }</>
-        Bound(who: Option<i32>, seen: Log<i32>) = <v keep>if let Some(id) = who { <Person id seen={seen} /> } else { <text>"Nobody"</> }</>
+            <text>{name.unwrap_or_default()} {twice}</>
+        Maybe(who: Option<i32>, seen: Log<i32>) =
+            <v keep>
+                if who.is_some() {
+                    <v>
+                        <Person id={who.unwrap()} seen={seen} />
+                        <text w={who.unwrap()}>"{who.unwrap()}!"</>
+                    </>
+                } else {
+                    <text>"Nobody"</>
+                }
+            </>
+        Bound(who: Option<i32>, seen: Log<i32>) =
+            <v keep>if let Some(id) = who { <Person id seen={seen} /> } else { <text>"Nobody"</> }</>
     }
     for bound in [false, true] {
         let (who, seen) = (sig(Some(1)), Log::default());
@@ -951,10 +1007,31 @@ ui! {
         name := await fetch_text("name/{id}")?
         shout := name.to_uppercase()
         more := await fetch_text("more/{shout}")?
-        <text>"<{name}|{more}"{if loading(name) { "~" } else { "" }}{if loading(more) { "~" } else { "" }}">"</>
+        <text>"<{name}|{more}" {if loading(name) { "~" } else { "" }} {if loading(more) { "~" } else { "" }} ">"</>
     Mixed(ids: Vec<i32>, page: i32, cur: i32, keep: bool, log: Log<i32>) =
-        <v failed={|why, retry| <v role=button label="Retry" w=20 h=10 onClick={|| { retry(); retry() }} />} fallback={<text>"Wait"</>}>
-            <v keepOld={keep}>match page { 0 => <text>"Home"</>, 1 => <Leaf id=100 log />, 2 => <Leaf id=200 log />, _ => <text>"Other"</> }</>
+        <v
+            failed={|why, retry|
+                <v
+                    role=button
+                    label="Retry"
+                    w=20
+                    h=10
+                    onClick={|| {
+                        retry();
+                        retry()
+                    }}
+                />
+            }
+            fallback={<text>"Wait"</>}
+        >
+            <v keepOld={keep}>
+                match page {
+                    0 => <text>"Home"</>,
+                    1 => <Leaf id=100 log />,
+                    2 => <Leaf id=200 log />,
+                    _ => <text>"Other"</>,
+                }
+            </>
             for i in ids key=i { <Leaf id={i} log /> }
             <Leaf id={cur} log />
         </>
@@ -1127,10 +1204,26 @@ ui! {
         big := sum > 4
         <v gap={if on { 2 } else { 1 }} pad={(a % 3) as f32}>
             <text>"sum {sum}"</>
-            if big { <h gap=1><text>"big {a}"</>if on { <text>"both {b}"</> }</> } else if on { <text>"small"</> }
-            for i in list { <h w=fill><text>"item {i}"</>if i > b { <text>"above"</> }</> }
+            if big {
+                <h gap=1>
+                    <text>"big {a}"</>
+                    if on { <text>"both {b}"</> }
+                </>
+            } else if on {
+                <text>"small"</>
+            }
+            for i in list {
+                <h w=fill>
+                    <text>"item {i}"</>
+                    if i > b { <text>"above"</> }
+                </>
+            }
             for v in all key=v { <text size={v + 10}>"value {v} {sum}"</> }
-            match b { 0 => <text>"none"</>, 1 => <v w={a as f32 + 3.0} h=4 label="box" />, n => <text>"n {n}"</> }
+            match b {
+                0 => <text>"none"</>,
+                1 => <v w={a as f32 + 3.0} h=4 label="box" />,
+                n => <text>"n {n}"</>,
+            }
         </>
 }
 /// What layout remembers against a stage that was never anything else.
@@ -1218,11 +1311,27 @@ ui! {
         <v />
     Told(n: i32, a: bool, b: bool, c: bool, w: f32) =
         <v align=start>
-            <h><text>"n is {n}"</><v>if a { <Quiet n by=11 /> }</><text>"after"</></>
-            <h><v w={w}>if b { <Quiet n by=12345 /> } else { <text>"none"</> }</><v><h><text>"{n}"</></></><text>"last"</></>
-            <v><v pad=1><text>"n {n}"</></><v w=9 h=2>if c { <Quiet n by=999 /> }</></>
+            <h>
+                <text>"n is {n}"</>
+                <v>if a { <Quiet n by=11 /> }</>
+                <text>"after"</>
+            </>
+            <h>
+                <v w={w}>if b { <Quiet n by=12345 /> } else { <text>"none"</> }</>
+                <v><h><text>"{n}"</></></>
+                <text>"last"</>
+            </>
+            <v>
+                <v pad=1><text>"n {n}"</></>
+                <v w=9 h=2>
+                    if c { <Quiet n by=999 /> }
+                </>
+            </>
             if n % 2 == 0 { <text>"even"</> }
-            <v><v>if n % 3 == 0 { <text>"more"</> }</><v>if a { <Quiet n by=77 /> }</></>
+            <v>
+                <v>if n % 3 == 0 { <text>"more"</> }</>
+                <v>if a { <Quiet n by=77 /> }</>
+            </>
             <text>"end"</>
         </>
 }
@@ -1287,7 +1396,14 @@ fn a_write_inside_a_memo_is_not_lost_on_what_was_checked_before_it() {
     });
 }
 ui! {
-    Above(n: i32, a: bool) = <v align=start><v><v>if n > 0 { <text>"more"</> }</><v>if a { <Quiet n by=11 /> }</></><text>"end"</></>
+    Above(n: i32, a: bool) =
+        <v align=start>
+            <v>
+                <v>if n > 0 { <text>"more"</> }</>
+                <v>if a { <Quiet n by=11 /> }</>
+            </>
+            <text>"end"</>
+        </>
 }
 #[test]
 fn what_a_cleanup_writes_moves_what_is_below() {

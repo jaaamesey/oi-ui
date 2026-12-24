@@ -88,9 +88,20 @@ ui! {
     Feed(posts: List<Post>, eager = false) =
         newest := 1_000_000
         to := None::<usize>
-        more := || { let next = posts.len(); posts.extend(crate::posts(next, 50)) }
+        more := || {
+            let next = posts.len();
+            posts.extend(crate::posts(next, 50))
+        }
         <h px=4 py=2 gap=2 bg=surface wrap>
-            <btn look=soft onClick={|| { posts.splice(0, crate::posts(newest, 5)); newest += 5 }}>"5 new posts"</>
+            <btn
+                look=soft
+                onClick={|| {
+                    posts.splice(0, crate::posts(newest, 5));
+                    newest += 5
+                }}
+            >
+                "5 new posts"
+            </>
             <btn look=plain onClick={|| to = Some(posts.len() / 2)}>"Middle"</>
             <btn look=plain onClick={|| to = Some(posts.len() - 1)}>"End"</>
             <text style=label color=on_surface_dim>"{posts.len()} posts"</>
@@ -106,7 +117,9 @@ ui! {
         id := post.id
         <v role=listitem bg=surface r=xl pad=4 gap=3>
             <h gap=2>
-                <v w=8 h=8 r=full bg=primary_soft ink=on_primary_soft justify=center><text style=label place=center>{&PEOPLE[mix(id, 0) % 6][..2]}</></>
+                <v w=8 h=8 r=full bg=primary_soft ink=on_primary_soft justify=center>
+                    <text style=label place=center>{&PEOPLE[mix(id, 0) % 6][..2]}</>
+                </>
                 <text style=label>{PEOPLE[mix(id, 0) % 6]}</>
                 <text style=caption color=on_surface_faint>"#{id}"</>
             </>
@@ -117,17 +130,21 @@ ui! {
                     <text color=on_surface_dim>{SAID[mix(id, 52) % 8]}</>
                 </>
             }
-            if mix(id, 60) % 5 == 0 { <img src="pictures/{mix(id, 61) % 4}.svg" alt="A view of the hills" w=fill r=lg /> }
-            <h><btn look={if post.liked { soft } else { plain }} onClick={|| post.liked = !post.liked}>{if post.liked { "Liked" } else { "Like" }}</></>
+            if mix(id, 60) % 5 == 0 {
+                <img src="pictures/{mix(id, 61) % 4}.svg" alt="A view of the hills" w=fill r=lg />
+            }
+            <h>
+                <btn look={if post.liked { soft } else { plain }} onClick={|| post.liked = !post.liked}>
+                    {if post.liked { "Liked" } else { "Like" }}
+                </>
+            </>
         </>
 
     Sheet(rows: usize, columns: usize, eager = false) =
         edits := BTreeMap::<(usize, usize), Str>::new()
         <v scroll=both h=fill bg=surface style=label>
             for r in 0..rows h=8 eager={eager} {
-                <h align=stretch>
-                    for c in 0..columns w=width(c) eager={eager} { <Cell r c edits /> }
-                </>
+                <h align=stretch>for c in 0..columns w=width(c) eager={eager} { <Cell r c edits /> }</>
             }
         </>
 
@@ -135,9 +152,33 @@ ui! {
         editing := false
         draft := ""
         shown := edits.get(&(r, c)).cloned().unwrap_or_else(|| formula(r, c))
-        <h px=2 clip border=0.125 border_color=edge onDoubleClick={|| { draft = shown; editing = true }}>
+        <h
+            px=2
+            clip
+            border=0.125
+            border_color=edge
+            onDoubleClick={|| {
+                draft = shown;
+                editing = true
+            }}
+        >
             if editing {
-                <input value={draft} label="Cell" w=fill focus={editing} onEnter={|| { edits.update(|e| { e.insert((r, c), draft.clone()); }); editing = false }} onEscape={|| editing = false} onBlur={|| editing = false} />
-            } else { <text nowrap>{shown}</> }
+                <input
+                    value={draft}
+                    label="Cell"
+                    w=fill
+                    focus={editing}
+                    onEnter={|| {
+                        edits.update(|e| {
+                            e.insert((r, c), draft.clone());
+                        });
+                        editing = false
+                    }}
+                    onEscape={|| editing = false}
+                    onBlur={|| editing = false}
+                />
+            } else {
+                <text nowrap>{shown}</>
+            }
         </>
 }

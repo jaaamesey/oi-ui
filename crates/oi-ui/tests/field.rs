@@ -7,8 +7,17 @@ ui! {
     Code(value: Str, selection: (usize, usize), on_enter: On) =
         pal := ctx(Palette)
         <v scroll h=fill>
-            <textarea value={value} selection={selection} label="Code" style=code nowrap indent="    "
-                inks={[(0, pal.danger), (2, pal.primary)]} marks={[(0..2, pal.danger)]} onEnter={on_enter} />
+            <textarea
+                value={value}
+                selection={selection}
+                label="Code"
+                style=code
+                nowrap
+                indent="    "
+                inks={[(0, pal.danger), (2, pal.primary)]}
+                marks={[(0..2, pal.danger)]}
+                onEnter={on_enter}
+            />
         </>
     Prose(value: Str) = <textarea value={value} label="Prose" w=40 />
     Framed(open = true) =
@@ -293,7 +302,9 @@ ui! {
         on := true
         <v>
             if on { <input value={name} label="name" /> }
-            <h role=button onClick={|| on = false}><text>"away"</></>
+            <h role=button onClick={|| on = false}>
+                <text>"away"</>
+            </>
             <text>{if typing() { "keys" } else { "no keys" }}</>
         </>
 }
@@ -387,7 +398,14 @@ fn code_goes_both_ways_at_once() {
 /// A field that can't go further leaves the rest to what it's in.
 #[test]
 fn past_the_end_of_a_field_what_it_is_in_scrolls() {
-    ui! { In(text: Str) = <h scroll w=fill h=60><v w=60 /><textarea value={text} nowrap w=60 h=40 label="Code" /><v w=200 /></> }
+    ui! {
+        In(text: Str) =
+            <h scroll w=fill h=60>
+                <v w=60 />
+                <textarea value={text} nowrap w=60 h=40 label="Code" />
+                <v w=200 />
+            </>
+    }
     for pad in [false, true] {
         let mut h = Harness::new(
             Window {
@@ -443,7 +461,21 @@ fn a_finger_that_goes_somewhere_is_not_after_the_field() {
 /// What's pulled sideways doesn't scroll as well, however quick it is.
 #[test]
 fn a_pull_has_the_finger_to_itself() {
-    ui! { Page(gone: f32 = 0.0) = <v h=fill axis=x onPull={|p| { gone += p.by.0; p.take(p.by) }}><v scroll h=fill>for i in 0..60 { <text>"Row {i}"</> }</></> }
+    ui! {
+        Page(gone: f32 = 0.0) =
+            <v
+                h=fill
+                axis=x
+                onPull={|p| {
+                    gone += p.by.0;
+                    p.take(p.by)
+                }}
+            >
+                <v scroll h=fill>
+                    for i in 0..60 { <text>"Row {i}"</> }
+                </>
+            </>
+    }
     let gone = oi_ui::reactive::root(|| Signal::new(0.0));
     let mut h = Harness::new(
         Window {

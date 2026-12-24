@@ -269,7 +269,12 @@ fn a_fallback_stands_in_until_fonts_arrive() {
 
 #[test]
 fn a_fallback_waits_for_your_own_data_too() {
-    ui! { Own(busy = true) = <v waiting={busy} fallback={<text>"One moment"</>}><text>"Done"</></> }
+    ui! {
+        Own(busy = true) =
+            <v waiting={busy} fallback={<text>"One moment"</>}>
+                <text>"Done"</>
+            </>
+    }
     let busy = Signal::new(true);
     let mut h = show(font::ENGLISH, move || {
         oi_ui::element::component(Own::props().busy(busy))
@@ -283,11 +288,16 @@ fn a_fallback_waits_for_your_own_data_too() {
 /// One boundary holds everything back until all of its fonts and pictures are here, and they load side by side.
 #[test]
 fn a_fallback_waits_for_every_font_at_once() {
-    ui! { World() =
-        <v fallback={<text>"One moment"</>}>
-            <text>"English"</> <text>"Ελλάδα"</> <h><text>"Привет"</></> <text>"مرحبا"</> <text>"日本"</>
-            <img src="nowhere.png" alt="a picture" w=10 h=10 />
-        </>
+    ui! {
+        World() =
+            <v fallback={<text>"One moment"</>}>
+                <text>"English"</>
+                <text>"Ελλάδα"</>
+                <h><text>"Привет"</></>
+                <text>"مرحبا"</>
+                <text>"日本"</>
+                <img src="nowhere.png" alt="a picture" w=10 h=10 />
+            </>
     }
     let mut h = show(font::ENGLISH, || oi_ui::element::component(World::props()));
     let waiting = |h: &Harness| h.find("One moment").is_some() && h.find("English").is_none();
@@ -414,10 +424,16 @@ fn soft_hyphens_show_only_where_a_line_breaks() {
 ui! {
     Short() = <h w=30><text lines=1 w=fill>"much too long for that"</></>
     Two() = <v w=30><text lines=2>"much too long for that, and for a second line as well"</></>
-    Mixed() = <text>"plain "<text weight=bold>"bold"</>" and "<text size=8>"big"</></>
+    Mixed() = <text>"plain " <text weight=bold>"bold"</> " and " <text size=8>"big"</></>
     Along(turn: f32) = <text path={circle(20.0, 5.0)} from={turn}>"round"</>
     Cap() = <v><text trim>"Hxg"</></>
-    Digits() = <v align=start><text features="tnum">"111"</><text features="tnum">"888"</><text>"111"</><text>"888"</></>
+    Digits() =
+        <v align=start>
+            <text features="tnum">"111"</>
+            <text features="tnum">"888"</>
+            <text>"111"</>
+            <text>"888"</>
+        </>
 }
 
 #[test]

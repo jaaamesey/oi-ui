@@ -11,7 +11,14 @@ ui! {
         size := 4.0
         slow := false
         // Goes back and forth for good, unless something holds up the frame.
-        swing := ease_from(0.0, 1.0, Motion::new(|ms| { let t = (ms / 1000.0 % 2.0 - 1.0).abs(); Some(t * t * (3.0 - 2.0 * t)) }))
+        swing := ease_from(
+            0.0,
+            1.0,
+            Motion::new(|ms| {
+                let t = (ms / 1000.0 % 2.0 - 1.0).abs();
+                Some(t * t * (3.0 - 2.0 * t))
+            }),
+        )
 
         <page width=120>
             <text role=heading style=headline>"Expensive layout"</>
@@ -28,7 +35,9 @@ ui! {
             <v h=90 bg=surface r=lg shadow=1 clip>
                 <v scroll h=fill pad=4>
                     if deferred {
-                        <v deferred busy={slow} fallback={<text>"One moment"</>}><Lines size /></>
+                        <v deferred busy={slow} fallback={<text>"One moment"</>}>
+                            <Lines size />
+                        </>
                     } else {
                         <Lines size />
                     }
@@ -38,7 +47,5 @@ ui! {
 
     // `eager` has all of them there at once. Without it a list only makes those near the view, and needs none of this.
     Lines(size: f32) =
-        <v gap=2>
-            for i in 0..3000 eager { <text size={size}>"Line {i} {WORDS}"</> }
-        </>
+        <v gap=2>for i in 0..3000 eager { <text size={size}>"Line {i} {WORDS}"</> }</>
 }

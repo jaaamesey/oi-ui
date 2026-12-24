@@ -225,12 +225,26 @@ fn formatted_mention_waits() {
 }
 
 ui! {
-    Many(items: List<i32>, to: Option<i32>) = <v scroll h=fill>for i in items key=i h=5 reveal={to} { <v h=5><text>"row {i}"</></> }</>
+    Many(items: List<i32>, to: Option<i32>) =
+        <v scroll h=fill>
+            for i in items key=i h=5 reveal={to} { <v h=5><text>"row {i}"</></> }
+        </>
     Pick(of: List<i32>, went: i32) =
         even := of.filter(|n| n % 2 == 0)
-        <v><v label="drop" role=button w=20 h=10 onClick={|| { even.retain(|n| *n != 2); went += 1 }} />
+        <v>
+            <v
+                label="drop"
+                role=button
+                w=20
+                h=10
+                onClick={|| {
+                    even.retain(|n| *n != 2);
+                    went += 1
+                }}
+            />
             <text>"went {went}"</>
-            for i in of { <text>"n{i}"</> }</>
+            for i in of { <text>"n{i}"</> }
+        </>
 }
 #[test]
 fn a_filtered_list_that_removes_on_a_click() {
@@ -284,7 +298,20 @@ fn undo_after_composing_is_kept_by_leaving() {
 /// A macro on its own line reads signals like any other code.
 #[test]
 fn a_macro_on_its_own_line_reads_signals() {
-    ui! { Says(items: List<i32>, n: i32) = <v label="add" role=button w=20 h=10 onClick={|| { assert_eq!(items.len(), 2); assert!(n > 0, "it's {}", n); n += 1 }} /> }
+    ui! {
+        Says(items: List<i32>, n: i32) =
+            <v
+                label="add"
+                role=button
+                w=20
+                h=10
+                onClick={|| {
+                    assert_eq!(items.len(), 2);
+                    assert!(n > 0, "it's {}", n);
+                    n += 1
+                }}
+            />
+    }
     let n = sig(1);
     let mut h = show(move || oi_ui::element::component(Says::props().items(root(|| List::from(vec![1, 2]))).n(n)));
     h.click("add");

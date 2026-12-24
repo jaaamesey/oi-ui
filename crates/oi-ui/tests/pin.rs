@@ -11,7 +11,9 @@ ui! {
             <v pin={(end, start)} w=4 h=6 label="corner" role=button onClick={|| ()} />
             <v pin=center w=10 h=2 dx=1 label="middle" role=button onClick={|| ()} />
             <v pin={(stretch, end)} h=3 label="bar" role=button onClick={|| ()} />
-            <v pin={(center, end)} label="fits" role=button onClick={|| ()}><v w=7 h=8 /></>
+            <v pin={(center, end)} label="fits" role=button onClick={|| ()}>
+                <v w=7 h=8 />
+            </>
             <v h=10 label="b" role=button onClick={|| ()} />
         </>
 }

@@ -6,12 +6,28 @@ ui! {
     /// Left half red, right half blue. Over both is a group with something white in it, then a pane that blurs.
     Scene(pose: Pose, around: Pose, opacity: Num, x: Num) =
         <v w=100>
-            <h h=100><v w={x} h=100 bg="#ff0000" /><v w={100 - x} h=100 bg="#0000ff" /></>
-            <v h=0><v w=100 h=100 dy=-100 pose={around}><v w=1 h=1 /><v h=0><v w=100 h=100 dy=-1 pose={pose} opacity={opacity}>
-                <v h=0 w=0><v w=10 h=10 dx=45 dy=70 bg="#ffffff" /></>
-                <v h=0 w=0><v w=40 h=40 dx=30 dy=20 backdropBlur=2 /></>
-                <v h=0 w=0><v w=20 h=20 dx=40 dy=65 backdropBlur=2 /></>
-            </></></></>
+            <h h=100>
+                <v w={x} h=100 bg="#ff0000" />
+                <v w={100 - x} h=100 bg="#0000ff" />
+            </>
+            <v h=0>
+                <v w=100 h=100 dy=-100 pose={around}>
+                    <v w=1 h=1 />
+                    <v h=0>
+                        <v w=100 h=100 dy=-1 pose={pose} opacity={opacity}>
+                            <v h=0 w=0>
+                                <v w=10 h=10 dx=45 dy=70 bg="#ffffff" />
+                            </>
+                            <v h=0 w=0>
+                                <v w=40 h=40 dx=30 dy=20 backdropBlur=2 />
+                            </>
+                            <v h=0 w=0>
+                                <v w=20 h=20 dx=40 dy=65 backdropBlur=2 />
+                            </>
+                        </>
+                    </>
+                </>
+            </>
         </>
 }
 fn scene(pose: Pose, around: Pose, opacity: f32) -> (Harness, Signal<Num>) {
@@ -116,7 +132,9 @@ fn it_fades_with_the_group() {
 
 ui! {
     Drops() =
-        <v h=fill bg="#ffffff" fuse=4>for _i in 0..4 { <v pin=start w=12 h=12 dx=10 dy=10 r=full glass=1 bg="#ff0000" /> }</>
+        <v h=fill bg="#ffffff" fuse=4>
+            for _i in 0..4 { <v pin=start w=12 h=12 dx=10 dy=10 r=full glass=1 bg="#ff0000" /> }
+        </>
 }
 #[test]
 fn drops_on_top_of_each_other_are_no_bigger_than_one() {

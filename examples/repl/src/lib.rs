@@ -89,11 +89,16 @@ ui! {
         start := |asked: bool| {
             status = Status::Building("Compiling".into(), 0.0);
             build(built, |now| {
-                if asked && status.is_building() && !now.is_building() { view = if matches!(now, Status::Failed(_)) { "Code" } else { "Preview" } }
+                if asked && status.is_building() && !now.is_building() {
+                    view = if matches!(now, Status::Failed(_)) { "Code" } else { "Preview" }
+                }
                 status = now
             })
         }
-        run := || { built = source; start(true) }
+        run := || {
+            built = source;
+            start(true)
+        }
         // Lays the code out and runs it, but stays with it.
         save := || {
             built = source;
@@ -111,19 +116,63 @@ ui! {
             copied = source
         }
         // A link opens in a tab of its own, once. After that, what was changed since is what counts.
-        effect(|| if window.route != followed {
-            followed = window.route;
-            if let Some(code) = share::read(window.route).map(updated) { storage::save("code/{SHARED}", &code); tab = SHARED; source = code; run() }
+        effect(|| {
+            if window.route != followed {
+                followed = window.route;
+                if let Some(code) = share::read(window.route).map(updated) {
+                    storage::save("code/{SHARED}", &code);
+                    tab = SHARED;
+                    source = code;
+                    run()
+                }
+            }
         })
         // The examples come ready built, so they can start by themselves.
-        effect(|| if source == example(tab) { built = source; start(false) })
+        effect(|| {
+            if source == example(tab) {
+                built = source;
+                start(false)
+            }
+        })
 
         <v h=fill bg=background ink=on_surface pt={window.insets()[1]} pb={window.insets()[3]} onSave={save}>
-            <Bar tab source view wide shared={copied == source && !source.is_empty()} onShare={share} doing={status.doing()} fresh={source == built} onRun={run} />
+            <Bar
+                tab
+                source
+                view
+                wide
+                shared={copied == source && !source.is_empty()}
+                onShare={share}
+                doing={status.doing()}
+                fresh={source == built}
+                onRun={run}
+            />
             <v h=fill px=2 pb=2>
-                if wide { <split at={part} label="Resize the code" aside={<Preview status />}><Code window source selection typing problems={status.problems()} fresh={source == built} onRun={run} /></> }
-                else if view == "Code" { <Code window source selection typing problems={status.problems()} fresh={source == built} onRun={run} /> }
-                else { <Preview status /> }
+                if wide {
+                    <split at={part} label="Resize the code" aside={<Preview status />}>
+                        <Code
+                            window
+                            source
+                            selection
+                            typing
+                            problems={status.problems()}
+                            fresh={source == built}
+                            onRun={run}
+                        />
+                    </>
+                } else if view == "Code" {
+                    <Code
+                        window
+                        source
+                        selection
+                        typing
+                        problems={status.problems()}
+                        fresh={source == built}
+                        onRun={run}
+                    />
+                } else {
+                    <Preview status />
+                }
             </>
         </>
 
@@ -135,21 +184,55 @@ ui! {
             <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={tab} />
             if edited { <IconBtn path={BACK} label="Reset {tab}" size=8 onClick={|| source = example(tab)} /> }
             <h w=fill min_w={if wide { 0 } else { 75 }} justify=end gap=2>
-                if !wide { <v w=42><segments names={["Code", "Preview"]} value={view} label="Show" /></> <v w=fill /> }
-                <IconBtn path={if shared { TICK } else { LINK }} label={if shared { "Link copied" } else { "Copy link" }} size=8 onClick={on_share} />
-                <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}><icon path={PLAY} size=4 stroke=2 />{if doing.is_empty() { "Run" } else { doing }}</>
+                if !wide {
+                    <v w=42><segments names={["Code", "Preview"]} value={view} label="Show" /></>
+                    <v w=fill />
+                }
+                <IconBtn
+                    path={if shared { TICK } else { LINK }}
+                    label={if shared { "Link copied" } else { "Copy link" }}
+                    size=8
+                    onClick={on_share}
+                />
+                <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}>
+                    <icon path={PLAY} size=4 stroke=2 />
+                    {if doing.is_empty() { "Run" } else { doing }}
+                </>
             </>
         </>
 
-    Code(window: Window, source: Str, selection: (usize, usize), typing: bool, problems: Vec<Problem>, fresh: bool, on_run: On) =
+    Code(
+        window: Window,
+        source: Str,
+        selection: (usize, usize),
+        typing: bool,
+        problems: Vec<Problem>,
+        fresh: bool,
+        on_run: On,
+    ) =
         pal := ctx(Palette)
 
         <v w=fill h=fill r=lg clip bg=surface border=hairline border_color=edge>
-            <CodeEditor value={source} selection={selection} focused={typing} label="Code editor" onEnter={on_run}
-                inks={rust::colours(source, window.dark)} marks={if fresh { underline(problems, pal.danger) } else { Marks::default() }} />
+            <CodeEditor
+                value={source}
+                selection={selection}
+                focused={typing}
+                label="Code editor"
+                onEnter={on_run}
+                inks={rust::colours(source, window.dark)}
+                marks={if fresh { underline(problems, pal.danger) } else { Marks::default() }}
+            />
             if !problems.is_empty() {
                 <v scroll max_h=40 bg=danger_soft>
-                    for p in problems { <Issue p onClick={|| { selection = (p.at.start, p.at.start); typing = true }} /> }
+                    for p in problems {
+                        <Issue
+                            p
+                            onClick={|| {
+                                selection = (p.at.start, p.at.start);
+                                typing = true
+                            }}
+                        />
+                    }
                 </>
             }
             if window.touch && typing { <Keys /> }
@@ -167,7 +250,8 @@ ui! {
             <Key onClick={|| insert("    ")}><icon path={INDENT} size=4 stroke=2 /></>
             for k in KEYS { <Key onClick={|| insert(k)}><text>{k}</></> }
         </>
-    Key(on_click: On) = <v w=fill h=9 justify=center align=center style=code focusable=false onClick={on_click}>{children}</>
+    Key(on_click: On) =
+        <v w=fill h=9 justify=center align=center style=code focusable=false onClick={on_click}>{children}</>
 
     Preview(status: Status) =
         <v w=fill h=fill r=lg clip bg=surface border=hairline border_color=edge>
@@ -175,9 +259,13 @@ ui! {
                 Status::Idle => <Note>"Press Run to see the preview."</>,
                 Status::Building(stage, done) => <Note>
                     {stage}
-                    <v w=40 h=1 r=full bg=surface_high clip><v w={done * 40.0} h=1 bg=primary /></>
+                    <v w=40 h=1 r=full bg=surface_high clip>
+                        <v w={done * 40.0} h=1 bg=primary />
+                    </>
                 </>,
-                Status::Starting | Status::Running => <v h=fill foreign="preview">if !WEB { <Note>"The preview only works on the web."</> }</>,
+                Status::Starting | Status::Running => <v h=fill foreign="preview">
+                    if !WEB { <Note>"The preview only works on the web."</> }
+                </>,
                 Status::Failed(_) => <Note>"Compile error"</>,
                 Status::Stopped(why) => <Note><text color=danger>{why}</></>,
             }

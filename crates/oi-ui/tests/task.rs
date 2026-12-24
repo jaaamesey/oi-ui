@@ -93,8 +93,9 @@ fn everything_loads_side_by_side() {
 
 #[test]
 fn a_change_loads_again_and_keeps_the_old_value_meanwhile() {
-    ui! { Pick(id: i32) =
-        <v fallback={<text>"One moment"</>}><Name id /></>
+    ui! {
+        Pick(id: i32) =
+            <v fallback={<text>"One moment"</>}><Name id /></>
     }
     let id: Rc<RefCell<Option<Signal<i32>>>> = Rc::default();
     let mut h = show({
@@ -127,11 +128,19 @@ fn leaving_cancels() {
             *self.0.borrow_mut() = true
         }
     }
-    ui! { Maybe(on: bool, told: Rc<RefCell<bool>>) =
-        <v>if on { <Slow told /> }</>
+    ui! {
+        Maybe(on: bool, told: Rc<RefCell<bool>>) =
+            <v>if on { <Slow told /> }</>
         Slow(told: Rc<RefCell<bool>>) =
-        done := await { let t = Told(told.clone()); async move { fetch("never").await; drop(t); 1 } }
-        <text>"{done}"</>
+            done := await {
+                let t = Told(told.clone());
+                async move {
+                    fetch("never").await;
+                    drop(t);
+                    1
+                }
+            }
+            <text>"{done}"</>
     }
     let (told, on) = (
         Rc::new(RefCell::new(false)),
@@ -157,17 +166,33 @@ fn leaving_cancels() {
 #[test]
 fn work_can_finish_on_another_thread() {
     static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
-    ui! { Far() =
-        <v fallback={<text>"One moment"</>}><Sum /></>
+    ui! {
+        Far() =
+            <v fallback={<text>"One moment"</>}><Sum /></>
         Sum() =
-        sum := await {
-            let (tell, told) = std::sync::mpsc::channel();
-            let waker: std::sync::Arc<std::sync::Mutex<Option<std::task::Waker>>> = Default::default();
-            let w = waker.clone();
-            *WORKER.lock().unwrap() = Some(std::thread::spawn(move || loop { if let Some(w) = w.lock().unwrap().take() { tell.send(42).unwrap(); w.wake(); break } std::thread::yield_now() }));
-            std::future::poll_fn(move |cx| match told.try_recv() { Ok(n) => std::task::Poll::Ready(n), Err(_) => { *waker.lock().unwrap() = Some(cx.waker().clone()); std::task::Poll::Pending } })
-        }
-        <text>"{sum}"</>
+            sum := await {
+                let (tell, told) = std::sync::mpsc::channel();
+                let waker: std::sync::Arc<std::sync::Mutex<Option<std::task::Waker>>> = Default::default();
+                let w = waker.clone();
+                *WORKER.lock().unwrap() = Some(std::thread::spawn(move || {
+                    loop {
+                        if let Some(w) = w.lock().unwrap().take() {
+                            tell.send(42).unwrap();
+                            w.wake();
+                            break;
+                        }
+                        std::thread::yield_now()
+                    }
+                }));
+                std::future::poll_fn(move |cx| match told.try_recv() {
+                    Ok(n) => std::task::Poll::Ready(n),
+                    Err(_) => {
+                        *waker.lock().unwrap() = Some(cx.waker().clone());
+                        std::task::Poll::Pending
+                    }
+                })
+            }
+            <text>"{sum}"</>
     }
     let mut h = show(|| oi_ui::element::component(Far::props()));
     WORKER

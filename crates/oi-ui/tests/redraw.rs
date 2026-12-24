@@ -48,29 +48,133 @@ ui! {
             <v h=0><v dx=80 dy=36 w={a * 0.1} h={b} bg="#00aa00" /></>
             <v h=0><v dx=60 dy=32 w={a} h=9 r=2 bg={linear(90, ["#ff0000", "#0000ff"])} /></>
             // Clips that grow, round and not, around things that stay.
-            <v h=0><v dx=2 dy=66 w={a} h={b} r={c} clip squircle={if on { 1.0 } else { 0.0 }} bg="#eeeecc"><v h=0><v dx=1 dy=1 w=12 h=8 r=1 bg="#884400" shadow=1 /></><text wrap=false color="#111111">"clipped fjg"</></></>
-            <v h=0><v dx=52 dy=66 w=40 h=24 opacity={if on { 0.7 } else { 1.0 }} blur={if k % 2 == 0 { 1.0 } else { 0.0 }}><v w={a} h={b} r={c} clip bg="#ccddee"><v w=10 h=8 bg="#cc00cc" /><text wrap=false>{t}</></></></>
-            <v h=0><v dx=2 dy=96 w={a} h=20 bg="#8000ff"><mask><v w={b} h=20 r={c} bg="#000000" /></><v w=12 h=8 bg="#ffff00" /><v w={a * 0.5} h=5 r=1 bg="#00ffff" /></></>
-            <v h=0><v dx=52 dy=96 w=40 h=20 pose={Pose::new().shift(if on { 1.3 } else { 0.0 }, 0).fade(if k == 3 { 0.6 } else { 1.0 })}><v w={a} h={b} r={c} clip bg="#aaffaa"><v w=9 h=9 r=2 bg="#222222" shadow=1 /><text wrap=false>{t}</></></></>
-            <v h=0><v dx=2 dy=120 w=44 h=24 on={k} motion={over(60, |t| t)} enter={|t| Pose::new().fade(t).slide(1 - t, 0)} leave={|t| Pose::new().slide(-t, 0)} clip r={c}><v w={a} h={b} r=3 bg={hue(k)} clip><text wrap=false>{t}</><v w=5 h=5 bg="#ffffff" /></></></>
-            <v h=0><v dx=52 dy=120 h={b} w=40 scroll r={c} bg="#eeeeee">for i in 0..n { <h h=6 w=fill bg={hue(i)} motion={over(60, |t| t)} enter={|t| Pose::new().fade(t).shift(t, 0)} leave={|t| Pose::new().fade(t)}><v w=3 h=3 r=full bg="#ffffff" shadow=1 /><text>"r{i}"</></> }</></>
+            <v h=0>
+                <v dx=2 dy=66 w={a} h={b} r={c} clip squircle={if on { 1.0 } else { 0.0 }} bg="#eeeecc">
+                    <v h=0><v dx=1 dy=1 w=12 h=8 r=1 bg="#884400" shadow=1 /></>
+                    <text wrap=false color="#111111">"clipped fjg"</>
+                </>
+            </>
+            <v h=0>
+                <v dx=52 dy=66 w=40 h=24 opacity={if on { 0.7 } else { 1.0 }} blur={if k % 2 == 0 { 1.0 } else { 0.0 }}>
+                    <v w={a} h={b} r={c} clip bg="#ccddee">
+                        <v w=10 h=8 bg="#cc00cc" />
+                        <text wrap=false>{t}</>
+                    </>
+                </>
+            </>
+            <v h=0>
+                <v dx=2 dy=96 w={a} h=20 bg="#8000ff">
+                    <mask><v w={b} h=20 r={c} bg="#000000" /></>
+                    <v w=12 h=8 bg="#ffff00" />
+                    <v w={a * 0.5} h=5 r=1 bg="#00ffff" />
+                </>
+            </>
+            <v h=0>
+                <v
+                    dx=52
+                    dy=96
+                    w=40
+                    h=20
+                    pose={
+                        Pose::new()
+                            .shift(if on { 1.3 } else { 0.0 }, 0)
+                            .fade(if k == 3 { 0.6 } else { 1.0 })
+                    }
+                >
+                    <v w={a} h={b} r={c} clip bg="#aaffaa">
+                        <v w=9 h=9 r=2 bg="#222222" shadow=1 />
+                        <text wrap=false>{t}</>
+                    </>
+                </>
+            </>
+            <v h=0>
+                <v
+                    dx=2
+                    dy=120
+                    w=44
+                    h=24
+                    on={k}
+                    motion={over(60, |t| t)}
+                    enter={|t| Pose::new().fade(t).slide(1 - t, 0)}
+                    leave={|t| Pose::new().slide(-t, 0)}
+                    clip
+                    r={c}
+                >
+                    <v w={a} h={b} r=3 bg={hue(k)} clip>
+                        <text wrap=false>{t}</>
+                        <v w=5 h=5 bg="#ffffff" />
+                    </>
+                </>
+            </>
+            <v h=0>
+                <v dx=52 dy=120 h={b} w=40 scroll r={c} bg="#eeeeee">
+                    for i in 0..n {
+                        <h
+                            h=6
+                            w=fill
+                            bg={hue(i)}
+                            motion={over(60, |t| t)}
+                            enter={|t| Pose::new().fade(t).shift(t, 0)}
+                            leave={|t| Pose::new().fade(t)}
+                        >
+                            <v w=3 h=3 r=full bg="#ffffff" shadow=1 />
+                            <text>"r{i}"</>
+                        </>
+                    }
+                </>
+            </>
         </>
     /// Text set in every way there is.
     Texts(a: f32, b: f32, n: i32, k: i32, on: bool, t: Str, f: Str) =
         <v w=fill h=fill bg="#ffffff">
-            <v h=8><text wrap=false size={if k == 1 { 5.0 } else { 4.0 }} weight={if k == 2 { 700.0 } else { 400.0 }} color={hue(k)}>{t}</></>
-            <v h=8 w=40><text w=fill align=center>{t}</></>
-            <v h=8 w=40><text w=fill align=end underline={if on { 1.0 } else { 0.4 }} strike={a * 0.02}>{t}</></>
-            <v h=8 w={a}><text w=fill lines=1>{t}</></>
-            <v h=16 w={a}><text w=fill lines=2>{t}</></>
-            <v h=8><text wrap=false inks={[(0usize, hue(0)), ((n + 1) as usize, hue(k)), ((n + 4) as usize, hue(1))]}>"office {t} fluff"</></>
-            <v h=8><text wrap=false color={if on { Paint::from(hue(k)) } else { linear(90, ["#ff0000", "#0000ff"]) }}>{t}</></>
+            <v h=8>
+                <text
+                    wrap=false
+                    size={if k == 1 { 5.0 } else { 4.0 }}
+                    weight={if k == 2 { 700.0 } else { 400.0 }}
+                    color={hue(k)}
+                >
+                    {t}
+                </>
+            </>
+            <v h=8 w=40>
+                <text w=fill align=center>{t}</>
+            </>
+            <v h=8 w=40>
+                <text w=fill align=end underline={if on { 1.0 } else { 0.4 }} strike={a * 0.02}>{t}</>
+            </>
+            <v h=8 w={a}>
+                <text w=fill lines=1>{t}</>
+            </>
+            <v h=16 w={a}>
+                <text w=fill lines=2>{t}</>
+            </>
+            <v h=8>
+                <text wrap=false inks={[(0usize, hue(0)), ((n + 1) as usize, hue(k)), ((n + 4) as usize, hue(1))]}>
+                    "office {t} fluff"
+                </>
+            </>
+            <v h=8>
+                <text wrap=false color={if on { Paint::from(hue(k)) } else { linear(90, ["#ff0000", "#0000ff"]) }}>
+                    {t}
+                </>
+            </>
             <v h=8><text wrap=false stroke={if on { 0.25 } else { 0.0 }}>{t}</></>
-            <v h=10><text wrap=false>"n = {n}, "<text weight=700>{k}</>" then "<text size=5>{t}</></></>
-            <v h=10 w=50 bg="#eeeeee" r=2 clip><input value={f} placeholder="What?" w=fill label="field" /></>
-            <v h=20 w=50 bg="#eeeeee"><input value={f} multiline w=fill label="area" /></>
-            <v h=0><v dx=50 w={a} h={b} r=3 clip bg="#ddffdd"><text w=40>{t}" and more"</></></>
-            <v h=10 blur={if on { 0.75 } else { 0.0 }}><text wrap=false>{t}</></>
+            <v h=10><text wrap=false>"n = {n}, " <text weight=700>{k}</> " then " <text size=5>{t}</></></>
+            <v h=10 w=50 bg="#eeeeee" r=2 clip>
+                <input value={f} placeholder="What?" w=fill label="field" />
+            </>
+            <v h=20 w=50 bg="#eeeeee">
+                <input value={f} multiline w=fill label="area" />
+            </>
+            <v h=0>
+                <v dx=50 w={a} h={b} r=3 clip bg="#ddffdd">
+                    <text w=40>{t} " and more"</>
+                </>
+            </>
+            <v h=10 blur={if on { 0.75 } else { 0.0 }}>
+                <text wrap=false>{t}</>
+            </>
         </>
 }
 
@@ -230,7 +334,11 @@ ui! {
             <v h=0><v dx=52 dy=8 w=30 h={if which == 1 { 44.0 } else { 34.0 }} shadow=6 shadowColor="#000000" /></>
             <v h=0><text dx=2 dy=80 wrap=false size=20 leading=4>{if which == 2 { "fjÅgjf" } else { "fjÅljf" }}</></>
             // A letter and, further on, a colour.
-            <v h=0><text dx=2 dy=110 wrap=false inks={[(0usize, hue(0)), (8usize, hue(if which == 3 { 1 } else { 2 }))]}>{if which == 3 { "nbcdefghijkl" } else { "ubcdefghijkl" }}</></>
+            <v h=0>
+                <text dx=2 dy=110 wrap=false inks={[(0usize, hue(0)), (8usize, hue(if which == 3 { 1 } else { 2 }))]}>
+                    {if which == 3 { "nbcdefghijkl" } else { "ubcdefghijkl" }}
+                </>
+            </>
         </>
 }
 #[test]

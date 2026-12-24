@@ -49,7 +49,11 @@ ui! {
             <img src={TWO} w=10 h=10 r=full />
         </>
     Grows(w = 10.0) = <v align=start><img src={TWO} alt="it" w={w} /></>
-    Twice() = <v align=start><img src={PHOTO} w=10 /><img src={PHOTO} w=90 /></>
+    Twice() =
+        <v align=start>
+            <img src={PHOTO} w=10 />
+            <img src={PHOTO} w=90 />
+        </>
     Late() = <v fallback={<text>"One moment"</>}><img src="nowhere.png" alt="it" w=10 h=10 /></>
 }
 
@@ -136,13 +140,14 @@ fn a_fallback_waits_for_pictures() {
 
 #[test]
 fn a_fallback_waits_for_every_picture_at_once() {
-    ui! { Three() =
-        <v fallback={<text>"One moment"</>}>
-            <img src={TWO} alt="first" />
-            <h><img src={PHOTO} alt="second" w=20 /></>
-            <text>"Caption"</>
-            if true { <img src="nowhere.png" alt="third" w=10 h=10 /> }
-        </>
+    ui! {
+        Three() =
+            <v fallback={<text>"One moment"</>}>
+                <img src={TWO} alt="first" />
+                <h><img src={PHOTO} alt="second" w=20 /></>
+                <text>"Caption"</>
+                if true { <img src="nowhere.png" alt="third" w=10 h=10 /> }
+            </>
     }
     let mut h = Harness::slow(
         Window {
@@ -191,7 +196,12 @@ ui! {
             <img src={TWO} w=30 h=10 fit=tile_x />
             <img src={TWO} w=5 h=15 fit=tile_y />
         </>
-    Rows(w = 40.0) = <v w={w}><img src={TWO} alt="across" w=fill fit=tile /><img src={TWO} alt="strip" w=fill fit=tile_x /><h h=30><img src={TWO} alt="down" h=fill fit=tile_y /></></>
+    Rows(w = 40.0) =
+        <v w={w}>
+            <img src={TWO} alt="across" w=fill fit=tile />
+            <img src={TWO} alt="strip" w=fill fit=tile_x />
+            <h h=30><img src={TWO} alt="down" h=fill fit=tile_y /></>
+        </>
 }
 
 #[test]
@@ -268,7 +278,10 @@ fn pixel_art_stays_square() {
     ] {
         for sharp in [true, false] {
             let mut h = show(move || {
-                ui! { Art(art: Src, fit: image::Fit, sharp: bool) = <v align=start><img src={art} w=20 h=10 fit={fit} pixelated={sharp} /></> }
+                ui! {
+                    Art(art: Src, fit: image::Fit, sharp: bool) =
+                        <v align=start><img src={art} w=20 h=10 fit={fit} pixelated={sharp} /></>
+                }
                 oi_ui::element::component(Art::props().art(Src::from(art)).fit(fit).sharp(sharp))
             });
             let (w, _, p) = h.pixels();

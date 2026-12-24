@@ -40,8 +40,34 @@ ui! {
         made := ctx(Material)
         pal := ctx(Palette)
         if open {
-            <layer align=center justify=center pad=4 bg={pal.scrim} ink=on_surface motion={motion.smooth} enter={fades} leave={fades} onDismiss={|| open = false}>
-                <v motion={motion.smooth} enter={grows} leave={grows} role=dialog squircle glass={made.depth} label={title} w=fill max_w={width} pad={ctx(Sizes).card + 1.0} gap={ctx(Sizes).card_gap + 1.0} r=xl backdropBlur={made.blur * 3.0} bg={pal.surface.alpha(made.tint * 1.25)} shadow=4>
+            <layer
+                align=center
+                justify=center
+                pad=4
+                bg={pal.scrim}
+                ink=on_surface
+                motion={motion.smooth}
+                enter={fades}
+                leave={fades}
+                onDismiss={|| open = false}
+            >
+                <v
+                    motion={motion.smooth}
+                    enter={grows}
+                    leave={grows}
+                    role=dialog
+                    squircle
+                    glass={made.depth}
+                    label={title}
+                    w=fill
+                    max_w={width}
+                    pad={ctx(Sizes).card + 1.0}
+                    gap={ctx(Sizes).card_gap + 1.0}
+                    r=xl
+                    backdropBlur={made.blur * 3.0}
+                    bg={pal.surface.alpha(made.tint * 1.25)}
+                    shadow=4
+                >
                     if !title.is_empty() { <text role=heading style=title>{title}</> }
                     {children}
                 </>
@@ -54,10 +80,31 @@ ui! {
         made := ctx(Material)
         // Its items close it through this.
         opened := Opened(open)
-        effect(|| if !opened.0 { open = false })
+        effect(|| {
+            if !opened.0 {
+                open = false
+            }
+        })
         if open {
-            <layer at=below align={if wide { stretch } else { start }} min_w=36 motion={motion.quick} enter={drops} leave={drops} r=lg squircle glass={made.depth} backdropBlur={made.blur} bg={ctx(Palette).surface.alpha(made.tint)} ink=on_surface shadow=3 onDismiss={|| open = false}>
-                <v scroll w=fill pad=1.5 role=menu label={label} arrows><provide {opened}>{children}</></>
+            <layer
+                at=below
+                align={if wide { stretch } else { start }}
+                min_w=36
+                motion={motion.quick}
+                enter={drops}
+                leave={drops}
+                r=lg
+                squircle
+                glass={made.depth}
+                backdropBlur={made.blur}
+                bg={ctx(Palette).surface.alpha(made.tint)}
+                ink=on_surface
+                shadow=3
+                onDismiss={|| open = false}
+            >
+                <v scroll w=fill pad=1.5 role=menu label={label} arrows>
+                    <provide {opened}>{children}</>
+                </>
             </>
         }
     MenuItem(on_click: On = || {}, on = false, danger = false, disabled = false) =
@@ -65,8 +112,29 @@ ui! {
         opened := ctx(Opened)
         (hovered, pressed, ring, wash) := use_feel(disabled)
         ink := if danger { pal.danger } else { pal.on_surface }
-        <h px={ctx(Sizes).pad - 1.0} min_h={ctx(Sizes).control + 1.0} gap={ctx(Sizes).gap + 1.0} r=md style=label bg={if on { pal.primary_soft.mix(ink, wash) } else { ink.alpha(if ring { 0.1 } else { wash }) }} ink={ink} opacity={if disabled { 0.4 } else { 1.0 }}
-            role=menuitem disabled={disabled} onClick={|| { opened = Opened(false); on_click() }} hover={hovered} press={pressed} focusRing={ring}>
+        <h
+            px={ctx(Sizes).pad - 1.0}
+            min_h={ctx(Sizes).control + 1.0}
+            gap={ctx(Sizes).gap + 1.0}
+            r=md
+            style=label
+            bg={if on {
+                pal.primary_soft.mix(ink, wash)
+            } else {
+                ink.alpha(if ring { 0.1 } else { wash })
+            }}
+            ink={ink}
+            opacity={if disabled { 0.4 } else { 1.0 }}
+            role=menuitem
+            disabled={disabled}
+            onClick={|| {
+                opened = Opened(false);
+                on_click()
+            }}
+            hover={hovered}
+            press={pressed}
+            focusRing={ring}
+        >
             {children}
         </>
 
@@ -76,8 +144,15 @@ ui! {
         open := false
         // What the menu opens next to: a point, or under a finger all of it.
         by := (0.0, 0.0, 0.0, 0.0)
-        <v onMenu={|s| { by = if s.touch { (0.0, 0.0, s.w.0, s.h.0) } else { (s.x.0, s.y.0, 0.0, 0.0) }; open = true }}>
-            <v pin=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert><menu open={open} label={label}>{menu}</></>
+        <v
+            onMenu={|s| {
+                by = if s.touch { (0.0, 0.0, s.w.0, s.h.0) } else { (s.x.0, s.y.0, 0.0, 0.0) };
+                open = true
+            }}
+        >
+            <v pin=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert>
+                <menu open={open} label={label}>{menu}</>
+            </>
             {children}
         </>
 
@@ -93,23 +168,78 @@ ui! {
         hushed := false
         up := held || (over || ring) && !hushed
         soon := false
-        shown := ease(up, if !up { Motion::from(120) } else if held || ring || soon { Motion::from(90) } else { lingering() })
-        effect(|| if over { soon = tips.peek().0 > 0 })
-        effect(|| if !over && !ring { hushed = false })
-        effect(|| if pressed && !*held.peek() { hushed = true })
-        effect(|| if held && !pressed { after(1500, || held = false) })
+        shown := ease(
+            up,
+            if !up {
+                Motion::from(120)
+            } else if held || ring || soon {
+                Motion::from(90)
+            } else {
+                lingering()
+            },
+        )
+        effect(|| {
+            if over {
+                soon = tips.peek().0 > 0
+            }
+        })
+        effect(|| {
+            if !over && !ring {
+                hushed = false
+            }
+        })
+        effect(|| {
+            if pressed && !*held.peek() {
+                hushed = true
+            }
+        })
+        effect(|| {
+            if held && !pressed {
+                after(1500, || held = false)
+            }
+        })
         // It counts for a little longer than it shows, to get to the next one.
         seen := shown > 0.5
-        lately := ease(seen, if seen { at_once() } else { Motion::new(|ms| (ms < 350.0).then_some(0.0)) })
+        lately := ease(
+            seen,
+            if seen { at_once() } else { Motion::new(|ms| (ms < 350.0).then_some(0.0)) },
+        )
         counts := lately > 0.0
-        effect(|| if counts {
-            tips = Tips(tips.peek().0 + 1);
-            on_cleanup(|| tips = Tips(tips.peek().0 - 1))
+        effect(|| {
+            if counts {
+                tips = Tips(tips.peek().0 + 1);
+                on_cleanup(|| tips = Tips(tips.peek().0 - 1))
+            }
         })
-        <v align=start hover={over} press={pressed} focusRing={ring} onHold={|| held = true} onKey={|k| if &*k.key == "Escape" && up { hushed = true; k.take() }}>
+        <v
+            align=start
+            hover={over}
+            press={pressed}
+            focusRing={ring}
+            onHold={|| held = true}
+            onKey={|k| {
+                if &*k.key == "Escape" && up {
+                    hushed = true;
+                    k.take()
+                }
+            }}
+        >
             {children}
             if up || shown > 0.0 {
-                <layer at=above align=center inert max_w=70 px=2.5 py=1.5 r=sm bg=inverse ink=on_inverse opacity={shown}><text role=tooltip style=caption>{text}</></>
+                <layer
+                    at=above
+                    align=center
+                    inert
+                    max_w=70
+                    px=2.5
+                    py=1.5
+                    r=sm
+                    bg=inverse
+                    ink=on_inverse
+                    opacity={shown}
+                >
+                    <text role=tooltip style=caption>{text}</>
+                </>
             }
         </>
 
@@ -119,14 +249,33 @@ ui! {
         safe := ctx(Window).insets()
         // The last time it opened, so that opening again starts the wait over.
         time := 0
-        effect(|| if open {
-            let now = *time.peek() + 1;
-            time = now;
-            after(ms, || if *time.peek() == now { open = false })
+        effect(|| {
+            if open {
+                let now = *time.peek() + 1;
+                time = now;
+                after(ms, || {
+                    if *time.peek() == now {
+                        open = false
+                    }
+                })
+            }
         })
         if open {
             <layer align=center justify=end pad=4 pb={6.0 + safe[3]}>
-                <h max_w=140 min_h=12 px=4.5 py=2 gap=3 r=md bg=inverse ink=on_inverse shadow=3 motion={motion.lively} enter={rises} leave={rises}>
+                <h
+                    max_w=140
+                    min_h=12
+                    px=4.5
+                    py=2
+                    gap=3
+                    r=md
+                    bg=inverse
+                    ink=on_inverse
+                    shadow=3
+                    motion={motion.lively}
+                    enter={rises}
+                    leave={rises}
+                >
                     <text role=status style=label>{text}</>
                     {children}
                 </>

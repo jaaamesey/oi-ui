@@ -21,7 +21,10 @@ ui! {
             <text>"half {half * 100.0:.0}"</>
             <Shown at={ease(on, 600)} rest={1.0 - ease(if on { 1.0 } else { 0.0 }, 600)} />
             if ease(on, 600) > 0.99 { "there" } else if ease(on, 300) > 0.99 { "nearly" } else { "not yet" }
-            match (ease(on, 600) * 2.0) as i32 { 0 => "first half", _ => "second half" }
+            match (ease(on, 600) * 2.0) as i32 {
+                0 => "first half",
+                _ => "second half",
+            }
             for i in 0..(ease(on, 600) * 3.0) as usize { <text>"dot {i}"</> }
             <v bg={ctx(Palette).primary} h=1 />
         </>
@@ -116,7 +119,10 @@ mod shapes {
         /// Takes how it moves as a prop, as anything can.
         Mover(motion: Motion) =
             on := false
-            <v><v role=button label="Go" w=10 h=10 onClick={|| on = !on} /><text>"at {ease(on, motion) * 100.0:.1}"</></>
+            <v>
+                <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
+                <text>"at {ease(on, motion) * 100.0:.1}"</>
+            </>
     }
     /// Where it is every frame for a while after a click.
     fn run(h: &mut Harness, frames: usize) -> Vec<f32> {
@@ -193,9 +199,23 @@ ui! {
     Ways(on: bool) =
         t := ease(on, over(100, |t| t))
         x := ease(if on { 60 } else { 20 }, over(100, |t| t))
-        <v w={t.between(10, 20)} h={t.between(2, 3.5)} bg={t.between("#000000", "#ffffff")} label="box" role=button onClick={|| on = !on} />
+        <v
+            w={t.between(10, 20)}
+            h={t.between(2, 3.5)}
+            bg={t.between("#000000", "#ffffff")}
+            label="box"
+            role=button
+            onClick={|| on = !on}
+        />
         <v w={x} h=1 label="whole" role=button onClick={|| ()} />
-        <v w={on.ease(10, 30, over(100, |t| t))} h=1 bg={on.ease("#000000", Color::rgb(0xff0000), 100)} label="short" role=button onClick={|| ()} />
+        <v
+            w={on.ease(10, 30, over(100, |t| t))}
+            h=1
+            bg={on.ease("#000000", Color::rgb(0xff0000), 100)}
+            label="short"
+            role=button
+            onClick={|| ()}
+        />
         <v w={(!on).ease(5, 9, 100) * 2} h=1 label="not" role=button onClick={|| ()} />
 }
 #[test]

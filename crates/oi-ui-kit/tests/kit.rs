@@ -5,9 +5,20 @@ use oi_ui_kit::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
 ui! {
-    Buttons(n: i32) = <v pad=4 align=start gap=2><btn look=outline onClick={|| n += 1}>"More"</><btn look={if n > 0 { danger } else { soft }} disabled onClick={|| n += 10}>"No"</></>
-    Switches(on: bool, n: i32) = <v pad=10 align=start><switch value={on} label="Wi-Fi" onChange={|| n += 1} /></>
-    Slides(v: f32) = <v pad=10 w=100 scroll h=80><slider value={v} label="Volume" step=5 /><v h=200 /></>
+    Buttons(n: i32) =
+        <v pad=4 align=start gap=2>
+            <btn look=outline onClick={|| n += 1}>"More"</>
+            <btn look={if n > 0 { danger } else { soft }} disabled onClick={|| n += 10}>"No"</>
+        </>
+    Switches(on: bool, n: i32) =
+        <v pad=10 align=start>
+            <switch value={on} label="Wi-Fi" onChange={|| n += 1} />
+        </>
+    Slides(v: f32) =
+        <v pad=10 w=100 scroll h=80>
+            <slider value={v} label="Volume" step=5 />
+            <v h=200 />
+        </>
     Picks(v: Str) =
         <v pad=4 gap=4>
             <segments names={["Day", "Week", "Month"]} value={v} label="Span" />
@@ -19,11 +30,35 @@ ui! {
             <field value={v} label="Name" error={if v.len() > 3 { "Too long" } else { "" }} onEnter={|| v = ""} />
             <select options={["One", "Two", "Three"]} value={v} label="Number" />
         </>
-    Dialogs(open: bool) = <v h=fill><btn onClick={|| open = true}>"Delete"</><dialog open={open} title="Sure?"><btn onClick={|| open = false}>"Yes"</></></>
-    Toasts(open: bool, n: i32) = <v h=fill><btn onClick={|| n += 1}>"Under"</><toast open={open} text="Saved" ms=1000><btn look=plain onClick={|| n += 10}>"Undo"</></></>
+    Dialogs(open: bool) =
+        <v h=fill>
+            <btn onClick={|| open = true}>"Delete"</>
+            <dialog open={open} title="Sure?">
+                <btn onClick={|| open = false}>"Yes"</>
+            </>
+        </>
+    Toasts(open: bool, n: i32) =
+        <v h=fill>
+            <btn onClick={|| n += 1}>"Under"</>
+            <toast open={open} text="Saved" ms=1000>
+                <btn look=plain onClick={|| n += 10}>"Undo"</>
+            </>
+        </>
     Span3(v: Str) = <v pad=4><segments names={["Day", "Week", "Month"]} value={v} label="Span" /></>
-    Tips() = <v pad=20 align=start><tip text="Keeps it"><btn>"Save"</></></>
-    Shown(v: f32, open: bool) = <v pad=4 gap=4><progress value={v} /><dial value={v} label="Round" /><spinner /><expand title="More" open={open}><text>"Hidden until then"</></><v h=2 role=list label="end" /></>
+    Tips() =
+        <v pad=20 align=start>
+            <tip text="Keeps it"><btn>"Save"</></>
+        </>
+    Shown(v: f32, open: bool) =
+        <v pad=4 gap=4>
+            <progress value={v} />
+            <dial value={v} label="Round" />
+            <spinner />
+            <expand title="More" open={open}>
+                <text>"Hidden until then"</>
+            </>
+            <v h=2 role=list label="end" />
+        </>
 }
 
 /// An app with one signal to look at.
@@ -270,8 +305,23 @@ ui! {
     Themed(square: bool) =
         <v>
             <btn>"Plain"</>
-            <provide {Radii::default().scaled(if square { 0.0 } else { 1.0 })} {Sizes { control: 15.0, ..Sizes::default() }} {Palette::light().around("#0a7d55")} {Type::default().font("mono")}>
-                <btn>"iiiii"</><h><text>"lili"</><text>"mwmw"</><v w=fill /></><btn>"wwwww"</><iconBtn path="M4 4 L9 9" label="Big" />
+            <provide
+                {Radii::default().scaled(if square { 0.0 } else { 1.0 })}
+                {Sizes {
+                    control: 15.0,
+                    ..Sizes::default()
+                }}
+                {Palette::light().around("#0a7d55")}
+                {Type::default().font("mono")}
+            >
+                <btn>"iiiii"</>
+                <h>
+                    <text>"lili"</>
+                    <text>"mwmw"</>
+                    <v w=fill />
+                </>
+                <btn>"wwwww"</>
+                <iconBtn path="M4 4 L9 9" label="Big" />
             </>
         </>
 }
@@ -301,16 +351,43 @@ fn tokens_come_from_whatevers_around() {
 
 ui! {
     Sheets(open: bool, n: i32) =
-        <v h=fill><btn onClick={|| open = true}>"Open"</>
-            <sheet open={open} title="Places">for i in 0..40 { <btn onClick={|| n += 1}>"Row {i}"</> }</>
+        <v h=fill>
+            <btn onClick={|| open = true}>"Open"</>
+            <sheet open={open} title="Places">
+                for i in 0..40 { <btn onClick={|| n += 1}>"Row {i}"</> }
+            </>
         </>
-    Trips(at: usize) = <v pad=4 w=80><carousel of=4 at={at} label="Trips">for i in 0..4 { <slide><card><text>"Trip {i}"</></></> }</></>
-    TwoTips(n: i32) = <h pad=20 gap=2 align=start><tip text="Keeps it"><btn onClick={|| n += 1}>"Save"</></><tip text="Drops it"><btn>"Bin"</></></>
-    Contexts(n: i32) = <v h=fill pad=10 align=start>
-        <context menu={<menuItem onClick={|| n += 1}>"Copy"</><menuItem onClick={|| n += 10}>"Paste"</>}><btn onClick={|| n += 100}>"Target"</></>
-    </>
-    Folding(at: Str) = <v pad=4><accordion at={at}><expand title="One"><text>"First"</></><expand title="Two"><text>"Second"</></></></>
-    Months(v: f32) = <v pad=10 h=80 scroll align=start><knob value={v} label="Months" min=1 max=12 step=1><text>"{v}"</></><v h=100 /></>
+    Trips(at: usize) =
+        <v pad=4 w=80>
+            <carousel of=4 at={at} label="Trips">
+                for i in 0..4 { <slide><card><text>"Trip {i}"</></></> }
+            </>
+        </>
+    TwoTips(n: i32) =
+        <h pad=20 gap=2 align=start>
+            <tip text="Keeps it"><btn onClick={|| n += 1}>"Save"</></>
+            <tip text="Drops it"><btn>"Bin"</></>
+        </>
+    Contexts(n: i32) =
+        <v h=fill pad=10 align=start>
+            <context menu={<menuItem onClick={|| n += 1}>"Copy"</> <menuItem onClick={|| n += 10}>"Paste"</>}>
+                <btn onClick={|| n += 100}>"Target"</>
+            </>
+        </>
+    Folding(at: Str) =
+        <v pad=4>
+            <accordion at={at}>
+                <expand title="One"><text>"First"</></>
+                <expand title="Two"><text>"Second"</></>
+            </>
+        </>
+    Months(v: f32) =
+        <v pad=10 h=80 scroll align=start>
+            <knob value={v} label="Months" min=1 max=12 step=1>
+                <text>"{v}"</>
+            </>
+            <v h=100 />
+        </>
 }
 fn swipe(h: &mut Harness, x: f32, y: f32, dy: f32, ms: f32) {
     h.send(Event::Down {
@@ -594,7 +671,10 @@ fn a_knob_goes_round_and_stops_at_its_ends() {
 }
 
 ui! {
-    Deep(at: usize) = <v w=fill h=80><pages at={at}>if at == 0 { <Counter /> } else { <v h=fill><text>"Page {at}"</></> }</></>
+    Deep(at: usize) =
+        <v w=fill h=80>
+            <pages at={at}>if at == 0 { <Counter /> } else { <v h=fill><text>"Page {at}"</></> }</>
+        </>
     Counter() =
         n := 0
         <btn onClick={|| n = n + 1}>"Pressed {n}"</>
@@ -666,7 +746,12 @@ fn segments_can_be_dragged_along() {
 }
 
 ui! {
-    Shares(at: f32, min: f32) = <h w=fill h=40><split at={at} min={min} aside={<text>"Right"</>} label="Share"><text>"Left"</></></>
+    Shares(at: f32, min: f32) =
+        <h w=fill h=40>
+            <split at={at} min={min} aside={<text>"Right"</>} label="Share">
+                <text>"Left"</>
+            </>
+        </>
 }
 #[test]
 fn a_split_keeps_both_sides_whatever_it_is_given() {
