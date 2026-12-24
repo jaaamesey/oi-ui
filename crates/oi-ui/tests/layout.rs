@@ -331,7 +331,8 @@ fn a_blink_redraws_only_the_caret() {
 #[test]
 fn damage_covers_every_difference() {
     use oi_ui::paint::{Clip, Cmd, Rect, damage};
-    let screen = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+    // As low as they are, or two that are close would be cheaper as one.
+    let screen = Rect::new(0.0, 0.0, 1000.0, 10.0);
     let items = std::rc::Rc::new(vec![]);
     let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, bounds: r, layer: None, whole: None } };
     let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 100.0)).collect();
@@ -345,6 +346,10 @@ fn damage_covers_every_difference() {
     at(&with(&|n| { n.pop(); n.insert(0, cmd(9, 900.0)) }), &[500.0, 900.0]);
     at(&with(&|n| n.clear()), &[0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
     assert_eq!(with(&|n| n.swap(1, 4)), [screen]);
+    // However many there are, it's never all of the screen for a few small things.
+    let many: Vec<Cmd> = (0..40).map(|i| cmd(100 + i, i as f32 * 12.0)).chain([cmd(200, 900.0)]).collect();
+    let got = damage(&[], &many, screen);
+    assert!(got.len() <= 8 && many.iter().all(|c| got.iter().any(|g| g.holds(c.bounds))) && got.iter().map(|g| g.area()).sum::<f32>() < 5000.0, "{got:?}");
     // Something blurred is redrawn whole if any of what it depends on is, and so is whatever that touches.
     let whole = |c: Cmd, x: f32, w: f32| Cmd { whole: Some(Rect::new(x, 0.0, w, 10.0)), ..c };
     let (old, mut new) = { let o: Vec<Cmd> = old.iter().enumerate().map(|(i, c)| match i { 1 => whole(c.clone(), 90.0, 120.0), 3 => whole(c.clone(), 205.0, 120.0), _ => c.clone() }).collect(); (o.clone(), o) };

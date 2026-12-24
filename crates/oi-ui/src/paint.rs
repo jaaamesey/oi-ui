@@ -390,12 +390,37 @@ impl Cmd {
             corners, round
         ))
     }
+    /// Where only a different clip shows, for something that's otherwise the same: what one of them cuts off, and the corners of both. `None` if that's hard to say.
+    fn uncut(&self, o: &Cmd) -> Option<smallvec::SmallVec<[Rect; 4]>> {
+        if self.clip == o.clip { return Some(Default::default()) }
+        let (a, b) = (self.cut()?, o.cut()?);
+        let mut out = smallvec::SmallVec::new();
+        let (all, both) = (self.bounds.union(o.bounds), self.clip.rect.intersect(o.clip.rect));
+        if a.0 != b.0 {
+            if both.area() <= 0.0 { out.push(all) } else {
+                let part = |x: f32, y: f32, r: f32, b: f32| Rect { x, y, w: (r - x).max(0.0), h: (b - y).max(0.0) };
+                out.extend([part(all.x, all.y, both.x, all.bottom()), part(both.right(), all.y, all.right(), all.bottom()), part(both.x, all.y, both.right(), both.y), part(both.x, both.bottom(), both.right(), all.bottom())]
+                    // Up to a pixel is shared with what's on the other side of an edge.
+                    .into_iter().filter(|r| r.area() > 0.0).map(|r| r.grow(1.0).intersect(all)))
+            }
+        }
+        if (a.1, a.2) != (b.1, b.2) {
+            for (at, round) in [(a.1, a.2), (b.1, b.2)] {
+                let far = round[0] * ROUND + 1.0;
+                for (i, c) in at.iter().enumerate().filter(|(_, c)| c[0] < f32::MAX) {
+                    let (x, y) = (if i % 2 == 0 { c[0] - 1.0 } else { c[0] - far }, if i < 2 { c[1] - 1.0 } else { c[1] - far });
+                    out.push(Rect { x, y, w: far + 1.0, h: far + 1.0 }.intersect(all))
+                }
+            }
+        }
+        Some(out)
+    }
     /// What has to be drawn again now that this is `new`.
     fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Vec<Rect>) {
         if self.same(new) { return }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
         let place = |c: &Cmd| (c.x, c.y, c.opacity, c.layer.is_none() && c.whole.is_none());
-        if place(self) == place(new) && place(new).3 && self.cut_as(new) {
+        if place(self) == place(new) && place(new).3 && let Some(uncut) = self.uncut(new) {
             let alike = |a: &mut dyn Iterator<Item = (&Item, &Item)>| a.take_while(|(a, b)| a == b).count();
             let start = alike(&mut self.items.iter().zip(new.items.iter()));
             let (old, now) = (&self.items[start..], &new.items[start..]);
@@ -404,6 +429,7 @@ impl Cmd {
             // What something around it blurs reaches further than what it's made of.
             let spreads = |c: &Cmd| c.items.iter().map(Item::bounds).reduce(Rect::union).is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds);
             if !rest().any(|i| matches!(i, Item::Clip(_))) && !(may_spread && (spreads(self) || spreads(new))) {
+                dirty.extend(uncut);
                 let (old, now) = (&old[..old.len() - end], &now[..now.len() - end]);
                 if old.len() == now.len() { return dirty.extend(old.iter().zip(now).map(|(a, b)| a.apart(b).at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0)) }
                 return dirty.extend(rest().map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0).reduce(Rect::union))
@@ -435,6 +461,8 @@ pub(crate) struct Draft {
     pub marks: Vec<Rc<Mark>>, pub over: Vec<Cmd>,
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
+    /// Whether what's out of view is gone through too, to check that it makes no difference.
+    all: bool,
 }
 /// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
 /// without another walk over all there is.
@@ -490,11 +518,11 @@ impl Walk<'_> {
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 /// `last` is how much the frame before had, as this one will have much the same.
-pub(crate) fn walk(root: &Rc<El>, last: [usize; 3]) -> Rc<Laid> {
+pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], all: bool) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
-    let mut out = Draft { cmds: Vec::with_capacity(last[0]), hits: Vec::with_capacity(last[1]), late: Vec::with_capacity(last[2]), ..Draft::default() };
+    let mut out = Draft { cmds: Vec::with_capacity(last[0]), hits: Vec::with_capacity(last[1]), late: Vec::with_capacity(last[2]), all, ..Draft::default() };
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
@@ -621,7 +649,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
         let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
-        if outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) { continue }
+        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) { continue }
         visit(&kids[i], w, size);
     }
     if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip: &clip, ..w.also() }, at) }
@@ -633,6 +661,8 @@ impl El {
     /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
     /// through than that, as for what scrolls, is on its way somewhere, or has a layer in it.
     pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+        // What's going on with elements isn't a signal. This is what says that something began.
+        crate::animate::clocks().turns.it();
         let s = &self.style;
         let more = self.scroll.is_some() || self.layer || self.mask || self.kind == Kind::Part || self.takes_part() || self.has_acts() || s.pose().is_some() || s.blur().is_some()
             || s.foreign().is_some() || s.on_save().is_some() || s.on_near_end().is_some() || s.snapped().is_some();
@@ -667,7 +697,7 @@ pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) ->
     (bounds.area() > 0.0).then_some((bounds, behind))
 }
 
-/// Regions that differ between two frames. Past the budget, redrawing everything is cheaper.
+/// Regions that differ between two frames. If that's nearly all of it, it's all of it.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     let mut dirty: Vec<Rect> = Vec::new();
     // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
@@ -702,19 +732,27 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
 fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
     const MAX_RECTS: usize = 8;
     let mut merged: Vec<Rect> = Vec::new();
-    fn add(merged: &mut Vec<Rect>, mut d: Rect) {
-        // Join what overlaps or nearly touches; keep far corners apart.
-        while let Some(i) = merged.iter().position(|m| m.grow(8.0).intersect(d).area() > 0.0) { d = d.union(merged.swap_remove(i)) }
+    // What another region costs, however small it is.
+    let each = screen.area() / 256.0;
+    let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
+    let add = |merged: &mut Vec<Rect>, mut d: Rect| loop {
+        // Joins what overlaps, and what takes about as long together.
+        while let Some(i) = merged.iter().position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each) { d = d.union(merged.swap_remove(i)) }
         merged.push(d);
-    }
+        if merged.len() <= MAX_RECTS { return }
+        // One too many, so the two that lose the least by it become one, which may reach others.
+        let pairs = (1..merged.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
+        let (i, j) = pairs.min_by(|a, b| more(merged[a.0], merged[a.1]).total_cmp(&more(merged[b.0], merged[b.1]))).unwrap();
+        d = merged.swap_remove(j).union(merged.swap_remove(i))
+    };
     for d in dirty { if d.area() > 0.0 { add(&mut merged, d) } }
     while let Some(w) = whole.iter().find(|w| merged.iter().any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))) { add(&mut merged, *w) }
     let area: f32 = merged.iter().map(|r| r.area()).sum();
-    if merged.len() > MAX_RECTS || area > screen.area() * 0.5 { alloc::vec![screen] } else { merged }
+    if area > screen.area() * 0.9 { alloc::vec![screen] } else { merged }
 }
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
 /// There's room for a few more than last time, as one too many takes twice the room.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8])))).steady() }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8]), false))).steady() }
 /// How each of what's `late` in there looks now.
 pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.iter().map(Late::look).collect())).steady() }

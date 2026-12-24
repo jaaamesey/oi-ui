@@ -164,7 +164,8 @@ fn moving_takes_no_walk() {
     let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Movers::props().n(5usize).x(x).on(on).up(0.0f32)));
     let before = h.last.as_ref().unwrap().frame.laid.clone();
     let was = h.get("mover 0").rect;
-    x.set(20.0);
+    // So far that both in one would take longer.
+    x.set(90.0);
     h.wait(16.0);
     let d = h.last.as_ref().unwrap();
     assert!(std::rc::Rc::ptr_eq(&before, &d.frame.laid), "it was all walked again");
@@ -259,4 +260,57 @@ fn what_reaches_into_view_from_outside_is_there() {
     by.set(10.0);
     h.wait(16.0);
     assert_eq!(at(&mut h, 20, 40), [255; 3], "it's gone again");
+}
+
+ui! {
+    /// A lot in something that's cut off lower or higher.
+    Cut(h: f32, r: f32) =
+        <v w=fill h=fill bg="#ffffff">
+            <v w=fill h={h} r={r} clip bg="#ddeeff"><v h=0><v w=80 h=90 dx=5 dy=2 bg="#ff8800" /></><v h=0><v w=60 h=70 dx=10 dy=8 r=3 bg="#0088ff" /></><Stays /></>
+        </>
+    Stays() = <v gap=2>for i in 0..12 { <text>"row {i} of what stays"</> }</>
+}
+#[test]
+fn only_what_a_clip_uncovers_is_drawn_again() {
+    for r in [0.0, 6.0] {
+        let (to, from) = { let c = std::rc::Rc::new(std::cell::Cell::new(None)); (c.clone(), c) };
+        let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| { let s = Signal::new(60.0f32); to.set(Some(s)); oi_ui::__component(Cut::props().h(s).r(Signal::new(r))) });
+        let high = from.get().unwrap();
+        h.pixels();
+        for to in [70.0, 64.0, 64.5, 80.0] {
+            let by = (to - *high.peek()).abs() * 4.0;
+            high.set(to);
+            h.wait(16.0);
+            let is = h.pixels().2;
+            // With round corners, those and what's between them too.
+            let most = 400.0 * (by + if r > 0.0 { 2.0 * (r * 4.0 * 1.3 + 4.0) } else { 4.0 });
+            let much: f32 = h.last.as_ref().unwrap().damage.iter().map(|r| r.area()).sum();
+            assert!(much <= most, "r {r}, to {to}: {much} rather than at most {most}");
+            h.last = None;
+            h.stage.redraw();
+            h.wait(1e-6);
+            assert!(is.iter().zip(&h.pixels().2).all(|(a, b)| a.abs_diff(*b) <= 1), "r {r}, to {to}");
+        }
+    }
+}
+
+ui! {
+    /// Something that goes away slowly, and reaches into view from something that's out of it.
+    Leaver(on: bool) =
+        <v w=fill h=fill bg="#ffffff">
+            <v h=104 />
+            <v h=10><v h=0>if on { <v dy=-12 w=20 h=20 bg="#ff0000" motion={over(200, |t| t)} leave={|t| Pose::new().fade(1 - t)} /> }</></>
+        </>
+}
+#[test]
+fn what_reaches_into_view_can_take_its_time_to_leave() {
+    let on = Signal::new(true);
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| oi_ui::__component(Leaver::props().on(on)));
+    let red = |h: &mut Harness| { let (w, _, px) = h.pixels(); let i = (390 * w as usize + 20) * 4; 255 - px[i + 1] };
+    assert_eq!(red(&mut h), 255);
+    on.set(false);
+    h.wait(100.0);
+    assert!((60..200).contains(&red(&mut h)), "it's on its way");
+    h.wait(300.0);
+    assert_eq!(red(&mut h), 0, "it's gone");
 }

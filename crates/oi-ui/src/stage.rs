@@ -199,11 +199,11 @@ impl Stage {
     #[cfg(all(feature = "headless", debug_assertions))]
     #[doc(hidden)]
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
-        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3]));
+        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3], true));
         let (again, shown) = (laid.first(), &self.shown);
         let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
         if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }
-        let hits = |l: &paint::Laid| l.hits.iter().map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
+        let hits = |l: &paint::Laid| l.hits.iter().filter(|h| h.rect().intersect(h.clip).area() > 0.0).map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
         let (now, then) = (hits(&laid), hits(&shown.laid));
         // What only moved is rounded once more.
         let near = |a: Rect, b: Rect| [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.01);
