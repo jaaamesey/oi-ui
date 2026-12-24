@@ -229,6 +229,15 @@ try {
       await page.getByRole("radio", { name, exact: true }).click({ force: true });
       await says(what);
     }
+    // The handle in the middle goes both ways, over the preview too, which would take the pointer.
+    const left = async () => (await page.locator("#preview").boundingBox()).x;
+    for (const to of [820, 420]) {
+      await page.mouse.move((await left()) - 4, 400);
+      await page.mouse.down();
+      await page.mouse.move(to, 400, { steps: 10 });
+      await page.mouse.up();
+      await until(async () => Math.abs((await left()) - 4 - to) < 2, `the middle goes to ${to}`);
+    }
     await page.getByRole("textbox", { name: "Code editor" }).focus();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = on := true\n <page><switch value={on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');

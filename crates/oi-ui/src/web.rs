@@ -358,6 +358,8 @@ fn listen() {
     let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
+    // While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
+    let hold = |on: bool| if let Some(b) = document().body() { let _ = if on { b.style().set_property("--oi-foreign", "none") } else { b.style().remove_property("--oi-foreign").map(|_| ()) }; };
     for target in [&pad, &mirror] {
         let c = pad.clone();
         on(target, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
@@ -367,11 +369,13 @@ fn listen() {
             let (id, x, y) = at(&e);
             // The first finger down means none were, whatever we last heard.
             if e.is_primary() { host(|h| { h.stage.release(now()); h.touched = h.stage.focused().map(|f| f.id) }); }
+            hold(true);
             send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
         });
         on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
         on(target, "pointerup", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
+            hold(false);
             send(Event::Up { id, x, y, touch: touch(&e) });
             host(|h| h.lifted = (x, y));
         });
@@ -382,7 +386,7 @@ fn listen() {
             e.prevent_default();
             if !host(|h| h.stage.window.peek().touch).unwrap_or(false) { send(Event::Menu { x, y }) }
         });
-        on(target, "pointercancel", |e: dom::PointerEvent| send(Event::Cancel { id: e.pointer_id() }));
+        on(target, "pointercancel", move |e: dom::PointerEvent| { hold(false); send(Event::Cancel { id: e.pointer_id() }) });
     }
     on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
@@ -590,7 +594,7 @@ impl Host {
             let Some(e) = find(f) else { continue };
             let (r, c) = (f.rect, f.clip);
             let _ = e.remove_attribute("hidden");
-            e.set_attribute("style", &format!("position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
+            e.set_attribute("style", &format!("position:fixed;z-index:1;pointer-events:var(--oi-foreign,auto);border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
                 r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r)).unwrap()
         }
         self.foreign = now
