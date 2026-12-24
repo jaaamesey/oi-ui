@@ -1,32 +1,73 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-use crate::{Str, element::*, morph::{self, Field, Form, Mark}, image::Fit, layout::{Axis::*, px, val}, reactive::{Signal, untrack}, scroll, text::Shaped, theme::{Color, Gradient, Paint, Palette}, window::{Live, Window}};
+use crate::{
+    Str,
+    element::*,
+    image::Fit,
+    layout::{Axis::*, px, val},
+    morph::{self, Field, Form, Mark},
+    reactive::{Signal, untrack},
+    scroll,
+    text::Shaped,
+    theme::{Color, Gradient, Paint, Palette},
+    window::{Live, Window},
+};
 use alloc::{boxed, collections::BTreeMap, rc::Rc, vec::Vec};
 use core::{cell::RefCell, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
 impl Rect {
-    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Rect { x, y, w, h } }
-    pub fn grow(self, by: f32) -> Self { Rect::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by) }
-    pub fn at(self, x: f32, y: f32) -> Self { Rect::new(self.x + x, self.y + y, self.w, self.h) }
-    pub fn right(self) -> f32 { self.x + self.w }
-    pub fn bottom(self) -> f32 { self.y + self.h }
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x, y, w, h }
+    }
+    pub fn grow(self, by: f32) -> Self {
+        Rect::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by)
+    }
+    pub fn at(self, x: f32, y: f32) -> Self {
+        Rect::new(self.x + x, self.y + y, self.w, self.h)
+    }
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
     pub fn intersect(self, o: Rect) -> Self {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
-        Rect::new(x, y, (self.right().min(o.right()) - x).max(0.0), (self.bottom().min(o.bottom()) - y).max(0.0))
+        Rect::new(
+            x,
+            y,
+            (self.right().min(o.right()) - x).max(0.0),
+            (self.bottom().min(o.bottom()) - y).max(0.0),
+        )
     }
     pub fn union(self, o: Rect) -> Self {
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
         Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
     }
-    pub(crate) fn scaled(self, k: f32) -> Self { Rect::new(self.x * k, self.y * k, self.w * k, self.h * k) }
+    pub(crate) fn scaled(self, k: f32) -> Self {
+        Rect::new(self.x * k, self.y * k, self.w * k, self.h * k)
+    }
     /// Whether all of another is inside.
-    pub fn holds(self, o: Rect) -> bool { o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom() }
-    pub fn area(self) -> f32 { self.w * self.h }
+    pub fn holds(self, o: Rect) -> bool {
+        o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom()
+    }
+    pub fn area(self) -> f32 {
+        self.w * self.h
+    }
     /// Whether they overlap.
-    pub(crate) fn meets(self, o: Rect) -> bool { self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom() }
-    pub fn contains(self, x: f32, y: f32) -> bool { x >= self.x && y >= self.y && x < self.right() && y < self.bottom() }
+    pub(crate) fn meets(self, o: Rect) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
 }
 
 /// Colours along a text, each from an offset in bytes on to the next.
@@ -38,48 +79,154 @@ pub type Marks = Rc<[(Range<usize>, Color)]>;
 #[derive(Clone, PartialEq)]
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `smooth` is how gradually its corners start: 1 is as in Apple's.
-    Box { rect: Rect, r: f32, color: Color, stroke: f32, blur: f32, smooth: f32 },
+    Box {
+        rect: Rect,
+        r: f32,
+        color: Color,
+        stroke: f32,
+        blur: f32,
+        smooth: f32,
+    },
     /// A box in several colours, filled or `stroke` thick.
-    Gradient { rect: Rect, r: f32, colors: Gradient, stroke: f32, smooth: f32 },
+    Gradient {
+        rect: Rect,
+        r: f32,
+        colors: Gradient,
+        stroke: f32,
+        smooth: f32,
+    },
     /// Part of a ring with round ends, `line` thick. Both `from` and `sweep` are in turns, starting at the top.
-    Arc { rect: Rect, line: f32, from: f32, sweep: f32, color: Paint },
+    Arc {
+        rect: Rect,
+        line: f32,
+        from: f32,
+        sweep: f32,
+        color: Paint,
+    },
     /// What's behind the element, blurred, and seen through a lens `glass` thick. `blur` is how far it spreads, as in CSS.
     /// Or through letters, whose text starts at the corner of `rect`.
-    Backdrop { rect: Rect, r: f32, blur: Haze, glass: f32, smooth: f32, letters: Option<Rc<Shaped>> },
+    Backdrop {
+        rect: Rect,
+        r: f32,
+        blur: Haze,
+        glass: f32,
+        smooth: f32,
+        letters: Option<Rc<Shaped>>,
+    },
     /// Shapes of glass that run into each other once they're within `by`, with the shadows they cast together.
-    Fused { shapes: Vec<Drop>, by: f32, blur: f32, glass: f32, shadow: Option<(f32, Color)> },
+    Fused {
+        shapes: Vec<Drop>,
+        by: f32,
+        blur: f32,
+        glass: f32,
+        shadow: Option<(f32, Color)>,
+    },
     /// Cuts off whatever this element draws after it.
     Clip(Rect),
     /// `inks` changes the colour from some offset in the text on.
     /// Only the outline of its letters if there's a `stroke`.
-    Text { text: Rc<Shaped>, x: f32, y: f32, color: Paint, stroke: f32, inks: Inks },
-    Icon { path: Str, x: f32, y: f32, size: f32, stroke: f32, color: Paint },
+    Text {
+        text: Rc<Shaped>,
+        x: f32,
+        y: f32,
+        color: Paint,
+        stroke: f32,
+        inks: Inks,
+    },
+    Icon {
+        path: Str,
+        x: f32,
+        y: f32,
+        size: f32,
+        stroke: f32,
+        color: Paint,
+    },
     /// The part of a picture inside `crop`, in fractions of its size, which go past 1 where it repeats. `version` tells one set of pixels from the next.
-    Image { ix: usize, version: u32, rect: Rect, crop: Rect, fit: Fit, /** Its pixels stay squares. */ pixelated: bool, r: f32, smooth: f32 },
+    Image {
+        ix: usize,
+        version: u32,
+        rect: Rect,
+        crop: Rect,
+        fit: Fit,
+        /** Its pixels stay squares. */
+        pixelated: bool,
+        r: f32,
+        smooth: f32,
+    },
 }
 
 /// How far a blur spreads, in pixels, from one end of a box to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Haze { pub from: f32, pub to: f32, pub degrees: f32 }
+pub struct Haze {
+    pub from: f32,
+    pub to: f32,
+    pub degrees: f32,
+}
 impl Haze {
-    pub fn even(by: f32) -> Self { Haze { from: by, to: by, degrees: 0.0 } }
-    fn of(b: Option<&Val<Blur>>) -> Self { b.map_or(Haze::even(0.0), |b| { let b = b.get(); Haze { from: px(b.from).max(0.0), to: px(b.to).max(0.0), degrees: b.degrees } }) }
-    pub fn most(self) -> f32 { self.from.max(self.to) }
+    pub fn even(by: f32) -> Self {
+        Haze {
+            from: by,
+            to: by,
+            degrees: 0.0,
+        }
+    }
+    fn of(b: Option<&Val<Blur>>) -> Self {
+        b.map_or(Haze::even(0.0), |b| {
+            let b = b.get();
+            Haze {
+                from: px(b.from).max(0.0),
+                to: px(b.to).max(0.0),
+                degrees: b.degrees,
+            }
+        })
+    }
+    pub fn most(self) -> f32 {
+        self.from.max(self.to)
+    }
 }
 
 /// One of the shapes that glass flows between, and what colour it is there.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Drop { pub rect: Rect, pub r: f32, pub smooth: f32, pub color: Color }
+pub struct Drop {
+    pub rect: Rect,
+    pub r: f32,
+    pub smooth: f32,
+    pub color: Color,
+}
 
 impl Item {
     /// What's behind it that it blurs, and by how much.
     pub(crate) fn behind(&self) -> Option<(Rect, Haze)> {
-        match self { Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)), Item::Fused { shapes, blur, .. } => Some((shapes.iter().map(|d| d.rect).reduce(Rect::union)?, Haze::even(*blur))), _ => None }
+        match self {
+            Item::Backdrop { rect, blur, .. } => Some((*rect, *blur)),
+            Item::Fused { shapes, blur, .. } => {
+                Some((shapes.iter().map(|d| d.rect).reduce(Rect::union)?, Haze::even(*blur)))
+            }
+            _ => None,
+        }
     }
     pub(crate) fn bounds(&self) -> Rect {
         match self {
-            Item::Clip(rect) | Item::Image { rect, .. } | Item::Gradient { rect, .. } | Item::Arc { rect, .. } | Item::Backdrop { rect, .. } => *rect,
-            Item::Fused { shapes, shadow, .. } => { let all = shapes.iter().map(|d| d.rect).reduce(Rect::union).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)); shadow.map_or(all, |s| all.union(shadows(s.0, false).map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 1.0).at(0.0, dy)).reduce(Rect::union).unwrap())) }
+            Item::Clip(rect)
+            | Item::Image { rect, .. }
+            | Item::Gradient { rect, .. }
+            | Item::Arc { rect, .. }
+            | Item::Backdrop { rect, .. } => *rect,
+            Item::Fused { shapes, shadow, .. } => {
+                let all = shapes
+                    .iter()
+                    .map(|d| d.rect)
+                    .reduce(Rect::union)
+                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                shadow.map_or(all, |s| {
+                    all.union(
+                        shadows(s.0, false)
+                            .map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 1.0).at(0.0, dy))
+                            .reduce(Rect::union)
+                            .unwrap(),
+                    )
+                })
+            }
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(text.overhang()),
@@ -90,42 +237,112 @@ impl Item {
     fn apart(&self, o: &Item) -> Rect {
         let all = self.bounds().union(o.bounds());
         match (self, o) {
-            (Item::Box { rect: a, r, color, stroke, blur, smooth }, Item::Box { rect: b, r: r2, color: c2, stroke: s2, blur: b2, smooth: m2 }) if (r, color, stroke, blur, smooth) == (r2, c2, s2, b2, m2) && (a.x, a.y) == (b.x, b.y) => {
+            (
+                Item::Box {
+                    rect: a,
+                    r,
+                    color,
+                    stroke,
+                    blur,
+                    smooth,
+                },
+                Item::Box {
+                    rect: b,
+                    r: r2,
+                    color: c2,
+                    stroke: s2,
+                    blur: b2,
+                    smooth: m2,
+                },
+            ) if (r, color, stroke, blur, smooth) == (r2, c2, s2, b2, m2) && (a.x, a.y) == (b.x, b.y) => {
                 // As far in as the corners, the line and the blur reach.
                 let edge = r * ROUND + stroke + blur * 1.5 + 2.0;
                 let (w, h) = (a.w.min(b.w), a.h.min(b.h));
-                if w < edge * 2.0 || h < edge * 2.0 { return all }
-                if a.w == b.w { let y = a.y + h - edge; Rect { y, h: all.bottom() - y, ..all } }
-                else if a.h == b.h { let x = a.x + w - edge; Rect { x, w: all.right() - x, ..all } }
-                else { all }
+                if w < edge * 2.0 || h < edge * 2.0 {
+                    return all;
+                }
+                if a.w == b.w {
+                    let y = a.y + h - edge;
+                    Rect {
+                        y,
+                        h: all.bottom() - y,
+                        ..all
+                    }
+                } else if a.h == b.h {
+                    let x = a.x + w - edge;
+                    Rect {
+                        x,
+                        w: all.right() - x,
+                        ..all
+                    }
+                } else {
+                    all
+                }
             }
-            (Item::Text { text: a, x, y, color: Paint::Flat(c), stroke, inks }, Item::Text { text: b, x: x2, y: y2, color: Paint::Flat(c2), stroke: s2, inks: i2 }) if (x, y, stroke) == (x2, y2, s2) => {
+            (
+                Item::Text {
+                    text: a,
+                    x,
+                    y,
+                    color: Paint::Flat(c),
+                    stroke,
+                    inks,
+                },
+                Item::Text {
+                    text: b,
+                    x: x2,
+                    y: y2,
+                    color: Paint::Flat(c2),
+                    stroke: s2,
+                    inks: i2,
+                },
+            ) if (x, y, stroke) == (x2, y2, s2) => {
                 let ink = |inks: &Inks, c: &Color, at: usize| inks.iter().rev().find(|i| i.0 <= at).map_or(*c, |i| i.1);
-                let Some((from, to)) = a.apart(b, |at| ink(inks, c, at) == ink(i2, c2, at)) else { return all };
+                let Some((from, to)) = a.apart(b, |at| ink(inks, c, at) == ink(i2, c2, at)) else {
+                    return all;
+                };
                 // They may overhang their place, as in `bounds`.
                 let over = x - all.x;
-                Rect { x: x + from - over, w: to - from + over * 2.0, ..all }
+                Rect {
+                    x: x + from - over,
+                    w: to - from + over * 2.0,
+                    ..all
+                }
             }
-            _ => all
+            _ => all,
         }
     }
 }
 
 impl Item {
     /// Whether it goes along with the size of the element that draws it, and so can be drawn as if that were another.
-    pub(crate) fn spans(&self) -> bool { matches!(self, Item::Box { .. } | Item::Gradient { .. } | Item::Backdrop { letters: None, .. } | Item::Image { .. }) }
+    pub(crate) fn spans(&self) -> bool {
+        matches!(
+            self,
+            Item::Box { .. } | Item::Gradient { .. } | Item::Backdrop { letters: None, .. } | Item::Image { .. }
+        )
+    }
     /// How it would be if the element were `w` wider and `h` higher, with corners `by` rounder.
     pub(crate) fn sized(&self, w: f32, h: f32, by: f32) -> Item {
         let mut new = self.clone();
         match &mut new {
-            Item::Box { rect, r, .. } | Item::Gradient { rect, r, .. } | Item::Backdrop { rect, r, .. } => { (rect.w, rect.h) = ((rect.w + w).max(0.0), (rect.h + h).max(0.0)); *r = (*r + by).clamp(0.0, rect.w.min(rect.h) / 2.0) }
+            Item::Box { rect, r, .. } | Item::Gradient { rect, r, .. } | Item::Backdrop { rect, r, .. } => {
+                (rect.w, rect.h) = ((rect.w + w).max(0.0), (rect.h + h).max(0.0));
+                *r = (*r + by).clamp(0.0, rect.w.min(rect.h) / 2.0)
+            }
             Item::Image { rect, crop, fit, r, .. } => {
                 // As large as it takes to cover that, if it did before.
                 let (nw, nh) = (rect.w / crop.w.max(1e-6), rect.h / crop.h.max(1e-6));
                 let covers = crop.w < 0.9999 || crop.h < 0.9999;
                 (rect.w, rect.h) = ((rect.w + w).max(0.0), (rect.h + h).max(0.0));
-                if *fit == Fit::Stretch {} else if fit.repeats() != [false; 2] { *crop = fit.lay((nw, nh), rect.w, rect.h).1 }
-                else if covers || (rect.w * nh - rect.h * nw).abs() > nw * nh * 1e-4 { let k = (rect.w / nw).max(rect.h / nh).max(1e-6); (crop.w, crop.h) = (rect.w / (nw * k), rect.h / (nh * k)); (crop.x, crop.y) = ((1.0 - crop.w) / 2.0, (1.0 - crop.h) / 2.0) }
+                if *fit == Fit::Stretch {
+                } else if fit.repeats() != [false; 2] {
+                    *crop = fit.lay((nw, nh), rect.w, rect.h).1
+                } else if covers || (rect.w * nh - rect.h * nw).abs() > nw * nh * 1e-4 {
+                    let k = (rect.w / nw).max(rect.h / nh).max(1e-6);
+                    (crop.w, crop.h) = (rect.w / (nw * k), rect.h / (nh * k));
+                    (crop.x, crop.y) = ((1.0 - crop.w) / 2.0, (1.0 - crop.h) / 2.0)
+                }
                 *r = (*r + by).clamp(0.0, rect.w.min(rect.h) / 2.0)
             }
             _ => {}
@@ -136,40 +353,179 @@ impl Item {
     pub(crate) fn scaled(&self, k: f32) -> Item {
         let mut new = self.clone();
         match &mut new {
-            Item::Box { rect, r, stroke, blur, .. } => { *rect = rect.scaled(k); *r *= k; *stroke *= k; *blur *= k }
-            Item::Gradient { rect, r, stroke, .. } => { *rect = rect.scaled(k); *r *= k; *stroke *= k }
-            Item::Backdrop { rect, r, .. } | Item::Image { rect, r, .. } => { *rect = rect.scaled(k); *r *= k }
+            Item::Box {
+                rect, r, stroke, blur, ..
+            } => {
+                *rect = rect.scaled(k);
+                *r *= k;
+                *stroke *= k;
+                *blur *= k
+            }
+            Item::Gradient { rect, r, stroke, .. } => {
+                *rect = rect.scaled(k);
+                *r *= k;
+                *stroke *= k
+            }
+            Item::Backdrop { rect, r, .. } | Item::Image { rect, r, .. } => {
+                *rect = rect.scaled(k);
+                *r *= k
+            }
             _ => {}
         }
         new
     }
     /// Something in between two lots of the same kinds of things.
     pub(crate) fn mixed(a: &[Item], b: &[Item], t: f32) -> Option<Vec<Item>> {
-        if a.len() != b.len() { return None }
+        if a.len() != b.len() {
+            return None;
+        }
         let m = |a: f32, b: f32| a + (b - a) * t;
         let mr = |a: &Rect, b: &Rect| Rect::new(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w), m(a.h, b.h));
-        let paint = |i: &Item| match i { Item::Box { rect, r, color, stroke, blur: 0.0, smooth } => Some((*rect, *r, Paint::Flat(*color), *stroke, *smooth)), Item::Gradient { rect, r, colors, stroke, smooth } => Some((*rect, *r, Paint::Gradient(colors.clone()), *stroke, *smooth)), _ => None };
-        a.iter().zip(b).map(|(a, b)| Some(match (a, b) {
-            (Item::Box { rect, r, color, stroke, blur, smooth }, Item::Box { rect: rect2, r: r2, color: color2, stroke: stroke2, blur: blur2, smooth: smooth2 }) if (*stroke > 0.0) == (*stroke2 > 0.0) =>
-                Item::Box { rect: mr(rect, rect2), r: m(*r, *r2), color: color.mix(*color2, t), stroke: m(*stroke, *stroke2), blur: m(*blur, *blur2), smooth: m(*smooth, *smooth2) },
-            (Item::Backdrop { rect, r, blur, glass, smooth, .. }, Item::Backdrop { rect: rect2, r: r2, blur: blur2, glass: glass2, smooth: smooth2, .. }) =>
-                Item::Backdrop { rect: mr(rect, rect2), r: m(*r, *r2), blur: Haze { from: m(blur.from, blur2.from), to: m(blur.to, blur2.to), degrees: blur2.degrees }, glass: m(*glass, *glass2), smooth: m(*smooth, *smooth2), letters: None },
-            (Item::Image { ix, rect, crop, r, smooth, .. }, Item::Image { ix: ix2, version, rect: rect2, crop: crop2, fit, pixelated, r: r2, .. }) if ix == ix2 =>
-                Item::Image { ix: *ix, version: *version, rect: mr(rect, rect2), crop: mr(crop, crop2), fit: *fit, pixelated: *pixelated, r: m(*r, *r2), smooth: *smooth },
-            _ => {
-                let ((rect, r, p, stroke, smooth), (rect2, r2, p2, stroke2, smooth2)) = (paint(a)?, paint(b)?);
-                if (stroke > 0.0) != (stroke2 > 0.0) { return None }
-                let (rect, r, stroke, smooth) = (mr(&rect, &rect2), m(r, r2), m(stroke, stroke2), m(smooth, smooth2));
-                match p.mix(&p2, t) { Paint::Flat(color) => Item::Box { rect, r, color, stroke, blur: 0.0, smooth }, Paint::Gradient(colors) => Item::Gradient { rect, r, colors, stroke, smooth } }
-            }
-        })).collect()
+        let paint = |i: &Item| match i {
+            Item::Box {
+                rect,
+                r,
+                color,
+                stroke,
+                blur: 0.0,
+                smooth,
+            } => Some((*rect, *r, Paint::Flat(*color), *stroke, *smooth)),
+            Item::Gradient {
+                rect,
+                r,
+                colors,
+                stroke,
+                smooth,
+            } => Some((*rect, *r, Paint::Gradient(colors.clone()), *stroke, *smooth)),
+            _ => None,
+        };
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| {
+                Some(match (a, b) {
+                    (
+                        Item::Box {
+                            rect,
+                            r,
+                            color,
+                            stroke,
+                            blur,
+                            smooth,
+                        },
+                        Item::Box {
+                            rect: rect2,
+                            r: r2,
+                            color: color2,
+                            stroke: stroke2,
+                            blur: blur2,
+                            smooth: smooth2,
+                        },
+                    ) if (*stroke > 0.0) == (*stroke2 > 0.0) => Item::Box {
+                        rect: mr(rect, rect2),
+                        r: m(*r, *r2),
+                        color: color.mix(*color2, t),
+                        stroke: m(*stroke, *stroke2),
+                        blur: m(*blur, *blur2),
+                        smooth: m(*smooth, *smooth2),
+                    },
+                    (
+                        Item::Backdrop {
+                            rect,
+                            r,
+                            blur,
+                            glass,
+                            smooth,
+                            ..
+                        },
+                        Item::Backdrop {
+                            rect: rect2,
+                            r: r2,
+                            blur: blur2,
+                            glass: glass2,
+                            smooth: smooth2,
+                            ..
+                        },
+                    ) => Item::Backdrop {
+                        rect: mr(rect, rect2),
+                        r: m(*r, *r2),
+                        blur: Haze {
+                            from: m(blur.from, blur2.from),
+                            to: m(blur.to, blur2.to),
+                            degrees: blur2.degrees,
+                        },
+                        glass: m(*glass, *glass2),
+                        smooth: m(*smooth, *smooth2),
+                        letters: None,
+                    },
+                    (
+                        Item::Image {
+                            ix,
+                            rect,
+                            crop,
+                            r,
+                            smooth,
+                            ..
+                        },
+                        Item::Image {
+                            ix: ix2,
+                            version,
+                            rect: rect2,
+                            crop: crop2,
+                            fit,
+                            pixelated,
+                            r: r2,
+                            ..
+                        },
+                    ) if ix == ix2 => Item::Image {
+                        ix: *ix,
+                        version: *version,
+                        rect: mr(rect, rect2),
+                        crop: mr(crop, crop2),
+                        fit: *fit,
+                        pixelated: *pixelated,
+                        r: m(*r, *r2),
+                        smooth: *smooth,
+                    },
+                    _ => {
+                        let ((rect, r, p, stroke, smooth), (rect2, r2, p2, stroke2, smooth2)) = (paint(a)?, paint(b)?);
+                        if (stroke > 0.0) != (stroke2 > 0.0) {
+                            return None;
+                        }
+                        let (rect, r, stroke, smooth) =
+                            (mr(&rect, &rect2), m(r, r2), m(stroke, stroke2), m(smooth, smooth2));
+                        match p.mix(&p2, t) {
+                            Paint::Flat(color) => Item::Box {
+                                rect,
+                                r,
+                                color,
+                                stroke,
+                                blur: 0.0,
+                                smooth,
+                            },
+                            Paint::Gradient(colors) => Item::Gradient {
+                                rect,
+                                r,
+                                colors,
+                                stroke,
+                                smooth,
+                            },
+                        }
+                    }
+                })
+            })
+            .collect()
     }
 }
 
 /// What a shadow is made of: how far down each part is, how far it spreads, how dark it is, and how much larger than what casts it.
 /// There's a hint of where it touches, and a wide, soft one that's smaller, so that it only shows below. A glow has only that.
 pub(crate) fn shadows(depth: f32, glow: bool) -> impl Iterator<Item = (f32, f32, f32, f32)> {
-    [(depth * 0.5, depth * 1.5, 0.05, 0.0), (depth * 4.0, depth * 12.0, if glow { 0.45 } else { 0.10 }, -depth * 1.5)].into_iter().skip(glow as usize)
+    [
+        (depth * 0.5, depth * 1.5, 0.05, 0.0),
+        (depth * 4.0, depth * 12.0, if glow { 0.45 } else { 0.10 }, -depth * 1.5),
+    ]
+    .into_iter()
+    .skip(glow as usize)
 }
 
 /// What an element draws, while that's being put together.
@@ -179,34 +535,68 @@ impl El {
     /// Whether this element draws anything itself.
     pub(crate) fn draws(&self) -> bool {
         let s = &self.style;
-        !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.outline().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some()
+        !matches!(self.kind, Kind::V | Kind::H | Kind::Grid)
+            || s.bg().is_some()
+            || s.border().is_some()
+            || s.outline().is_some()
+            || s.shadow().is_some()
+            || s.backdrop_blur().is_some()
+            || s.glass().is_some()
+            || s.fuse().is_some()
     }
 
     /// Text colour set by the nearest container that chose one.
     fn ink(&self) -> Color {
-        if let Some(c) = self.style.ink() { return c.get() }
-        self.parent.upgrade().map_or_else(|| Palette::default().on_surface, |p| p.ink())
+        if let Some(c) = self.style.ink() {
+            return c.get();
+        }
+        self.parent
+            .upgrade()
+            .map_or_else(|| Palette::default().on_surface, |p| p.ink())
     }
-    pub(crate) fn inks(&self) -> Inks { val(self.style.inks(), Rc::new([])) }
+    pub(crate) fn inks(&self) -> Inks {
+        val(self.style.inks(), Rc::new([]))
+    }
     /// The colours of the parts of a text that have one.
     fn span_inks(&self, color: Color) -> Inks {
-        let Some(parts) = self.style.spans() else { return self.inks() };
+        let Some(parts) = self.style.spans() else {
+            return self.inks();
+        };
         let (mut at, mut out) = (0, Vec::new());
-        for p in parts.get().iter() { out.push((at, p.style.color().map_or(color, |c| c.get().first()))); at += p.text.get().len() }
+        for p in parts.get().iter() {
+            out.push((at, p.style.color().map_or(color, |c| c.get().first())));
+            at += p.text.get().len()
+        }
         out.into()
     }
-    pub(crate) fn radius(self: &Rc<Self>) -> f32 { self.round(self.w(), self.h()) }
+    pub(crate) fn radius(self: &Rc<Self>) -> f32 {
+        self.round(self.w(), self.h())
+    }
     /// The same, for when its size is known already.
-    fn round(&self, w: f32, h: f32) -> f32 { px(val(self.style.r(), Len::U(0.0))).min(w.min(h) / 2.0) }
+    fn round(&self, w: f32, h: f32) -> f32 {
+        px(val(self.style.r(), Len::U(0.0))).min(w.min(h) / 2.0)
+    }
 
     /// How deep its shadow is and what colour, and whether that makes it a glow.
     fn shade(&self) -> Option<(f32, Color, bool)> {
         let depth = self.style.shadow().map(|v| v.get().0).filter(|d| *d > 0.0)?;
         let glow = self.style.shadow_color().map(Val::get);
-        Some((depth, glow.unwrap_or_else(|| crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>).it().shadow), glow.is_some()))
+        Some((
+            depth,
+            glow.unwrap_or_else(|| {
+                crate::reactive::Scope::run(self.scope, crate::reactive::ctx::<Palette>)
+                    .it()
+                    .shadow
+            }),
+            glow.is_some(),
+        ))
     }
-    fn fuses(&self) -> bool { px(val(self.style.fuse(), Len::U(0.0))) > 0.0 }
-    fn is_glass(&self) -> bool { self.kind != Kind::Text && !self.layer && self.style.glass().is_some() }
+    fn fuses(&self) -> bool {
+        px(val(self.style.fuse(), Len::U(0.0))) > 0.0
+    }
+    fn is_glass(&self) -> bool {
+        self.kind != Kind::Text && !self.layer && self.style.glass().is_some()
+    }
     /// All the glass right inside this, as one.
     fn fuse(self: &Rc<Self>) -> Option<Item> {
         let (mut shapes, mut thick, mut wide, mut shadow) = (Vec::new(), 0.0f32, 0.25f32, None::<(f32, Color)>);
@@ -216,12 +606,27 @@ impl El {
             // Glass doesn't fade: it shrinks away.
             let small = (1.0 - val(s.opacity(), Num(1.0)).0.clamp(0.0, 1.0)) * k.w().min(k.h()) / 2.0;
             let rect = Rect::new(at.0 as f32 + len(s.dx()), at.1 as f32 + len(s.dy()), k.w(), k.h()).grow(-small);
-            if rect.w <= 0.0 || rect.h <= 0.0 { continue }
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                continue;
+            }
             (thick, wide) = (thick.max(len(s.glass())), wide.max(Haze::of(s.backdrop_blur()).most()));
-            if let Some((depth, color, _)) = k.shade().filter(|k| shadow.is_none_or(|s| k.0 > s.0)) { shadow = Some((depth, color)) }
-            shapes.push(Drop { rect, r: (k.radius() - small).max(0.0), smooth: s.smooth(), color: s.bg().map_or(Color::CLEAR, |b| b.get().first()) })
+            if let Some((depth, color, _)) = k.shade().filter(|k| shadow.is_none_or(|s| k.0 > s.0)) {
+                shadow = Some((depth, color))
+            }
+            shapes.push(Drop {
+                rect,
+                r: (k.radius() - small).max(0.0),
+                smooth: s.smooth(),
+                color: s.bg().map_or(Color::CLEAR, |b| b.get().first()),
+            })
         }
-        (!shapes.is_empty()).then(|| Item::Fused { shapes, by: px(val(self.style.fuse(), Len::U(0.0))), blur: wide, glass: thick, shadow })
+        (!shapes.is_empty()).then(|| Item::Fused {
+            shapes,
+            by: px(val(self.style.fuse(), Len::U(0.0))),
+            blur: wide,
+            glass: thick,
+            shadow,
+        })
     }
 
     /// Kept for as long as the element is, so it takes no more room than there are items: usually one.
@@ -237,47 +642,116 @@ impl El {
         let mut out = Items::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
         let smooth = s.smooth();
-        let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, smooth };
+        let fill = |rect, r, color| Item::Box {
+            rect,
+            r,
+            color,
+            stroke: 0.0,
+            blur: 0.0,
+            smooth,
+        };
         // What's around it draws the glass this is part of.
         let fused = self.parent.upgrade().is_some_and(|p| p.fuses()) && self.is_glass();
         if let Some((depth, color, glow)) = self.shade().filter(|_| !fused) {
             for (dy, blur, a, by) in shadows(depth, glow) {
-                out.push(Item::Box { rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy), r: (self.radius() + by).max(0.0), color: color.alpha(a), stroke: 0.0, blur, smooth })
+                out.push(Item::Box {
+                    rect: full().grow(by.max(-self.w().min(self.h()) / 4.0)).at(0.0, dy),
+                    r: (self.radius() + by).max(0.0),
+                    color: color.alpha(a),
+                    stroke: 0.0,
+                    blur,
+                    smooth,
+                })
             }
         }
         let (mut blur, glass) = (Haze::of(s.backdrop_blur()), px(val(s.glass(), Len::U(0.0))).max(0.0));
         let blurs = blur.most() > 0.0;
         // Glass shows some of its own, however clear.
-        if glass > 0.0 { blur = Haze::even(blur.most().max(0.25)) }
-        if fused {} else if self.kind == Kind::Text && glass > 0.0 {
+        if glass > 0.0 {
+            blur = Haze::even(blur.most().max(0.25))
+        }
+        if fused {
+        } else if self.kind == Kind::Text && glass > 0.0 {
             let ([left, top, ..], text) = (self.pad(), self.lines());
             // As far as letters may stick out.
             let rect = Rect::new(left, top, text.width(), text.height);
-            out.push(Item::Backdrop { rect, r: 0.0, blur, glass, smooth, letters: Some(text) })
-        } else if blurs || glass > 0.0 { out.push(Item::Backdrop { rect: full(), r: self.radius(), blur, glass, smooth, letters: None }) }
+            out.push(Item::Backdrop {
+                rect,
+                r: 0.0,
+                blur,
+                glass,
+                smooth,
+                letters: Some(text),
+            })
+        } else if blurs || glass > 0.0 {
+            out.push(Item::Backdrop {
+                rect: full(),
+                r: self.radius(),
+                blur,
+                glass,
+                smooth,
+                letters: None,
+            })
+        }
         match s.bg().map(Val::get).filter(|_| !fused) {
             Some(Paint::Flat(c)) => out.push(fill(full(), self.radius(), c)),
-            Some(Paint::Gradient(colors)) => out.push(Item::Gradient { rect: full(), r: self.radius(), colors, stroke: 0.0, smooth }),
+            Some(Paint::Gradient(colors)) => out.push(Item::Gradient {
+                rect: full(),
+                r: self.radius(),
+                colors,
+                stroke: 0.0,
+                smooth,
+            }),
             None => {}
         }
-        if self.fuses() { out.extend(self.fuse()) }
-        if self.kind == Kind::Img && let Some(p) = self.picture() && let Some((nw, nh)) = p.natural {
+        if self.fuses() {
+            out.extend(self.fuse())
+        }
+        if self.kind == Kind::Img
+            && let Some(p) = self.picture()
+            && let Some((nw, nh)) = p.natural
+        {
             let [left, top, right, bottom] = self.pad();
             let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
             let fit = val(s.fit(), Fit::Cover);
             let (rect, crop) = fit.lay(fit.own((nw, nh)), w, h);
             let rect = rect.at(left, top);
-            if rect.area() > 0.0 { out.push(Item::Image { ix: p.ix, version: p.version, rect, crop, fit, pixelated: val(s.pixelated(), false), r: self.radius(), smooth }) }
+            if rect.area() > 0.0 {
+                out.push(Item::Image {
+                    ix: p.ix,
+                    version: p.version,
+                    rect,
+                    crop,
+                    fit,
+                    pixelated: val(s.pixelated(), false),
+                    r: self.radius(),
+                    smooth,
+                })
+            }
         }
         if let Some(b) = s.border() {
             let color = val(s.border_color(), self.ink().alpha(0.2));
-            out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, smooth });
+            out.push(Item::Box {
+                rect: full(),
+                r: self.radius(),
+                color,
+                stroke: px(b.get()),
+                blur: 0.0,
+                smooth,
+            });
         }
         if let Some(o) = s.outline() {
             // It's there while it's 0 thick too, so that showing it takes no other look at everything on screen.
             let (line, color) = (px(o.get()).max(0.0), val(s.outline_color(), self.ink()));
             let r = self.radius();
-            out.push(Item::Box { rect: full().grow(line), r: if r > 0.0 { r + line } else { 0.0 }, color: if line > 0.0 { color } else { Color::CLEAR }, stroke: line, blur: 0.0, smooth });
+            out.push(Item::Box {
+                rect: full().grow(line),
+                r: if r > 0.0 { r + line } else { 0.0 },
+                color: if line > 0.0 { color } else { Color::CLEAR },
+                stroke: line,
+                blur: 0.0,
+                smooth,
+            });
         }
         let [left, top, ..] = self.pad();
         let paint = || val(s.color(), self.ink().into());
@@ -288,7 +762,16 @@ impl El {
                 let stroke = px(Len::U(val(s.stroke(), Num(0.0)).0));
                 let (paint, color) = (paint(), color());
                 // Letters of glass are only tinted if there's a colour.
-                if s.glass().is_none() || s.color().is_some() { out.push(Item::Text { text: lines.clone(), x: left, y: top, color: paint, stroke, inks: self.span_inks(color) }) }
+                if s.glass().is_none() || s.color().is_some() {
+                    out.push(Item::Text {
+                        text: lines.clone(),
+                        x: left,
+                        y: top,
+                        color: paint,
+                        stroke,
+                        inks: self.span_inks(color),
+                    })
+                }
                 let mut under = |part: Range<usize>, share: f32, y: f32, thick: f32, color: Color| {
                     let parts = lines.stretches(part);
                     // The line crosses each line of text in turn.
@@ -296,45 +779,114 @@ impl El {
                     for (x, width, baseline) in parts {
                         let w = to_go.min(width).max(0.0);
                         let x = if lines.rtl() { x + width - w } else { x };
-                        if w > 0.0 { out.push(fill(Rect::new(left + x, top + baseline + y, w, thick), 0.0, color)) }
+                        if w > 0.0 {
+                            out.push(fill(Rect::new(left + x, top + baseline + y, w, thick), 0.0, color))
+                        }
                         to_go -= width;
                     }
                 };
                 let ((below, thick), middle) = (lines.under(), -lines.line_height() * 0.21);
-                let mut lined = |s: &Style, part: Range<usize>, color: Color| for (share, y, thick) in [(s.underline(), below, thick.max(1.0)), (s.strike(), middle, 1.5)] {
-                    let share = val(share, Num(0.0)).0;
-                    if share > 0.0 && !lines.curved() { under(part.clone(), share, y, thick, color) }
+                let mut lined = |s: &Style, part: Range<usize>, color: Color| {
+                    for (share, y, thick) in [(s.underline(), below, thick.max(1.0)), (s.strike(), middle, 1.5)] {
+                        let share = val(share, Num(0.0)).0;
+                        if share > 0.0 && !lines.curved() {
+                            under(part.clone(), share, y, thick, color)
+                        }
+                    }
                 };
                 lined(s, 0..usize::MAX, color);
                 let mut end = 0;
-                if let Some(parts) = s.spans() { for p in parts.get().iter() { let from = end; end += p.text.get().len(); lined(&p.style, from..end, p.style.color().map_or(color, |c| c.get().first())) } }
+                if let Some(parts) = s.spans() {
+                    for p in parts.get().iter() {
+                        let from = end;
+                        end += p.text.get().len();
+                        lined(&p.style, from..end, p.style.color().map_or(color, |c| c.get().first()))
+                    }
+                }
             }
             // Nothing else could be drawn around it, so it shows by itself that the keyboard is on it.
-            Kind::Part => if s.focus_ring().is_none() && s.on_click().is_some() && *crate::animate::clocks().ringed.it() == self.id {
-                let (at, ink) = (self.offset(), self.said().and_then(|s| s.1).unwrap_or_else(|| self.parent.upgrade().map_or(self.ink(), |p| val(p.style.color(), p.ink().into()).first())));
-                for r in self.pieces() { out.push(Item::Box { rect: r.at(-at.0 as f32, -at.1 as f32).grow(px(Len::U(0.5))), r: px(Len::U(1.0)), color: ink, stroke: px(Len::U(0.5)), blur: 0.0, smooth: 0.0 }) }
-            },
+            Kind::Part => {
+                if s.focus_ring().is_none()
+                    && s.on_click().is_some()
+                    && *crate::animate::clocks().ringed.it() == self.id
+                {
+                    let (at, ink) = (
+                        self.offset(),
+                        self.said().and_then(|s| s.1).unwrap_or_else(|| {
+                            self.parent
+                                .upgrade()
+                                .map_or(self.ink(), |p| val(p.style.color(), p.ink().into()).first())
+                        }),
+                    );
+                    for r in self.pieces() {
+                        out.push(Item::Box {
+                            rect: r.at(-at.0 as f32, -at.1 as f32).grow(px(Len::U(0.5))),
+                            r: px(Len::U(1.0)),
+                            color: ink,
+                            stroke: px(Len::U(0.5)),
+                            blur: 0.0,
+                            smooth: 0.0,
+                        })
+                    }
+                }
+            }
             Kind::Input => self.paint_input(&mut out, left, top, color()),
             Kind::Icon => out.push(Item::Icon {
-                path: val(s.path(), "".into()), x: left, y: top, size: self.icon_size(), stroke: val(s.stroke(), Num(0.0)).0, color: paint(),
+                path: val(s.path(), "".into()),
+                x: left,
+                y: top,
+                size: self.icon_size(),
+                stroke: val(s.stroke(), Num(0.0)).0,
+                color: paint(),
             }),
             // A layer borrows its container's shape.
-            Kind::Fill | Kind::Stroke => if let Some(p) = self.parent.upgrade() {
-                let w = if self.kind == Kind::Fill { 0.0 } else { px(val(s.w(), Len::Hairline)) };
-                let out_by = match val(s.edge(), Edge::Inside) { Edge::Inside => 0.0, Edge::Center => w / 2.0, Edge::Outside => w };
-                if self.kind == Kind::Stroke && let Some(sweep) = s.sweep() {
-                    let from = val(s.from(), Num(0.0)).0;
-                    out.push(Item::Arc { rect: full().grow(out_by), line: w, from, sweep: sweep.get().0.clamp(-1.0, 1.0), color: paint() });
-                    return out
+            Kind::Fill | Kind::Stroke => {
+                if let Some(p) = self.parent.upgrade() {
+                    let w = if self.kind == Kind::Fill {
+                        0.0
+                    } else {
+                        px(val(s.w(), Len::Hairline))
+                    };
+                    let out_by = match val(s.edge(), Edge::Inside) {
+                        Edge::Inside => 0.0,
+                        Edge::Center => w / 2.0,
+                        Edge::Outside => w,
+                    };
+                    if self.kind == Kind::Stroke
+                        && let Some(sweep) = s.sweep()
+                    {
+                        let from = val(s.from(), Num(0.0)).0;
+                        out.push(Item::Arc {
+                            rect: full().grow(out_by),
+                            line: w,
+                            from,
+                            sweep: sweep.get().0.clamp(-1.0, 1.0),
+                            color: paint(),
+                        });
+                        return out;
+                    }
+                    let r = p.radius();
+                    let r = if r > 0.0 { r + out_by } else { 0.0 };
+                    let (rect, smooth) = (full().grow(out_by), p.style.smooth());
+                    out.push(match paint() {
+                        Paint::Flat(color) => Item::Box {
+                            rect,
+                            r,
+                            color,
+                            stroke: w,
+                            blur: 0.0,
+                            smooth,
+                        },
+                        Paint::Gradient(colors) => Item::Gradient {
+                            rect,
+                            r,
+                            colors,
+                            stroke: w,
+                            smooth,
+                        },
+                    });
                 }
-                let r = p.radius();
-                let r = if r > 0.0 { r + out_by } else { 0.0 };
-                let (rect, smooth) = (full().grow(out_by), p.style.smooth());
-                out.push(match paint() {
-                    Paint::Flat(color) => Item::Box { rect, r, color, stroke: w, blur: 0.0, smooth },
-                    Paint::Gradient(colors) => Item::Gradient { rect, r, colors, stroke: w, smooth },
-                });
-            },
+            }
             _ => {}
         }
         out
@@ -343,24 +895,52 @@ impl El {
 
 /// The clip in force: a rectangle, plus one rounded shape inside it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Clip { pub rect: Rect, pub shape: Rect, pub r: f32, pub smooth: f32 }
+pub struct Clip {
+    pub rect: Rect,
+    pub shape: Rect,
+    pub r: f32,
+    pub smooth: f32,
+}
 impl Clip {
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
         let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect));
-        if r == 0.0 { Clip { rect: cut, ..self } } else { Clip { rect: cut, shape: rect, r, smooth: el.style.smooth() } }
+        if r == 0.0 {
+            Clip { rect: cut, ..self }
+        } else {
+            Clip {
+                rect: cut,
+                shape: rect,
+                r,
+                smooth: el.style.smooth(),
+            }
+        }
     }
 }
 
 /// Blurring and masking mean drawing apart from the rest. Everything between an `Open` and its `Close` is a picture of its own,
 /// which goes where the `Close` is with this much blur, from one end of its `x`, `y` and `whole` to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Layer { Open, Close(Haze), /** Ends an `Open` too: what's around it stays where this was drawn, or only where it wasn't. */ Mask(bool), /** Goes somewhere else, turned or larger or smaller, and this blurred. */ Pose(Form, f32) }
+pub enum Layer {
+    Open,
+    Close(Haze),
+    /** Ends an `Open` too: what's around it stays where this was drawn, or only where it wasn't. */
+    Mask(bool),
+    /** Goes somewhere else, turned or larger or smaller, and this blurred. */
+    Pose(Form, f32),
+}
 
 #[derive(Clone)]
 pub struct Cmd {
-    pub id: u32, pub items: Rc<Vec<Item>>, pub x: f32, pub y: f32, pub clip: Clip, pub opacity: f32, pub bounds: Rect,
-    /** Few have one, so it's kept apart. */ pub layer: Option<boxed::Box<Layer>>,
+    pub id: u32,
+    pub items: Rc<Vec<Item>>,
+    pub x: f32,
+    pub y: f32,
+    pub clip: Clip,
+    pub opacity: f32,
+    pub bounds: Rect,
+    /** Few have one, so it's kept apart. */
+    pub layer: Option<boxed::Box<Layer>>,
     /// What has to be drawn again as a whole when any of it is, as each pixel depends on many others.
     pub whole: Option<Rect>,
 }
@@ -372,49 +952,119 @@ pub type Cut = ([f32; 4], [[f32; 2]; 4], [f32; 2]);
 pub(crate) const REACH: f32 = 3.0;
 impl Cmd {
     /// All it has to do with: where it's drawn, and what it blurs or is part of.
-    pub(crate) fn reach(&self) -> Rect { self.whole.map_or(self.bounds, |w| w.union(self.bounds)) }
+    pub(crate) fn reach(&self) -> Rect {
+        self.whole.map_or(self.bounds, |w| w.union(self.bounds))
+    }
     fn same(&self, o: &Cmd) -> bool {
-        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items) && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity) && self.layer == o.layer && self.whole == o.whole && self.cut_as(o)
+        (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items)
+            && (self.x, self.y, self.opacity) == (o.x, o.y, o.opacity)
+            && self.layer == o.layer
+            && self.whole == o.whole
+            && self.cut_as(o)
     }
     /// Whether what's around it cuts it off in the same way, however large that is elsewhere.
-    fn cut_as(&self, o: &Cmd) -> bool { self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c)) }
+    fn cut_as(&self, o: &Cmd) -> bool {
+        self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c))
+    }
     /// The sides and corners of its clip that reach it: left, top, right and bottom, then where each corner is and how round.
     pub fn cut(&self) -> Option<Cut> {
-        let all = self.items.iter().map(Item::bounds).reduce(Rect::union)?.at(self.x, self.y).grow(1.0);
-        let Clip { rect, shape: s, r, smooth } = self.clip;
+        let all = self
+            .items
+            .iter()
+            .map(Item::bounds)
+            .reduce(Rect::union)?
+            .at(self.x, self.y)
+            .grow(1.0);
+        let Clip {
+            rect,
+            shape: s,
+            r,
+            smooth,
+        } = self.clip;
         let far = r * ROUND;
         // The corners of something this small depend on its size.
-        if r > 0.0 && s.w.min(s.h) < far * 2.0 { return None }
+        if r > 0.0 && s.w.min(s.h) < far * 2.0 {
+            return None;
+        }
         let side = |reaches: bool, at: f32| if reaches { at } else { f32::MAX };
-        let (left, top, right, bottom) = (all.x < s.x + far, all.y < s.y + far, all.right() > s.right() - far, all.bottom() > s.bottom() - far);
+        let (left, top, right, bottom) = (
+            all.x < s.x + far,
+            all.y < s.y + far,
+            all.right() > s.right() - far,
+            all.bottom() > s.bottom() - far,
+        );
         let corner = |reaches: bool, x: f32, y: f32| if r > 0.0 && reaches { [x, y] } else { [f32::MAX; 2] };
-        let corners = [corner(left && top, s.x, s.y), corner(right && top, s.right(), s.y), corner(left && bottom, s.x, s.bottom()), corner(right && bottom, s.right(), s.bottom())];
-        let round = if corners.iter().any(|c| c[0] < f32::MAX) { [r, smooth] } else { [0.0; 2] };
+        let corners = [
+            corner(left && top, s.x, s.y),
+            corner(right && top, s.right(), s.y),
+            corner(left && bottom, s.x, s.bottom()),
+            corner(right && bottom, s.right(), s.bottom()),
+        ];
+        let round = if corners.iter().any(|c| c[0] < f32::MAX) {
+            [r, smooth]
+        } else {
+            [0.0; 2]
+        };
         Some((
-            [side(all.x < rect.x, rect.x), side(all.y < rect.y, rect.y), side(all.right() > rect.right(), rect.right()), side(all.bottom() > rect.bottom(), rect.bottom())],
-            corners, round
+            [
+                side(all.x < rect.x, rect.x),
+                side(all.y < rect.y, rect.y),
+                side(all.right() > rect.right(), rect.right()),
+                side(all.bottom() > rect.bottom(), rect.bottom()),
+            ],
+            corners,
+            round,
         ))
     }
     /// Where only a different clip shows, for something that's otherwise the same: what one of them cuts off, and the corners of both. `None` if that's hard to say.
     fn uncut(&self, o: &Cmd) -> Option<smallvec::SmallVec<[Rect; 4]>> {
-        if self.clip == o.clip { return Some(Default::default()) }
+        if self.clip == o.clip {
+            return Some(Default::default());
+        }
         let (a, b) = (self.cut()?, o.cut()?);
         let mut out = smallvec::SmallVec::new();
         let (all, both) = (self.bounds.union(o.bounds), self.clip.rect.intersect(o.clip.rect));
         if a.0 != b.0 {
-            if both.area() <= 0.0 { out.push(all) } else {
-                let part = |x: f32, y: f32, r: f32, b: f32| Rect { x, y, w: (r - x).max(0.0), h: (b - y).max(0.0) };
-                out.extend([part(all.x, all.y, both.x, all.bottom()), part(both.right(), all.y, all.right(), all.bottom()), part(both.x, all.y, both.right(), both.y), part(both.x, both.bottom(), both.right(), all.bottom())]
+            if both.area() <= 0.0 {
+                out.push(all)
+            } else {
+                let part = |x: f32, y: f32, r: f32, b: f32| Rect {
+                    x,
+                    y,
+                    w: (r - x).max(0.0),
+                    h: (b - y).max(0.0),
+                };
+                out.extend(
+                    [
+                        part(all.x, all.y, both.x, all.bottom()),
+                        part(both.right(), all.y, all.right(), all.bottom()),
+                        part(both.x, all.y, both.right(), both.y),
+                        part(both.x, both.bottom(), both.right(), all.bottom()),
+                    ]
                     // Up to a pixel is shared with what's on the other side of an edge.
-                    .into_iter().filter(|r| r.area() > 0.0).map(|r| r.grow(1.0).intersect(all)))
+                    .into_iter()
+                    .filter(|r| r.area() > 0.0)
+                    .map(|r| r.grow(1.0).intersect(all)),
+                )
             }
         }
         if (a.1, a.2) != (b.1, b.2) {
             for (at, round) in [(a.1, a.2), (b.1, b.2)] {
                 let far = round[0] * ROUND + 1.0;
                 for (i, c) in at.iter().enumerate().filter(|(_, c)| c[0] < f32::MAX) {
-                    let (x, y) = (if i % 2 == 0 { c[0] - 1.0 } else { c[0] - far }, if i < 2 { c[1] - 1.0 } else { c[1] - far });
-                    out.push(Rect { x, y, w: far + 1.0, h: far + 1.0 }.intersect(all))
+                    let (x, y) = (
+                        if i % 2 == 0 { c[0] - 1.0 } else { c[0] - far },
+                        if i < 2 { c[1] - 1.0 } else { c[1] - far },
+                    );
+                    out.push(
+                        Rect {
+                            x,
+                            y,
+                            w: far + 1.0,
+                            h: far + 1.0,
+                        }
+                        .intersect(all),
+                    )
                 }
             }
         }
@@ -422,22 +1072,45 @@ impl Cmd {
     }
     /// What has to be drawn again now that this is `new`.
     fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Vec<Rect>) {
-        if self.same(new) { return }
+        if self.same(new) {
+            return;
+        }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
         let place = |c: &Cmd| (c.x, c.y, c.opacity, c.layer.is_none() && c.whole.is_none());
-        if place(self) == place(new) && place(new).3 && let Some(uncut) = self.uncut(new) {
+        if place(self) == place(new)
+            && place(new).3
+            && let Some(uncut) = self.uncut(new)
+        {
             let alike = |a: &mut dyn Iterator<Item = (&Item, &Item)>| a.take_while(|(a, b)| a == b).count();
             let start = alike(&mut self.items.iter().zip(new.items.iter()));
             let (old, now) = (&self.items[start..], &new.items[start..]);
             let end = alike(&mut old.iter().rev().zip(now.iter().rev()));
             let rest = || old[..old.len() - end].iter().chain(&now[..now.len() - end]);
             // What something around it blurs reaches further than what it's made of.
-            let spreads = |c: &Cmd| c.items.iter().map(Item::bounds).reduce(Rect::union).is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds);
+            let spreads = |c: &Cmd| {
+                c.items
+                    .iter()
+                    .map(Item::bounds)
+                    .reduce(Rect::union)
+                    .is_none_or(|b| b.at(c.x, c.y).intersect(c.clip.rect) != c.bounds)
+            };
             if !rest().any(|i| matches!(i, Item::Clip(_))) && !(may_spread && (spreads(self) || spreads(new))) {
                 dirty.extend(uncut);
                 let (old, now) = (&old[..old.len() - end], &now[..now.len() - end]);
-                if old.len() == now.len() { return dirty.extend(old.iter().zip(now).map(|(a, b)| a.apart(b).at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0)) }
-                return dirty.extend(rest().map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect)).filter(|b| b.area() > 0.0).reduce(Rect::union))
+                if old.len() == now.len() {
+                    return dirty.extend(
+                        old.iter()
+                            .zip(now)
+                            .map(|(a, b)| a.apart(b).at(new.x, new.y).intersect(new.clip.rect))
+                            .filter(|b| b.area() > 0.0),
+                    );
+                }
+                return dirty.extend(
+                    rest()
+                        .map(|i| i.bounds().at(new.x, new.y).intersect(new.clip.rect))
+                        .filter(|b| b.area() > 0.0)
+                        .reduce(Rect::union),
+                );
             }
         }
         dirty.extend([self.bounds, new.bounds])
@@ -445,25 +1118,62 @@ impl Cmd {
 }
 
 #[derive(Clone)]
-pub struct Hit { pub el: Rc<El>, rect: Rect, pub clip: Rect, /** Whether it has to be asked how far it has moved, which `rect` leaves out. */ loose: bool }
+pub struct Hit {
+    pub el: Rc<El>,
+    rect: Rect,
+    pub clip: Rect,
+    /** Whether it has to be asked how far it has moved, which `rect` leaves out. */
+    loose: bool,
+}
 impl Hit {
-    pub fn rect(&self) -> Rect { if self.loose { let (x, y) = untrack(|| self.el.moved()); self.rect.at(x as f32, y as f32) } else { self.rect } }
+    pub fn rect(&self) -> Rect {
+        if self.loose {
+            let (x, y) = untrack(|| self.el.moved());
+            self.rect.at(x as f32, y as f32)
+        } else {
+            self.rect
+        }
+    }
     /// Puts it somewhere else, along with what it's in.
-    pub(crate) fn put(&mut self, to: impl Fn(Rect) -> Rect, clip: Rect) { (self.rect, self.clip) = (to(self.rect), to(self.clip).intersect(clip)) }
+    pub(crate) fn put(&mut self, to: impl Fn(Rect) -> Rect, clip: Rect) {
+        (self.rect, self.clip) = (to(self.rect), to(self.clip).intersect(clip))
+    }
 }
 /// What can look different, which command it is, and where that goes before it's moved, if that's all that moving it changes.
 #[derive(Clone)]
-struct Late { cmd: usize, el: Rc<El>, from: Option<(f64, f64)> }
+struct Late {
+    cmd: usize,
+    el: Rc<El>,
+    from: Option<(f64, f64)>,
+}
 #[derive(Clone, PartialEq)]
-pub(crate) struct Look { items: Rc<Vec<Item>>, by: (f64, f64) }
-impl Late { fn look(&self) -> Look { Look { items: self.el.painted(), by: if self.from.is_some() { self.el.moved() } else { (0.0, 0.0) } } } }
+pub(crate) struct Look {
+    items: Rc<Vec<Item>>,
+    by: (f64, f64),
+}
+impl Late {
+    fn look(&self) -> Look {
+        Look {
+            items: self.el.painted(),
+            by: if self.from.is_some() {
+                self.el.moved()
+            } else {
+                (0.0, 0.0)
+            },
+        }
+    }
+}
 
 /// What a walk has found so far, in paint order.
 #[derive(Default)]
 pub(crate) struct Draft {
-    pub cmds: Vec<Cmd>, pub hits: Vec<Hit>, /** What lies over the rest, lowest first. */ pub layers: Vec<Rc<El>>,
+    pub cmds: Vec<Cmd>,
+    pub hits: Vec<Hit>,
+    /** What lies over the rest, lowest first. */
+    pub layers: Vec<Rc<El>>,
     /// What takes part in transitions, and what's on its way over the rest of what it's in.
-    pub marks: Vec<Rc<Mark>>, pub over: Vec<Cmd>,
+    pub marks: Vec<Rc<Mark>>,
+    pub over: Vec<Cmd>,
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
     /// Whether what's out of view is gone through too, to check that it makes no difference.
@@ -472,17 +1182,42 @@ pub(crate) struct Draft {
 /// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
 /// without another walk over all there is.
 pub struct Laid {
-    pub hits: Vec<Hit>, pub layers: Vec<Rc<El>>, pub(crate) marks: Vec<Rc<Mark>>, late: Vec<Late>,
+    pub hits: Vec<Hit>,
+    pub layers: Vec<Rc<El>>,
+    pub(crate) marks: Vec<Rc<Mark>>,
+    late: Vec<Late>,
     /// These go to the first frame that shows it, and how many there were.
-    cmds: RefCell<Vec<Cmd>>, many: usize,
+    cmds: RefCell<Vec<Cmd>>,
+    many: usize,
 }
 /// What's on screen.
 #[derive(Clone)]
-pub struct Frame { pub cmds: Vec<Cmd>, pub laid: Rc<Laid> }
-impl Default for Frame { fn default() -> Self { Laid::of(Draft::default()).first() } }
+pub struct Frame {
+    pub cmds: Vec<Cmd>,
+    pub laid: Rc<Laid>,
+}
+impl Default for Frame {
+    fn default() -> Self {
+        Laid::of(Draft::default()).first()
+    }
+}
 impl Laid {
-    fn of(d: Draft) -> Rc<Self> { Rc::new(Laid { hits: d.hits, layers: d.layers, marks: d.marks, late: d.late, many: d.cmds.len(), cmds: RefCell::new(d.cmds) }) }
-    pub(crate) fn first(self: &Rc<Self>) -> Frame { Frame { cmds: self.cmds.take(), laid: self.clone() } }
+    fn of(d: Draft) -> Rc<Self> {
+        Rc::new(Laid {
+            hits: d.hits,
+            layers: d.layers,
+            marks: d.marks,
+            late: d.late,
+            many: d.cmds.len(),
+            cmds: RefCell::new(d.cmds),
+        })
+    }
+    pub(crate) fn first(self: &Rc<Self>) -> Frame {
+        Frame {
+            cmds: self.cmds.take(),
+            laid: self.clone(),
+        }
+    }
 }
 impl Frame {
     /// Gives what looks different now its new look, and says what to draw again.
@@ -490,17 +1225,38 @@ impl Frame {
         let mut dirty = Vec::new();
         for (l, Look { items, by }) in self.laid.clone().late.iter().zip(looks) {
             let c = &self.cmds[l.cmd];
-            let (x, y) = l.from.map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
-            if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) { continue }
+            let (x, y) = l
+                .from
+                .map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
+            if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) {
+                continue;
+            }
             let c = &mut Rc::make_mut(self).cmds[l.cmd];
             let (bounds, whole) = extent(items, x, y, 0.0, c.clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
-            let new = Cmd { items: items.clone(), x, y, bounds, whole, ..c.clone() };
+            let new = Cmd {
+                items: items.clone(),
+                x,
+                y,
+                bounds,
+                whole,
+                ..c.clone()
+            };
             c.changed(&new, false, &mut dirty);
             dirty.extend(c.whole.into_iter().chain(whole).filter(|_| c.whole != whole));
             *c = new
         }
-        if dirty.is_empty() { return dirty }
-        merge(dirty, self.cmds.iter().filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect(), screen)
+        if dirty.is_empty() {
+            return dirty;
+        }
+        merge(
+            dirty,
+            self.cmds
+                .iter()
+                .filter_map(|c| c.whole)
+                .map(|w| w.intersect(screen))
+                .collect(),
+            screen,
+        )
     }
 }
 
@@ -509,16 +1265,32 @@ const SLACK: f64 = 64.0;
 
 /// Where a walk is. There's one for each element it's in, so it's kept small.
 pub(crate) struct Walk<'a> {
-    pub x: f64, pub y: f64, pub clip: &'a Clip, pub opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ pub spread: f32, /** Whether pointers go through it. */ pub inert: bool,
+    pub x: f64,
+    pub y: f64,
+    pub clip: &'a Clip,
+    pub opacity: f32,
+    /** How far what's drawn spreads, by what's around it being blurred. */
+    pub spread: f32,
+    /** Whether pointers go through it. */
+    pub inert: bool,
     /// What it's in as far as transitions go, how far that has moved it from where it belongs, and whether it only comes into view, rather than into being.
-    pub field: &'a Field, pub drift: (f64, f64), pub quiet: bool,
+    pub field: &'a Field,
+    pub drift: (f64, f64),
+    pub quiet: bool,
     /// Whether what this draws only matters to itself. Around anything drawn apart, how large that is follows from what's in it.
     pub late: bool,
     /// Those found so far, and where each goes.
-    pub layers: &'a mut Vec<(Rc<El>, (f64, f64))>, pub out: &'a mut Draft,
+    pub layers: &'a mut Vec<(Rc<El>, (f64, f64))>,
+    pub out: &'a mut Draft,
 }
 impl Walk<'_> {
-    pub(crate) fn also(&mut self) -> Walk<'_> { Walk { layers: self.layers, out: self.out, ..*self } }
+    pub(crate) fn also(&mut self) -> Walk<'_> {
+        Walk {
+            layers: self.layers,
+            out: self.out,
+            ..*self
+        }
+    }
 }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
@@ -527,34 +1299,105 @@ pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], all: bool) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
-    let mut out = Draft { cmds: Vec::with_capacity(last[0]), hits: Vec::with_capacity(last[1]), late: Vec::with_capacity(last[2]), all, ..Draft::default() };
+    let mut out = Draft {
+        cmds: Vec::with_capacity(last[0]),
+        hits: Vec::with_capacity(last[1]),
+        late: Vec::with_capacity(last[2]),
+        all,
+        ..Draft::default()
+    };
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
-    let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
+    let clip = Clip {
+        rect,
+        shape: rect,
+        r: 0.0,
+        smooth: 0.0,
+    };
     let field = Field { id: 0, clip };
-    let over = |out: &mut Draft| { let over = core::mem::take(&mut out.over); morph::put_over(out, over, 0) };
-    visit(root, Walk { x: 0.0, y: 0.0, clip: &clip, opacity: 1.0, spread: 0.0, inert: false, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (rect.w, rect.h));
+    let over = |out: &mut Draft| {
+        let over = core::mem::take(&mut out.over);
+        morph::put_over(out, over, 0)
+    };
+    visit(
+        root,
+        Walk {
+            x: 0.0,
+            y: 0.0,
+            clip: &clip,
+            opacity: 1.0,
+            spread: 0.0,
+            inert: false,
+            field: &field,
+            drift: (0.0, 0.0),
+            quiet: false,
+            late: true,
+            layers: &mut layers,
+            out: &mut out,
+        },
+        (rect.w, rect.h),
+    );
     over(&mut out);
     // Each can have more in it.
     let mut i = 0;
     while let Some((el, (x, y))) = layers.get(i).cloned() {
         out.layers.push(el.clone());
-        visit(&el, Walk { x, y, clip: &clip, opacity: 1.0, spread: 0.0, inert: false, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (el.w(), el.h()));
+        visit(
+            &el,
+            Walk {
+                x,
+                y,
+                clip: &clip,
+                opacity: 1.0,
+                spread: 0.0,
+                inert: false,
+                field: &field,
+                drift: (0.0, 0.0),
+                quiet: false,
+                late: true,
+                layers: &mut layers,
+                out: &mut out,
+            },
+            (el.w(), el.h()),
+        );
         over(&mut out);
         i += 1;
     }
-    morph::over(Walk { x: 0.0, y: 0.0, clip: &clip, opacity: 1.0, spread: 0.0, inert: true, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
+    morph::over(Walk {
+        x: 0.0,
+        y: 0.0,
+        clip: &clip,
+        opacity: 1.0,
+        spread: 0.0,
+        inert: true,
+        field: &field,
+        drift: (0.0, 0.0),
+        quiet: false,
+        late: true,
+        layers: &mut layers,
+        out: &mut out,
+    });
     // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
     let Draft { late, cmds, .. } = &mut out;
     late.retain_mut(|l| {
-        if cmds.get(l.cmd).is_none_or(|c| c.id != l.el.id) { match cmds.iter().position(|c| c.id == l.el.id) { Some(at) => l.cmd = at, None => { l.look(); return false } } }
+        if cmds.get(l.cmd).is_none_or(|c| c.id != l.el.id) {
+            match cmds.iter().position(|c| c.id == l.el.id) {
+                Some(at) => l.cmd = at,
+                None => {
+                    l.look();
+                    return false;
+                }
+            }
+        }
         true
     });
     Laid::of(out)
 }
 
 /// `size` is that of the element, which most of this needs, so it's only asked for once.
-fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) { crate::deep(|| visiting(el, w, size)) }
+fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) {
+    crate::deep(|| visiting(el, w, size))
+}
 fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     let s = &el.style;
     let loose = w.late && el.is_loose();
@@ -563,9 +1406,13 @@ fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         (w.x, w.y) = (w.x + dx, w.y + dy)
     }
     w.opacity *= val(s.opacity(), Num(1.0)).0;
-    if w.opacity <= 0.0 { return }
+    if w.opacity <= 0.0 {
+        return;
+    }
     w.quiet |= el.quiet.take();
-    if el.takes_part() || s.pose().is_some() || el.has_acts() { return morph::play(el, w, size) }
+    if el.takes_part() || s.pose().is_some() || el.has_acts() {
+        return morph::play(el, w, size);
+    }
     shown(el, w, size)
 }
 pub(crate) fn shown(el: &Rc<El>, w: Walk, size: (f32, f32)) {
@@ -573,10 +1420,18 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk, size: (f32, f32)) {
     let rect = Rect::new(w.x as f32, w.y as f32, size.0, size.1);
     let blur = Haze::of(s.blur());
     // Building what's inside is what shows whether there's one.
-    if el.is_covered() { return inside(el, w, rect, &[]) }
+    if el.is_covered() {
+        return inside(el, w, rect, &[]);
+    }
     let kids = el.children().0;
-    let mask = if el.masked.get() { kids.iter().find(|k| k.mask).cloned() } else { None };
-    if blur.most() > 0.0 || mask.is_some() { return apart(el, w, rect, &kids, blur, mask) }
+    let mask = if el.masked.get() {
+        kids.iter().find(|k| k.mask).cloned()
+    } else {
+        None
+    };
+    if blur.most() > 0.0 || mask.is_some() {
+        return apart(el, w, rect, &kids, blur, mask);
+    }
     inside(el, w, rect, &kids)
 }
 
@@ -586,23 +1441,70 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
     let reach = blur.most() * REACH;
     let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
     // What's just outside the clip still shows once it has spread.
-    let clip = Clip { rect: wide, shape: wide, r: 0.0, smooth: 0.0 };
-    let edge = |w: &Walk, id, layer, all: Rect| Cmd { id, items: nothing(), x: all.x, y: all.y, clip: *w.clip, opacity: w.opacity, bounds: all, layer: Some(boxed::Box::new(layer)), whole: (reach > 0.0).then_some(all) };
+    let clip = Clip {
+        rect: wide,
+        shape: wide,
+        r: 0.0,
+        smooth: 0.0,
+    };
+    let edge = |w: &Walk, id, layer, all: Rect| Cmd {
+        id,
+        items: nothing(),
+        x: all.x,
+        y: all.y,
+        clip: *w.clip,
+        opacity: w.opacity,
+        bounds: all,
+        layer: Some(boxed::Box::new(layer)),
+        whole: (reach > 0.0).then_some(all),
+    };
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
-    inside(el, Walk { clip: &clip, opacity: 1.0, spread, late: false, ..w.also() }, rect, kids);
-    let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else { w.out.cmds.truncate(from); return };
-    if all.intersect(w.clip.rect).area() <= 0.0 { w.out.cmds.truncate(from); return }
+    inside(
+        el,
+        Walk {
+            clip: &clip,
+            opacity: 1.0,
+            spread,
+            late: false,
+            ..w.also()
+        },
+        rect,
+        kids,
+    );
+    let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else {
+        w.out.cmds.truncate(from);
+        return;
+    };
+    if all.intersect(w.clip.rect).area() <= 0.0 {
+        w.out.cmds.truncate(from);
+        return;
+    }
     w.out.cmds[from] = edge(&w, el.id | 1 << 30, Layer::Open, all);
     if let Some(m) = mask {
         w.out.cmds.push(edge(&w, m.id | 1 << 30, Layer::Open, all));
-        visit(&m, Walk { clip: &clip, opacity: 1.0, spread, inert: true, late: false, ..w.also() }, (m.w(), m.h()));
-        w.out.cmds.push(edge(&w, m.id | 3 << 30, Layer::Mask(val(m.style.out(), false)), all));
+        visit(
+            &m,
+            Walk {
+                clip: &clip,
+                opacity: 1.0,
+                spread,
+                inert: true,
+                late: false,
+                ..w.also()
+            },
+            (m.w(), m.h()),
+        );
+        w.out
+            .cmds
+            .push(edge(&w, m.id | 3 << 30, Layer::Mask(val(m.style.out(), false)), all));
     }
     w.out.cmds.push(edge(&w, el.id | 3 << 30, Layer::Close(blur), all));
 }
-pub(crate) fn nothing() -> Rc<Vec<Item>> { NOTHING.with(|n| n.clone()) }
+pub(crate) fn nothing() -> Rc<Vec<Item>> {
+    NOTHING.with(|n| n.clone())
+}
 crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
 
 /// What an element draws itself, and where it's pressed. Apart from `inside`, so that nothing this needs stays on the stack
@@ -617,40 +1519,79 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
             let (dx, dy) = if loose { el.moved() } else { (0.0, 0.0) };
             push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, el.painted())
         };
-        if w.late { untrack(|| put(w)) }
+        if w.late {
+            untrack(|| put(w))
+        }
         // Something that doesn't show may once it's painted or moved differently, and then has to find its place among the rest.
-        if w.out.cmds.len() > cmd { w.out.late.push(Late { cmd, el: el.clone(), from }) } else { put(w) }
+        if w.out.cmds.len() > cmd {
+            w.out.late.push(Late {
+                cmd,
+                el: el.clone(),
+                from,
+            })
+        } else {
+            put(w)
+        }
     }
     if el.kind == Kind::Part {
         // It has a place for each line it's on, rather than one around all of them.
         let at = el.offset();
-        if !w.inert && el.style.on_click().is_some() { for r in el.pieces() { w.out.hits.push(Hit { el: el.clone(), rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32), clip: w.clip.rect, loose: false }) } }
-        return
+        if !w.inert && el.style.on_click().is_some() {
+            for r in el.pieces() {
+                w.out.hits.push(Hit {
+                    el: el.clone(),
+                    rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32),
+                    clip: w.clip.rect,
+                    loose: false,
+                })
+            }
+        }
+        return;
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
-    if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect, loose }) }
+    if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert {
+        w.out.hits.push(Hit {
+            el: el.clone(),
+            rect,
+            clip: w.clip.rect,
+            loose,
+        })
+    }
 }
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     let s = &el.style;
     w.inert |= val(s.inert(), false);
     alone(el, &mut w, rect);
-    if el.kind == Kind::Part { return }
+    if el.kind == Kind::Part {
+        return;
+    }
     if el.is_covered() {
-        if el.keeps() && let Some(s) = &el.slow && let Some(p) = &*s.old.borrow() { return morph::redraw(p, w, rect) }
-        if let Some(c) = el.cover() { visit(&c, w, (c.w(), c.h())) }
-        return
+        if el.keeps()
+            && let Some(s) = &el.slow
+            && let Some(p) = &*s.old.borrow()
+        {
+            return morph::redraw(p, w, rect);
+        }
+        if let Some(c) = el.cover() {
+            visit(&c, w, (c.w(), c.h()))
+        }
+        return;
     }
     if kids.is_empty() && !el.has_acts() {
         // There's nothing to keep showing, least of all what was there before it was emptied.
-        if let Some(s) = &el.slow { s.old.take(); }
-        return
+        if let Some(s) = &el.slow {
+            s.old.take();
+        }
+        return;
     }
     // What it last looked like is kept, so whatever changes that has to come by here.
     w.late &= el.slow.is_none();
     let (start, around) = (w.out.cmds.len(), *w.clip);
     let mut clip = around;
     let (mut dx, mut dy) = (0.0, 0.0);
-    if let Some(at) = s.snapped() { at.it(); }
+    if let Some(at) = s.snapped() {
+        at.it();
+    }
     if el.scroll.is_some() || val(s.clip(), false) {
         clip = clip.within(el, rect);
         (dx, dy) = (scroll::offset(el, X), scroll::offset(el, Y));
@@ -658,22 +1599,55 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     let placed = el.positions();
     let c = clip.rect;
     let seen = c.grow(w.spread + 1.0);
-    for i in near(el, kids, &placed.at, || ((c.x as f64 - w.x + dx, c.y as f64 - w.y + dy), (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy))) {
+    for i in near(el, kids, &placed.at, || {
+        (
+            (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
+            (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
+        )
+    }) {
         let (x, y) = placed.at[i];
-        if kids[i].mask { continue }
-        if kids[i].layer { w.layers.push((kids[i].clone(), kids[i].beside(rect))); continue }
-        let w = Walk { x: w.x + x - dx, y: w.y + y - dy, clip: &clip, ..w.also() };
+        if kids[i].mask {
+            continue;
+        }
+        if kids[i].layer {
+            w.layers.push((kids[i].clone(), kids[i].beside(rect)));
+            continue;
+        }
+        let w = Walk {
+            x: w.x + x - dx,
+            y: w.y + y - dy,
+            clip: &clip,
+            ..w.also()
+        };
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
         let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
-        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) { continue }
+        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) {
+            continue;
+        }
         visit(&kids[i], w, size);
     }
-    if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip: &clip, ..w.also() }, at) }
+    if el.has_acts() && s.on().is_none() {
+        let at = (w.x - dx, w.y - dy);
+        morph::leaving(
+            el,
+            Walk {
+                clip: &clip,
+                ..w.also()
+            },
+            at,
+        )
+    }
     let bars = scroll::bars(el, (dx, dy));
-    if !bars.is_empty() { push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars)) }
+    if !bars.is_empty() {
+        push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars))
+    }
     // Not when it's only to check, or that would put right what it's looking for.
-    if let Some(s) = &el.slow && !w.out.all { *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect)) }
+    if let Some(s) = &el.slow
+        && !w.out.all
+    {
+        *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect))
+    }
 }
 
 impl El {
@@ -683,14 +1657,33 @@ impl El {
         // What's going on with elements isn't a signal. This is what says that something began.
         crate::animate::clocks().turns.it();
         let s = &self.style;
-        let more = self.scroll.is_some() || self.slow.is_some() || self.layer || self.mask || self.kind == Kind::Part || self.takes_part() || self.has_acts() || s.pose().is_some() || s.blur().is_some()
-            || s.foreign().is_some() || s.on_save().is_some() || s.on_near_end().is_some() || s.snapped().is_some();
-        if more || self.is_covered() { return None }
+        let more = self.scroll.is_some()
+            || self.slow.is_some()
+            || self.layer
+            || self.mask
+            || self.kind == Kind::Part
+            || self.takes_part()
+            || self.has_acts()
+            || s.pose().is_some()
+            || s.blur().is_some()
+            || s.foreign().is_some()
+            || s.on_save().is_some()
+            || s.on_near_end().is_some()
+            || s.snapped().is_some();
+        if more || self.is_covered() {
+            return None;
+        }
         let rect = Rect::new(0.0, 0.0, self.w(), self.h());
-        let own = if self.draws() { self.painted().iter().map(Item::bounds).fold(rect, Rect::union) } else { rect };
+        let own = if self.draws() {
+            self.painted().iter().map(Item::bounds).fold(rect, Rect::union)
+        } else {
+            rect
+        };
         let (kids, placed) = (self.children().0, self.positions());
         let mut inner = rect;
-        for (k, (x, y)) in kids.iter().zip(&placed.at) { inner = inner.union(crate::deep(|| k.compute_spill())?.at(*x as f32, *y as f32)) }
+        for (k, (x, y)) in kids.iter().zip(&placed.at) {
+            inner = inner.union(crate::deep(|| k.compute_spill())?.at(*x as f32, *y as f32))
+        }
         let (dx, dy) = self.moved();
         Some(if val(s.clip(), false) { own } else { own.union(inner) }.at(dx as f32, dy as f32))
     }
@@ -698,21 +1691,49 @@ impl El {
 
 /// The children of a column or row that reach into the part between two corners, with some slack for shadows.
 /// A frame reads nothing about the others, so a long list costs what's on screen.
-pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], part: impl FnOnce() -> ((f64, f64), (f64, f64))) -> Range<usize> {
-    if kids.len() < 8 || el.wraps() || el.kind == Kind::Grid || !kids.iter().all(|k| k.in_flow()) { return 0..kids.len() }
+pub(crate) fn near(
+    el: &El,
+    kids: &[Rc<El>],
+    at: &[(f64, f64)],
+    part: impl FnOnce() -> ((f64, f64), (f64, f64)),
+) -> Range<usize> {
+    if kids.len() < 8 || el.wraps() || el.kind == Kind::Grid || !kids.iter().all(|k| k.in_flow()) {
+        return 0..kids.len();
+    }
     let (a, (from, to)) = (el.along(), part());
     let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
     first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first)
 }
 
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
-    let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else { return };
-    w.out.cmds.push(Cmd { id, items, x, y, clip: *w.clip, opacity: w.opacity, bounds, layer: None, whole })
+    let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else {
+        return;
+    };
+    w.out.cmds.push(Cmd {
+        id,
+        items,
+        x,
+        y,
+        clip: *w.clip,
+        opacity: w.opacity,
+        bounds,
+        layer: None,
+        whole,
+    })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
-    let bounds = items.iter().map(Item::bounds).reduce(Rect::union)?.at(x, y).grow(spread).intersect(clip);
-    let behind = items.iter().find_map(Item::behind).map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
+    let bounds = items
+        .iter()
+        .map(Item::bounds)
+        .reduce(Rect::union)?
+        .at(x, y)
+        .grow(spread)
+        .intersect(clip);
+    let behind = items
+        .iter()
+        .find_map(Item::behind)
+        .map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
     (bounds.area() > 0.0).then_some((bounds, behind))
 }
 
@@ -721,11 +1742,25 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     let mut dirty: Vec<Rect> = Vec::new();
     // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
     let start = old.iter().zip(new).take_while(|(o, c)| o.id == c.id).count();
-    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(o, c)| o.id == c.id).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(o, c)| o.id == c.id)
+        .count();
     let (old, before_end) = old.split_at(old.len() - end);
     let (new, after_end) = new.split_at(new.len() - end);
-    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { o.changed(c, true, &mut dirty) }
-    let whole: Vec<Rect> = old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect();
+    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) {
+        o.changed(c, true, &mut dirty)
+    }
+    let whole: Vec<Rect> = old
+        .iter()
+        .chain(before_end)
+        .chain(new)
+        .chain(after_end)
+        .filter_map(|c| c.whole)
+        .map(|w| w.intersect(screen))
+        .collect();
     let (old, new) = (&old[start..], &new[start..]);
     let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
     let mut seen = 0;
@@ -735,7 +1770,9 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
             Some((i, o)) => {
                 seen += 1;
                 // Swapped paint order can change any overlap.
-                if *i < last { return alloc::vec![screen] }
+                if *i < last {
+                    return alloc::vec![screen];
+                }
                 last = *i;
                 o.changed(c, true, &mut dirty)
             }
@@ -756,22 +1793,56 @@ fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
     let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
     let add = |merged: &mut Vec<Rect>, mut d: Rect| loop {
         // Joins what overlaps, and what takes about as long together.
-        while let Some(i) = merged.iter().position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each) { d = d.union(merged.swap_remove(i)) }
+        while let Some(i) = merged
+            .iter()
+            .position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each)
+        {
+            d = d.union(merged.swap_remove(i))
+        }
         merged.push(d);
-        if merged.len() <= MAX_RECTS { return }
+        if merged.len() <= MAX_RECTS {
+            return;
+        }
         // One too many, so the two that lose the least by it become one, which may reach others.
         let pairs = (1..merged.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
-        let (i, j) = pairs.min_by(|a, b| more(merged[a.0], merged[a.1]).total_cmp(&more(merged[b.0], merged[b.1]))).unwrap();
+        let (i, j) = pairs
+            .min_by(|a, b| more(merged[a.0], merged[a.1]).total_cmp(&more(merged[b.0], merged[b.1])))
+            .unwrap();
         d = merged.swap_remove(j).union(merged.swap_remove(i))
     };
-    for d in dirty { if d.area() > 0.0 { add(&mut merged, d) } }
-    while let Some(w) = whole.iter().find(|w| merged.iter().any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))) { add(&mut merged, *w) }
+    for d in dirty {
+        if d.area() > 0.0 {
+            add(&mut merged, d)
+        }
+    }
+    while let Some(w) = whole.iter().find(|w| {
+        merged
+            .iter()
+            .any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))
+    }) {
+        add(&mut merged, *w)
+    }
     let area: f32 = merged.iter().map(|r| r.area()).sum();
-    if area > screen.area() * 0.9 { alloc::vec![screen] } else { merged }
+    if area > screen.area() * 0.9 {
+        alloc::vec![screen]
+    } else {
+        merged
+    }
 }
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
 /// There's room for a few more than last time, as one too many takes twice the room.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8]), false))).steady() }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> {
+    Signal::memo("frame", move |last: Option<&Rc<Laid>>| {
+        Some(walk(
+            &root,
+            last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8]),
+            false,
+        ))
+    })
+    .steady()
+}
 /// How each of what's `late` in there looks now.
-pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.iter().map(Late::look).collect())).steady() }
+pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> {
+    Signal::memo("looks", move |_| Some(frame.it().late.iter().map(Late::look).collect())).steady()
+}

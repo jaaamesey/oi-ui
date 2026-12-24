@@ -1,8 +1,26 @@
 //! The browser host: a canvas that fills the page, and over it invisible text inputs, which are the real
 //! ones, so keyboards, input methods, dictation, autocorrect and the clipboard all work natively. Screen
 //! readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
-use crate::{Font, Signal, Str, element::{Cursor, Role}, font::{self, Want}, gpu::{Backend, Gpu}, image::{self, Data, Got, Pixels, Src}, raster::Mask, reactive::writes, semantics::{self, Node}, stage::{Event, Foreign, Stage}, text::{self, Full}, window::Window};
-use alloc::{boxed::Box, collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
+use crate::{
+    Font, Signal, Str,
+    element::{Cursor, Role},
+    font::{self, Want},
+    gpu::{Backend, Gpu},
+    image::{self, Data, Got, Pixels, Src},
+    raster::Mask,
+    reactive::writes,
+    semantics::{self, Node},
+    stage::{Event, Foreign, Stage},
+    text::{self, Full},
+    window::Window,
+};
+use alloc::{
+    boxed::Box,
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
@@ -29,7 +47,8 @@ struct Host {
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
     /// What had focus when the finger went down, and where it last came up.
-    touched: Option<u32>, lifted: (f32, f32),
+    touched: Option<u32>,
+    lifted: (f32, f32),
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
     /// When a wheel last turned.
@@ -39,30 +58,66 @@ struct Host {
 }
 
 /// The graphics device, and the canvas's connection to it.
-struct Screen { gpu: Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration }
+struct Screen {
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
 
 impl Screen {
     async fn open(canvas: &dom::HtmlCanvasElement) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(|e| e.to_string())?;
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.map_err(|_| "no graphics adapter".to_string())?;
-        let (device, queue) = adapter.request_device(&Default::default()).await.map_err(|e| e.to_string())?;
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(|e| e.to_string())?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|_| "no graphics adapter".to_string())?;
+        let (device, queue) = adapter
+            .request_device(&Default::default())
+            .await
+            .map_err(|e| e.to_string())?;
         // Phones take the device back from tabs in the background.
-        device.set_device_lost_callback(|_, _| if host(|h| h.screen.take().is_some()) == Some(true) { reopen() });
-        let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("no compatible canvas format")?;
+        device.set_device_lost_callback(|_, _| {
+            if host(|h| h.screen.take().is_some()) == Some(true) {
+                reopen()
+            }
+        });
+        let mut config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("no compatible canvas format")?;
         config.format = config.format.remove_srgb_suffix();
         config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        Ok(Screen { gpu: Gpu::new(device, queue, config.format), surface, config })
+        Ok(Screen {
+            gpu: Gpu::new(device, queue, config.format),
+            surface,
+            config,
+        })
     }
 }
 
 /// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
 fn reopen() {
-    if document().hidden() { return }
-    let Some(Some(canvas)) = host(|h| h.screen.is_none().then(|| h.canvas.clone())) else { return };
+    if document().hidden() {
+        return;
+    }
+    let Some(Some(canvas)) = host(|h| h.screen.is_none().then(|| h.canvas.clone())) else {
+        return;
+    };
     wasm_bindgen_futures::spawn_local(async move {
-        let Ok(screen) = Screen::open(&canvas).await else { return };
-        host(|h| if h.screen.is_none() { h.screen = Some(screen); h.stage.redraw() });
+        let Ok(screen) = Screen::open(&canvas).await else {
+            return;
+        };
+        host(|h| {
+            if h.screen.is_none() {
+                h.screen = Some(screen);
+                h.stage.redraw()
+            }
+        });
         frame(now());
     });
 }
@@ -72,39 +127,82 @@ local!(static SCHEDULED: Cell<bool> = Cell::new(false));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
 struct Quiet;
-impl Quiet { fn new() -> Self { SYNCING.with(|s| s.set(true)); Quiet } }
-impl Drop for Quiet { fn drop(&mut self) { SYNCING.with(|s| s.set(false)) } }
+impl Quiet {
+    fn new() -> Self {
+        SYNCING.with(|s| s.set(true));
+        Quiet
+    }
+}
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        SYNCING.with(|s| s.set(false))
+    }
+}
 
-fn window() -> dom::Window { dom::window().unwrap() }
-fn document() -> dom::Document { window().document().unwrap() }
-fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> { HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f))) }
+fn window() -> dom::Window {
+    dom::window().unwrap()
+}
+fn document() -> dom::Document {
+    window().document().unwrap()
+}
+fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f)))
+}
 /// Something changed. Within an event or a frame that's seen to, so only what the page's own code does asks for one.
-pub(crate) fn changed() { if HOST.with(|h| h.try_borrow().is_ok_and(|h| h.is_some())) { schedule() } }
-pub(crate) fn now() -> f64 { window().performance().map_or(0.0, |p| p.now()) }
+pub(crate) fn changed() {
+    if HOST.with(|h| h.try_borrow().is_ok_and(|h| h.is_some())) {
+        schedule()
+    }
+}
+pub(crate) fn now() -> f64 {
+    window().performance().map_or(0.0, |p| p.now())
+}
 
-pub(crate) fn warn(message: &str) { dom::console::warn_1(&format!("oi-ui: {message}").into()) }
+pub(crate) fn warn(message: &str) {
+    dom::console::warn_1(&format!("oi-ui: {message}").into())
+}
 
-fn store() -> Option<dom::Storage> { window().local_storage().ok().flatten() }
-pub fn load(key: &str) -> Option<Str> { store()?.get_item(key).ok()?.map(Into::into) }
-pub fn forget(key: &str) { if let Some(s) = store() { let _ = s.remove_item(key); } }
-pub fn save(key: &str, value: &str) { if let Some(s) = store() { let _ = s.set_item(key, value); } }
+fn store() -> Option<dom::Storage> {
+    window().local_storage().ok().flatten()
+}
+pub fn load(key: &str) -> Option<Str> {
+    store()?.get_item(key).ok()?.map(Into::into)
+}
+pub fn forget(key: &str) {
+    if let Some(s) = store() {
+        let _ = s.remove_item(key);
+    }
+}
+pub fn save(key: &str, value: &str) {
+    if let Some(s) = store() {
+        let _ = s.set_item(key, value);
+    }
+}
 
 /// A picture the browser has decoded.
 pub use web_sys::ImageBitmap as Bitmap;
 
 /// Runs an app over the whole page. `launch!` calls this.
-pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) { open(fonts, Box::new(app)) }
+pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+    open(fonts, Box::new(app))
+}
 /// Not generic, so that an app doesn't compile all this again.
 pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
     font::install(fonts);
     text::use_system(text::System { advance, draw });
     // Whatever is needed from the start travels alongside the graphics device.
     fetch_wanted();
-    for ix in 0..fonts.len() { share_font(ix) }
+    for ix in 0..fonts.len() {
+        share_font(ix)
+    }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(why) = start(app).await {
             let p = document().create_element("p").unwrap();
-            p.set_attribute("style", "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px").unwrap();
+            p.set_attribute(
+                "style",
+                "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px",
+            )
+            .unwrap();
             p.set_text_content(Some(&format!("This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later.")));
             document().body().unwrap().append_child(&p).unwrap();
         }
@@ -117,7 +215,8 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
         e.set_attribute("style", style).unwrap();
         e
     };
-    let canvas: dom::HtmlCanvasElement = make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
+    let canvas: dom::HtmlCanvasElement =
+        make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
     let screen = Some(Screen::open(&canvas).await?);
     let body = document().body().unwrap();
@@ -126,21 +225,43 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     // What's selected is drawn on the canvas.
     style.set_text_content(Some(".oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
     body.append_child(&style).unwrap();
-    let pad = make("div", "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none");
-    for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] { pad.set_attribute(k, v).unwrap() }
+    let pad = make(
+        "div",
+        "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none",
+    );
+    for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] {
+        pad.set_attribute(k, v).unwrap()
+    }
     body.append_child(&pad).unwrap();
-    let mirror = make("div", "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none");
+    let mirror = make(
+        "div",
+        "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none",
+    );
     mirror.set_attribute("tabindex", "-1").unwrap();
     mirror.set_attribute("id", "oi-mirror").unwrap();
     // All over the page and ahead of anything else in it, for a screen reader to come across first. Not tried yet: whether a
     // finger that's feeling around on a phone finds it anywhere, rather than only by swiping to it.
-    let offer = make("button", "position:fixed;inset:0;width:100%;height:100%;opacity:0;border:0;pointer-events:none");
-    for (k, v) in [("id", "oi-accessibility"), ("type", "button"), ("aria-label", "Enable accessibility")] { offer.set_attribute(k, v).unwrap() }
+    let offer = make(
+        "button",
+        "position:fixed;inset:0;width:100%;height:100%;opacity:0;border:0;pointer-events:none",
+    );
+    for (k, v) in [
+        ("id", "oi-accessibility"),
+        ("type", "button"),
+        ("aria-label", "Enable accessibility"),
+    ] {
+        offer.set_attribute(k, v).unwrap()
+    }
     body.insert_before(&offer, body.first_child().as_ref()).unwrap();
     body.append_child(&mirror).unwrap();
     // Where Shift+Tab gets to from whatever comes after the app.
-    let end = make("div", "position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;outline:none");
-    for (k, v) in [("id", "oi-end"), ("aria-hidden", "true"), ("tabindex", "0")] { end.set_attribute(k, v).unwrap() }
+    let end = make(
+        "div",
+        "position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;outline:none",
+    );
+    for (k, v) in [("id", "oi-end"), ("aria-hidden", "true"), ("tabindex", "0")] {
+        end.set_attribute(k, v).unwrap()
+    }
     body.append_child(&end).unwrap();
     let moved = make("div", "position:absolute;left:0;top:0");
     mirror.append_child(&moved).unwrap();
@@ -148,39 +269,88 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
-    HOST.with(|h| *h.borrow_mut() = Some(Host { whole: false, offer, end, offered: false, stage, screen, canvas, pad, mirror, moved, shift: (0.0, 0.0), nodes: BTreeMap::new(), cursor: Cursor::Default, touched: None, lifted: (0.0, 0.0), synced: (0.0, 0, None), wheeled: 0.0, foreign: Vec::new() }));
+    HOST.with(|h| {
+        *h.borrow_mut() = Some(Host {
+            whole: false,
+            offer,
+            end,
+            offered: false,
+            stage,
+            screen,
+            canvas,
+            pad,
+            mirror,
+            moved,
+            shift: (0.0, 0.0),
+            nodes: BTreeMap::new(),
+            cursor: Cursor::Default,
+            touched: None,
+            lifted: (0.0, 0.0),
+            synced: (0.0, 0, None),
+            wheeled: 0.0,
+            foreign: Vec::new(),
+        })
+    });
     listen();
     // Whoever needed it once needs it every time.
-    if load(TOLD).is_some() { host(|h| h.reflect(true)); }
+    if load(TOLD).is_some() {
+        host(|h| h.reflect(true));
+    }
     frame(now());
     Ok(())
 }
 
 /// Gives the page a font of ours, so carets and handles in its fields fall where the drawn letters are.
 fn share_font(ix: usize) {
-    let Some((data, covers, name)) = font::ready(ix) else { return };
+    let Some((data, covers, name)) = font::ready(ix) else {
+        return;
+    };
     let of = dom::FontFaceDescriptors::new();
     of.set_weight("100 900");
     of.set_unicode_range(&covers);
-    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(&if name.is_empty() { "oi".into() } else { format!("oi-{name}") }, data, &of) { let _ = document().fonts().add(&f); }
+    if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(
+        &if name.is_empty() {
+            "oi".into()
+        } else {
+            format!("oi-{name}")
+        },
+        data,
+        &of,
+    ) {
+        let _ = document().fonts().add(&f);
+    }
 }
 
 /// Gets whatever text and pictures have asked for since last time.
 fn fetch_wanted() {
     for w in crate::task::wanted() {
-        wasm_bindgen_futures::spawn_local(async move { let data = fetch(&w.from).await; w.answer(data) });
+        wasm_bindgen_futures::spawn_local(async move {
+            let data = fetch(&w.from).await;
+            w.answer(data)
+        });
     }
     for w in image::wanted() {
-        wasm_bindgen_futures::spawn_local(async move { image::deliver(w.ix, decode(&w).await.ok()); frame(now()) });
+        wasm_bindgen_futures::spawn_local(async move {
+            image::deliver(w.ix, decode(&w).await.ok());
+            frame(now())
+        });
     }
     for (what, from) in font::wanted() {
         wasm_bindgen_futures::spawn_local(async move {
             let mut got = fetch(&from).await;
             if let (Want::Shaper, Some(data)) = (what, &got) {
-                match Module::load(data).await { Ok(m) => { SHAPER.with(|s| *s.borrow_mut() = Some(m)); got = Some(Vec::new()) } Err(_) => got = None }
+                match Module::load(data).await {
+                    Ok(m) => {
+                        SHAPER.with(|s| *s.borrow_mut() = Some(m));
+                        got = Some(Vec::new())
+                    }
+                    Err(_) => got = None,
+                }
             }
             font::deliver(what, got);
-            if let Want::Font(ix) = what { share_font(ix) }
+            if let Want::Font(ix) = what {
+                share_font(ix)
+            }
             frame(now());
         });
     }
@@ -197,9 +367,15 @@ extern "C" {
 /// Tries a few times, as networks come and go.
 async fn fetch(from: &str) -> Option<Vec<u8>> {
     for pause in [500, 3000, 0] {
-        if let Ok(data) = fetch_once(from).await { return Some(data) }
-        if pause == 0 { break }
-        let wait = js_sys::Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, pause); });
+        if let Ok(data) = fetch_once(from).await {
+            return Some(data);
+        }
+        if pause == 0 {
+            break;
+        }
+        let wait = js_sys::Promise::new(&mut |done, _| {
+            let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, pause);
+        });
         let _ = JsFuture::from(wait).await;
     }
     None
@@ -210,11 +386,22 @@ async fn decode(want: &image::Want) -> Result<Got, JsValue> {
     let (img, vector) = match PICTURES.with(|p| p.borrow().get(&want.ix).cloned()) {
         Some(p) => p,
         None => {
-            let data = match &want.src { Src::At(from) => fetch(from).await.ok_or(JsValue::NULL)?, Src::Bytes(b) => b.to_vec() };
-            let vector = data.iter().find(|b| !b.is_ascii_whitespace() && !matches!(b, 0xef | 0xbb | 0xbf)) == Some(&b'<');
+            let data = match &want.src {
+                Src::At(from) => fetch(from).await.ok_or(JsValue::NULL)?,
+                Src::Bytes(b) => b.to_vec(),
+            };
+            let vector = data
+                .iter()
+                .find(|b| !b.is_ascii_whitespace() && !matches!(b, 0xef | 0xbb | 0xbf))
+                == Some(&b'<');
             let kind = dom::BlobPropertyBag::new();
-            if vector { kind.set_type("image/svg+xml") }
-            let blob = dom::Blob::new_with_u8_array_sequence_and_options(&js_sys::Array::of1(&js_sys::Uint8Array::from(&data[..])), &kind)?;
+            if vector {
+                kind.set_type("image/svg+xml")
+            }
+            let blob = dom::Blob::new_with_u8_array_sequence_and_options(
+                &js_sys::Array::of1(&js_sys::Uint8Array::from(&data[..])),
+                &kind,
+            )?;
             let url = dom::Url::create_object_url_with_blob(&blob)?;
             let img = dom::HtmlImageElement::new()?;
             img.set_src(&url);
@@ -226,7 +413,10 @@ async fn decode(want: &image::Want) -> Result<Got, JsValue> {
         }
     };
     // An SVG needn't say how big it is.
-    let natural = match (img.natural_width(), img.natural_height()) { (0, _) | (_, 0) => (300.0, 150.0), (w, h) => (w as f32, h as f32) };
+    let natural = match (img.natural_width(), img.natural_height()) {
+        (0, _) | (_, 0) => (300.0, 150.0),
+        (w, h) => (w as f32, h as f32),
+    };
     let (w, h) = image::size(natural, vector, want.room);
     let bitmap = if vector {
         // Drawing it is what makes it sharp. Resizing would stretch what it drew at its own size.
@@ -243,24 +433,44 @@ async fn decode(want: &image::Want) -> Result<Got, JsValue> {
         to.set_resize_quality(dom::ResizeQuality::High);
         window().create_image_bitmap_with_html_image_element_and_image_bitmap_options(&img, &to)?
     };
-    Ok(Got { natural, vector, pixels: Pixels { w, h, data: Data::Bitmap(JsFuture::from(bitmap).await?.unchecked_into()) } })
+    Ok(Got {
+        natural,
+        vector,
+        pixels: Pixels {
+            w,
+            h,
+            data: Data::Bitmap(JsFuture::from(bitmap).await?.unchecked_into()),
+        },
+    })
 }
 local!(static PICTURES: RefCell<BTreeMap<usize, (dom::HtmlImageElement, bool)>> = RefCell::new(BTreeMap::new()));
 
 async fn fetch_once(from: &str) -> Result<Vec<u8>, JsValue> {
     let answer: dom::Response = JsFuture::from(window().fetch_with_str(from)).await?.unchecked_into();
-    if !answer.ok() { return Err(JsValue::NULL) }
+    if !answer.ok() {
+        return Err(JsValue::NULL);
+    }
     let data = js_sys::Uint8Array::new(&JsFuture::from(answer.array_buffer()?).await?).to_vec();
-    if !data.starts_with(&[0x1f, 0x8b]) { return Ok(data) }
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Ok(data);
+    }
     // Zipped as a file rather than by the server, so it's small wherever it's hosted.
-    let zipped = dom::Response::new_with_opt_u8_array(Some(&mut data.clone()))?.body().ok_or(JsValue::NULL)?;
+    let zipped = dom::Response::new_with_opt_u8_array(Some(&mut data.clone()))?
+        .body()
+        .ok_or(JsValue::NULL)?;
     let plain = zipped.pipe_through(Unzip::new("gzip").unchecked_ref());
     let plain = dom::Response::new_with_opt_readable_stream(Some(&plain))?.array_buffer()?;
     Ok(js_sys::Uint8Array::new(&JsFuture::from(plain).await?).to_vec())
 }
 
 /// `oi-ui-shaper`, as a wasm module of its own. Numbers go in and out through its memory.
-struct Module { memory: js_sys::WebAssembly::Memory, input: js_sys::Function, font: js_sys::Function, shape: js_sys::Function, output: js_sys::Function }
+struct Module {
+    memory: js_sys::WebAssembly::Memory,
+    input: js_sys::Function,
+    font: js_sys::Function,
+    shape: js_sys::Function,
+    output: js_sys::Function,
+}
 local!(static SHAPER: RefCell<Option<Module>> = RefCell::new(None));
 
 impl Module {
@@ -268,26 +478,73 @@ impl Module {
         let made = JsFuture::from(js_sys::WebAssembly::instantiate_buffer(data, &js_sys::Object::new())).await?;
         let exports = js_sys::Reflect::get(&js_sys::Reflect::get(&made, &"instance".into())?, &"exports".into())?;
         let get = |name: &str| js_sys::Reflect::get(&exports, &name.into());
-        Ok(Module { memory: get("memory")?.unchecked_into(), input: get("input")?.unchecked_into(), font: get("font")?.unchecked_into(), shape: get("shape")?.unchecked_into(), output: get("output")?.unchecked_into() })
+        Ok(Module {
+            memory: get("memory")?.unchecked_into(),
+            input: get("input")?.unchecked_into(),
+            font: get("font")?.unchecked_into(),
+            shape: get("shape")?.unchecked_into(),
+            output: get("output")?.unchecked_into(),
+        })
     }
-    fn bytes(&self, at: JsValue, len: usize) -> js_sys::Uint8Array { js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at.as_f64().unwrap_or(0.0) as u32, len as u32) }
+    fn bytes(&self, at: JsValue, len: usize) -> js_sys::Uint8Array {
+        js_sys::Uint8Array::new_with_byte_offset_and_length(
+            &self.memory.buffer(),
+            at.as_f64().unwrap_or(0.0) as u32,
+            len as u32,
+        )
+    }
     fn give(&self, data: &[u8]) -> Option<()> {
         let at = self.input.call1(&JsValue::NULL, &(data.len() as u32).into()).ok()?;
         self.bytes(at, data.len()).copy_from(data);
         Some(())
     }
 }
-pub(crate) fn shaper_font(ix: u16, data: &[u8]) { SHAPER.with(|s| s.borrow().as_ref().and_then(|m| { m.give(data)?; m.font.call1(&JsValue::NULL, &ix.into()).ok() })); }
+pub(crate) fn shaper_font(ix: u16, data: &[u8]) {
+    SHAPER.with(|s| {
+        s.borrow().as_ref().and_then(|m| {
+            m.give(data)?;
+            m.font.call1(&JsValue::NULL, &ix.into()).ok()
+        })
+    });
+}
 pub(crate) fn shape(text: &str, fonts: &[[u16; 2]], makes: &str) -> (bool, Vec<Full>) {
-    SHAPER.with(|s| s.borrow().as_ref().and_then(|m| {
-        let mut input = [text, makes].concat().into_bytes();
-        input.extend(fonts.iter().flatten().flat_map(|f| f.to_le_bytes()));
-        m.give(&input)?;
-        let n = m.shape.call2(&JsValue::NULL, &(text.len() as u32).into(), &(makes.len() as u32).into()).ok()?.as_f64()? as i32;
-        let out = m.bytes(m.output.call0(&JsValue::NULL).ok()?, n.unsigned_abs() as usize * size_of::<Full>()).to_vec();
-        let glyph = |g: &[u8]| { let v = |i: usize| i32::from_le_bytes([g[i * 4], g[i * 4 + 1], g[i * 4 + 2], g[i * 4 + 3]]); Full { font: v(0), id: v(1), at: v(2), level: v(3), advance: v(4), x: v(5), y: v(6) } };
-        Some((n < 0, out.chunks_exact(size_of::<Full>()).map(glyph).collect()))
-    })).unwrap_or_default()
+    SHAPER
+        .with(|s| {
+            s.borrow().as_ref().and_then(|m| {
+                let mut input = [text, makes].concat().into_bytes();
+                input.extend(fonts.iter().flatten().flat_map(|f| f.to_le_bytes()));
+                m.give(&input)?;
+                let n = m
+                    .shape
+                    .call2(
+                        &JsValue::NULL,
+                        &(text.len() as u32).into(),
+                        &(makes.len() as u32).into(),
+                    )
+                    .ok()?
+                    .as_f64()? as i32;
+                let out = m
+                    .bytes(
+                        m.output.call0(&JsValue::NULL).ok()?,
+                        n.unsigned_abs() as usize * size_of::<Full>(),
+                    )
+                    .to_vec();
+                let glyph = |g: &[u8]| {
+                    let v = |i: usize| i32::from_le_bytes([g[i * 4], g[i * 4 + 1], g[i * 4 + 2], g[i * 4 + 3]]);
+                    Full {
+                        font: v(0),
+                        id: v(1),
+                        at: v(2),
+                        level: v(3),
+                        advance: v(4),
+                        x: v(5),
+                        y: v(6),
+                    }
+                };
+                Some((n < 0, out.chunks_exact(size_of::<Full>()).map(glyph).collect()))
+            })
+        })
+        .unwrap_or_default()
 }
 
 local!(static SKETCH: RefCell<Option<dom::CanvasRenderingContext2d>> = RefCell::new(None));
@@ -299,16 +556,30 @@ fn sketch<R>(f: impl FnOnce(&dom::CanvasRenderingContext2d) -> Option<R>) -> Opt
             let canvas: dom::HtmlCanvasElement = document().create_element("canvas").ok()?.unchecked_into();
             let often = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&often, &"willReadFrequently".into(), &true.into());
-            *s = Some(canvas.get_context_with_context_options("2d", &often).ok()??.unchecked_into());
+            *s = Some(
+                canvas
+                    .get_context_with_context_options("2d", &often)
+                    .ok()??
+                    .unchecked_into(),
+            );
         }
         f(s.as_ref()?)
     })
 }
 const SYSTEM_FONTS: &str = "\"Apple Color Emoji\",\"Segoe UI Emoji\",\"Noto Color Emoji\",system-ui,sans-serif";
-fn advance(s: &str) -> Option<f32> { sketch(|c| { c.set_font(&format!("100px {SYSTEM_FONTS}")); Some(c.measure_text(s).ok()?.width() as f32 / 100.0) }) }
+fn advance(s: &str) -> Option<f32> {
+    sketch(|c| {
+        c.set_font(&format!("100px {SYSTEM_FONTS}"));
+        Some(c.measure_text(s).ok()?.width() as f32 / 100.0)
+    })
+}
 fn draw(s: &str, px: f32, weight: u16, width: f32) -> Option<Mask> {
     sketch(|c| {
-        let (w, h, base) = (libm::ceilf(width + px * 0.2) as u32, libm::ceilf(px * 1.6) as u32, libm::ceilf(px * 1.2));
+        let (w, h, base) = (
+            libm::ceilf(width + px * 0.2) as u32,
+            libm::ceilf(px * 1.6) as u32,
+            libm::ceilf(px * 1.2),
+        );
         let canvas = c.canvas()?;
         // Setting the size clears it, and everything set on it.
         canvas.set_width(w);
@@ -319,15 +590,29 @@ fn draw(s: &str, px: f32, weight: u16, width: f32) -> Option<Mask> {
         c.fill_text(s, (left + width / 2.0) as f64, base as f64).ok()?;
         let data = c.get_image_data(0.0, 0.0, w as f64, h as f64).ok()?.data().0;
         let mut data = data;
-        data.chunks_mut(4).for_each(|p| for c in 0..3 { p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8 });
-        Some(Mask { left: -left as i32, top: -base as i32, w, h, data })
+        data.chunks_mut(4).for_each(|p| {
+            for c in 0..3 {
+                p[c] = (p[c] as u32 * p[3] as u32 / 255) as u8
+            }
+        });
+        Some(Mask {
+            left: -left as i32,
+            top: -base as i32,
+            w,
+            h,
+            data,
+        })
     })
 }
 
-fn media(query: &str) -> Option<dom::MediaQueryList> { window().match_media(query).ok().flatten() }
+fn media(query: &str) -> Option<dom::MediaQueryList> {
+    window().match_media(query).ok().flatten()
+}
 
 /// Whether the reader has pinched in. The browser does that zooming, by enlarging what's drawn.
-fn zoomed() -> bool { window().visual_viewport().is_some_and(|v| v.scale() > 1.01) }
+fn zoomed() -> bool {
+    window().visual_viewport().is_some_and(|v| v.scale() > 1.01)
+}
 
 /// Reads everything the page knows about its surroundings.
 fn measure(old: Window) -> Window {
@@ -335,18 +620,39 @@ fn measure(old: Window) -> Window {
     let matches = |q| media(q).is_some_and(|m| m.matches());
     // The page keeps its size however far someone zooms in, which is the browser's business. Only an
     // on-screen keyboard makes less of it visible.
-    let (vw, vh) = document().document_element().map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
+    let (vw, vh) = document()
+        .document_element()
+        .map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
     let touch = matches("(pointer: coarse)");
-    let vh = match w.visual_viewport() { Some(_) if touch && zoomed() => old.h, Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32, _ => vh };
-    let css = document().document_element().and_then(|e| w.get_computed_style(&e).ok().flatten());
-    let pixels = |name: &str| css.as_ref().and_then(|c| c.get_property_value(name).ok()).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
+    let vh = match w.visual_viewport() {
+        Some(_) if touch && zoomed() => old.h,
+        Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32,
+        _ => vh,
+    };
+    let css = document()
+        .document_element()
+        .and_then(|e| w.get_computed_style(&e).ok().flatten());
+    let pixels = |name: &str| {
+        css.as_ref()
+            .and_then(|c| c.get_property_value(name).ok())
+            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+    };
     let hash = w.location().hash().unwrap_or_default();
     Window {
-        w: vw, h: vh, scale: w.device_pixel_ratio() as f32,
+        w: vw,
+        h: vh,
+        scale: w.device_pixel_ratio() as f32,
         text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
         safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
-        dark: matches("(prefers-color-scheme: dark)"), reduced_motion: matches("(prefers-reduced-motion: reduce)"), touch,
-        address: format!("{}{}", w.location().origin().unwrap_or_default(), w.location().pathname().unwrap_or_default()).into(),
+        dark: matches("(prefers-color-scheme: dark)"),
+        reduced_motion: matches("(prefers-reduced-motion: reduce)"),
+        touch,
+        address: format!(
+            "{}{}",
+            w.location().origin().unwrap_or_default(),
+            w.location().pathname().unwrap_or_default()
+        )
+        .into(),
         route: hash.trim_start_matches('#').into(),
         ..old
     }
@@ -356,205 +662,487 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
     let c = Closure::<dyn Fn(JsValue)>::new(move |e: JsValue| f(e.unchecked_into()));
     let options = dom::AddEventListenerOptions::new();
     options.set_passive(false);
-    target.add_event_listener_with_callback_and_add_event_listener_options(name, c.as_ref().unchecked_ref(), &options).unwrap();
+    target
+        .add_event_listener_with_callback_and_add_event_listener_options(name, c.as_ref().unchecked_ref(), &options)
+        .unwrap();
     // The host lives as long as the page.
     c.forget();
 }
 
 fn listen() {
-    let Some((pad, mirror, offer, end)) = host(|h| (h.pad.clone(), h.mirror.clone(), h.offer.clone(), h.end.clone())) else { return };
-    on(&offer, "click", |_: dom::Event| { save(TOLD, "on"); host(|h| { h.reflect(true); let _ = h.mirror.focus(); }); });
+    let Some((pad, mirror, offer, end)) = host(|h| (h.pad.clone(), h.mirror.clone(), h.offer.clone(), h.end.clone()))
+    else {
+        return;
+    };
+    on(&offer, "click", |_: dom::Event| {
+        save(TOLD, "on");
+        host(|h| {
+            h.reflect(true);
+            let _ = h.mirror.focus();
+        });
+    });
     let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
     let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
     // While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
-    let hold = |on: bool| if let Some(b) = document().body() { let _ = if on { b.class_list().add_1("oi-held") } else { b.class_list().remove_1("oi-held") }; };
+    let hold = |on: bool| {
+        if let Some(b) = document().body() {
+            let _ = if on {
+                b.class_list().add_1("oi-held")
+            } else {
+                b.class_list().remove_1("oi-held")
+            };
+        }
+    };
     for target in [&pad, &mirror] {
         let c = pad.clone();
-        on(target, "pointerdown", move |e: dom::PointerEvent| if e.button() == 0 {
-            // In a frame, or keys would go on to the page around it.
-            if !document().has_focus().unwrap_or(true) { let _ = window().focus(); }
-            // Keys go where focus is on the page, which may be a field or a frame that has nothing to do with this.
-            if document().active_element().is_some_and(|a| is_outside(&a) || a.id() == "oi-accessibility") { let _quiet = Quiet::new(); focus(&c) }
-            if id_of(e.target()).is_none() { let _ = c.set_pointer_capture(e.pointer_id()); }
-            let (id, x, y) = at(&e);
-            // The first finger down means none were, whatever we last heard.
-            if e.is_primary() { host(|h| { h.stage.release(now()); h.touched = h.stage.focused().map(|f| f.id) }); }
-            hold(true);
-            send(Event::Down { id, x, y, touch: touch(&e), shift: e.shift_key() })
+        on(target, "pointerdown", move |e: dom::PointerEvent| {
+            if e.button() == 0 {
+                // In a frame, or keys would go on to the page around it.
+                if !document().has_focus().unwrap_or(true) {
+                    let _ = window().focus();
+                }
+                // Keys go where focus is on the page, which may be a field or a frame that has nothing to do with this.
+                if document()
+                    .active_element()
+                    .is_some_and(|a| is_outside(&a) || a.id() == "oi-accessibility")
+                {
+                    let _quiet = Quiet::new();
+                    focus(&c)
+                }
+                if id_of(e.target()).is_none() {
+                    let _ = c.set_pointer_capture(e.pointer_id());
+                }
+                let (id, x, y) = at(&e);
+                // The first finger down means none were, whatever we last heard.
+                if e.is_primary() {
+                    host(|h| {
+                        h.stage.release(now());
+                        h.touched = h.stage.focused().map(|f| f.id)
+                    });
+                }
+                hold(true);
+                send(Event::Down {
+                    id,
+                    x,
+                    y,
+                    touch: touch(&e),
+                    shift: e.shift_key(),
+                })
+            }
         });
-        on(target, "pointermove", move |e: dom::PointerEvent| { let (id, x, y) = at(&e); send(Event::Move { id, x, y, touch: touch(&e) }) });
+        on(target, "pointermove", move |e: dom::PointerEvent| {
+            let (id, x, y) = at(&e);
+            send(Event::Move {
+                id,
+                x,
+                y,
+                touch: touch(&e),
+            })
+        });
         on(target, "pointerup", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
             hold(false);
-            send(Event::Up { id, x, y, touch: touch(&e) });
+            send(Event::Up {
+                id,
+                x,
+                y,
+                touch: touch(&e),
+            });
             host(|h| h.lifted = (x, y));
         });
         // Fingers that stay put are ours to notice, and the page's own menu would only be in the way.
         on(target, "contextmenu", |e: dom::MouseEvent| {
             // The key for it, which went to what has focus.
-            if MENU_KEY.with(|k| k.replace(false)) { return e.prevent_default() }
+            if MENU_KEY.with(|k| k.replace(false)) {
+                return e.prevent_default();
+            }
             let (x, y) = (e.client_x() as f32, e.client_y() as f32);
-            if host(|h| h.stage.has_menu(x, y)) != Some(true) { return }
+            if host(|h| h.stage.has_menu(x, y)) != Some(true) {
+                return;
+            }
             e.prevent_default();
-            if !host(|h| h.stage.window.peek().touch).unwrap_or(false) { send(Event::Menu { x, y }) }
+            if !host(|h| h.stage.window.peek().touch).unwrap_or(false) {
+                send(Event::Menu { x, y })
+            }
         });
-        on(target, "pointercancel", move |e: dom::PointerEvent| { hold(false); send(Event::Cancel { id: e.pointer_id() }) });
+        on(target, "pointercancel", move |e: dom::PointerEvent| {
+            hold(false);
+            send(Event::Cancel { id: e.pointer_id() })
+        });
     }
     on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
     on(&pad, "mousedown", |e: dom::Event| e.prevent_default());
     on(&pad, "touchend", |e: dom::Event| {
-        if e.cancelable() { e.prevent_default() }
+        if e.cancelable() {
+            e.prevent_default()
+        }
         // A field this tap brought up. Some phones only open a keyboard for focus given right here.
-        host(|h| if h.stage.focused().is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id)) {
-            { let _quiet = Quiet::new(); if let Some(a) = active() { let _ = a.blur(); } }
-            h.sync_focus();
-            h.touched = h.stage.focused().map(|f| f.id)
+        host(|h| {
+            if h.stage
+                .focused()
+                .is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id))
+            {
+                {
+                    let _quiet = Quiet::new();
+                    if let Some(a) = active() {
+                        let _ = a.blur();
+                    }
+                }
+                h.sync_focus();
+                h.touched = h.stage.focused().map(|f| f.id)
+            }
         });
     });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
-    on(&mirror, "touchend", |e: dom::Event| if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) { e.prevent_default() });
+    on(&mirror, "touchend", |e: dom::Event| {
+        if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) {
+            e.prevent_default()
+        }
+    });
     // A trackpad's too. Its glide comes from the system, whose fingers it knows and we would have to guess, so
     // lists go exactly as far as it says and stop at their edges.
-    on(&pad, "wheel", |e: dom::WheelEvent| if !e.ctrl_key() {
-        let before = writes();
-        let unit = match e.delta_mode() { 1 => 16.0, 2 => 400.0, _ => 1.0 };
-        let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
-        let dx = e.delta_x() as f32 * unit;
-        send(Event::Wheel { x, y, dx, dy });
-        // Zoomed in, whatever the interface has no use for moves the view.
-        if !zoomed() || writes() != before { e.prevent_default() }
+    on(&pad, "wheel", |e: dom::WheelEvent| {
+        if !e.ctrl_key() {
+            let before = writes();
+            let unit = match e.delta_mode() {
+                1 => 16.0,
+                2 => 400.0,
+                _ => 1.0,
+            };
+            let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
+            let dx = e.delta_x() as f32 * unit;
+            send(Event::Wheel { x, y, dx, dy });
+            // Zoomed in, whatever the interface has no use for moves the view.
+            if !zoomed() || writes() != before {
+                e.prevent_default()
+            }
+        }
     });
 
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
         // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
-        if e.is_composing() || e.key_code() == 229 { return }
-        let field = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok()).filter(|e| input_of(e).is_some());
+        if e.is_composing() || e.key_code() == 229 {
+            return;
+        }
+        let field = e
+            .target()
+            .and_then(|t| t.dyn_into::<dom::Element>().ok())
+            .filter(|e| input_of(e).is_some());
         let long = field.as_ref().is_some_and(|e| e.tag_name() == "TEXTAREA");
         let key = e.key();
         // The browser would offer to save the page.
-        if (e.ctrl_key() || e.meta_key()) && !e.alt_key() && !e.shift_key() && (key.eq_ignore_ascii_case("s") || !key.is_ascii() && e.code() == "KeyS") && host(|h| h.stage.saver().is_some()) == Some(true) {
+        if (e.ctrl_key() || e.meta_key())
+            && !e.alt_key()
+            && !e.shift_key()
+            && (key.eq_ignore_ascii_case("s") || !key.is_ascii() && e.code() == "KeyS")
+            && host(|h| h.stage.saver().is_some()) == Some(true)
+        {
             e.prevent_default();
-            return if !e.repeat() { send(Event::Key { key: "s".into(), shift: false, word: true }) }
+            return if !e.repeat() {
+                send(Event::Key {
+                    key: "s".into(),
+                    shift: false,
+                    word: true,
+                })
+            };
         }
         // The browser would break the line itself, but not indent it.
-        let taken = long && (key == "Enter" || key == "Tab" && !(e.ctrl_key() || e.alt_key() || e.meta_key()) && host(|h| h.stage.focused().is_some_and(|f| f.style.indent().is_some())) == Some(true));
-        if taken { e.prevent_default() }
-        else if plain(&e) && matches!(&*key, "Tab" | "Enter" | " ") && host(|h| !h.whole) == Some(true) { return unmirrored(&e, &key, field.is_some()) }
-        if field.is_none() && (key == "ContextMenu" || key == "F10" && e.shift_key()) && host(|h| !h.whole && h.stage.focused().is_some()) == Some(true) {
+        let taken = long
+            && (key == "Enter"
+                || key == "Tab"
+                    && !(e.ctrl_key() || e.alt_key() || e.meta_key())
+                    && host(|h| h.stage.focused().is_some_and(|f| f.style.indent().is_some())) == Some(true));
+        if taken {
+            e.prevent_default()
+        } else if plain(&e) && matches!(&*key, "Tab" | "Enter" | " ") && host(|h| !h.whole) == Some(true) {
+            return unmirrored(&e, &key, field.is_some());
+        }
+        if field.is_none()
+            && (key == "ContextMenu" || key == "F10" && e.shift_key())
+            && host(|h| !h.whole && h.stage.focused().is_some()) == Some(true)
+        {
             MENU_KEY.with(|k| k.set(true));
             e.prevent_default();
-            return send(Event::Key { key: key.into(), shift: e.shift_key(), word: false })
+            return send(Event::Key {
+                key: key.into(),
+                shift: e.shift_key(),
+                word: false,
+            });
         }
         MENU_KEY.with(|k| k.set(false));
-        let ours = taken || if field.is_some() { matches!(&*key, "Enter" | "Escape") } else { matches!(&*key, "Escape" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown") };
+        let ours = taken
+            || if field.is_some() {
+                matches!(&*key, "Enter" | "Escape")
+            } else {
+                matches!(
+                    &*key,
+                    "Escape"
+                        | "ArrowUp"
+                        | "ArrowDown"
+                        | "ArrowLeft"
+                        | "ArrowRight"
+                        | "Home"
+                        | "End"
+                        | "PageUp"
+                        | "PageDown"
+                )
+            };
         // Tab, Enter and Space go by the element that has focus on the page.
-        let ours = ours || !matches!(&*key, "Tab" | "Enter" | " ") && host(|h| h.stage.wants_keys()) == Some(true) && (field.is_none() || key.starts_with("Arrow") && !matches!(&*key, "ArrowLeft" | "ArrowRight"));
-        if ours && (taken || !e.meta_key()) { send(Event::Key { key: key.into(), shift: e.shift_key(), word: e.ctrl_key() || e.alt_key() || e.meta_key() }) }
+        let ours = ours
+            || !matches!(&*key, "Tab" | "Enter" | " ")
+                && host(|h| h.stage.wants_keys()) == Some(true)
+                && (field.is_none() || key.starts_with("Arrow") && !matches!(&*key, "ArrowLeft" | "ArrowRight"));
+        if ours && (taken || !e.meta_key()) {
+            send(Event::Key {
+                key: key.into(),
+                shift: e.shift_key(),
+                word: e.ctrl_key() || e.alt_key() || e.meta_key(),
+            })
+        }
     });
     on(&mirror, "input", |_: dom::Event| read_field());
     on(&document(), "selectionchange", |_: dom::Event| read_field());
-    on(&mirror, "click", |e: dom::Event| if let Some(id) = id_of(e.target()) { send(Event::Activate(id)) });
-    on(&mirror, "focusin", |e: dom::Event| if !SYNCING.with(Cell::get) && let Some(id) = id_of(e.target()) { send(Event::Focus(id)) });
+    on(&mirror, "click", |e: dom::Event| {
+        if let Some(id) = id_of(e.target()) {
+            send(Event::Activate(id))
+        }
+    });
+    on(&mirror, "focusin", |e: dom::Event| {
+        if !SYNCING.with(Cell::get)
+            && let Some(id) = id_of(e.target())
+        {
+            send(Event::Focus(id))
+        }
+    });
     for of in [&mirror, &pad] {
-        on(of, "focusout", |e: dom::FocusEvent| if !SYNCING.with(Cell::get) {
-            match e.related_target().and_then(|t| t.dyn_into::<dom::Element>().ok()) {
-                Some(to) => if is_outside(&to) { host(|h| { h.stage.step_out(); if !h.whole { h.end.set_tab_index(0) } }); schedule() },
-                None => if document().has_focus().unwrap_or(true) { send(Event::Blur) }
+        on(of, "focusout", |e: dom::FocusEvent| {
+            if !SYNCING.with(Cell::get) {
+                match e.related_target().and_then(|t| t.dyn_into::<dom::Element>().ok()) {
+                    Some(to) => {
+                        if is_outside(&to) {
+                            host(|h| {
+                                h.stage.step_out();
+                                if !h.whole {
+                                    h.end.set_tab_index(0)
+                                }
+                            });
+                            schedule()
+                        }
+                    }
+                    None => {
+                        if document().has_focus().unwrap_or(true) {
+                            send(Event::Blur)
+                        }
+                    }
+                }
             }
         });
     }
     on(&end, "focus", |_: dom::Event| {
-        let Some(pad) = host(|h| { h.offered = true; h.stage.step_out(); h.pad.clone() }) else { return };
-        { let _quiet = Quiet::new(); focus(&pad) }
-        send(Event::Key { key: "Tab".into(), shift: true, word: false })
+        let Some(pad) = host(|h| {
+            h.offered = true;
+            h.stage.step_out();
+            h.pad.clone()
+        }) else {
+            return;
+        };
+        {
+            let _quiet = Quiet::new();
+            focus(&pad)
+        }
+        send(Event::Key {
+            key: "Tab".into(),
+            shift: true,
+            word: false,
+        })
     });
 
     on(&document(), "visibilitychange", |_: dom::Event| reopen());
     // Browsers can hold on to the graphics of a page that's gone, and a refresh then has to start next to it.
-    on(&window(), "pagehide", |_: dom::Event| { host(|h| if let Some(s) = h.screen.take() { s.gpu.device().destroy() }); });
+    on(&window(), "pagehide", |_: dom::Event| {
+        host(|h| {
+            if let Some(s) = h.screen.take() {
+                s.gpu.device().destroy()
+            }
+        });
+    });
     on(&window(), "pageshow", |_: dom::Event| reopen());
 
     let resized = |_: dom::Event| {
-        host(|h| { let new = measure((*h.stage.window.peek()).clone()); if new != *h.stage.window.peek() { h.stage.window.set(new) } });
+        host(|h| {
+            let new = measure((*h.stage.window.peek()).clone());
+            if new != *h.stage.window.peek() {
+                h.stage.window.set(new)
+            }
+        });
         // Draw now, so the canvas never shows a stretched old frame.
         frame(now());
     };
     on(&window(), "resize", resized);
     on(&window(), "hashchange", resized);
     // Only for on-screen keyboards. Zooming in is no reason to do anything.
-    if let Some(v) = window().visual_viewport().filter(|_| media("(any-pointer: coarse)").is_some_and(|m| m.matches())) {
-        on(&v, "resize", move |e| if !zoomed() { resized(e) });
+    if let Some(v) = window()
+        .visual_viewport()
+        .filter(|_| media("(any-pointer: coarse)").is_some_and(|m| m.matches()))
+    {
+        on(&v, "resize", move |e| {
+            if !zoomed() {
+                resized(e)
+            }
+        });
         // Browsers scroll to reveal a focused input; the canvas already shows it.
-        on(&v, "scroll", |_: dom::Event| if !zoomed() { window().scroll_to_with_x_and_y(0.0, 0.0) });
+        on(&v, "scroll", |_: dom::Event| {
+            if !zoomed() {
+                window().scroll_to_with_x_and_y(0.0, 0.0)
+            }
+        });
     }
-    for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] { if let Some(m) = media(q) { on(&m, "change", resized) } }
+    for q in ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"] {
+        if let Some(m) = media(q) {
+            on(&m, "change", resized)
+        }
+    }
 }
 
 /// Where it's remembered that someone wants everything described.
 const TOLD: &str = "oi-accessibility";
 local!(static MENU_KEY: Cell<bool> = const { Cell::new(false) });
 /// Whether something is the page's own.
-fn is_outside(e: &dom::Element) -> bool { !e.has_attribute("data-oi") && e.tag_name() != "BODY" && !matches!(&*e.id(), "oi-pad" | "oi-end" | "oi-accessibility") && e.closest("[data-oi],#oi-mirror").ok().flatten().is_none() }
+fn is_outside(e: &dom::Element) -> bool {
+    !e.has_attribute("data-oi")
+        && e.tag_name() != "BODY"
+        && !matches!(&*e.id(), "oi-pad" | "oi-end" | "oi-accessibility")
+        && e.closest("[data-oi],#oi-mirror").ok().flatten().is_none()
+}
 fn focus(e: &dom::HtmlElement) {
     let o = dom::FocusOptions::new();
     o.set_prevent_scroll(true);
     let _ = e.focus_with_options(&o);
 }
-fn plain(e: &dom::KeyboardEvent) -> bool { !(e.ctrl_key() || e.alt_key() || e.meta_key()) }
+fn plain(e: &dom::KeyboardEvent) -> bool {
+    !(e.ctrl_key() || e.alt_key() || e.meta_key())
+}
 /// Tab, Enter and Space while the page has no elements of its own for them to go by.
 fn unmirrored(e: &dom::KeyboardEvent, key: &str, field: bool) {
-    let Some((pad, offer, offered, idle)) = host(|h| (h.pad.clone(), h.offer.clone(), h.offered, h.stage.focused().is_none())) else { return };
-    let Some(on) = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok()) else { return };
+    let Some((pad, offer, offered, idle)) =
+        host(|h| (h.pad.clone(), h.offer.clone(), h.offered, h.stage.focused().is_none()))
+    else {
+        return;
+    };
+    let Some(on) = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok()) else {
+        return;
+    };
     let (offering, nowhere) = (on.id() == offer.id(), on.id() == pad.id() || on.tag_name() == "BODY");
     // Something of the page's own, which we've no part in.
-    if !offering && !nowhere && id_of(Some(on.into())).is_none() { return }
-    let go = || send(Event::Key { key: key.into(), shift: e.shift_key(), word: false });
+    if !offering && !nowhere && id_of(Some(on.into())).is_none() {
+        return;
+    }
+    let go = || {
+        send(Event::Key {
+            key: key.into(),
+            shift: e.shift_key(),
+            word: false,
+        })
+    };
     if key != "Tab" {
-        if offering || field && key == " " { return }
+        if offering || field && key == " " {
+            return;
+        }
         e.prevent_default();
-        if key == "Enter" || !e.repeat() || idle { go() }
-        return
+        if key == "Enter" || !e.repeat() || idle {
+            go()
+        }
+        return;
     }
     host(|h| h.end.set_tab_index(0));
-    if offering && e.shift_key() { return }
-    let to_offer = || { host(|h| h.offered = true); e.prevent_default(); let _ = offer.focus(); };
-    if nowhere && idle && !offered && !e.shift_key() { return to_offer() }
+    if offering && e.shift_key() {
+        return;
+    }
+    let to_offer = || {
+        host(|h| h.offered = true);
+        e.prevent_default();
+        let _ = offer.focus();
+    };
+    if nowhere && idle && !offered && !e.shift_key() {
+        return to_offer();
+    }
     host(|h| h.offered = true);
     go();
-    if host(|h| h.stage.focused().is_some()) == Some(true) { e.prevent_default(); if offering { let _ = offer.blur(); } }
-    else if e.shift_key() { to_offer() }
+    if host(|h| h.stage.focused().is_some()) == Some(true) {
+        e.prevent_default();
+        if offering {
+            let _ = offer.blur();
+        }
+    } else if e.shift_key() {
+        to_offer()
+    }
     // It goes on from the last thing here, past what's only there for coming back.
-    else { host(|h| h.end.set_tab_index(-1)); let _quiet = Quiet::new(); focus(&pad) }
+    else {
+        host(|h| h.end.set_tab_index(-1));
+        let _quiet = Quiet::new();
+        focus(&pad)
+    }
 }
 
-fn id_of(t: Option<dom::EventTarget>) -> Option<u32> { t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok() }
+fn id_of(t: Option<dom::EventTarget>) -> Option<u32> {
+    t?.dyn_ref::<dom::Element>()?.get_attribute("data-oi")?.parse().ok()
+}
 
 /// Text positions: the DOM counts UTF-16 units, we count bytes.
 fn to_bytes(s: &str, units: u32) -> usize {
     let mut n = 0;
-    s.char_indices().find(|(_, c)| { let here = n >= units; n += c.len_utf16() as u32; here }).map_or(s.len(), |(i, _)| i)
+    s.char_indices()
+        .find(|(_, c)| {
+            let here = n >= units;
+            n += c.len_utf16() as u32;
+            here
+        })
+        .map_or(s.len(), |(i, _)| i)
 }
-fn to_units(s: &str, bytes: usize) -> u32 { s[..s.floor_char_boundary(bytes)].encode_utf16().count() as u32 }
+fn to_units(s: &str, bytes: usize) -> u32 {
+    s[..s.floor_char_boundary(bytes)].encode_utf16().count() as u32
+}
 
-fn active() -> Option<dom::HtmlInputElement> { let e = document().active_element()?; input_of(&e).cloned() }
+fn active() -> Option<dom::HtmlInputElement> {
+    let e = document().active_element()?;
+    input_of(&e).cloned()
+}
 
 /// Passes the focused input's text and selection on, if either moved.
 fn read_field() {
-    if SYNCING.with(Cell::get) { return }
+    if SYNCING.with(Cell::get) {
+        return;
+    }
     let Some(input) = active() else { return };
     let value = input.value();
-    let (a, b) = (input.selection_start().ok().flatten().unwrap_or(0), input.selection_end().ok().flatten().unwrap_or(0));
+    let (a, b) = (
+        input.selection_start().ok().flatten().unwrap_or(0),
+        input.selection_end().ok().flatten().unwrap_or(0),
+    );
     let (a, b) = (to_bytes(&value, a), to_bytes(&value, b));
-    let backward = input.selection_direction().ok().flatten().is_some_and(|d| d == "backward");
+    let backward = input
+        .selection_direction()
+        .ok()
+        .flatten()
+        .is_some_and(|d| d == "backward");
     let (anchor, focus) = if backward { (b, a) } else { (a, b) };
-    let known = host(|h| h.stage.focused().is_some_and(|f| {
-        let edit = f.edit.as_ref();
-        f.style.value().is_some_and(|v| *v.peek() == *value) && edit.is_some_and(|e| *e.at.peek() == (anchor, focus))
-    }));
-    if known == Some(false) { send(Event::Edit { value: value.into(), anchor, focus }) }
+    let known = host(|h| {
+        h.stage.focused().is_some_and(|f| {
+            let edit = f.edit.as_ref();
+            f.style.value().is_some_and(|v| *v.peek() == *value)
+                && edit.is_some_and(|e| *e.at.peek() == (anchor, focus))
+        })
+    });
+    if known == Some(false) {
+        send(Event::Edit {
+            value: value.into(),
+            anchor,
+            focus,
+        })
+    }
 }
 
 fn send(e: Event) {
@@ -562,27 +1150,56 @@ fn send(e: Event) {
         let (wheel, moves) = (matches!(e, Event::Wheel { .. }), matches!(e, Event::Move { .. }));
         h.stage.event(e, now());
         // A finger does too, and may well take longer than a frame for each.
-        if wheel || moves && h.stage.is_scrolling() { h.wheeled = now() }
-        if let Some(t) = crate::copied() && let Ok(done) = write_text(&t) { wasm_bindgen_futures::spawn_local(async { let _ = JsFuture::from(done).await; }) }
+        if wheel || moves && h.stage.is_scrolling() {
+            h.wheeled = now()
+        }
+        if let Some(t) = crate::copied()
+            && let Ok(done) = write_text(&t)
+        {
+            wasm_bindgen_futures::spawn_local(async {
+                let _ = JsFuture::from(done).await;
+            })
+        }
         // Straight away, not next frame: phones only open a keyboard from inside the tap that asked,
         // and the next keystroke edits whatever the field holds by then.
-        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() && !h.stage.is_scrolling() { h.sync(now()) } else { h.sync_focus() }
-        if h.stage.is_dirty() { schedule() }
+        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() && !h.stage.is_scrolling() {
+            h.sync(now())
+        } else {
+            h.sync_focus()
+        }
+        if h.stage.is_dirty() {
+            schedule()
+        }
     });
     fetch_wanted();
 }
 
 /// A frame in a while.
-fn after(ms: i32) { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(schedule).unchecked_ref(), ms); }
+fn after(ms: i32) {
+    let _ = window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(Closure::once_into_js(schedule).unchecked_ref(), ms);
+}
 
 pub(crate) fn schedule() {
-    if SCHEDULED.with(|s| s.replace(true)) { return }
-    window().request_animation_frame(Closure::once_into_js(|t: f64| { SCHEDULED.with(|s| s.set(false)); frame(t) }).unchecked_ref()).unwrap();
+    if SCHEDULED.with(|s| s.replace(true)) {
+        return;
+    }
+    window()
+        .request_animation_frame(
+            Closure::once_into_js(|t: f64| {
+                SCHEDULED.with(|s| s.set(false));
+                frame(t)
+            })
+            .unchecked_ref(),
+        )
+        .unwrap();
 }
 
 fn frame(t: f64) {
     host(|h| {
-        if h.screen.is_none() { return }
+        if h.screen.is_none() {
+            return;
+        }
         h.draw(t);
         h.place_foreign();
         let moving = h.stage.is_dirty();
@@ -592,9 +1209,15 @@ fn frame(t: f64) {
         // A finger that rests a moment isn't done either.
         let held = h.stage.is_scrolling();
         // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
-        if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) { h.sync(t) }
-        if moving { return schedule() }
-        if wheeling { after(130) }
+        if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) {
+            h.sync(t)
+        }
+        if moving {
+            return schedule();
+        }
+        if wheeling {
+            after(130)
+        }
         // Idle, apart from a blinking caret.
         if let Some(at) = h.stage.next_wake() {
             after((at - t).max(10.0) as i32);
@@ -605,7 +1228,9 @@ fn frame(t: f64) {
 
 impl Host {
     fn draw(&mut self, t: f64) {
-        let Some(Screen { gpu, surface, config }) = &mut self.screen else { return };
+        let Some(Screen { gpu, surface, config }) = &mut self.screen else {
+            return;
+        };
         let drawn = self.stage.draw(t);
         let Some(d) = &drawn else { return };
         gpu.draw(d);
@@ -617,13 +1242,18 @@ impl Host {
             self.canvas.set_height(h);
             let (style, scale) = (self.canvas.style(), self.stage.window.peek().scale);
             style.set_property("width", &format!("{}px", w as f32 / scale)).unwrap();
-            style.set_property("height", &format!("{}px", h as f32 / scale)).unwrap();
+            style
+                .set_property("height", &format!("{}px", h as f32 / scale))
+                .unwrap();
             surface.configure(gpu.device(), config);
         }
         use wgpu::CurrentSurfaceTexture::*;
         let texture = match surface.get_current_texture() {
             Success(t) | Suboptimal(t) => t,
-            _ => { surface.configure(gpu.device(), config); return schedule() }
+            _ => {
+                surface.configure(gpu.device(), config);
+                return schedule();
+            }
         };
         let mut e = gpu.device().create_command_encoder(&Default::default());
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
@@ -634,9 +1264,19 @@ impl Host {
     /// Lays the page's own elements over the places kept for them.
     fn place_foreign(&mut self) {
         let now = self.stage.foreign();
-        if now == self.foreign { return }
-        let find = |f: &Foreign| document().get_element_by_id(&f.name).map(|e| e.unchecked_into::<dom::HtmlElement>());
-        for f in self.foreign.iter().filter(|f| !now.iter().any(|n| n.name == f.name)) { if let Some(e) = find(f) { e.style().set_property("visibility", "hidden").unwrap() } }
+        if now == self.foreign {
+            return;
+        }
+        let find = |f: &Foreign| {
+            document()
+                .get_element_by_id(&f.name)
+                .map(|e| e.unchecked_into::<dom::HtmlElement>())
+        };
+        for f in self.foreign.iter().filter(|f| !now.iter().any(|n| n.name == f.name)) {
+            if let Some(e) = find(f) {
+                e.style().set_property("visibility", "hidden").unwrap()
+            }
+        }
         for f in &now {
             let Some(e) = find(f) else { continue };
             let (r, c) = (f.rect, f.clip);
@@ -651,37 +1291,70 @@ impl Host {
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
     fn sync(&mut self, t: f64) {
         let written = writes();
-        if written == self.synced.1 { return }
+        if written == self.synced.1 {
+            return;
+        }
         // What's in something that's being measured again stays as it was, so once that's done there's more to say.
         let keeps = self.stage.keeps();
-        self.synced = (t, if keeps { u64::MAX } else { written }, self.stage.focused().map(|f| f.id));
+        self.synced = (
+            t,
+            if keeps { u64::MAX } else { written },
+            self.stage.focused().map(|f| f.id),
+        );
         self.sync_mirror(keeps);
         self.sync_focus();
         let cursor = self.stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
-            let name = match cursor { Cursor::Default => "default", Cursor::Pointer => "pointer", Cursor::Text => "text", Cursor::Columns => "col-resize" };
+            let name = match cursor {
+                Cursor::Default => "default",
+                Cursor::Pointer => "pointer",
+                Cursor::Text => "text",
+                Cursor::Columns => "col-resize",
+            };
             self.pad.style().set_property("cursor", name).unwrap();
         }
         let (route, location) = (self.stage.window.peek().route.clone(), window().location());
-        if location.hash().unwrap_or_default().trim_start_matches('#') != &*route { let _ = location.set_hash(&route); }
+        if location.hash().unwrap_or_default().trim_start_matches('#') != &*route {
+            let _ = location.set_hash(&route);
+        }
     }
 
     /// Mirrors everything, or only text fields.
     fn reflect(&mut self, whole: bool) {
         (self.whole, self.stage.lets_out, self.synced.1) = (whole, !whole, u64::MAX);
         self.end.set_tab_index(if whole { -1 } else { 0 });
-        if whole { self.offer.remove() } else { document().body().unwrap().insert_before(&self.offer, document().body().unwrap().first_child().as_ref()).unwrap(); }
+        if whole {
+            self.offer.remove()
+        } else {
+            document()
+                .body()
+                .unwrap()
+                .insert_before(&self.offer, document().body().unwrap().first_child().as_ref())
+                .unwrap();
+        }
         self.sync(now())
     }
 
     fn sync_mirror(&mut self, keeps: bool) {
         let _quiet = Quiet::new();
         // Tab goes past fields on their own, as we take it where the interface says. The buttons over a phone's keyboard go by the page.
-        let mut now = if self.whole { semantics::nearby(&self.stage) } else { semantics::fields(&self.stage) };
-        if !self.whole && !self.stage.native_fields { now.iter_mut().for_each(|n| n.stop = false) }
+        let mut now = if self.whole {
+            semantics::nearby(&self.stage)
+        } else {
+            semantics::fields(&self.stage)
+        };
+        if !self.whole && !self.stage.native_fields {
+            now.iter_mut().for_each(|n| n.stop = false)
+        }
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
-        self.nodes.retain(|id, (e, _)| { let keep = keeps || ids.contains(id); if !keep { e.remove() } keep });
+        self.nodes.retain(|id, (e, _)| {
+            let keep = keeps || ids.contains(id);
+            if !keep {
+                e.remove()
+            }
+            keep
+        });
         self.follow(&now);
         let mut at = self.moved.first_child();
         for mut n in now {
@@ -690,11 +1363,38 @@ impl Host {
             let (e, old) = self.nodes.entry(n.id).or_insert_with(|| (create(&n), None));
             // Only elements out of order move, so the focused one stays focused.
             // Not worth touching the page for what's only rounding.
-            if let Some(o) = old && [o.rect.x - n.rect.x, o.rect.y - n.rect.y, o.rect.w - n.rect.w, o.rect.h - n.rect.h].iter().all(|d| d.abs() < 0.05) { n.rect = o.rect }
+            if let Some(o) = old
+                && [
+                    o.rect.x - n.rect.x,
+                    o.rect.y - n.rect.y,
+                    o.rect.w - n.rect.w,
+                    o.rect.h - n.rect.h,
+                ]
+                .iter()
+                .all(|d| d.abs() < 0.05)
+            {
+                n.rect = o.rect
+            }
             // Those that only stay for now aren't in the way.
-            while keeps && let Some(a) = &at && a != e.as_ref() && !a.dyn_ref::<dom::Element>().and_then(|a| id_of(Some(a.clone().into()))).is_some_and(|id| ids.contains(&id)) { at = a.next_sibling() }
-            if at.as_ref() == Some(e.as_ref()) { at = e.next_sibling() } else { self.moved.insert_before(e, at.as_ref()).unwrap(); }
-            if old.as_ref() != Some(&n) { describe(e, &n, old.as_ref()); *old = Some(n) }
+            while keeps
+                && let Some(a) = &at
+                && a != e.as_ref()
+                && !a
+                    .dyn_ref::<dom::Element>()
+                    .and_then(|a| id_of(Some(a.clone().into())))
+                    .is_some_and(|id| ids.contains(&id))
+            {
+                at = a.next_sibling()
+            }
+            if at.as_ref() == Some(e.as_ref()) {
+                at = e.next_sibling()
+            } else {
+                self.moved.insert_before(e, at.as_ref()).unwrap();
+            }
+            if old.as_ref() != Some(&n) {
+                describe(e, &n, old.as_ref());
+                *old = Some(n)
+            }
         }
     }
 
@@ -703,14 +1403,20 @@ impl Host {
         let mut ways: BTreeMap<(i32, i32), (usize, (f32, f32))> = BTreeMap::new();
         let near = |s: (f32, f32)| (libm::roundf(s.0 * 8.0) as i32, libm::roundf(s.1 * 8.0) as i32);
         for n in now {
-            let Some((_, Some(old))) = self.nodes.get(&n.id) else { continue };
+            let Some((_, Some(old))) = self.nodes.get(&n.id) else {
+                continue;
+            };
             let to = (n.rect.x - old.rect.x, n.rect.y - old.rect.y);
             ways.entry(near(to)).or_insert((0, to)).0 += 1;
         }
         let still = ways.get(&near(self.shift)).map_or(0, |w| w.0);
-        let Some((_, to)) = ways.into_values().max_by_key(|w| w.0).filter(|w| w.0 > still) else { return };
+        let Some((_, to)) = ways.into_values().max_by_key(|w| w.0).filter(|w| w.0 > still) else {
+            return;
+        };
         self.shift = to;
-        for (k, v) in [("left", to.0), ("top", to.1)] { self.moved.style().set_property(k, &format!("{v}px")).unwrap() }
+        for (k, v) in [("left", to.0), ("top", to.1)] {
+            self.moved.style().set_property(k, &format!("{v}px")).unwrap()
+        }
     }
 
     fn sync_focus(&self) {
@@ -719,42 +1425,98 @@ impl Host {
         let Some((f, (e, _))) = self.stage.focused().and_then(|f| Some((f, self.nodes.get(&f.id)?))) else {
             // Without anything of its own on the page it has the pad's, or keys would go to whatever had focus before.
             let keep = !self.whole && self.stage.focused().is_some();
-            if let Some(a) = document().active_element().filter(|a| a.has_attribute("data-oi") || keep && matches!(&*a.id(), "oi-accessibility" | "oi-end") || keep && a.tag_name() == "BODY") {
-                if keep { focus(&self.pad) } else { let _ = a.unchecked_ref::<dom::HtmlElement>().blur(); }
+            if let Some(a) = document().active_element().filter(|a| {
+                a.has_attribute("data-oi")
+                    || keep && matches!(&*a.id(), "oi-accessibility" | "oi-end")
+                    || keep && a.tag_name() == "BODY"
+            }) {
+                if keep {
+                    focus(&self.pad)
+                } else {
+                    let _ = a.unchecked_ref::<dom::HtmlElement>().blur();
+                }
             }
-            return
+            return;
         };
         if document().active_element().as_ref() != Some(e.as_ref()) {
             focus(e)
         }
-        let (Some(input), Some(edit)) = (input_of(e), &f.edit) else { return };
+        let (Some(input), Some(edit)) = (input_of(e), &f.edit) else {
+            return;
+        };
         let value = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
         put(input, &value);
-        let (a, b) = { let (a, b) = *edit.at.peek(); (to_units(&value, a), to_units(&value, b)) };
+        let (a, b) = {
+            let (a, b) = *edit.at.peek();
+            (to_units(&value, a), to_units(&value, b))
+        };
         let want = (Some(a.min(b)), Some(a.max(b)));
-        if (input.selection_start().ok().flatten(), input.selection_end().ok().flatten()) != want {
-            let _ = input.set_selection_range_with_direction(a.min(b), a.max(b), if b < a { "backward" } else { "forward" });
+        if (
+            input.selection_start().ok().flatten(),
+            input.selection_end().ok().flatten(),
+        ) != want
+        {
+            let _ = input.set_selection_range_with_direction(
+                a.min(b),
+                a.max(b),
+                if b < a { "backward" } else { "forward" },
+            );
         }
     }
 }
 
 fn create(n: &Node) -> dom::HtmlElement {
     let (tag, role) = match n.role {
-        Role::Button => ("button", ""), Role::Checkbox => ("button", "checkbox"), Role::Radio => ("button", "radio"),
-        Role::Switch => ("button", "switch"), Role::Slider => ("button", "slider"), Role::Tab => ("button", "tab"), Role::MenuItem => ("button", "menuitem"),
-        Role::Menu => ("div", "menu"), Role::Dialog => ("div", "dialog"), Role::Tooltip => ("span", "tooltip"), Role::Progress => ("span", "progressbar"), Role::Status => ("div", "status"), Role::Link => ("button", "link"),
+        Role::Button => ("button", ""),
+        Role::Checkbox => ("button", "checkbox"),
+        Role::Radio => ("button", "radio"),
+        Role::Switch => ("button", "switch"),
+        Role::Slider => ("button", "slider"),
+        Role::Tab => ("button", "tab"),
+        Role::MenuItem => ("button", "menuitem"),
+        Role::Menu => ("div", "menu"),
+        Role::Dialog => ("div", "dialog"),
+        Role::Tooltip => ("span", "tooltip"),
+        Role::Progress => ("span", "progressbar"),
+        Role::Status => ("div", "status"),
+        Role::Link => ("button", "link"),
         Role::TextField if n.field.as_ref().is_some_and(|f| f.multiline) => ("textarea", ""),
-        Role::TextField => ("input", ""), Role::Heading => ("h2", ""), Role::List => ("div", "list"), Role::ListItem => ("div", "listitem"), Role::Image => ("span", "img"),
+        Role::TextField => ("input", ""),
+        Role::Heading => ("h2", ""),
+        Role::List => ("div", "list"),
+        Role::ListItem => ("div", "listitem"),
+        Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),
     };
     let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
     e.set_attribute("data-oi", &n.id.to_string()).unwrap();
-    if !role.is_empty() { e.set_attribute("role", role).unwrap() }
+    if !role.is_empty() {
+        e.set_attribute("role", role).unwrap()
+    }
     if n.role == Role::TextField {
-        if media("(pointer: coarse)").is_some_and(|m| m.matches()) { for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] { e.style().set_property(k, v).unwrap() } }
+        if media("(pointer: coarse)").is_some_and(|m| m.matches()) {
+            for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] {
+                e.style().set_property(k, v).unwrap()
+            }
+        }
         let (multiline, code) = n.field.as_ref().map_or((false, false), |f| (f.multiline, f.code));
-        for (k, v) in [("dir", "auto"), ("autocomplete", "off"), if multiline { ("wrap", "soft") } else { ("type", "text") }, ("enterkeyhint", if multiline { "enter" } else { "done" })] { e.set_attribute(k, v).unwrap() }
-        if code { for (k, v) in [("spellcheck", "false"), ("autocapitalize", "off"), ("autocorrect", "off")] { e.set_attribute(k, v).unwrap() } }
+        for (k, v) in [
+            ("dir", "auto"),
+            ("autocomplete", "off"),
+            if multiline { ("wrap", "soft") } else { ("type", "text") },
+            ("enterkeyhint", if multiline { "enter" } else { "done" }),
+        ] {
+            e.set_attribute(k, v).unwrap()
+        }
+        if code {
+            for (k, v) in [
+                ("spellcheck", "false"),
+                ("autocapitalize", "off"),
+                ("autocorrect", "off"),
+            ] {
+                e.set_attribute(k, v).unwrap()
+            }
+        }
     }
     e
 }
@@ -763,10 +1525,29 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     // Phones zoom in on fields with text smaller than 16px, so those have it at 16 and are shrunk as a whole.
     let shrink = |n: &Node| n.field.as_ref().map_or(1.0, |f| (f.size / 16.0).min(1.0));
     let k = shrink(n);
-    let sides = |n: &Node| [("left", n.rect.x), ("top", n.rect.y), ("width", n.rect.w / shrink(n)), ("height", n.rect.h / shrink(n))];
+    let sides = |n: &Node| {
+        [
+            ("left", n.rect.x),
+            ("top", n.rect.y),
+            ("width", n.rect.w / shrink(n)),
+            ("height", n.rect.h / shrink(n)),
+        ]
+    };
     match old.map(sides) {
-        Some(b) => for ((k, v), (_, was)) in sides(n).into_iter().zip(b) { if v != was { e.style().set_property(k, &format!("{v}px")).unwrap() } },
-        None => e.style().set_css_text(&sides(n).iter().map(|(k, v)| format!("{k}:{v}px;")).chain(e.get_attribute("style")).collect::<alloc::string::String>()),
+        Some(b) => {
+            for ((k, v), (_, was)) in sides(n).into_iter().zip(b) {
+                if v != was {
+                    e.style().set_property(k, &format!("{v}px")).unwrap()
+                }
+            }
+        }
+        None => e.style().set_css_text(
+            &sides(n)
+                .iter()
+                .map(|(k, v)| format!("{k}:{v}px;"))
+                .chain(e.get_attribute("style"))
+                .collect::<alloc::string::String>(),
+        ),
     }
     if old.is_none_or(|o| o.label != n.label) {
         match n.role {
@@ -778,37 +1559,109 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     if let Some(f) = n.field.as_ref().filter(|_| old.is_none_or(|o| o.field != n.field)) {
         let [left, top, right, bottom] = f.pad.map(|v| v / k);
         // One line sits in the middle by itself.
-        let (top, bottom, height) = if f.multiline { (top, bottom, format!("{}px", f.height / k)) } else { (0.0, 0.0, "normal".into()) };
+        let (top, bottom, height) = if f.multiline {
+            (top, bottom, format!("{}px", f.height / k))
+        } else {
+            (0.0, 0.0, "normal".into())
+        };
         let all = [
-            ("font", format!("{} {}px/{height} {}", f.weight, f.size / k, match f.font { "" => "oi,sans-serif".into(), "mono" => "oi-mono,oi,monospace".into(), n => format!("'oi-{n}',oi,sans-serif") })), ("letter-spacing", format!("{}px", f.tracking / k)),
-            ("padding", format!("{top}px {right}px {bottom}px {left}px")), ("transform", if k < 1.0 { format!("scale({k})") } else { "none".into() }), ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
+            (
+                "font",
+                format!(
+                    "{} {}px/{height} {}",
+                    f.weight,
+                    f.size / k,
+                    match f.font {
+                        "" => "oi,sans-serif".into(),
+                        "mono" => "oi-mono,oi,monospace".into(),
+                        n => format!("'oi-{n}',oi,sans-serif"),
+                    }
+                ),
+            ),
+            ("letter-spacing", format!("{}px", f.tracking / k)),
+            ("padding", format!("{top}px {right}px {bottom}px {left}px")),
+            ("transform", if k < 1.0 { format!("scale({k})") } else { "none".into() }),
+            ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
         ];
-        for (k, v) in all { e.style().set_property(k, &v).unwrap() }
+        for (k, v) in all {
+            e.style().set_property(k, &v).unwrap()
+        }
         e.set_scroll_left(libm::roundf(f.shift / k) as i32);
     }
-    let said = |on: Option<bool>, was: fn(&Node) -> Option<bool>, name: &str| if let Some(v) = on.filter(|_| old.is_none_or(|o| was(o) != on)) { e.set_attribute(name, if v { "true" } else { "false" }).unwrap() };
-    said(n.checked, |o| o.checked, if n.role == Role::Tab { "aria-selected" } else { "aria-checked" });
+    let said = |on: Option<bool>, was: fn(&Node) -> Option<bool>, name: &str| {
+        if let Some(v) = on.filter(|_| old.is_none_or(|o| was(o) != on)) {
+            e.set_attribute(name, if v { "true" } else { "false" }).unwrap()
+        }
+    };
+    said(
+        n.checked,
+        |o| o.checked,
+        if n.role == Role::Tab {
+            "aria-selected"
+        } else {
+            "aria-checked"
+        },
+    );
     said(n.expanded, |o| o.expanded, "aria-expanded");
-    if let Some(r) = n.range.filter(|_| old.is_none_or(|o| o.range != n.range)) { for (k, v) in [("aria-valuemin", r.from), ("aria-valuemax", r.to), ("aria-valuenow", r.at)] { e.set_attribute(k, &format!("{v}")).unwrap() } }
-    if n.stop != old.is_none_or(|o| o.stop) { if n.stop { let _ = e.remove_attribute("tabindex"); } else if e.tag_name() == "BUTTON" || input_of(e).is_some() { e.set_attribute("tabindex", "-1").unwrap() } }
-    if n.disabled != old.is_some_and(|o| o.disabled) { if n.disabled { e.set_attribute("disabled", "").unwrap() } else { let _ = e.remove_attribute("disabled"); } }
-    if let (Some(v), Some(i)) = (&n.value, input_of(e)) { put(i, v) }
+    if let Some(r) = n.range.filter(|_| old.is_none_or(|o| o.range != n.range)) {
+        for (k, v) in [
+            ("aria-valuemin", r.from),
+            ("aria-valuemax", r.to),
+            ("aria-valuenow", r.at),
+        ] {
+            e.set_attribute(k, &format!("{v}")).unwrap()
+        }
+    }
+    if n.stop != old.is_none_or(|o| o.stop) {
+        if n.stop {
+            let _ = e.remove_attribute("tabindex");
+        } else if e.tag_name() == "BUTTON" || input_of(e).is_some() {
+            e.set_attribute("tabindex", "-1").unwrap()
+        }
+    }
+    if n.disabled != old.is_some_and(|o| o.disabled) {
+        if n.disabled {
+            e.set_attribute("disabled", "").unwrap()
+        } else {
+            let _ = e.remove_attribute("disabled");
+        }
+    }
+    if let (Some(v), Some(i)) = (&n.value, input_of(e)) {
+        put(i, v)
+    }
 }
 
 /// An element as a text field, if it is one. The two kinds have everything we use in common.
-fn input_of(e: &dom::Element) -> Option<&dom::HtmlInputElement> { matches!(&*e.tag_name(), "INPUT" | "TEXTAREA").then(|| e.unchecked_ref()) }
+fn input_of(e: &dom::Element) -> Option<&dom::HtmlInputElement> {
+    matches!(&*e.tag_name(), "INPUT" | "TEXTAREA").then(|| e.unchecked_ref())
+}
 /// Changes what a field says. In a long one as if it had been typed, so the browser can still undo what came before.
 fn put(i: &dom::HtmlInputElement, value: &str) {
     let old = i.value();
-    if old == value { return }
+    if old == value {
+        return;
+    }
     if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
-        let front = old.chars().zip(value.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum::<usize>();
-        let back = old[front..].chars().rev().zip(value[front..].chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum::<usize>();
+        let front = old
+            .chars()
+            .zip(value.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|c| c.0.len_utf8())
+            .sum::<usize>();
+        let back = old[front..]
+            .chars()
+            .rev()
+            .zip(value[front..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|c| c.0.len_utf8())
+            .sum::<usize>();
         let new = &value[front..value.len() - back];
         let _ = i.set_selection_range(to_units(&old, front), to_units(&old, old.len() - back));
         exec_command(if new.is_empty() { "delete" } else { "insertText" }, false, new);
     }
-    if i.value() != value { i.set_value(value) }
+    if i.value() != value {
+        i.set_value(value)
+    }
 }
 #[wasm_bindgen]
 extern "C" {
@@ -826,14 +1679,35 @@ pub fn oi(command: &str) -> String {
         match verb {
             "tree" => crate::debug::tree(&h.stage),
             "see" => crate::debug::semantics(&h.stage),
-            "why" => { let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w")); crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop) }
-            "mirror" => { if rest == "off" { forget(TOLD) } h.reflect(rest != "off"); rest.into() }
-            "lose" => { if let Some(s) = &h.screen { s.gpu.device().destroy() } "destroyed the GPU device; it should recover automatically".into() }
+            "why" => {
+                let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w"));
+                crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop)
+            }
+            "mirror" => {
+                if rest == "off" {
+                    forget(TOLD)
+                }
+                h.reflect(rest != "off");
+                rest.into()
+            }
+            "lose" => {
+                if let Some(s) = &h.screen {
+                    s.gpu.device().destroy()
+                }
+                "destroyed the GPU device; it should recover automatically".into()
+            }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
-            "stats" => format!("{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory", h.stage.describe(), image::describe(), h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(), core::arch::wasm32::memory_size(0) * 64),
+            "stats" => format!(
+                "{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory",
+                h.stage.describe(),
+                image::describe(),
+                h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
+                core::arch::wasm32::memory_size(0) * 64
+            ),
             _ => "tree · see · why #ID.PROP · stats · fonts · mirror off|on · lose".into(),
         }
-    }).unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 #[cfg(target_os = "none")]

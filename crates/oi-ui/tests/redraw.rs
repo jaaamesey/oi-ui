@@ -4,10 +4,38 @@ use oi_ui::{headless::Harness, paint::Rect, prelude::*, stage::Event};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
-struct State { a: Signal<f32>, b: Signal<f32>, c: Signal<f32>, n: Signal<i32>, k: Signal<i32>, on: Signal<bool>, t: Signal<Str>, f: Signal<Str> }
+struct State {
+    a: Signal<f32>,
+    b: Signal<f32>,
+    c: Signal<f32>,
+    n: Signal<i32>,
+    k: Signal<i32>,
+    on: Signal<bool>,
+    t: Signal<Str>,
+    f: Signal<Str>,
+}
 /// With letters that overhang, join, lean on each other, or go the other way.
-const WORDS: [&str; 16] = ["Avatar", "AVATAR", "To Wa.", "office", "offlce", "oflice", "jjgf", "f", "", "111", "711", "one two three four five", "one two three foul five", "fjord fjf ", "مرحبا", "ab مر cd"];
-fn hue(k: i32) -> Color { [Color::hex(0xcc2200ff), Color::hex(0x0044ccff), Color::hex(0x008833aa)][(k % 3) as usize] }
+const WORDS: [&str; 16] = [
+    "Avatar",
+    "AVATAR",
+    "To Wa.",
+    "office",
+    "offlce",
+    "oflice",
+    "jjgf",
+    "f",
+    "",
+    "111",
+    "711",
+    "one two three four five",
+    "one two three foul five",
+    "fjord fjf ",
+    "مرحبا",
+    "ab مر cd",
+];
+fn hue(k: i32) -> Color {
+    [Color::hex(0xcc2200ff), Color::hex(0x0044ccff), Color::hex(0x008833aa)][(k % 3) as usize]
+}
 
 ui! {
     /// Boxes, clips, blurs, masks and transitions, all of which can change their size around things that stay.
@@ -49,34 +77,91 @@ ui! {
 const W: f32 = 400.0;
 const H: f32 = 620.0;
 fn scene(texts: bool, scale: f32) -> (Harness, State) {
-    let (to, from) = { let c = Rc::new(Cell::new(None)); (c.clone(), c) };
-    let mut h = Harness::new(Window { w: W, h: H, scale, ..Default::default() }, move |_| {
-        let s = State { a: Signal::new(30.0), b: Signal::new(20.0), c: Signal::new(3.0), n: Signal::new(3), k: Signal::new(0), on: Signal::new(false), t: Signal::new("Avatar".into()), f: Signal::new("some text".into()) };
-        to.set(Some(s));
-        if texts { oi_ui::__component(Texts::props().a(s.a).b(s.b).n(s.n).k(s.k).on(s.on).t(s.t).f(s.f)) } else { oi_ui::__component(Boxes::props().a(s.a).b(s.b).c(s.c).n(s.n).k(s.k).on(s.on).t(s.t)) }
-    });
-    if texts { h.click("field") }
+    let (to, from) = {
+        let c = Rc::new(Cell::new(None));
+        (c.clone(), c)
+    };
+    let mut h = Harness::new(
+        Window {
+            w: W,
+            h: H,
+            scale,
+            ..Default::default()
+        },
+        move |_| {
+            let s = State {
+                a: Signal::new(30.0),
+                b: Signal::new(20.0),
+                c: Signal::new(3.0),
+                n: Signal::new(3),
+                k: Signal::new(0),
+                on: Signal::new(false),
+                t: Signal::new("Avatar".into()),
+                f: Signal::new("some text".into()),
+            };
+            to.set(Some(s));
+            if texts {
+                oi_ui::__component(Texts::props().a(s.a).b(s.b).n(s.n).k(s.k).on(s.on).t(s.t).f(s.f))
+            } else {
+                oi_ui::__component(Boxes::props().a(s.a).b(s.b).c(s.c).n(s.n).k(s.k).on(s.on).t(s.t))
+            }
+        },
+    );
+    if texts {
+        h.click("field")
+    }
     (h, from.get().unwrap())
 }
 
 /// Changes something, and says what.
 fn change(h: &mut Harness, s: &State, texts: bool, seed: &mut u32) -> String {
-    let mut next = || { *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (*seed >> 16) as usize };
+    let mut next = || {
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (*seed >> 16) as usize
+    };
     let (what, r) = (next() % 10, next());
     match what {
-        0 | 1 => s.a.set([0.0, 0.5, 3.0, 8.0, 9.0, 12.0, 20.0, 20.25, 21.0, 30.0, 33.3, 38.0, 45.0][r % 13]),
-        2 | 3 => s.b.set([0.0, 0.25, 4.0, 9.0, 12.0, 16.0, 16.5, 20.0, 24.0, 27.0][r % 10]),
+        0 | 1 => {
+            s.a.set([0.0, 0.5, 3.0, 8.0, 9.0, 12.0, 20.0, 20.25, 21.0, 30.0, 33.3, 38.0, 45.0][r % 13])
+        }
+        2 | 3 => {
+            s.b.set([0.0, 0.25, 4.0, 9.0, 12.0, 16.0, 16.5, 20.0, 24.0, 27.0][r % 10])
+        }
         4 => s.c.set([0.0, 1.0, 3.0, 5.5, 99.0][r % 5]),
         5 => s.n.set((r % 9) as i32),
         6 => s.k.set((r % 4) as i32),
         7 => s.on.set(!*s.on.peek()),
         8 => s.t.set(WORDS[r % 16].into()),
-        _ if !texts => h.stage.event(Event::Wheel { x: 260.0, y: 500.0, dx: 0.0, dy: (r % 60) as f32 - 25.0 }, h.now),
+        _ if !texts => h.stage.event(
+            Event::Wheel {
+                x: 260.0,
+                y: 500.0,
+                dx: 0.0,
+                dy: (r % 60) as f32 - 25.0,
+            },
+            h.now,
+        ),
         _ => {
-            let key = |key: &str, shift, word| Event::Key { key: key.into(), shift, word };
+            let key = |key: &str, shift, word| Event::Key {
+                key: key.into(),
+                shift,
+                word,
+            };
             let e = match r % 9 {
-                0 => key("ArrowLeft", true, false), 1 => key("ArrowLeft", false, false), 2 => key("a", false, true), 3 => Event::Text("fi".into()), 4 => Event::Text("W".into()),
-                5 => key("Backspace", false, false), 6 => key("ArrowRight", true, false), 7 => key("End", false, false), _ => Event::Wheel { x: 60.0, y: 330.0, dx: 0.0, dy: (r % 40) as f32 - 20.0 },
+                0 => key("ArrowLeft", true, false),
+                1 => key("ArrowLeft", false, false),
+                2 => key("a", false, true),
+                3 => Event::Text("fi".into()),
+                4 => Event::Text("W".into()),
+                5 => key("Backspace", false, false),
+                6 => key("ArrowRight", true, false),
+                7 => key("End", false, false),
+                _ => Event::Wheel {
+                    x: 60.0,
+                    y: 330.0,
+                    dx: 0.0,
+                    dy: (r % 40) as f32 - 20.0,
+                },
             };
             h.stage.event(e, h.now)
         }
@@ -92,12 +177,27 @@ fn is_as_new(h: &mut Harness) -> Result<(), String> {
     h.last = None;
     h.stage.redraw();
     h.wait(1e-6);
-    assert!(h.last.as_ref().is_some_and(|d| d.damage == [Rect::new(0.0, 0.0, d.window.w, d.window.h)]), "it isn't all drawn again");
+    assert!(
+        h.last
+            .as_ref()
+            .is_some_and(|d| d.damage == [Rect::new(0.0, 0.0, d.window.w, d.window.h)]),
+        "it isn't all drawn again"
+    );
     let (w, _, should) = h.pixels();
-    if is == should { return Ok(()) }
+    if is == should {
+        return Ok(());
+    }
     let off: Vec<usize> = (0..is.len()).filter(|i| is[*i].abs_diff(should[*i]) > 1).collect();
-    let Some(first) = off.first().map(|i| i / 4) else { return Ok(()) };
-    Err(format!("{} are off by up to {}, first {}, {}", off.len(), off.iter().map(|i| is[*i].abs_diff(should[*i])).max().unwrap(), first % w as usize, first / w as usize))
+    let Some(first) = off.first().map(|i| i / 4) else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} are off by up to {}, first {}, {}",
+        off.len(),
+        off.iter().map(|i| is[*i].abs_diff(should[*i])).max().unwrap(),
+        first % w as usize,
+        first / w as usize
+    ))
 }
 
 fn stays_right(texts: bool) {
@@ -107,14 +207,20 @@ fn stays_right(texts: bool) {
         for step in 0..50 {
             let what = change(&mut h, &s, texts, &mut seed);
             h.wait(16.0 * (1 + step % 3) as f64);
-            if let Err(e) = is_as_new(&mut h) { panic!("scale {scale}, step {step}, {what}: {e}") }
+            if let Err(e) = is_as_new(&mut h) {
+                panic!("scale {scale}, step {step}, {what}: {e}")
+            }
         }
     }
 }
 #[test]
-fn boxes() { stays_right(false) }
+fn boxes() {
+    stays_right(false)
+}
 #[test]
-fn texts() { stays_right(true) }
+fn texts() {
+    stays_right(true)
+}
 
 ui! {
     /// Rounder than round, a shadow that's wider than its box is far from the edge, and lines much closer than their letters are tall.
@@ -131,14 +237,27 @@ ui! {
 fn odd_ones_too() {
     for scale in [1.0, 1.25, 2.0] {
         let which = Signal::new(-1);
-        let mut h = Harness::new(Window { w: W, h: H, scale, ..Default::default() }, move |_| oi_ui::__component(Odd::props().which(which)));
+        let mut h = Harness::new(
+            Window {
+                w: W,
+                h: H,
+                scale,
+                ..Default::default()
+            },
+            move |_| oi_ui::__component(Odd::props().which(which)),
+        );
         h.pixels();
         for turn in [0, -1, 1, -1, 2, -1, 3, -1] {
             which.set(turn);
             h.wait(16.0);
             let damage = &h.last.as_ref().unwrap().damage;
-            assert!(damage.iter().map(|r| r.area()).sum::<f32>() < W * H * 0.5, "{turn} has to be drawn in parts for this to show anything: {damage:?}");
-            if let Err(e) = is_as_new(&mut h) { panic!("scale {scale}, turn {turn}: {e}") }
+            assert!(
+                damage.iter().map(|r| r.area()).sum::<f32>() < W * H * 0.5,
+                "{turn} has to be drawn in parts for this to show anything: {damage:?}"
+            );
+            if let Err(e) = is_as_new(&mut h) {
+                panic!("scale {scale}, turn {turn}: {e}")
+            }
         }
     }
 }

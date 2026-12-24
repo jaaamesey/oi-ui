@@ -5,7 +5,13 @@ use oi_ui::prelude::*;
 /// How loud a button is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
-pub enum Look { Filled, Soft, Outline, Plain, Danger }
+pub enum Look {
+    Filled,
+    Soft,
+    Outline,
+    Plain,
+    Danger,
+}
 
 ui! {
     /// Whether something is pointed at, pressed, and focused by keyboard, to bind to `hover`, `press` and `focusRing`.

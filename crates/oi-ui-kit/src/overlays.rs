@@ -11,13 +11,27 @@ struct Opened(bool);
 struct Tips(i32);
 
 /// After pointing at something for a moment, it comes up. Moving off is quicker.
-fn lingering() -> Motion { Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) / 150.0).max(0.0))) }
+fn lingering() -> Motion {
+    Motion::new(|ms| (ms < 600.0).then(|| ((ms - 450.0) / 150.0).max(0.0)))
+}
 
 // How things come, and go again once they're gone.
-fn fades(t: Num) -> Pose { Pose::new().fade(t) }
-fn grows(t: Num) -> Pose { Pose::new().fade(t).scale(t.between(0.94, 1)).shift(0, t.between(4, 0)) }
-fn drops(t: Num) -> Pose { Pose::new().fade(t).scale(t.between(0.94, 1)).origin(0.5, 0).shift(0, t - 1) }
-fn rises(t: Num) -> Pose { Pose::new().fade(t).shift(0, t.between(8, 0)) }
+fn fades(t: Num) -> Pose {
+    Pose::new().fade(t)
+}
+fn grows(t: Num) -> Pose {
+    Pose::new().fade(t).scale(t.between(0.94, 1)).shift(0, t.between(4, 0))
+}
+fn drops(t: Num) -> Pose {
+    Pose::new()
+        .fade(t)
+        .scale(t.between(0.94, 1))
+        .origin(0.5, 0)
+        .shift(0, t - 1)
+}
+fn rises(t: Num) -> Pose {
+    Pose::new().fade(t).shift(0, t.between(8, 0))
+}
 
 ui! {
     /// A question in the middle of the window, that has to be answered first.

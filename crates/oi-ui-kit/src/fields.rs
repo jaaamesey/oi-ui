@@ -4,11 +4,23 @@ use alloc::{format, string::String, vec::Vec};
 use oi_ui::prelude::*;
 
 /// 1 to however many lines there are, against the right.
-fn numbers(text: &str) -> Str { let n = text.matches('\n').count() + 1; let wide = format!("{n}").len().max(2); (1..n + 1).map(|i| format!("{i:>wide$}\n")).collect::<String>().trim_end().into() }
+fn numbers(text: &str) -> Str {
+    let n = text.matches('\n').count() + 1;
+    let wide = format!("{n}").len().max(2);
+    (1..n + 1)
+        .map(|i| format!("{i:>wide$}\n"))
+        .collect::<String>()
+        .trim_end()
+        .into()
+}
 
 /// The nearest value there's a step for.
 fn stepped(v: f32, min: f32, max: f32, step: f32) -> f32 {
-    let v = if step > 0.0 { min + ((v - min) / step + 0.5) as i64 as f32 * step } else { v };
+    let v = if step > 0.0 {
+        min + ((v - min) / step + 0.5) as i64 as f32 * step
+    } else {
+        v
+    };
     v.clamp(min, max.max(min))
 }
 

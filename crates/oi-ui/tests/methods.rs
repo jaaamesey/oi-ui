@@ -5,7 +5,11 @@ use oi_ui::{headless::Harness, prelude::*, reactive::warnings};
 
 #[derive(Clone, PartialEq)]
 struct Word(Str);
-impl Word { fn len(&self) -> usize { self.0.len() } }
+impl Word {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
 
 ui! {
     Calls(name: Option<Str>, tried: Result<Str, u32>, size: f32, word: Word) =
@@ -23,7 +27,24 @@ ui! {
 
 #[test]
 fn any_method_works_on_a_signal() {
-    let h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| oi_ui::element::component(Calls::props().name(Some(Str::from("Ada"))).tried(Ok(Str::from("yes"))).size(9.0f32).word(Word("four".into()))));
-    for t in ["Ada", "ADA", "true", "yes true", "2 4", "4 4"] { assert!(h.find(t).is_some(), "{t}") }
+    let h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        |_| {
+            oi_ui::element::component(
+                Calls::props()
+                    .name(Some(Str::from("Ada")))
+                    .tried(Ok(Str::from("yes")))
+                    .size(9.0f32)
+                    .word(Word("four".into())),
+            )
+        },
+    );
+    for t in ["Ada", "ADA", "true", "yes true", "2 4", "4 4"] {
+        assert!(h.find(t).is_some(), "{t}")
+    }
     assert!(warnings().is_empty());
 }

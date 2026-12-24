@@ -3,7 +3,11 @@
 extern crate alloc;
 use oi_ui_kit::prelude::*;
 
-const PHOTOS: [(&str, &str); 3] = [("Dawn", "pictures/dawn.jpg"), ("Noon", "pictures/noon.jpg"), ("Dusk", "pictures/dusk.jpg")];
+const PHOTOS: [(&str, &str); 3] = [
+    ("Dawn", "pictures/dawn.jpg"),
+    ("Noon", "pictures/noon.jpg"),
+    ("Dusk", "pictures/dusk.jpg"),
+];
 
 oi_ui::launch!(App);
 

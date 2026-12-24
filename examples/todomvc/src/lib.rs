@@ -5,14 +5,27 @@ use alloc::{format, string::String, vec::Vec};
 use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Todo { pub title: Str, pub done: bool }
+pub struct Todo {
+    pub title: Str,
+    pub done: bool,
+}
 
 fn load() -> List<Todo> {
     let saved = storage::load("todos").unwrap_or_default();
-    saved.lines().filter_map(|l| l.split_at_checked(1)).map(|(done, title)| Todo { title: title.into(), done: done == "x" }).collect()
+    saved
+        .lines()
+        .filter_map(|l| l.split_at_checked(1))
+        .map(|(done, title)| Todo {
+            title: title.into(),
+            done: done == "x",
+        })
+        .collect()
 }
 fn save(todos: &[Todo]) {
-    let lines: Vec<String> = todos.iter().map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title)).collect();
+    let lines: Vec<String> = todos
+        .iter()
+        .map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title))
+        .collect();
     storage::save("todos", lines.join("\n"))
 }
 

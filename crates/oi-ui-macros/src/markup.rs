@@ -1,5 +1,9 @@
 //! Tags, text and control flow.
-use crate::{parse::{Tokens, fail}, rewrite::{self, Kind, Part, Scope, interpolate}, snake};
+use crate::{
+    parse::{Tokens, fail},
+    rewrite::{self, Kind, Part, Scope, interpolate},
+    snake,
+};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{Expr, LitStr, Pat, parse::Parser, spanned::Spanned};
@@ -7,17 +11,29 @@ use syn::{Expr, LitStr, Pat, parse::Parser, spanned::Spanned};
 /// Children up to the closing tag or the end of the block.
 pub fn children(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let mut out = TokenStream::new();
-    while !t.done() && !t.punct("</") { out.extend(child(t, scope)?) }
+    while !t.done() && !t.punct("</") {
+        out.extend(child(t, scope)?)
+    }
     Ok(out)
 }
 
 pub fn child(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
-    if t.punct("<") { return element(t, scope) }
-    if t.word("if") { return branch_if(t, scope) }
-    if t.word("match") { return branch_match(t, scope) }
-    if t.word("for") { return each(t, scope) }
+    if t.punct("<") {
+        return element(t, scope);
+    }
+    if t.word("if") {
+        return branch_if(t, scope);
+    }
+    if t.word("match") {
+        return branch_match(t, scope);
+    }
+    if t.word("for") {
+        return each(t, scope);
+    }
     if let Some(mut g) = t.group('{') {
-        if g.punct("<") { return children(&mut g, scope) }
+        if g.punct("<") {
+            return children(&mut g, scope);
+        }
         let e = handle(&mut g, scope)?;
         return Ok(quote_spanned!(e.span()=> ::oi_ui::element::IntoChild::place(#e);));
     }
@@ -25,11 +41,16 @@ pub fn child(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let v = value(interpolate(&[Part::Text(s)])?, scope);
         return Ok(quote!(::oi_ui::element::text(#v);));
     }
-    Err(fail(t.span(), "expected a tag, a string, `{value}`, `if`, `match` or `for`"))
+    Err(fail(
+        t.span(),
+        "expected a tag, a string, `{value}`, `if`, `match` or `for`",
+    ))
 }
 
 fn string(t: &mut Tokens) -> Option<LitStr> {
-    let Some(TokenTree::Literal(l)) = t.peek(0) else { return None };
+    let Some(TokenTree::Literal(l)) = t.peek(0) else {
+        return None;
+    };
     let s = syn::parse2(l.to_token_stream()).ok()?;
     t.next();
     Some(s)
@@ -49,18 +70,58 @@ fn value(e: Expr, scope: &Scope) -> TokenStream {
     let (e, uses) = rewrite::expression(e, scope);
     let e = rewrite::item(e);
     let span = e.span();
-    uses.before(if uses.reads || (uses.calls && !is_text(&e)) { quote_spanned!(span=> ::oi_ui::element::Val::of(move || ::core::convert::Into::into(#e))) }
-    else { quote_spanned!(span=> ::oi_ui::element::Val::Is(::core::convert::Into::into(#e))) })
+    uses.before(if uses.reads || (uses.calls && !is_text(&e)) {
+        quote_spanned!(span=> ::oi_ui::element::Val::of(move || ::core::convert::Into::into(#e)))
+    } else {
+        quote_spanned!(span=> ::oi_ui::element::Val::Is(::core::convert::Into::into(#e)))
+    })
 }
-fn is_text(e: &Expr) -> bool { matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_))) }
+fn is_text(e: &Expr) -> bool {
+    matches!(e, Expr::Call(c) if c.args.len() == 1 && matches!(c.args[0], Expr::Lit(_)))
+}
 
-const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke", "mask"];
+const TAGS: [&str; 13] = [
+    "v", "h", "grid", "layout", "layer", "text", "input", "textarea", "icon", "img", "fill", "stroke", "mask",
+];
 /// What makes part of a text something to press.
-const PRESS: [&str; 10] = ["on_click", "on_menu", "on_hold", "hover", "press", "focus", "focus_ring", "role", "label", "disabled"];
+const PRESS: [&str; 10] = [
+    "on_click",
+    "on_menu",
+    "on_hold",
+    "hover",
+    "press",
+    "focus",
+    "focus_ring",
+    "role",
+    "label",
+    "disabled",
+];
 /// What part of a text can say.
-const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
+const SPAN: [&str; 12] = [
+    "style",
+    "size",
+    "weight",
+    "tracking",
+    "font",
+    "width",
+    "slant",
+    "features",
+    "color",
+    "underline",
+    "strike",
+    "leading",
+];
 /// Props bound to a signal, written as well as read.
-const BOUND: [&str; 8] = ["snapped", "busy", "value", "selection", "hover", "press", "focus", "focus_ring"];
+const BOUND: [&str; 8] = [
+    "snapped",
+    "busy",
+    "value",
+    "selection",
+    "hover",
+    "press",
+    "focus",
+    "focus_ring",
+];
 /// Props that take markup.
 const MARKUP: [&str; 1] = ["fallback"];
 
@@ -76,40 +137,93 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let mut v = Tokens::new(t.until(|t| t.punct(">")));
         t.expect(">")?;
         let mut given = Vec::new();
-        let mut give = |t: TokenStream| { let mut e = syn::parse2(t)?; rewrite::hexes(&mut e); given.push(rewrite::signal(e, scope)); syn::Result::Ok(()) };
+        let mut give = |t: TokenStream| {
+            let mut e = syn::parse2(t)?;
+            rewrite::hexes(&mut e);
+            given.push(rewrite::signal(e, scope));
+            syn::Result::Ok(())
+        };
         let mut some = false;
-        while let Some(mut g) = v.group('{') { some = true; give(g.rest())? }
-        if !some { give(v.rest())? } else if !v.done() { return Err(fail(v.span(), "expected `>`, or something else to provide in `{}`")) }
+        while let Some(mut g) = v.group('{') {
+            some = true;
+            give(g.rest())?
+        }
+        if !some {
+            give(v.rest())?
+        } else if !v.done() {
+            return Err(fail(v.span(), "expected `>`, or something else to provide in `{}`"));
+        }
         let kids = close(t, scope, &name)?;
-        return Ok(quote!(::oi_ui::element::provide_to(|| { #(::oi_ui::reactive::provide(#given);)* }, move || { #kids });));
+        return Ok(
+            quote!(::oi_ui::element::provide_to(|| { #(::oi_ui::reactive::provide(#given);)* }, move || { #kids });),
+        );
     }
 
     let builtin = TAGS.contains(&tag.as_str());
     // Lowercase tags beyond the primitives come from whichever `kit` is in scope.
-    let path = if tag.starts_with(char::is_lowercase) { let n = camel(&name); quote!(kit::#n) } else { path.to_token_stream() };
+    let path = if tag.starts_with(char::is_lowercase) {
+        let n = camel(&name);
+        quote!(kit::#n)
+    } else {
+        path.to_token_stream()
+    };
     let mut props = TokenStream::new();
     let (mut scrolls, mut near_end) = (false, None);
     while !t.punct(">") && !t.punct("/>") {
-        if t.done() { return Err(fail(name.span(), "this tag is never closed")) }
+        if t.done() {
+            return Err(fail(name.span(), "this tag is never closed"));
+        }
         let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop, `>` or `/>`"))?;
         let mut prop = snake(&raw);
         scrolls |= prop == "scroll";
-        if prop == "on_near_end" { near_end = Some(prop.span()) }
+        if prop == "on_near_end" {
+            near_end = Some(prop.span())
+        }
         let v = if builtin {
-            if tag == "stroke" && prop == "align" { prop = Ident::new("edge", prop.span()) }
-            if tag == "img" && prop == "alt" { prop = Ident::new("label", prop.span()) }
+            if tag == "stroke" && prop == "align" {
+                prop = Ident::new("edge", prop.span())
+            }
+            if tag == "img" && prop == "alt" {
+                prop = Ident::new("label", prop.span())
+            }
             builtin_value(t, scope, &prop)?
         } else if t.eat("=") {
             component_value(t, scope, &path, &prop)?
-        } else if scope.get(&prop).is_some() { quote!(#prop) } else { quote!(true) };
+        } else if scope.get(&prop).is_some() {
+            quote!(#prop)
+        } else {
+            quote!(true)
+        };
         props.extend(quote_spanned!(prop.span()=> .#prop(#v)));
     }
 
     if builtin {
-        if let Some(at) = near_end && !scrolls { return Err(fail(at, "`onNearEnd` goes on what scrolls, next to `scroll`")) }
-        if tag == "textarea" { props.extend(quote!(.multiline(::oi_ui::element::Val::Is(true)))) }
-        let kind = format_ident!("{}", { let mut c = if tag == "textarea" { "input".into() } else if tag == "layout" { "grid".into() } else { tag.clone() }; c[..1].make_ascii_uppercase(); c }, span = name.span());
-        let kids = if t.eat("/>") { TokenStream::new() } else {
+        if let Some(at) = near_end
+            && !scrolls
+        {
+            return Err(fail(at, "`onNearEnd` goes on what scrolls, next to `scroll`"));
+        }
+        if tag == "textarea" {
+            props.extend(quote!(.multiline(::oi_ui::element::Val::Is(true))))
+        }
+        let kind = format_ident!(
+            "{}",
+            {
+                let mut c = if tag == "textarea" {
+                    "input".into()
+                } else if tag == "layout" {
+                    "grid".into()
+                } else {
+                    tag.clone()
+                };
+                c[..1].make_ascii_uppercase();
+                c
+            },
+            span = name.span()
+        );
+        let kids = if t.eat("/>") {
+            TokenStream::new()
+        } else {
             t.expect(">")?;
             if tag == "text" {
                 let mut parts = Vec::new();
@@ -118,7 +232,9 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 // Which of those can be pressed, and what then happens.
                 let mut presses: Vec<(usize, TokenStream)> = Vec::new();
                 let plain = |parts: &mut Vec<Part>, spans: &mut Vec<TokenStream>| {
-                    if parts.is_empty() { return syn::Result::Ok(()) }
+                    if parts.is_empty() {
+                        return syn::Result::Ok(());
+                    }
                     let v = value(interpolate(&core::mem::take(parts))?, scope);
                     spans.push(quote!(::oi_ui::element::span(#v, <::oi_ui::element::Props as ::core::default::Default>::default())));
                     Ok(())
@@ -127,34 +243,61 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                     if t.punct("<") && matches!(t.peek(1), Some(TokenTree::Ident(i)) if i == "text") {
                         plain(&mut parts, &mut spans)?;
                         spanned = true;
-                        t.next(); t.next();
+                        t.next();
+                        t.next();
                         let (mut props, mut press) = (TokenStream::new(), TokenStream::new());
                         while !t.punct(">") {
                             let prop = snake(&t.ident().map_err(|_| fail(t.span(), "expected a prop or `>`"))?);
                             let presses = PRESS.contains(&prop.to_string().as_str());
-                            if !presses && !SPAN.contains(&prop.to_string().as_str()) { return Err(fail(prop.span(), &format!("part of a text can only be pressed and have a look of its own: {}, {}", PRESS.join(", "), SPAN.join(", ")))) }
+                            if !presses && !SPAN.contains(&prop.to_string().as_str()) {
+                                return Err(fail(
+                                    prop.span(),
+                                    &format!(
+                                        "part of a text can only be pressed and have a look of its own: {}, {}",
+                                        PRESS.join(", "),
+                                        SPAN.join(", ")
+                                    ),
+                                ));
+                            }
                             let v = builtin_value(t, scope, &prop)?;
-                            if presses { &mut press } else { &mut props }.extend(quote_spanned!(prop.span()=> .#prop(#v)));
+                            if presses { &mut press } else { &mut props }
+                                .extend(quote_spanned!(prop.span()=> .#prop(#v)));
                         }
                         t.expect(">")?;
                         let mut inner = Vec::new();
                         while !t.punct("</") {
-                            if let Some(s) = string(t) { inner.push(Part::Text(s)) }
-                            else if let Some(mut g) = t.group('{') { inner.push(Part::Expr(syn::parse2(g.rest())?)) }
-                            else { return Err(fail(t.span(), "part of a text holds strings and `{values}`")) }
+                            if let Some(s) = string(t) {
+                                inner.push(Part::Text(s))
+                            } else if let Some(mut g) = t.group('{') {
+                                inner.push(Part::Expr(syn::parse2(g.rest())?))
+                            } else {
+                                return Err(fail(t.span(), "part of a text holds strings and `{values}`"));
+                            }
                         }
                         t.expect("</>")?;
                         let v = value(interpolate(&inner)?, scope);
-                        if !press.is_empty() { presses.push((spans.len(), press)) }
+                        if !press.is_empty() {
+                            presses.push((spans.len(), press))
+                        }
                         spans.push(quote!(::oi_ui::element::span(#v, <::oi_ui::element::Props as ::core::default::Default>::default() #props)));
-                        continue
+                        continue;
                     }
-                    if let Some(s) = string(t) { parts.push(Part::Text(s)) }
-                    else if let Some(mut g) = t.group('{') { parts.push(Part::Expr(syn::parse2(g.rest())?)) }
-                    else { return Err(fail(t.span(), "`text` holds strings, `{values}` and `<text>` with another style; use `v` or `h` to hold tags")) }
+                    if let Some(s) = string(t) {
+                        parts.push(Part::Text(s))
+                    } else if let Some(mut g) = t.group('{') {
+                        parts.push(Part::Expr(syn::parse2(g.rest())?))
+                    } else {
+                        return Err(fail(
+                            t.span(),
+                            "`text` holds strings, `{values}` and `<text>` with another style; use `v` or `h` to hold tags",
+                        ));
+                    }
                 }
                 t.expect("</>")?;
-                if spanned { plain(&mut parts, &mut spans)?; props.extend(quote!(.parts([#(#spans),*]))) } else {
+                if spanned {
+                    plain(&mut parts, &mut spans)?;
+                    props.extend(quote!(.parts([#(#spans),*])))
+                } else {
                     let v = value(interpolate(&parts)?, scope);
                     props.extend(quote!(.label(#v)));
                 }
@@ -164,71 +307,158 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                     quote!(::oi_ui::element::el(::oi_ui::element::Kind::Part, <::oi_ui::element::Props as ::core::default::Default>::default().part(::oi_ui::element::Val::Is(::core::convert::Into::into(#i))) #press, || ());)
                 });
                 quote!(#(#kids)*)
-            } else { close(t, scope, &name)? }
+            } else {
+                close(t, scope, &name)?
+            }
         };
-        return Ok(quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, move || { #kids });));
+        return Ok(
+            quote!(::oi_ui::element::el(::oi_ui::element::Kind::#kind, <::oi_ui::element::Props as ::core::default::Default>::default() #props, move || { #kids });),
+        );
     }
 
     if !t.eat("/>") {
         t.expect(">")?;
         let kids = close(t, scope, &name)?;
-        if !kids.is_empty() { props.extend(quote!(.children(::oi_ui::element::Ui::new(move || { #kids })))) }
+        if !kids.is_empty() {
+            props.extend(quote!(.children(::oi_ui::element::Ui::new(move || { #kids }))))
+        }
     }
     Ok(quote_spanned!(name.span()=> ::oi_ui::element::component(#path::props() #props);))
 }
 
 fn close(t: &mut Tokens, scope: &Scope, name: &Ident) -> syn::Result<TokenStream> {
     let kids = children(t, scope)?;
-    if !t.eat("</>") { return Err(fail(name.span(), &format!("`<{name}>` is missing its `</>`"))) }
+    if !t.eat("</>") {
+        return Err(fail(name.span(), &format!("`<{name}>` is missing its `</>`")));
+    }
     Ok(kids)
 }
 
 /// Words the library itself knows, in `element::kw`. Any other is one of the prop's own: `look=soft` is `Look::Soft`.
 const WORDS: [&str; 39] = [
-    "fit", "fill", "hairline", "start", "center", "end", "stretch", "between", "both", "cover", "contain", "inside", "middle", "outside", "regular", "medium", "bold",
-    "button", "checkbox", "radio", "heading", "list", "listitem", "decoration", "switch", "slider", "tab", "menu", "menuitem", "dialog", "tooltip", "progress", "status",
-    "above", "below", "before", "after", "x", "y",
+    "fit",
+    "fill",
+    "hairline",
+    "start",
+    "center",
+    "end",
+    "stretch",
+    "between",
+    "both",
+    "cover",
+    "contain",
+    "inside",
+    "middle",
+    "outside",
+    "regular",
+    "medium",
+    "bold",
+    "button",
+    "checkbox",
+    "radio",
+    "heading",
+    "list",
+    "listitem",
+    "decoration",
+    "switch",
+    "slider",
+    "tab",
+    "menu",
+    "menuitem",
+    "dialog",
+    "tooltip",
+    "progress",
+    "status",
+    "above",
+    "below",
+    "before",
+    "after",
+    "x",
+    "y",
 ];
 /// FNV-1a.
-pub fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
+pub fn hash(s: &str) -> u64 {
+    s.bytes()
+        .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
 fn word(i: &Ident, of: &TokenStream, prop: &Ident) -> TokenStream {
-    if WORDS.contains(&i.to_string().as_str()) && !(prop == "fit" && i == "stretch") { return quote!(::oi_ui::element::kw::#i) }
+    if WORDS.contains(&i.to_string().as_str()) && !(prop == "fit" && i == "stretch") {
+        return quote!(::oi_ui::element::kw::#i);
+    }
     let (n, h) = (camel(i), hash(&prop.to_string()));
     quote_spanned!(i.span()=> <<#of as ::oi_ui::element::Takes<#h, _>>::Prop>::#n)
 }
 /// The same for the library's own elements. `stretch` is also what a picture does.
-fn own_word(i: &Ident, prop: &str) -> TokenStream { if prop == "fit" && i == "stretch" { quote!(::oi_ui::image::Fit::Stretch) } else { quote!(::oi_ui::element::kw::#i) } }
+fn own_word(i: &Ident, prop: &str) -> TokenStream {
+    if prop == "fit" && i == "stretch" {
+        quote!(::oi_ui::image::Fit::Stretch)
+    } else {
+        quote!(::oi_ui::element::kw::#i)
+    }
+}
 fn camel(i: &Ident) -> Ident {
     let mut n = String::new();
-    for part in i.to_string().split('_').filter(|p| !p.is_empty()) { n.push_str(&part[..1].to_uppercase()); n.push_str(&part[1..]) }
+    for part in i.to_string().split('_').filter(|p| !p.is_empty()) {
+        n.push_str(&part[..1].to_uppercase());
+        n.push_str(&part[1..])
+    }
     Ident::new(&n, i.span())
 }
 
 fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident) -> syn::Result<TokenStream> {
     if let Some(mut g) = t.group('{') {
-        if g.punct("<") { return handle(&mut g, scope) }
+        if g.punct("<") {
+            return handle(&mut g, scope);
+        }
         let mut e = syn::parse2(g.rest())?;
         rewrite::words(&mut e, scope, &|i| syn::parse2(word(i, of, prop)).unwrap());
-        return Ok(rewrite::prop(e, scope, of, hash(&prop.to_string())))
+        return Ok(rewrite::prop(e, scope, of, hash(&prop.to_string())));
     }
-    if let Some(s) = string(t) { return Ok(rewrite::handle(interpolate(&[Part::Text(s)])?, scope)) }
+    if let Some(s) = string(t) {
+        return Ok(rewrite::handle(interpolate(&[Part::Text(s)])?, scope));
+    }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
         Some(TokenTree::Literal(l)) => Ok(quote!(#minus #l)),
         Some(TokenTree::Ident(i)) if i == "true" || i == "false" => Ok(quote!(#i)),
         Some(TokenTree::Ident(i)) => Ok(word(&i, of, prop)),
-        t => Err(fail(t.map_or(Span::call_site(), |t| t.span()), "expected a value; wrap expressions in `{}`")),
+        t => Err(fail(
+            t.map_or(Span::call_site(), |t| t.span()),
+            "expected a value; wrap expressions in `{}`",
+        )),
     }
 }
 
 /// `failed={|why, retry| <..>}`. Either name can be left out, and so can both.
 fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let mut names = Vec::new();
-    if t.eat("||") {} else if t.eat("|") { while !t.eat("|") { names.push(t.ident()?); t.eat(","); } }
-    if names.len() > 2 { return Err(fail(names[2].span(), "it's given why it failed and how to try again, and no more")) }
+    if t.eat("||") {
+    } else if t.eat("|") {
+        while !t.eat("|") {
+            names.push(t.ident()?);
+            t.eat(",");
+        }
+    }
+    if names.len() > 2 {
+        return Err(fail(
+            names[2].span(),
+            "it's given why it failed and how to try again, and no more",
+        ));
+    }
     let mut inner = scope.clone();
-    let given: Vec<_> = (0..2).map(|i| names.get(i).cloned().unwrap_or_else(|| Ident::new("_", Span::call_site()))).collect();
-    for (n, kind) in given.iter().zip([Kind::Signal, Kind::Callback]) { if *n != "_" { inner.add(n, kind) } }
+    let given: Vec<_> = (0..2)
+        .map(|i| {
+            names
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Ident::new("_", Span::call_site()))
+        })
+        .collect();
+    for (n, kind) in given.iter().zip([Kind::Signal, Kind::Callback]) {
+        if *n != "_" {
+            inner.add(n, kind)
+        }
+    }
     let (why, retry) = (&given[0], &given[1]);
     let body = children(t, &inner)?;
     Ok(quote!(::oi_ui::element::Failed::new(move |#why, #retry| { #body })))
@@ -237,47 +467,94 @@ fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<TokenStream> {
     let p = prop.to_string();
     let is = |v: TokenStream| quote!(::oi_ui::element::Val::Is(#v));
-    let colour = matches!(p.as_str(), "color" | "bg" | "ink" | "border_color" | "outline_color" | "shadow_color");
+    let colour = matches!(
+        p.as_str(),
+        "color" | "bg" | "ink" | "border_color" | "outline_color" | "shadow_color"
+    );
     // Tokens come from whichever set is in scope, so an app's own set wins and typos don't compile.
-    let tokens = if colour { Some("Palette") } else if p == "r" { Some("Radii") } else if p == "style" { Some("Type") } else { None };
+    let tokens = if colour {
+        Some("Palette")
+    } else if p == "r" {
+        Some("Radii")
+    } else if p == "style" {
+        Some("Type")
+    } else {
+        None
+    };
     let tokens = tokens.map(|t| Ident::new(t, Span::call_site()));
-    if !t.eat("=") { return Ok(is(quote!(::core::convert::Into::into(true)))) }
+    if !t.eat("=") {
+        return Ok(is(quote!(::core::convert::Into::into(true))));
+    }
     if let Some(mut g) = t.group('{') {
-        if p.starts_with("on_") { return Ok(rewrite::prop(syn::parse2(g.rest())?, scope, &quote!(::oi_ui::element::Props), hash(&p))) }
-        if p == "failed" { return failed(&mut g, scope) }
-        if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
+        if p.starts_with("on_") {
+            return Ok(rewrite::prop(
+                syn::parse2(g.rest())?,
+                scope,
+                &quote!(::oi_ui::element::Props),
+                hash(&p),
+            ));
+        }
+        if p == "failed" {
+            return failed(&mut g, scope);
+        }
+        if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) {
+            return handle(&mut g, scope);
+        }
         let mut e = syn::parse2(g.rest())?;
         // So that it's known what these are given.
         if let "enter" | "leave" | "flight" = p.as_str() {
-            if let syn::Expr::Closure(_) = &e { let f = if p == "flight" { quote!(flight) } else { quote!(way) }; e = syn::parse_quote!(::oi_ui::morph::#f(#e)) }
-            return Ok(value(e, scope))
+            if let syn::Expr::Closure(_) = &e {
+                let f = if p == "flight" { quote!(flight) } else { quote!(way) };
+                e = syn::parse_quote!(::oi_ui::morph::#f(#e))
+            }
+            return Ok(value(e, scope));
         }
         let Some(tokens) = tokens else {
             rewrite::words(&mut e, scope, &|i| syn::parse2(own_word(i, &p)).unwrap());
-            return Ok(value(e, scope))
+            return Ok(value(e, scope));
         };
-        if colour { rewrite::hexes(&mut e) }
+        if colour {
+            rewrite::hexes(&mut e)
+        }
         let used = core::cell::Cell::new(false);
-        rewrite::words(&mut e, scope, &|i| { used.set(true); let key = i.to_string(); syn::parse_quote!(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()) });
+        rewrite::words(&mut e, scope, &|i| {
+            used.set(true);
+            let key = i.to_string();
+            syn::parse_quote!(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get())
+        });
         let v = value(e, scope);
-        return Ok(if used.get() { quote!({ let __tokens = ::oi_ui::reactive::ctx::<#tokens>(); #v }) } else { v });
+        return Ok(if used.get() {
+            quote!({ let __tokens = ::oi_ui::reactive::ctx::<#tokens>(); #v })
+        } else {
+            v
+        });
     }
     if let Some(s) = string(t) {
-        if !colour { return Ok(value(interpolate(&[Part::Text(s)])?, scope)) }
+        if !colour {
+            return Ok(value(interpolate(&[Part::Text(s)])?, scope));
+        }
         let hex = rewrite::hex(&s).ok_or_else(|| fail(s.span(), "colours are `#rrggbb` or `#rrggbbaa`"))?;
         return Ok(is(quote!(::core::convert::Into::into(::oi_ui::Color::hex(#hex)))));
     }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
         Some(TokenTree::Literal(l)) => {
-            if !t.eat("%") { return Ok(is(quote!(::core::convert::Into::into(#minus #l)))) }
+            if !t.eat("%") {
+                return Ok(is(quote!(::core::convert::Into::into(#minus #l))));
+            }
             let n: f32 = l.to_string().parse().map_err(|_| fail(l.span(), "expected a number"))?;
             Ok(is(quote!(::oi_ui::element::Len::Pct(#n / 100.0))))
         }
         Some(TokenTree::Ident(i)) => {
-            if i == "true" || i == "false" { return Ok(is(quote!(::core::convert::Into::into(#i)))) }
+            if i == "true" || i == "false" {
+                return Ok(is(quote!(::core::convert::Into::into(#i))));
+            }
             let Some(tokens) = tokens else {
-                let i = if p == "edge" && i == "center" { Ident::new("middle", i.span()) } else { i };
+                let i = if p == "edge" && i == "center" {
+                    Ident::new("middle", i.span())
+                } else {
+                    i
+                };
                 let v = own_word(&i, &p);
                 return Ok(is(quote!(::core::convert::Into::into(#v))));
             };
@@ -287,7 +564,10 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
                 ::oi_ui::element::Val::of(move || ::core::convert::Into::into(__tokens.at(#key, |v| &v.#i, |v| &mut v.#i).get()))
             }))
         }
-        t => Err(fail(t.map_or(prop.span(), |t| t.span()), "expected a value; wrap expressions in `{}`")),
+        t => Err(fail(
+            t.map_or(prop.span(), |t| t.span()),
+            "expected a value; wrap expressions in `{}`",
+        )),
     }
 }
 
@@ -317,15 +597,22 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let body = children(&mut body, &inner)?;
         arms.extend(quote!(#n => { #binds #body }));
         n += 1;
-        if !t.eat_word("else") { keys.extend(quote!({ #n })); break }
-        if t.word("if") { continue }
+        if !t.eat_word("else") {
+            keys.extend(quote!({ #n }));
+            break;
+        }
+        if t.word("if") {
+            continue;
+        }
         let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{` or `if`"))?;
         let body = children(&mut body, scope)?;
         keys.extend(quote!({ #n }));
         arms.extend(quote!(#n => { #body }));
         break;
     }
-    Ok(quote!({ #hooks ::oi_ui::element::branch(#[allow(unused_variables, irrefutable_let_patterns)] move || #keys, move |__arm| match __arm { #arms _ => {} }); }))
+    Ok(
+        quote!({ #hooks ::oi_ui::element::branch(#[allow(unused_variables, irrefutable_let_patterns)] move || #keys, move |__arm| match __arm { #arms _ => {} }); }),
+    )
 }
 
 fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
@@ -339,12 +626,22 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let pat = Pat::parse_multi_with_leading_vert.parse2(g.until(|t| t.punct("=>") || t.word("if")))?;
         let mut plain = scope.clone();
         plain.forget(&rewrite::bindings(&pat));
-        let guard = if g.eat_word("if") { let e = g.until(|t| t.punct("=>")); let e = rewrite::alone(syn::parse2(e)?, &plain); Some(quote!(if #e)) } else { None };
+        let guard = if g.eat_word("if") {
+            let e = g.until(|t| t.punct("=>"));
+            let e = rewrite::alone(syn::parse2(e)?, &plain);
+            Some(quote!(if #e))
+        } else {
+            None
+        };
         g.expect("=>")?;
         keys.extend(quote!(#pat #guard => #n,));
         let mut inner = scope.clone();
         let binds = bind(&pat, &of, guard, &mut inner);
-        let body = if g.at_brace() { children(&mut g.group('{').unwrap(), &inner)? } else { child(&mut g, &inner)? };
+        let body = if g.at_brace() {
+            children(&mut g.group('{').unwrap(), &inner)?
+        } else {
+            child(&mut g, &inner)?
+        };
         g.eat(",");
         arms.extend(quote!(#n => { #binds #body }));
         n += 1;
@@ -366,11 +663,25 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
     // A pattern takes each item apart: `for (name, colour) in ..`.
     let (item, pat) = match t.peek(0) {
-        Some(TokenTree::Ident(i)) if i.to_string().starts_with(|c: char| c.is_lowercase() || c == '_') => (t.ident()?, None),
-        _ => { let at = t.span(); (Ident::new("__row", at), Some(Pat::parse_single.parse2(t.until(|t| t.word("in"))).map_err(|_| fail(at, "expected a name"))?)) }
+        Some(TokenTree::Ident(i)) if i.to_string().starts_with(|c: char| c.is_lowercase() || c == '_') => {
+            (t.ident()?, None)
+        }
+        _ => {
+            let at = t.span();
+            (
+                Ident::new("__row", at),
+                Some(
+                    Pat::parse_single
+                        .parse2(t.until(|t| t.word("in")))
+                        .map_err(|_| fail(at, "expected a name"))?,
+                ),
+            )
+        }
     };
     let names = pat.as_ref().map_or_else(|| vec![item.clone()], rewrite::bindings);
-    if !t.eat_word("in") { return Err(fail(t.span(), "expected `in`")) }
+    if !t.eat_word("in") {
+        return Err(fail(t.span(), "expected `in`"));
+    }
     // A name right after a whole expression can only be an option.
     let option = |t: &Tokens| t.after_value() && !t.word("as") && matches!(t.peek(0), Some(TokenTree::Ident(_)));
     let of = t.until(|t| t.at_brace() || option(t));
@@ -379,48 +690,106 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     names.iter().for_each(|n| plain.add(n, Kind::Item));
     let apart = pat.as_ref().map(|p| quote!(let #p = #item;));
     let mut uses = of;
-    let (mut key, mut sizes, mut single, mut eager, mut forget) = (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
+    let (mut key, mut sizes, mut single, mut eager, mut forget) =
+        (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
     let (mut said, mut forgets) = (Vec::<String>::new(), None);
     while !t.at_brace() {
         let name = t.ident().map_err(|_| fail(t.span(), "expected `{`"))?;
         let word = name.to_string();
-        if !OPTIONS.contains(&word.as_str()) { return Err(fail(name.span(), "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager` and `forget`")) }
+        if !OPTIONS.contains(&word.as_str()) {
+            return Err(fail(
+                name.span(),
+                "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager` and `forget`",
+            ));
+        }
         let flag = word == "eager" || word == "forget";
-        if said.contains(&word) { return Err(fail(name.span(), &format!("`{word}` is already there"))) }
-        if said.iter().any(|s| matches!((&word[..], &s[..]), ("h", "w") | ("w", "h"))) { return Err(fail(name.span(), "rows only go one way, so give `h` if that's down or `w` if it's sideways, not both")) }
+        if said.contains(&word) {
+            return Err(fail(name.span(), &format!("`{word}` is already there")));
+        }
+        if said
+            .iter()
+            .any(|s| matches!((&word[..], &s[..]), ("h", "w") | ("w", "h")))
+        {
+            return Err(fail(
+                name.span(),
+                "rows only go one way, so give `h` if that's down or `w` if it's sideways, not both",
+            ));
+        }
         said.push(word.clone());
-        if word == "forget" { forgets = Some(name.span()) }
-        if flag && !t.punct("=") { *if word == "eager" { &mut eager } else { &mut forget } = quote!(true); continue }
-        if !t.eat("=") { return Err(fail(name.span(), &format!("write `{word}=..`"))) }
-        let v = match t.group('{') { Some(mut g) => g.rest(), None => t.until(|t| t.at_brace() || option(t)) };
-        if flag { let v = rewrite::alone(syn::parse2(v)?, scope); *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v); continue }
+        if word == "forget" {
+            forgets = Some(name.span())
+        }
+        if flag && !t.punct("=") {
+            *if word == "eager" { &mut eager } else { &mut forget } = quote!(true);
+            continue;
+        }
+        if !t.eat("=") {
+            return Err(fail(name.span(), &format!("write `{word}=..`")));
+        }
+        let v = match t.group('{') {
+            Some(mut g) => g.rest(),
+            None => t.until(|t| t.at_brace() || option(t)),
+        };
+        if flag {
+            let v = rewrite::alone(syn::parse2(v)?, scope);
+            *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v);
+            continue;
+        }
         let own = names.iter().any(|n| Tokens::new(v.clone()).mentions(&n.to_string()));
-        if word == "reveal" { let h = rewrite::signal(syn::parse2(v)?, scope); reveal = quote!(::core::option::Option::Some(#h)); continue }
+        if word == "reveal" {
+            let h = rewrite::signal(syn::parse2(v)?, scope);
+            reveal = quote!(::core::option::Option::Some(#h));
+            continue;
+        }
         uses.extend(v.clone());
         let v = rewrite::alone(syn::parse2(v)?, &plain);
-        if word == "key" { key = v.into_token_stream(); continue }
+        if word == "key" {
+            key = v.into_token_stream();
+            continue;
+        }
         single = Some(name.clone());
         sizes.extend(quote_spanned!(name.span()=> .#name(#own, #[allow(unused_variables)] move |#item| { #apart ::core::convert::Into::into(#v) })));
     }
-    if let (Some(at), "true", "true") = (forgets, &*eager.to_string(), &*forget.to_string()) { return Err(fail(at, "an `eager` loop keeps every row, so there's nothing to forget")) }
+    if let (Some(at), "true", "true") = (forgets, &*eager.to_string(), &*forget.to_string()) {
+        return Err(fail(
+            at,
+            "an `eager` loop keeps every row, so there's nothing to forget",
+        ));
+    }
     let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| { #apart #key })#sizes);
     let source = hooks.before(source);
-    let source = scope.hoist(&Tokens::new(uses), &source).map_or(source, |n| n.into_token_stream());
+    let source = scope
+        .hoist(&Tokens::new(uses), &source)
+        .map_or(source, |n| n.into_token_stream());
     let mut inner = scope.row(&item);
     let apart = match &pat {
-        Some(p) => { let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner); bind(p, &of, None, &mut inner) }
+        Some(p) => {
+            let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner);
+            bind(p, &of, None, &mut inner)
+        }
         None => TokenStream::new(),
     };
     let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
     let made = if let Some(name) = single {
-        let alone = fail(name.span(), &format!("`{name}=` is the size of each row, so the loop holds one element and nothing else"));
-        if !body.punct("<") { return Err(alone) }
+        let alone = fail(
+            name.span(),
+            &format!("`{name}=` is the size of each row, so the loop holds one element and nothing else"),
+        );
+        if !body.punct("<") {
+            return Err(alone);
+        }
         let made = element(&mut body, &inner);
-        if made.is_ok() && !body.done() { return Err(alone) }
+        if made.is_ok() && !body.done() {
+            return Err(alone);
+        }
         made
-    } else { children(&mut body, &inner) };
+    } else {
+        children(&mut body, &inner)
+    };
     let ahead = inner.leave();
     let made = made?;
-    Ok(quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }))
+    Ok(
+        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }),
+    )
 }

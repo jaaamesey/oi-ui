@@ -1,6 +1,15 @@
 //! The wgpu renderer: one pipeline, one instanced draw per damaged region, into a texture that keeps
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
-use crate::{Str, image::{self, Data}, morph::{Form, STILL}, paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows}, raster::Path, stage::Drawn, text::{self, Make, Part, Picture, Placed}, theme::{Color, Gradient, Paint, Shape}};
+use crate::{
+    Str,
+    image::{self, Data},
+    morph::{Form, STILL},
+    paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows},
+    raster::Path,
+    stage::Drawn,
+    text::{self, Make, Part, Picture, Placed},
+    theme::{Color, Gradient, Paint, Shape},
+};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
@@ -11,28 +20,72 @@ pub trait Backend {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Quad { rect: [f32; 4], uv: [f32; 4], color: [f32; 4], clip: [f32; 4], shape: [f32; 4], bounds: [f32; 4], extra: [f32; 4], more: [f32; 4] }
+struct Quad {
+    rect: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+    clip: [f32; 4],
+    shape: [f32; 4],
+    bounds: [f32; 4],
+    extra: [f32; 4],
+    more: [f32; 4],
+}
 /// Where a line at an angle starts so that it ends in the far corner of a box, and how much of it each pixel is.
 fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     let (sin, cos) = libm::sincosf(degrees.to_radians());
     let long = (w * sin).abs() + (h * cos).abs();
-    ([x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0], [sin / long.max(1.0), -cos / long.max(1.0)])
+    (
+        [x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0],
+        [sin / long.max(1.0), -cos / long.max(1.0)],
+    )
 }
 impl Quad {
     /// Whether it's a picture that goes where a pose says.
-    fn poses(&self) -> bool { self.extra[1] >= 2.0 }
+    fn poses(&self) -> bool {
+        self.extra[1] >= 2.0
+    }
     /// Whether it's drawn by glass.wgsl.
-fn is_glass(&self) -> bool { if self.poses() { false } else if self.extra[2] >= SHEETS as f32 { self.shape[1] > 0.0 } else { self.shape[3] > 0.0 && self.more[3] < 0.0 } }
+    fn is_glass(&self) -> bool {
+        if self.poses() {
+            false
+        } else if self.extra[2] >= SHEETS as f32 {
+            self.shape[1] > 0.0
+        } else {
+            self.shape[3] > 0.0 && self.more[3] < 0.0
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 enum Mask {
     /// `sub` is how many quarters of a pixel it's off by, and `turn` is in 512ths of a radian.
-    Glyph { font: u16, make: Make, id: u32, size: u32, sub: (u8, u8), turn: i16, part: u32 },
-    Icon { path: Str, size: u32, stroke: u32 },
+    Glyph {
+        font: u16,
+        make: Make,
+        id: u32,
+        size: u32,
+        sub: (u8, u8),
+        turn: i16,
+        part: u32,
+    },
+    Icon {
+        path: Str,
+        size: u32,
+        stroke: u32,
+    },
 }
 #[derive(Clone, Copy)]
-struct Spot { x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, colored: bool, /** How far inside a letter's field goes. */ deep: f32 }
+struct Spot {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    left: i32,
+    top: i32,
+    colored: bool,
+    /** How far inside a letter's field goes. */
+    deep: f32,
+}
 
 /// Sizes to begin with. They double if a frame needs more.
 const ATLAS: u32 = 2048;
@@ -45,13 +98,18 @@ const SHEETS: u32 = 1 << 20;
 
 /// What small pictures are kept in: masks, those with colours, and gradients.
 #[derive(Clone, Copy, PartialEq)]
-enum Full { Atlas, Colors, Ramps }
+enum Full {
+    Atlas,
+    Colors,
+    Ramps,
+}
 /// What a frame comes to, in order.
 enum Op {
     Region([u32; 4]),
     Quads(Range<u32>),
     /// Everything from here on goes on a sheet of its own, until it's closed.
-    Open(usize), Close,
+    Open(usize),
+    Close,
     /// Keeps only as much of what's being drawn on as this quad has of a sheet.
     Mask(u32),
     /// Blurs parts of what's being drawn on, or of the sheet that was just closed.
@@ -60,41 +118,80 @@ enum Op {
     Behind(usize, Range<u32>, [u32; 4]),
 }
 /// What's drawn on a sheet of its own for now, which began with the command `at`.
-struct Opened { sheet: usize, at: usize, behind: Option<usize> }
+struct Opened {
+    sheet: usize,
+    at: usize,
+    behind: Option<usize>,
+}
 /// How what began there is posed in the end.
 fn ending(cmds: &[Cmd], at: usize) -> Form {
     let mut deep = 0;
     for c in &cmds[at..] {
-        match c.layer.as_deref().copied() { Some(Layer::Open) => deep += 1, Some(_) => deep -= 1, None => {} }
-        if deep == 0 { return if let Some(Layer::Pose(f, _)) = c.layer.as_deref().copied() { f } else { STILL } }
+        match c.layer.as_deref().copied() {
+            Some(Layer::Open) => deep += 1,
+            Some(_) => deep -= 1,
+            None => {}
+        }
+        if deep == 0 {
+            return if let Some(Layer::Pose(f, _)) = c.layer.as_deref().copied() {
+                f
+            } else {
+                STILL
+            };
+        }
     }
     STILL
 }
 /// Blurs that can all be done at once, since nothing's drawn between them that one of them would show. Going from one texture
 /// to another costs a lot more than what's drawn there does, so the first step of each is on the same sheet, then the second, and so on.
 #[derive(Default)]
-struct Blurs { from: Option<usize>, steps: Vec<Step> }
+struct Blurs {
+    from: Option<usize>,
+    steps: Vec<Step>,
+}
 /// Quads that go on one sheet, and where on it the next one would. They're counted apart from those of the frame.
-struct Step { quads: Vec<Quad>, sheet: usize, shelf: (u32, u32, u32) }
+struct Step {
+    quads: Vec<Quad>,
+    sheet: usize,
+    shelf: (u32, u32, u32),
+}
 /// A corner's radius and exponent. By going a little further along the sides and being less round there, it's within half a percent
 /// of Apple's for 1. There has to be room for that: the less there is, the more it's a circle.
 fn corner(r: f32, smooth: f32, w: f32, h: f32) -> (f32, f32) {
     let half = w.min(h) / 2.0;
     let r = r.min(half);
-    if smooth <= 0.0 || r <= 0.0 { return (r, 2.0) }
+    if smooth <= 0.0 || r <= 0.0 {
+        return (r, 2.0);
+    }
     let far = (r * (1.0 + 0.23 * smooth)).min(half);
     // The middle of the corner stays where a circle has it.
-    (far, -core::f32::consts::LN_2 / libm::logf(1.0 - (1.0 - core::f32::consts::FRAC_1_SQRT_2) * r / far))
+    (
+        far,
+        -core::f32::consts::LN_2 / libm::logf(1.0 - (1.0 - core::f32::consts::FRAC_1_SQRT_2) * r / far),
+    )
 }
 /// A clip's corner in one number: see `cut` in shader.wgsl.
 fn cut(c: &Clip, scale: f32) -> f32 {
-    if c.r <= 0.0 { return 0.0 }
+    if c.r <= 0.0 {
+        return 0.0;
+    }
     let (r, n) = corner(c.r * scale, c.smooth, c.shape.w * scale, c.shape.h * scale);
     libm::roundf(r * 16.0).max(1.0) + ((n - 2.0) / 2.0).clamp(0.0, 0.98)
 }
 /// What only glass needs.
-struct Lens { pipeline: wgpu::RenderPipeline, drops: wgpu::Buffer, bind: wgpu::BindGroup }
-struct Sheet { texture: wgpu::Texture, view: wgpu::TextureView, bind: wgpu::BindGroup, used: bool, /** Whether what comes next can draw over it. */ free: bool }
+struct Lens {
+    pipeline: wgpu::RenderPipeline,
+    drops: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+}
+struct Sheet {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    used: bool,
+    /** Whether what comes next can draw over it. */
+    free: bool,
+}
 
 pub struct Gpu {
     device: wgpu::Device,
@@ -124,7 +221,8 @@ pub struct Gpu {
     masks: BTreeMap<Mask, Spot>,
     /// What had no room for something.
     full: Option<Full>,
-    shelf: (u32, u32, u32), color_shelf: (u32, u32, u32),
+    shelf: (u32, u32, u32),
+    color_shelf: (u32, u32, u32),
     sampler: wgpu::Sampler,
     /// Pictures, each a texture of its own.
     pictures: BTreeMap<u32, wgpu::BindGroup>,
@@ -135,44 +233,156 @@ pub struct Gpu {
 impl Gpu {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let part = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
-        let picture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let part = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let picture = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[
-            part(0, both, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
-            part(1, both, picture), part(2, both, picture), part(3, both, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), part(4, both, picture),
-        ] });
-        let pipeline = Self::pipeline(&device, &shader, &[Some(&layout)], "vs", "fs", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                part(
+                    0,
+                    both,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                part(1, both, picture),
+                part(2, both, picture),
+                part(3, both, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                part(4, both, picture),
+            ],
+        });
+        let pipeline = Self::pipeline(
+            &device,
+            &shader,
+            &[Some(&layout)],
+            "vs",
+            "fs",
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
         let step = Self::pipeline(&device, &shader, &[Some(&layout)], "vs_step", "fs_step", format, None);
-        let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let screen = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let atlas = Self::texture(&device, (ATLAS, ATLAS), wgpu::TextureFormat::R8Unorm);
         // Only grows once there's an emoji to put in it.
         let colors = Self::texture(&device, (1, 1), wgpu::TextureFormat::Rgba8Unorm);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let ramps = Self::texture(&device, (STEPS, RAMPS), wgpu::TextureFormat::Rgba8Unorm);
-        let bind = Self::bind(&device, &layout, &screen, &atlas, &colors.create_view(&Default::default()), &sampler, &ramps);
+        let bind = Self::bind(
+            &device,
+            &layout,
+            &screen,
+            &atlas,
+            &colors.create_view(&Default::default()),
+            &sampler,
+            &ramps,
+        );
         let quads = Self::buffer(&device, 256);
-        Gpu { device, queue, pipeline, step, lens: None, mask: None, pose: None, drops: Vec::new(), layout, bind, screen, atlas, colors, ramps, gradients: Vec::new(), full: None, sheets: Vec::new(), quads, format, target: None, masks: BTreeMap::new(), shelf: (0, 0, 0), color_shelf: (0, 0, 0), sampler, pictures: BTreeMap::new(), stats: (0, 0) }
+        Gpu {
+            device,
+            queue,
+            pipeline,
+            step,
+            lens: None,
+            mask: None,
+            pose: None,
+            drops: Vec::new(),
+            layout,
+            bind,
+            screen,
+            atlas,
+            colors,
+            ramps,
+            gradients: Vec::new(),
+            full: None,
+            sheets: Vec::new(),
+            quads,
+            format,
+            target: None,
+            masks: BTreeMap::new(),
+            shelf: (0, 0, 0),
+            color_shelf: (0, 0, 0),
+            sampler,
+            pictures: BTreeMap::new(),
+            stats: (0, 0),
+        }
     }
-    pub fn device(&self) -> &wgpu::Device { &self.device }
-    pub fn queue(&self) -> &wgpu::Queue { &self.queue }
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
 
-    fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, binds: &[Option<&wgpu::BindGroupLayout>], vs: &str, fs: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
-        let attributes: Vec<_> = (0..8).map(|i| wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: i * 16, shader_location: i as u32 }).collect();
-        let laid = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: binds, ..Default::default() });
+    fn pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        binds: &[Option<&wgpu::BindGroupLayout>],
+        vs: &str,
+        fs: &str,
+        format: wgpu::TextureFormat,
+        blend: Option<wgpu::BlendState>,
+    ) -> wgpu::RenderPipeline {
+        let attributes: Vec<_> = (0..8)
+            .map(|i| wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: i * 16,
+                shader_location: i as u32,
+            })
+            .collect();
+        let laid = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: binds,
+            ..Default::default()
+        });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&laid),
             vertex: wgpu::VertexState {
-                module: shader, entry_point: Some(vs), compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Quad>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes })],
+                module: shader,
+                entry_point: Some(vs),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Quad>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attributes,
+                })],
             },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: shader, entry_point: Some(fs), compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                module: shader,
+                entry_point: Some(fs),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -182,48 +392,158 @@ impl Gpu {
     fn ready(&mut self) {
         let size = (self.drops.len() * 16).max(48) as u64;
         if self.lens.as_ref().is_none_or(|l| l.drops.size() < size) {
-            let ty = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
-            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None }] });
-            let pipeline = self.lens.take().map_or_else(|| {
-                let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into()) });
-                Self::pipeline(&self.device, &shader, &[Some(&self.layout), Some(&layout)], "vs", "fs_glass", self.format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
-            }, |l| l.pipeline);
-            let drops = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.next_multiple_of(48 * 16), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: drops.as_entire_binding() }] });
+            let ty = wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            };
+            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty,
+                    count: None,
+                }],
+            });
+            let pipeline = self.lens.take().map_or_else(
+                || {
+                    let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(
+                            concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into(),
+                        ),
+                    });
+                    Self::pipeline(
+                        &self.device,
+                        &shader,
+                        &[Some(&self.layout), Some(&layout)],
+                        "vs",
+                        "fs_glass",
+                        self.format,
+                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    )
+                },
+                |l| l.pipeline,
+            );
+            let drops = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: size.next_multiple_of(48 * 16),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: drops.as_entire_binding(),
+                }],
+            });
             self.lens = Some(Lens { pipeline, drops, bind });
         }
-        if !self.drops.is_empty() { self.queue.write_buffer(&self.lens.as_ref().unwrap().drops, 0, bytemuck::cast_slice(&self.drops)) }
+        if !self.drops.is_empty() {
+            self.queue
+                .write_buffer(&self.lens.as_ref().unwrap().drops, 0, bytemuck::cast_slice(&self.drops))
+        }
     }
 
     fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
             // Browsers copy pictures in by drawing them.
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | if format == wgpu::TextureFormat::R8Unorm { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::RENDER_ATTACHMENT }, view_formats: &[], texture_binding_view_dimension: None,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if format == wgpu::TextureFormat::R8Unorm {
+                    wgpu::TextureUsages::empty()
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
+            view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
-    fn bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, screen: &wgpu::Buffer, atlas: &wgpu::Texture, colors: &wgpu::TextureView, sampler: &wgpu::Sampler, ramps: &wgpu::Texture) -> wgpu::BindGroup {
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        screen: &wgpu::Buffer,
+        atlas: &wgpu::Texture,
+        colors: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        ramps: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout,
+            label: None,
+            layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(colors) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ramps.create_view(&Default::default())) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: screen.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(colors),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&ramps.create_view(&Default::default())),
+                },
             ],
         })
     }
-    fn binding(&self, colors: &wgpu::TextureView) -> wgpu::BindGroup { Self::bind(&self.device, &self.layout, &self.screen, &self.atlas, colors, &self.sampler, &self.ramps) }
-    fn rebind(&mut self) { self.bind = self.binding(&self.colors.create_view(&Default::default())) }
+    fn binding(&self, colors: &wgpu::TextureView) -> wgpu::BindGroup {
+        Self::bind(
+            &self.device,
+            &self.layout,
+            &self.screen,
+            &self.atlas,
+            colors,
+            &self.sampler,
+            &self.ramps,
+        )
+    }
+    fn rebind(&mut self) {
+        self.bind = self.binding(&self.colors.create_view(&Default::default()))
+    }
     /// Empties what ran full. If even that wasn't enough for one frame it gets twice as large, until it can't.
     fn make_room(&mut self, what: Full, larger: bool) -> bool {
         let most = self.device.limits().max_texture_dimension_2d;
-        let t = match what { Full::Atlas => &self.atlas, Full::Colors => &self.colors, Full::Ramps => &self.ramps };
+        let t = match what {
+            Full::Atlas => &self.atlas,
+            Full::Colors => &self.colors,
+            Full::Ramps => &self.ramps,
+        };
         if larger {
-            if t.height() * 2 > most { return false }
-            let t = Self::texture(&self.device, (if what == Full::Ramps { STEPS } else { t.width() * 2 }, t.height() * 2), t.format());
-            match what { Full::Atlas => self.atlas = t, Full::Colors => self.colors = t, Full::Ramps => self.ramps = t }
+            if t.height() * 2 > most {
+                return false;
+            }
+            let t = Self::texture(
+                &self.device,
+                (if what == Full::Ramps { STEPS } else { t.width() * 2 }, t.height() * 2),
+                t.format(),
+            );
+            match what {
+                Full::Atlas => self.atlas = t,
+                Full::Colors => self.colors = t,
+                Full::Ramps => self.ramps = t,
+            }
             // These were made with the old one.
             self.sheets.clear();
             self.pictures.clear();
@@ -231,28 +551,70 @@ impl Gpu {
         }
         match what {
             Full::Ramps => self.gradients.clear(),
-            Full::Atlas => { self.masks.retain(|_, s| s.colored); self.shelf = (0, 0, 0) }
-            Full::Colors => { self.masks.retain(|_, s| !s.colored); self.color_shelf = (0, 0, 0) }
+            Full::Atlas => {
+                self.masks.retain(|_, s| s.colored);
+                self.shelf = (0, 0, 0)
+            }
+            Full::Colors => {
+                self.masks.retain(|_, s| !s.colored);
+                self.color_shelf = (0, 0, 0)
+            }
         }
         true
     }
     /// A texture to draw on during this frame, by number. They're kept for the next one.
     fn sheet(&mut self, w: u32, h: u32) -> usize {
-        if let Some(i) = self.sheets.iter().position(|s| (!s.used || s.free) && (s.texture.width(), s.texture.height()) == (w, h)) { (self.sheets[i].used, self.sheets[i].free) = (true, false); return i }
+        if let Some(i) = self
+            .sheets
+            .iter()
+            .position(|s| (!s.used || s.free) && (s.texture.width(), s.texture.height()) == (w, h))
+        {
+            (self.sheets[i].used, self.sheets[i].free) = (true, false);
+            return i;
+        }
         let texture = Self::texture(&self.device, (w, h), self.format);
         let view = texture.create_view(&Default::default());
-        self.sheets.push(Sheet { bind: self.binding(&view), texture, view, used: true, free: false });
+        self.sheets.push(Sheet {
+            bind: self.binding(&view),
+            texture,
+            view,
+            used: true,
+            free: false,
+        });
         self.sheets.len() - 1
     }
     /// The row a gradient's colours are in. `None` if there are too many.
     fn ramp(&mut self, g: &Gradient) -> Option<usize> {
-        if let Some(i) = self.gradients.iter().position(|o| o.stops == g.stops) { return Some(i) }
+        if let Some(i) = self.gradients.iter().position(|o| o.stops == g.stops) {
+            return Some(i);
+        }
         let i = self.gradients.len();
-        if i == self.ramps.height() as usize { self.full = Some(Full::Ramps); return None }
+        if i == self.ramps.height() as usize {
+            self.full = Some(Full::Ramps);
+            return None;
+        }
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &self.ramps, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: i as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
-            g.ramp(STEPS as usize).as_flattened(), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(STEPS * 4), rows_per_image: None },
-            wgpu::Extent3d { width: STEPS, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.ramps,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: i as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            g.ramp(STEPS as usize).as_flattened(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(STEPS * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: STEPS,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         self.gradients.push(g.clone());
         Some(i)
@@ -261,23 +623,36 @@ impl Gpu {
     /// at one end: twice as much in each as in the last, and each only where it's about right. They're all in the same steps.
     fn haze(&mut self, all: &mut Blurs, area: [u32; 4], rect: [f32; 4], haze: Haze, scale: f32) -> Vec<Quad> {
         let most = haze.most() * scale;
-        if haze.from == haze.to { return alloc::vec![self.blur(all, area, most)] }
+        if haze.from == haze.to {
+            return alloc::vec![self.blur(all, area, most)];
+        }
         // Where it starts and how much more there is with each pixel.
         let (from, slope) = line(haze.degrees, rect);
         let more = (haze.to - haze.from) * scale;
         let [mut x, mut y] = from;
         // From wherever it would be none.
         let k = slope[0] * slope[0] + slope[1] * slope[1];
-        (x, y) = (x - slope[0] * haze.from * scale / (more * k), y - slope[1] * haze.from * scale / (more * k));
+        (x, y) = (
+            x - slope[0] * haze.from * scale / (more * k),
+            y - slope[1] * haze.from * scale / (more * k),
+        );
         let along = [x, y, slope[0] * more, slope[1] * more];
-        let levels: Vec<f32> = [8.0, 4.0, 2.0, 1.0].iter().map(|by| most / by).filter(|s| *s >= 0.4).collect();
-        levels.iter().enumerate().map(|(i, s)| {
-            let below = if i > 0 { levels[i - 1] } else { 0.0 };
-            let above = levels.get(i + 1).copied().unwrap_or(f32::MAX);
-            let mut q = self.blur(all, area, *s);
-            (q.more, q.color) = (along, [below, *s, above, 1.0]);
-            q
-        }).collect()
+        let levels: Vec<f32> = [8.0, 4.0, 2.0, 1.0]
+            .iter()
+            .map(|by| most / by)
+            .filter(|s| *s >= 0.4)
+            .collect();
+        levels
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let below = if i > 0 { levels[i - 1] } else { 0.0 };
+                let above = levels.get(i + 1).copied().unwrap_or(f32::MAX);
+                let mut q = self.blur(all, area, *s);
+                (q.more, q.color) = (along, [below, *s, above, 1.0]);
+                q
+            })
+            .collect()
     }
     /// Blurs what's in `area`, in device pixels, and returns a quad that shows it there. It's shrunk until the blur is a
     /// few pixels wide, which is then cheap however wide it was.
@@ -286,7 +661,10 @@ impl Gpu {
         // Lined up the same way wherever the area starts, or what's in it would shimmer as it moves.
         let cell = 1 << halvings;
         let (x, y) = (area[0] / cell * cell, area[1] / cell * cell);
-        let (mut w, mut h) = ((area[0] + area[2] - x).next_multiple_of(cell), (area[1] + area[3] - y).next_multiple_of(cell));
+        let (mut w, mut h) = (
+            (area[0] + area[2] - x).next_multiple_of(cell),
+            (area[1] + area[3] - y).next_multiple_of(cell),
+        );
         // Where it is in the step before, and what of that counts: nothing outside the area, as it may not have been drawn.
         let mut at = [x as f32, y as f32];
         let mut inside = [area[0], area[1], area[0] + area[2], area[1] + area[3]].map(|v| v as f32);
@@ -295,7 +673,16 @@ impl Gpu {
             let ([x, y], [sw, sh]) = gpu.place(all, n, w, h);
             // One pixel more all around, as what shows it looks between pixels.
             let k = by as f32;
-            all.steps[n].quads.push(Quad { rect: [x - 1.0, y - 1.0, w as f32 + 2.0, h as f32 + 2.0], uv: [at[0] - k, at[1] - k, k, k], color: [0.0; 4], clip: [0.0; 4], shape: [sw, sh, 0.0, 0.0], bounds: inside, extra, more: [0.0; 4] });
+            all.steps[n].quads.push(Quad {
+                rect: [x - 1.0, y - 1.0, w as f32 + 2.0, h as f32 + 2.0],
+                uv: [at[0] - k, at[1] - k, k, k],
+                color: [0.0; 4],
+                clip: [0.0; 4],
+                shape: [sw, sh, 0.0, 0.0],
+                bounds: inside,
+                extra,
+                more: [0.0; 4],
+            });
             (at, inside) = ([x, y], [x, y, x + w as f32, y + h as f32]);
             n += 1;
         };
@@ -309,9 +696,28 @@ impl Gpu {
         step(self, w, h, 1, [0.0, 1.0, sigma, 0.0]);
         let last = all.steps[n - 1].sheet;
         let size = &self.sheets[last].texture;
-        let (tw, th, cell, area) = (size.width() as f32, size.height() as f32, cell as f32, area.map(|v| v as f32));
-        let uv = [(at[0] + (area[0] - x as f32) / cell) / tw, (at[1] + (area[1] - y as f32) / cell) / th, area[2] / cell / tw, area[3] / cell / th];
-        Quad { rect: area, uv, color: [1.0; 4], clip: area, shape: [0.0, 0.0, 0.0, 2.0], bounds: [area[0], area[1], area[0] + area[2], area[1] + area[3]], extra: [0.0, 0.0, (SHEETS + last as u32) as f32, 0.0], more: [0.0; 4] }
+        let (tw, th, cell, area) = (
+            size.width() as f32,
+            size.height() as f32,
+            cell as f32,
+            area.map(|v| v as f32),
+        );
+        let uv = [
+            (at[0] + (area[0] - x as f32) / cell) / tw,
+            (at[1] + (area[1] - y as f32) / cell) / th,
+            area[2] / cell / tw,
+            area[3] / cell / th,
+        ];
+        Quad {
+            rect: area,
+            uv,
+            color: [1.0; 4],
+            clip: area,
+            shape: [0.0, 0.0, 0.0, 2.0],
+            bounds: [area[0], area[1], area[0] + area[2], area[1] + area[3]],
+            extra: [0.0, 0.0, (SHEETS + last as u32) as f32, 0.0],
+            more: [0.0; 4],
+        }
     }
     /// Room for something on the `n`th sheet of some blurs, and how large that is. There's a pixel to spare around it.
     fn place(&mut self, all: &mut Blurs, n: usize, w: u32, h: u32) -> ([f32; 2], [f32; 2]) {
@@ -321,18 +727,30 @@ impl Gpu {
             let most = self.device.limits().max_texture_dimension_2d;
             let size = |v: u32, least: u32| v.next_multiple_of(256).max(least).min(most.max(v));
             let sheet = self.sheet(size(w, 512), size(h, 256));
-            all.steps.push(Step { quads: Vec::new(), sheet, shelf: (0, 0, 0) });
+            all.steps.push(Step {
+                quads: Vec::new(),
+                sheet,
+                shelf: (0, 0, 0),
+            });
         }
         let s = &mut all.steps[n];
         let t = &self.sheets[s.sheet].texture;
         let (mut x, mut y, mut tall) = s.shelf;
-        if x + w > t.width() { (x, y, tall) = (0, y + tall, 0) }
+        if x + w > t.width() {
+            (x, y, tall) = (0, y + tall, 0)
+        }
         s.shelf = (x + w, y, tall.max(h));
         ([x as f32 + 1.0, y as f32 + 1.0], [t.width() as f32, t.height() as f32])
     }
     /// Whether there's room for one more of these on every sheet, or a first one.
     fn has_room(&self, all: &Blurs, area: [u32; 4], sigma: f32) -> bool {
-        let by = if sigma > 5.0 { 4 } else if sigma > 2.5 { 2 } else { 1 };
+        let by = if sigma > 5.0 {
+            4
+        } else if sigma > 2.5 {
+            2
+        } else {
+            1
+        };
         all.steps.iter().all(|s| {
             let t = &self.sheets[s.sheet].texture;
             // The first step is the largest. Lining it up can add a cell or two.
@@ -342,30 +760,82 @@ impl Gpu {
         })
     }
     fn buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * size_of::<Quad>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (quads * size_of::<Quad>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
 
     /// Finds a mask in its atlas, drawing it there first if needed. `None` means the atlas is full.
     fn spot(&mut self, key: Mask, make: impl FnOnce() -> Option<Picture>) -> Option<Spot> {
-        if let Some(s) = self.masks.get(&key) { return Some(*s) }
-        let Some(Picture { mask: m, colored, deep }) = make() else { let s = Spot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colored: false, deep: 0.0 }; self.masks.insert(key, s); return Some(s) };
+        if let Some(s) = self.masks.get(&key) {
+            return Some(*s);
+        }
+        let Some(Picture { mask: m, colored, deep }) = make() else {
+            let s = Spot {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                left: 0,
+                top: 0,
+                colored: false,
+                deep: 0.0,
+            };
+            self.masks.insert(key, s);
+            return Some(s);
+        };
         if colored && self.colors.width() == 1 {
             self.colors = Self::texture(&self.device, (COLORS, COLORS), wgpu::TextureFormat::Rgba8Unorm);
             self.rebind();
         }
-        let (atlas, shelf, size, bytes) = if colored { (&self.colors, &mut self.color_shelf, self.colors.width(), 4) } else { (&self.atlas, &mut self.shelf, self.atlas.width(), 1) };
+        let (atlas, shelf, size, bytes) = if colored {
+            (&self.colors, &mut self.color_shelf, self.colors.width(), 4)
+        } else {
+            (&self.atlas, &mut self.shelf, self.atlas.width(), 1)
+        };
         let (mut x, mut y, mut tall) = *shelf;
-        if x + m.w + 1 > size { (x, y, tall) = (0, y + tall + 1, 0) }
-        if x + m.w + 1 > size || y + m.h + 1 > size { self.full = Some(if colored { Full::Colors } else { Full::Atlas }); return None }
+        if x + m.w + 1 > size {
+            (x, y, tall) = (0, y + tall + 1, 0)
+        }
+        if x + m.w + 1 > size || y + m.h + 1 > size {
+            self.full = Some(if colored { Full::Colors } else { Full::Atlas });
+            return None;
+        }
         *shelf = (x + m.w + 1, y, tall.max(m.h));
         if m.w > 0 && m.h > 0 {
             self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                &m.data, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(m.w * bytes), rows_per_image: None },
-                wgpu::Extent3d { width: m.w, height: m.h, depth_or_array_layers: 1 },
+                wgpu::TexelCopyTextureInfo {
+                    texture: atlas,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &m.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(m.w * bytes),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: m.w,
+                    height: m.h,
+                    depth_or_array_layers: 1,
+                },
             );
         }
-        let s = Spot { x, y, w: m.w, h: m.h, left: m.left, top: m.top, colored, deep };
+        let s = Spot {
+            x,
+            y,
+            w: m.w,
+            h: m.h,
+            left: m.left,
+            top: m.top,
+            colored,
+            deep,
+        };
         self.masks.insert(key, s);
         Some(s)
     }
@@ -373,14 +843,32 @@ impl Gpu {
     /// Finds a picture's texture, copying it over the first time.
     fn picture(&mut self, ix: usize, room: (f32, f32)) -> Option<u32> {
         let (id, p) = image::print(ix, room)?;
-        if self.pictures.contains_key(&id) { return Some(id) }
+        if self.pictures.contains_key(&id) {
+            return Some(id);
+        }
         let texture = Self::texture(&self.device, (p.w, p.h), wgpu::TextureFormat::Rgba8Unorm);
         match &p.data {
-            Data::Bytes(b) => self.queue.write_texture(texture.as_image_copy(), b, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.w * 4), rows_per_image: None }, texture.size()),
+            Data::Bytes(b) => self.queue.write_texture(
+                texture.as_image_copy(),
+                b,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(p.w * 4),
+                    rows_per_image: None,
+                },
+                texture.size(),
+            ),
             #[cfg(target_family = "wasm")]
             Data::Bitmap(b) => self.queue.copy_external_image_to_texture(
-                &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(b.clone()), origin: wgpu::Origin2d::ZERO, flip_y: false },
-                texture.as_image_copy().to_tagged(wgpu::PredefinedColorSpace::Srgb, true), texture.size(),
+                &wgpu::CopyExternalImageSourceInfo {
+                    source: wgpu::ExternalImageSource::ImageBitmap(b.clone()),
+                    origin: wgpu::Origin2d::ZERO,
+                    flip_y: false,
+                },
+                texture
+                    .as_image_copy()
+                    .to_tagged(wgpu::PredefinedColorSpace::Srgb, true),
+                texture.size(),
             ),
         }
         let bind = self.binding(&texture.create_view(&Default::default()));
@@ -393,20 +881,59 @@ impl Gpu {
     fn line(&mut self, colors: &Gradient, [x, y, w, h]: [f32; 4]) -> Option<([f32; 4], f32)> {
         let row = self.ramp(colors)? as f32 + 1.0;
         Some(match colors.shape {
-            Shape::Linear(degrees) => { let (a, b) = line(degrees, [x, y, w, h]); ([a[0], a[1], b[0], b[1]], row) }
-            Shape::Radial(cx, cy) => ([x + w * cx, y + h * cy, 1.0 / (w * cx.max(1.0 - cx)).max(1.0), 1.0 / (h * cy.max(1.0 - cy)).max(1.0)], -row),
+            Shape::Linear(degrees) => {
+                let (a, b) = line(degrees, [x, y, w, h]);
+                ([a[0], a[1], b[0], b[1]], row)
+            }
+            Shape::Radial(cx, cy) => (
+                [
+                    x + w * cx,
+                    y + h * cy,
+                    1.0 / (w * cx.max(1.0 - cx)).max(1.0),
+                    1.0 / (h * cy.max(1.0 - cy)).max(1.0),
+                ],
+                -row,
+            ),
         })
     }
     /// What text and icons are filled with: a colour, and the line and row of a gradient if it's one.
     fn ink(&mut self, p: &Paint, paint: impl Fn(Color) -> [f32; 4], at: [f32; 4]) -> Option<([f32; 4], [f32; 4], f32)> {
-        Some(match p { Paint::Flat(c) => (paint(*c), [0.0; 4], 0.0), Paint::Gradient(g) => { let (line, row) = self.line(g, at)?; (paint(Color::rgb(0)), line, row) } })
+        Some(match p {
+            Paint::Flat(c) => (paint(*c), [0.0; 4], 0.0),
+            Paint::Gradient(g) => {
+                let (line, row) = self.line(g, at)?;
+                (paint(Color::rgb(0)), line, row)
+            }
+        })
     }
     /// A letter in the atlas, `sub` quarters of a pixel along and down.
     fn glyph(&mut self, g: &Placed, size: f32, sub: (u8, u8), part: Part) -> Option<Spot> {
         // Closer than anyone can see.
         let turn = libm::roundf(g.turn * 512.0);
-        let key = Mask::Glyph { font: g.font, make: g.make, id: g.id, size: size.to_bits(), sub, turn: turn as i16, part: match part { Part::Fill => 0, Part::Stroke(w) => w.to_bits(), Part::Field => u32::MAX } };
-        self.spot(key, || text::draw(&Placed { turn: turn / 512.0, ..*g }, size, (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0), part))
+        let key = Mask::Glyph {
+            font: g.font,
+            make: g.make,
+            id: g.id,
+            size: size.to_bits(),
+            sub,
+            turn: turn as i16,
+            part: match part {
+                Part::Fill => 0,
+                Part::Stroke(w) => w.to_bits(),
+                Part::Field => u32::MAX,
+            },
+        };
+        self.spot(key, || {
+            text::draw(
+                &Placed {
+                    turn: turn / 512.0,
+                    ..*g
+                },
+                size,
+                (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0),
+                part,
+            )
+        })
     }
 
     /// Turns one element's items into device-pixel quads. False if something ran `full`.
@@ -414,16 +941,36 @@ impl Gpu {
         let snap = |v: f32| libm::roundf(v * scale);
         let clip = c.clip;
         let mut base = Quad {
-            rect: [0.0; 4], uv: [0.0; 4], color: [0.0; 4],
-            clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
+            rect: [0.0; 4],
+            uv: [0.0; 4],
+            color: [0.0; 4],
+            clip: [
+                snap(clip.shape.x),
+                snap(clip.shape.y),
+                snap(clip.shape.right()) - snap(clip.shape.x),
+                snap(clip.shape.bottom()) - snap(clip.shape.y),
+            ],
             shape: [0.0; 4],
-            bounds: [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())],
+            bounds: [
+                snap(clip.rect.x),
+                snap(clip.rect.y),
+                snap(clip.rect.right()),
+                snap(clip.rect.bottom()),
+            ],
             extra: [cut(&clip, scale), 0.0, 0.0, 0.0],
             more: [0.0; 4],
         };
         let paint = |c_: Color| [c_.r, c_.g, c_.b, c_.a * c.opacity];
         // The part of what was blurred that's right behind something.
-        let part = |b: &Quad, [x, y, w, h]: [f32; 4]| { let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]]; [b.uv[0] + (x - b.rect[0]) * k[0], b.uv[1] + (y - b.rect[1]) * k[1], w * k[0], h * k[1]] };
+        let part = |b: &Quad, [x, y, w, h]: [f32; 4]| {
+            let k = [b.uv[2] / b.rect[2], b.uv[3] / b.rect[3]];
+            [
+                b.uv[0] + (x - b.rect[0]) * k[0],
+                b.uv[1] + (y - b.rect[1]) * k[1],
+                w * k[0],
+                h * k[1],
+            ]
+        };
         for item in c.items.iter() {
             match item {
                 Item::Clip(rect) => {
@@ -431,118 +978,372 @@ impl Gpu {
                     base.bounds = [snap(r.x), snap(r.y), snap(r.right()), snap(r.bottom())];
                 }
                 Item::Box { color, .. } if color.a <= 0.0 => {}
-                Item::Box { rect, r, color, stroke, blur, smooth } => {
+                Item::Box {
+                    rect,
+                    r,
+                    color,
+                    stroke,
+                    blur,
+                    smooth,
+                } => {
                     let q = rect.at(c.x, c.y);
                     // Edges land on whole pixels, so boxes that touch never show a seam.
-                    let (x, y, right, bottom) = if *blur > 0.0 { (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale) } else { (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom())) };
+                    let (x, y, right, bottom) = if *blur > 0.0 {
+                        (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale)
+                    } else {
+                        (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()))
+                    };
                     let (w, h) = (right - x, bottom - y);
                     // A hairline-thin box still shows.
-                    let (w, h) = if rect.w > 0.0 && rect.h > 0.0 { (w.max(1.0), h.max(1.0)) } else { (w, h) };
-                    let line = if *stroke > 0.0 { libm::roundf(stroke * scale).max(1.0) } else { 0.0 };
+                    let (w, h) = if rect.w > 0.0 && rect.h > 0.0 {
+                        (w.max(1.0), h.max(1.0))
+                    } else {
+                        (w, h)
+                    };
+                    let line = if *stroke > 0.0 {
+                        libm::roundf(stroke * scale).max(1.0)
+                    } else {
+                        0.0
+                    };
                     let (r, n) = corner(r * scale, *smooth, w, h);
-                    out.push(Quad { rect: [x, y, w, h], color: paint(*color), shape: [r, line, blur * scale, n], ..base })
+                    out.push(Quad {
+                        rect: [x, y, w, h],
+                        color: paint(*color),
+                        shape: [r, line, blur * scale, n],
+                        ..base
+                    })
                 }
-                Item::Gradient { rect, r, colors, stroke, smooth } => {
+                Item::Gradient {
+                    rect,
+                    r,
+                    colors,
+                    stroke,
+                    smooth,
+                } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
-                    let Some((line, row)) = self.line(colors, [x, y, w, h]) else { return false };
+                    let Some((line, row)) = self.line(colors, [x, y, w, h]) else {
+                        return false;
+                    };
                     let (r, n) = corner(r * scale, *smooth, w, h);
-                    out.push(Quad { rect: [x, y, w, h], uv: line, color: [1.0, 1.0, 1.0, c.opacity], shape: [r, if *stroke > 0.0 { libm::roundf(stroke * scale).max(1.0) } else { 0.0 }, 0.0, n], extra: [base.extra[0], 0.0, 0.0, row], ..base })
+                    out.push(Quad {
+                        rect: [x, y, w, h],
+                        uv: line,
+                        color: [1.0, 1.0, 1.0, c.opacity],
+                        shape: [
+                            r,
+                            if *stroke > 0.0 {
+                                libm::roundf(stroke * scale).max(1.0)
+                            } else {
+                                0.0
+                            },
+                            0.0,
+                            n,
+                        ],
+                        extra: [base.extra[0], 0.0, 0.0, row],
+                        ..base
+                    })
                 }
-                Item::Arc { rect, line, from, sweep, color } => {
+                Item::Arc {
+                    rect,
+                    line,
+                    from,
+                    sweep,
+                    color,
+                } => {
                     let q = rect.at(c.x, c.y);
-                    let (from, sweep) = if *sweep < 0.0 { (from + sweep, -sweep) } else { (*from, *sweep) };
+                    let (from, sweep) = if *sweep < 0.0 {
+                        (from + sweep, -sweep)
+                    } else {
+                        (*from, *sweep)
+                    };
                     let rect = [q.x * scale, q.y * scale, q.w * scale, q.h * scale];
-                    let Some((color, more, row)) = self.ink(color, paint, rect) else { return false };
-                    if sweep > 0.0 { out.push(Quad { rect, uv: [from, sweep, 0.0, 0.0], color, shape: [0.0, (line * scale).max(1.0), 0.0, 2.0], extra: [base.extra[0], -1.0, 0.0, row], more, ..base }) }
+                    let Some((color, more, row)) = self.ink(color, paint, rect) else {
+                        return false;
+                    };
+                    if sweep > 0.0 {
+                        out.push(Quad {
+                            rect,
+                            uv: [from, sweep, 0.0, 0.0],
+                            color,
+                            shape: [0.0, (line * scale).max(1.0), 0.0, 2.0],
+                            extra: [base.extra[0], -1.0, 0.0, row],
+                            more,
+                            ..base
+                        })
+                    }
                 }
-                Item::Backdrop { rect, glass, letters: Some(text), .. } => if let Some(&b) = behind.first() {
-                    let mut fits = true;
-                    text.glyphs(|g| {
-                        if !fits { return }
-                        let size = g.px * scale;
-                        // Smooth enough to draw larger than it was made.
-                        let made = libm::ceilf(size.min(192.0) / 16.0) * 16.0;
-                        let Some(s) = self.glyph(&g, made, (0, 0), Part::Field) else { fits = false; return };
-                        if s.w == 0 { return }
-                        let (by, w, h) = (size / made, s.w as f32 / 4.0, s.h as f32);
-                        let (x, y) = ((c.x + rect.x + g.x) * scale + s.left as f32 * by, (c.y + rect.y + g.y) * scale + s.top as f32 * by);
-                        let rect = [x, y, w * by, h * by];
-                        out.push(Quad { rect, uv: part(&b, rect), color: [scale, 1.0, 1.0, c.opacity], shape: [s.deep * by, glass * scale, 0.0, 2.0], extra: [base.extra[0], 0.0, b.extra[2], 0.0], more: [s.x as f32, s.y as f32, w, h], ..base })
-                    });
-                    if !fits { return false }
-                },
-                Item::Backdrop { rect, r, glass, smooth, .. } => {
+                Item::Backdrop {
+                    rect,
+                    glass,
+                    letters: Some(text),
+                    ..
+                } => {
+                    if let Some(&b) = behind.first() {
+                        let mut fits = true;
+                        text.glyphs(|g| {
+                            if !fits {
+                                return;
+                            }
+                            let size = g.px * scale;
+                            // Smooth enough to draw larger than it was made.
+                            let made = libm::ceilf(size.min(192.0) / 16.0) * 16.0;
+                            let Some(s) = self.glyph(&g, made, (0, 0), Part::Field) else {
+                                fits = false;
+                                return;
+                            };
+                            if s.w == 0 {
+                                return;
+                            }
+                            let (by, w, h) = (size / made, s.w as f32 / 4.0, s.h as f32);
+                            let (x, y) = (
+                                (c.x + rect.x + g.x) * scale + s.left as f32 * by,
+                                (c.y + rect.y + g.y) * scale + s.top as f32 * by,
+                            );
+                            let rect = [x, y, w * by, h * by];
+                            out.push(Quad {
+                                rect,
+                                uv: part(&b, rect),
+                                color: [scale, 1.0, 1.0, c.opacity],
+                                shape: [s.deep * by, glass * scale, 0.0, 2.0],
+                                extra: [base.extra[0], 0.0, b.extra[2], 0.0],
+                                more: [s.x as f32, s.y as f32, w, h],
+                                ..base
+                            })
+                        });
+                        if !fits {
+                            return false;
+                        }
+                    }
+                }
+                Item::Backdrop {
+                    rect, r, glass, smooth, ..
+                } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
                     let (w, h) = (right - x, bottom - y);
                     let (r, n) = corner(r * scale, *smooth, w, h);
                     for b in behind {
-                        let color = if *glass > 0.0 { [scale, 1.0, 1.0, c.opacity] } else { [b.color[0], b.color[1], b.color[2], c.opacity] };
-                        out.push(Quad { rect: [x, y, w, h], uv: part(b, [x, y, w, h]), color, shape: [r, glass * scale, 0.0, n], extra: [base.extra[0], 0.0, b.extra[2], 0.0], more: b.more, ..base })
+                        let color = if *glass > 0.0 {
+                            [scale, 1.0, 1.0, c.opacity]
+                        } else {
+                            [b.color[0], b.color[1], b.color[2], c.opacity]
+                        };
+                        out.push(Quad {
+                            rect: [x, y, w, h],
+                            uv: part(b, [x, y, w, h]),
+                            color,
+                            shape: [r, glass * scale, 0.0, n],
+                            extra: [base.extra[0], 0.0, b.extra[2], 0.0],
+                            more: b.more,
+                            ..base
+                        })
                     }
-                },
-                Item::Fused { shapes, by, glass, shadow, .. } => if let Some(&b) = behind.first() {
-                    let mut push = |dy: f32, larger: f32, spread: f32, color: Color, own: Quad| {
-                        let first = self.drops.len() / 3;
-                        let mut all: Option<Rect> = None;
-                        for d in shapes {
-                            let q = d.rect.grow(larger.max(-d.rect.w.min(d.rect.h) / 4.0)).at(c.x, c.y + dy);
-                            // On whole pixels like any box would be, or they'd shift on being drawn as one.
-                            let (x, y, right, bottom) = if spread > 0.0 { (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale) } else { (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom())) };
-                            let q = Rect::new(x, y, right - x, bottom - y);
-                            let (r, n) = corner((d.r + larger).max(0.0) * scale, d.smooth, q.w, q.h);
-                            self.drops.extend([[q.x, q.y, q.w, q.h], [r, n, q.w.min(q.h) / 2.0, 0.0], [d.color.r, d.color.g, d.color.b, d.color.a]]);
-                            all = Some(all.map_or(q, |a| a.union(q)));
+                }
+                Item::Fused {
+                    shapes,
+                    by,
+                    glass,
+                    shadow,
+                    ..
+                } => {
+                    if let Some(&b) = behind.first() {
+                        let mut push = |dy: f32, larger: f32, spread: f32, color: Color, own: Quad| {
+                            let first = self.drops.len() / 3;
+                            let mut all: Option<Rect> = None;
+                            for d in shapes {
+                                let q = d.rect.grow(larger.max(-d.rect.w.min(d.rect.h) / 4.0)).at(c.x, c.y + dy);
+                                // On whole pixels like any box would be, or they'd shift on being drawn as one.
+                                let (x, y, right, bottom) = if spread > 0.0 {
+                                    (q.x * scale, q.y * scale, q.right() * scale, q.bottom() * scale)
+                                } else {
+                                    (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()))
+                                };
+                                let q = Rect::new(x, y, right - x, bottom - y);
+                                let (r, n) = corner((d.r + larger).max(0.0) * scale, d.smooth, q.w, q.h);
+                                self.drops.extend([
+                                    [q.x, q.y, q.w, q.h],
+                                    [r, n, q.w.min(q.h) / 2.0, 0.0],
+                                    [d.color.r, d.color.g, d.color.b, d.color.a],
+                                ]);
+                                all = Some(all.map_or(q, |a| a.union(q)));
+                            }
+                            let q = all.unwrap();
+                            let rect = [q.x, q.y, q.w, q.h];
+                            out.push(Quad {
+                                rect,
+                                color: paint(color),
+                                shape: [0.0, 0.0, spread * scale, 2.0],
+                                more: [first as f32, shapes.len() as f32, 0.0, -by * scale],
+                                ..own
+                            });
+                        };
+                        if let Some((depth, color)) = shadow {
+                            for (dy, spread, a, larger) in shadows(*depth, false) {
+                                push(
+                                    dy,
+                                    larger,
+                                    spread,
+                                    color.alpha(a),
+                                    Quad {
+                                        extra: [base.extra[0], 0.0, 0.0, 0.0],
+                                        ..base
+                                    },
+                                )
+                            }
                         }
-                        let q = all.unwrap();
-                        let rect = [q.x, q.y, q.w, q.h];
-                        out.push(Quad { rect, color: paint(color), shape: [0.0, 0.0, spread * scale, 2.0], more: [first as f32, shapes.len() as f32, 0.0, -by * scale], ..own });
+                        push(
+                            0.0,
+                            0.0,
+                            0.0,
+                            Color::rgb(0),
+                            Quad {
+                                extra: [base.extra[0], 0.0, b.extra[2], 0.0],
+                                ..base
+                            },
+                        );
+                        let glassy = out.last_mut().unwrap();
+                        (glassy.uv, glassy.color, glassy.shape[1]) =
+                            (part(&b, glassy.rect), [scale, 1.0, 1.0, c.opacity], glass * scale);
+                    }
+                }
+                Item::Text {
+                    text,
+                    x,
+                    y,
+                    color: ink,
+                    stroke,
+                    inks,
+                } => {
+                    let Some((color, line, ramp)) = self.ink(
+                        ink,
+                        paint,
+                        [snap(c.x + x), snap(c.y + y), text.width() * scale, text.height * scale],
+                    ) else {
+                        return false;
                     };
-                    if let Some((depth, color)) = shadow { for (dy, spread, a, larger) in shadows(*depth, false) { push(dy, larger, spread, color.alpha(a), Quad { extra: [base.extra[0], 0.0, 0.0, 0.0], ..base }) } }
-                    push(0.0, 0.0, 0.0, Color::rgb(0), Quad { extra: [base.extra[0], 0.0, b.extra[2], 0.0], ..base });
-                    let glassy = out.last_mut().unwrap();
-                    (glassy.uv, glassy.color, glassy.shape[1]) = (part(&b, glassy.rect), [scale, 1.0, 1.0, c.opacity], glass * scale);
-                },
-                Item::Text { text, x, y, color: ink, stroke, inks } => {
-                    let Some((color, line, ramp)) = self.ink(ink, paint, [snap(c.x + x), snap(c.y + y), text.width() * scale, text.height * scale]) else { return false };
                     // Only lines in sight: the rest of a long text costs nothing.
                     let top = c.clip.rect.y - c.y - y;
                     let mut fits = true;
                     text.glyphs_in(top..top + c.clip.rect.h, |g| {
-                        let color = inks.partition_point(|i| i.0 <= g.at).checked_sub(1).map_or(color, |i| paint(inks[i].1));
-                        if !fits { return }
+                        let color = inks
+                            .partition_point(|i| i.0 <= g.at)
+                            .checked_sub(1)
+                            .map_or(color, |i| paint(inks[i].1));
+                        if !fits {
+                            return;
+                        }
                         // Letters stand on whole pixels, unless they're turned.
-                        let quarters = |v: f32| { let q = libm::roundf(v * scale * 4.0) as i32; (q.div_euclid(4), q.rem_euclid(4) as u8) };
-                        let ((px, sx), (py, sy)) = (quarters(c.x + x + g.x), if g.turn == 0.0 { (snap(c.y + y + g.y) as i32, 0) } else { quarters(c.y + y + g.y) });
-                        let part = if *stroke > 0.0 { Part::Stroke(stroke * scale) } else { Part::Fill };
-                        let Some(s) = self.glyph(&g, g.px * scale, (sx, sy), part) else { fits = false; return };
-                        if s.w > 0 { let q = s.quad((px + s.left) as f32, (py + s.top) as f32, color, base); out.push(Quad { extra: [q.extra[0], q.extra[1], 0.0, if s.colored { 0.0 } else { ramp }], more: line, ..q }) }
+                        let quarters = |v: f32| {
+                            let q = libm::roundf(v * scale * 4.0) as i32;
+                            (q.div_euclid(4), q.rem_euclid(4) as u8)
+                        };
+                        let ((px, sx), (py, sy)) = (
+                            quarters(c.x + x + g.x),
+                            if g.turn == 0.0 {
+                                (snap(c.y + y + g.y) as i32, 0)
+                            } else {
+                                quarters(c.y + y + g.y)
+                            },
+                        );
+                        let part = if *stroke > 0.0 {
+                            Part::Stroke(stroke * scale)
+                        } else {
+                            Part::Fill
+                        };
+                        let Some(s) = self.glyph(&g, g.px * scale, (sx, sy), part) else {
+                            fits = false;
+                            return;
+                        };
+                        if s.w > 0 {
+                            let q = s.quad((px + s.left) as f32, (py + s.top) as f32, color, base);
+                            out.push(Quad {
+                                extra: [q.extra[0], q.extra[1], 0.0, if s.colored { 0.0 } else { ramp }],
+                                more: line,
+                                ..q
+                            })
+                        }
                     });
-                    if !fits { return false }
+                    if !fits {
+                        return false;
+                    }
                 }
-                Item::Image { ix, rect, crop, fit, pixelated, r, smooth, .. } => if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
-                    let q = rect.at(c.x, c.y);
-                    let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
-                    let (w, h) = (right - x, bottom - y);
-                    let (r, n) = corner(r * scale, *smooth, w, h);
-                    // Tiles are whole pixels, so that they're all alike.
-                    let ([across, down], room) = (fit.repeats(), image::room(rect, crop, scale));
-                    let shows = |on: bool, all: f32, one: f32, part: f32| if on { all / libm::roundf(one).max(1.0) } else { part };
-                    out.push(Quad { rect: [x, y, w, h], uv: [crop.x, crop.y, shows(across, w, room.0, crop.w), shows(down, h, room.1, crop.h)], color: [1.0, 1.0, 1.0, c.opacity], shape: [r, 0.0, 0.0, n], extra: [base.extra[0], 0.0, id as f32, 0.0], more: [*pixelated as u8 as f32, 0.0, 0.0, 0.0], ..base })
-                },
-                Item::Icon { path, x, y, size, stroke, color } => {
+                Item::Image {
+                    ix,
+                    rect,
+                    crop,
+                    fit,
+                    pixelated,
+                    r,
+                    smooth,
+                    ..
+                } => {
+                    if let Some(id) = self.picture(*ix, image::room(rect, crop, scale)) {
+                        let q = rect.at(c.x, c.y);
+                        let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
+                        let (w, h) = (right - x, bottom - y);
+                        let (r, n) = corner(r * scale, *smooth, w, h);
+                        // Tiles are whole pixels, so that they're all alike.
+                        let ([across, down], room) = (fit.repeats(), image::room(rect, crop, scale));
+                        let shows = |on: bool, all: f32, one: f32, part: f32| {
+                            if on { all / libm::roundf(one).max(1.0) } else { part }
+                        };
+                        out.push(Quad {
+                            rect: [x, y, w, h],
+                            uv: [
+                                crop.x,
+                                crop.y,
+                                shows(across, w, room.0, crop.w),
+                                shows(down, h, room.1, crop.h),
+                            ],
+                            color: [1.0, 1.0, 1.0, c.opacity],
+                            shape: [r, 0.0, 0.0, n],
+                            extra: [base.extra[0], 0.0, id as f32, 0.0],
+                            more: [*pixelated as u8 as f32, 0.0, 0.0, 0.0],
+                            ..base
+                        })
+                    }
+                }
+                Item::Icon {
+                    path,
+                    x,
+                    y,
+                    size,
+                    stroke,
+                    color,
+                } => {
                     let px = size * scale;
-                    let spot = self.spot(Mask::Icon { path: path.clone(), size: px.to_bits(), stroke: stroke.to_bits() }, || {
-                        // Icon paths are drawn in the usual 24-unit box.
-                        let k = px / 24.0;
-                        let p = Path::svg(path, k);
-                        Some(Picture { mask: if *stroke > 0.0 { p.stroke(stroke * k) } else { p.fill() }?, colored: false, deep: 0.0 })
-                    });
+                    let spot = self.spot(
+                        Mask::Icon {
+                            path: path.clone(),
+                            size: px.to_bits(),
+                            stroke: stroke.to_bits(),
+                        },
+                        || {
+                            // Icon paths are drawn in the usual 24-unit box.
+                            let k = px / 24.0;
+                            let p = Path::svg(path, k);
+                            Some(Picture {
+                                mask: if *stroke > 0.0 { p.stroke(stroke * k) } else { p.fill() }?,
+                                colored: false,
+                                deep: 0.0,
+                            })
+                        },
+                    );
                     let Some(s) = spot else { return false };
-                    let Some((color, line, ramp)) = self.ink(color, paint, [snap(c.x + x), snap(c.y + y), px, px]) else { return false };
-                    if s.w > 0 { let q = s.quad(snap(c.x + x) + s.left as f32, snap(c.y + y) + s.top as f32, color, base); out.push(Quad { extra: [q.extra[0], 0.0, 0.0, ramp], more: line, ..q }) }
+                    let Some((color, line, ramp)) = self.ink(color, paint, [snap(c.x + x), snap(c.y + y), px, px])
+                    else {
+                        return false;
+                    };
+                    if s.w > 0 {
+                        let q = s.quad(snap(c.x + x) + s.left as f32, snap(c.y + y) + s.top as f32, color, base);
+                        out.push(Quad {
+                            extra: [q.extra[0], 0.0, 0.0, ramp],
+                            more: line,
+                            ..q
+                        })
+                    }
                 }
             }
         }
@@ -553,57 +1354,145 @@ impl Gpu {
 impl Spot {
     fn quad(&self, x: f32, y: f32, color: [f32; 4], base: Quad) -> Quad {
         let (w, h) = (self.w as f32, self.h as f32);
-        Quad { rect: [x, y, w, h], uv: [self.x as f32, self.y as f32, w, h], color, extra: [base.extra[0], self.colored as u8 as f32, 0.0, 0.0], ..base }
+        Quad {
+            rect: [x, y, w, h],
+            uv: [self.x as f32, self.y as f32, w, h],
+            color,
+            extra: [base.extra[0], self.colored as u8 as f32, 0.0, 0.0],
+            ..base
+        }
     }
 }
 
 impl Backend for Gpu {
     fn draw(&mut self, frame: &Drawn) {
         let scale = frame.window.scale;
-        let (width, height) = (libm::roundf(frame.window.w * scale).max(1.0) as u32, libm::roundf(frame.window.h * scale).max(1.0) as u32);
-        if self.target.as_ref().is_none_or(|t| (t.width(), t.height()) != (width, height)) {
+        let (width, height) = (
+            libm::roundf(frame.window.w * scale).max(1.0) as u32,
+            libm::roundf(frame.window.h * scale).max(1.0) as u32,
+        );
+        if self
+            .target
+            .as_ref()
+            .is_none_or(|t| (t.width(), t.height()) != (width, height))
+        {
             self.target = Some(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-                dimension: wgpu::TextureDimension::D2, format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[], texture_binding_view_dimension: None,
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
             }));
-            self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+            self.queue.write_buffer(
+                &self.screen,
+                0,
+                bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
+            );
         }
-        if !self.pictures.is_empty() { let held = image::held(); self.pictures.retain(|id, _| held.contains(id)) }
+        if !self.pictures.is_empty() {
+            let held = image::held();
+            self.pictures.retain(|id, _| held.contains(id))
+        }
         let (mut quads, mut ops) = (Vec::new(), Vec::new());
         let mut emptied = Vec::new();
         let mut last = false;
         loop {
             quads.clear();
             ops.clear();
-            for s in &mut self.sheets { (s.used, s.free) = (false, false) }
+            for s in &mut self.sheets {
+                (s.used, s.free) = (false, false)
+            }
             self.drops.clear();
             self.full = None;
-            let fits = frame.damage.iter().all(|d| self.region(frame, d, (width, height), &mut quads, &mut ops, last));
-            let Some(what) = self.full.filter(|_| !fits && !last) else { break };
+            let fits = frame
+                .damage
+                .iter()
+                .all(|d| self.region(frame, d, (width, height), &mut quads, &mut ops, last));
+            let Some(what) = self.full.filter(|_| !fits && !last) else {
+                break;
+            };
             // Then there's only what this frame needs in it.
             last = !self.make_room(what, emptied.contains(&what));
-            if last { crate::reactive::warn("something is too large to draw, or there's too much of it at once".into()) }
+            if last {
+                crate::reactive::warn("something is too large to draw, or there's too much of it at once".into())
+            }
             emptied.push(what);
         }
         // The steps of blurs go after what's drawn with them.
         let all = quads.len();
-        for o in &ops { if let Op::Blur(b) = o { for s in &b.steps { quads.extend(&s.quads) } } }
-        if quads.iter().any(Quad::is_glass) { self.ready() }
+        for o in &ops {
+            if let Op::Blur(b) = o {
+                for s in &b.steps {
+                    quads.extend(&s.quads)
+                }
+            }
+        }
+        if quads.iter().any(Quad::is_glass) {
+            self.ready()
+        }
         if self.mask.is_none() && ops.iter().any(|o| matches!(o, Op::Mask(_))) {
             let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-            let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
-            self.mask = Some(Self::pipeline(&self.device, &shader, &[Some(&self.layout)], "vs", "fs_mask", self.format, Some(wgpu::BlendState { color: keep, alpha: keep })))
+            let keep = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::SrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            };
+            self.mask = Some(Self::pipeline(
+                &self.device,
+                &shader,
+                &[Some(&self.layout)],
+                "vs",
+                "fs_mask",
+                self.format,
+                Some(wgpu::BlendState {
+                    color: keep,
+                    alpha: keep,
+                }),
+            ))
         }
         if self.pose.is_none() && quads.iter().any(Quad::poses) {
             let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-            let both = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-            let make = |blend| Self::pipeline(&self.device, &shader, &[Some(&self.layout)], "vs_pose", "fs_pose", self.format, Some(blend));
-            self.pose = Some([make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), make(wgpu::BlendState { color: both, alpha: both })])
+            let both = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let make = |blend| {
+                Self::pipeline(
+                    &self.device,
+                    &shader,
+                    &[Some(&self.layout)],
+                    "vs_pose",
+                    "fs_pose",
+                    self.format,
+                    Some(blend),
+                )
+            };
+            self.pose = Some([
+                make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                make(wgpu::BlendState {
+                    color: both,
+                    alpha: both,
+                }),
+            ])
         }
         // Whatever this frame had no use for.
-        while self.sheets.last().is_some_and(|s| !s.used) { self.sheets.pop(); }
-        if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 { self.quads = Self::buffer(&self.device, quads.len().next_power_of_two()) }
+        while self.sheets.last().is_some_and(|s| !s.used) {
+            self.sheets.pop();
+        }
+        if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 {
+            self.quads = Self::buffer(&self.device, quads.len().next_power_of_two())
+        }
         self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
         self.stats = (ops.iter().filter(|o| matches!(o, Op::Region(_))).count(), quads.len());
         self.run(&quads, all as u32, &ops);
@@ -612,128 +1501,298 @@ impl Backend for Gpu {
 
 impl Gpu {
     /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
-    fn region(&mut self, frame: &Drawn, d: &Rect, (width, height): (u32, u32), quads: &mut Vec<Quad>, ops: &mut Vec<Op>, anyway: bool) -> bool {
+    fn region(
+        &mut self,
+        frame: &Drawn,
+        d: &Rect,
+        (width, height): (u32, u32),
+        quads: &mut Vec<Quad>,
+        ops: &mut Vec<Op>,
+        anyway: bool,
+    ) -> bool {
         let scale = frame.window.scale;
         // Device pixels, no further than the edges.
         let pixels = |d: Rect| {
-            let (x, y) = (libm::floorf(d.x * scale).max(0.0) as u32, libm::floorf(d.y * scale).max(0.0) as u32);
-            let (r, b) = ((libm::ceilf(d.right() * scale) as u32).min(width), (libm::ceilf(d.bottom() * scale) as u32).min(height));
+            let (x, y) = (
+                libm::floorf(d.x * scale).max(0.0) as u32,
+                libm::floorf(d.y * scale).max(0.0) as u32,
+            );
+            let (r, b) = (
+                (libm::ceilf(d.right() * scale) as u32).min(width),
+                (libm::ceilf(d.bottom() * scale) as u32).min(height),
+            );
             (r > x && b > y).then(|| [x, y, r - x, b - y])
         };
         let Some(at) = pixels(*d) else { return true };
         ops.push(Op::Region(at));
         let mut from = quads.len() as u32;
         let page = at.map(|v| v as f32);
-        quads.push(Quad { rect: page, uv: [0.0; 4], color: [1.0; 4], clip: page, shape: [0.0, 0.0, 0.0, 2.0], bounds: [0.0, 0.0, width as f32, height as f32], extra: [0.0; 4], more: [0.0; 4] });
+        quads.push(Quad {
+            rect: page,
+            uv: [0.0; 4],
+            color: [1.0; 4],
+            clip: page,
+            shape: [0.0, 0.0, 0.0, 2.0],
+            bounds: [0.0, 0.0, width as f32, height as f32],
+            extra: [0.0; 4],
+            more: [0.0; 4],
+        });
         let near = d.grow(1.0);
         // What has been drawn so far goes ahead of whatever needs it.
-        let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| { if quads.len() as u32 > *from { ops.push(Op::Quads(*from..quads.len() as u32)) } *from = quads.len() as u32 };
+        let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
+            if quads.len() as u32 > *from {
+                ops.push(Op::Quads(*from..quads.len() as u32))
+            }
+            *from = quads.len() as u32
+        };
         // Where each begins, and what's behind it if that has been asked for.
         let mut open: Vec<Option<Opened>> = Vec::new();
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
         for (n, c) in frame.frame.cmds.iter().enumerate() {
-            let inside = c.whole.or(c.layer.as_ref().map(|_| c.bounds)).is_none_or(|w| w.intersect(*d).area() > 0.0);
+            let inside = c
+                .whole
+                .or(c.layer.as_ref().map(|_| c.bounds))
+                .is_none_or(|w| w.intersect(*d).area() > 0.0);
             match c.layer.as_deref().copied() {
                 Some(Layer::Open) => {
                     last = None;
                     let shows = inside && open.last().is_none_or(|o| o.is_some());
-                    open.push(shows.then(|| { flush(quads, ops, &mut from); let s = self.sheet(width, height); ops.push(Op::Open(s)); Opened { sheet: s, at: n, behind: None } }));
-                    continue
+                    open.push(shows.then(|| {
+                        flush(quads, ops, &mut from);
+                        let s = self.sheet(width, height);
+                        ops.push(Op::Open(s));
+                        Opened {
+                            sheet: s,
+                            at: n,
+                            behind: None,
+                        }
+                    }));
+                    continue;
                 }
                 Some(Layer::Mask(out)) => {
                     last = None;
                     if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
-                        if let Some(b) = behind { self.sheets[b].free = true }
+                        if let Some(b) = behind {
+                            self.sheets[b].free = true
+                        }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         // Wherever the mask has nothing, there's to be nothing.
-                        let uv = [page[0] / width as f32, page[1] / height as f32, page[2] / width as f32, page[3] / height as f32];
+                        let uv = [
+                            page[0] / width as f32,
+                            page[1] / height as f32,
+                            page[2] / width as f32,
+                            page[3] / height as f32,
+                        ];
                         ops.push(Op::Mask(quads.len() as u32));
-                        quads.push(Quad { rect: page, uv, color: [out as u8 as f32, 0.0, 0.0, 1.0], clip: page, shape: [0.0; 4], bounds: [0.0; 4], extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] });
+                        quads.push(Quad {
+                            rect: page,
+                            uv,
+                            color: [out as u8 as f32, 0.0, 0.0, 1.0],
+                            clip: page,
+                            shape: [0.0; 4],
+                            bounds: [0.0; 4],
+                            extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0],
+                            more: [0.0; 4],
+                        });
                         from = quads.len() as u32;
                     }
-                    continue
+                    continue;
                 }
                 Some(Layer::Close(blur)) => {
                     last = None;
                     if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
-                        if let Some(b) = behind { self.sheets[b].free = true }
+                        if let Some(b) = behind {
+                            self.sheets[b].free = true
+                        }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         let whole = c.whole.unwrap_or(c.bounds);
                         let Some(area) = pixels(whole) else { continue };
                         // All of the sheet as it is, there.
                         let (a, size) = (area.map(|v| v as f32), [width as f32, height as f32]);
-                        let plain = Quad { rect: a, uv: [a[0] / size[0], a[1] / size[1], a[2] / size[0], a[3] / size[1]], color: [1.0; 4], clip: a, shape: [0.0, 0.0, 0.0, 2.0], bounds: a, extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] };
-                        let mut all = Blurs { from: Some(sheet), steps: Vec::new() };
-                        let mut blurred = if blur.most() > 0.0 { self.haze(&mut all, area, [whole.x, whole.y, whole.w, whole.h].map(|v| v * scale), blur, scale) } else { alloc::vec![plain] };
-                        if !all.steps.is_empty() { ops.push(Op::Blur(all)) }
+                        let plain = Quad {
+                            rect: a,
+                            uv: [a[0] / size[0], a[1] / size[1], a[2] / size[0], a[3] / size[1]],
+                            color: [1.0; 4],
+                            clip: a,
+                            shape: [0.0, 0.0, 0.0, 2.0],
+                            bounds: a,
+                            extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0],
+                            more: [0.0; 4],
+                        };
+                        let mut all = Blurs {
+                            from: Some(sheet),
+                            steps: Vec::new(),
+                        };
+                        let mut blurred = if blur.most() > 0.0 {
+                            self.haze(
+                                &mut all,
+                                area,
+                                [whole.x, whole.y, whole.w, whole.h].map(|v| v * scale),
+                                blur,
+                                scale,
+                            )
+                        } else {
+                            alloc::vec![plain]
+                        };
+                        if !all.steps.is_empty() {
+                            ops.push(Op::Blur(all))
+                        }
                         // As it is, where there's hardly any.
                         if blurred.len() > 1 {
                             let first = blurred[0];
-                            blurred.insert(0, Quad { color: [-1e9, 0.0, first.color[1], 1.0], more: first.more, ..plain });
+                            blurred.insert(
+                                0,
+                                Quad {
+                                    color: [-1e9, 0.0, first.color[1], 1.0],
+                                    more: first.more,
+                                    ..plain
+                                },
+                            );
                         }
                         let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
                         for mut q in blurred {
-                            q.clip = [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)];
-                            q.bounds = [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())];
+                            q.clip = [
+                                snap(clip.shape.x),
+                                snap(clip.shape.y),
+                                snap(clip.shape.right()) - snap(clip.shape.x),
+                                snap(clip.shape.bottom()) - snap(clip.shape.y),
+                            ];
+                            q.bounds = [
+                                snap(clip.rect.x),
+                                snap(clip.rect.y),
+                                snap(clip.rect.right()),
+                                snap(clip.rect.bottom()),
+                            ];
                             (q.extra[0], q.color[3]) = (cut(&clip, scale), c.opacity);
                             quads.push(q);
                         }
                         self.sheets[sheet].free = true;
                     }
-                    continue
+                    continue;
                 }
                 Some(Layer::Pose(form, blur)) => {
                     last = None;
                     if let Some(Some(Opened { sheet, behind, .. })) = open.pop() {
-                        if let Some(b) = behind { self.sheets[b].free = true }
+                        if let Some(b) = behind {
+                            self.sheets[b].free = true
+                        }
                         flush(quads, ops, &mut from);
                         ops.push(Op::Close);
                         // A pixel more, so that its edges are smooth where it's turned.
-                        let Some(area) = pixels(c.bounds.grow(1.0 / scale)) else { continue };
+                        let Some(area) = pixels(c.bounds.grow(1.0 / scale)) else {
+                            continue;
+                        };
                         let a = area.map(|v| v as f32);
-                        let mut q = Quad { rect: a, uv: [a[0] / width as f32, a[1] / height as f32, a[2] / width as f32, a[3] / height as f32], color: [1.0; 4], clip: a, shape: [0.0; 4], bounds: a, extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0], more: [0.0; 4] };
+                        let mut q = Quad {
+                            rect: a,
+                            uv: [
+                                a[0] / width as f32,
+                                a[1] / height as f32,
+                                a[2] / width as f32,
+                                a[3] / height as f32,
+                            ],
+                            color: [1.0; 4],
+                            clip: a,
+                            shape: [0.0; 4],
+                            bounds: a,
+                            extra: [0.0, 0.0, (SHEETS + sheet as u32) as f32, 0.0],
+                            more: [0.0; 4],
+                        };
                         if blur > 0.0 {
-                            let mut all = Blurs { from: Some(sheet), steps: Vec::new() };
+                            let mut all = Blurs {
+                                from: Some(sheet),
+                                steps: Vec::new(),
+                            };
                             q = self.blur(&mut all, area, (blur * scale).max(0.4));
                             ops.push(Op::Blur(all))
                         }
                         let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
                         let form = form.scaled(scale);
                         quads.push(Quad {
-                            color: form.m, shape: [form.to[0], form.to[1], form.far[0], form.far[1]],
-                            clip: [snap(clip.shape.x), snap(clip.shape.y), snap(clip.shape.right()) - snap(clip.shape.x), snap(clip.shape.bottom()) - snap(clip.shape.y)],
-                            bounds: [snap(clip.rect.x), snap(clip.rect.y), snap(clip.rect.right()), snap(clip.rect.bottom())],
-                            extra: [cut(&clip, scale), if form.adds { 3.0 } else { 2.0 }, q.extra[2], 0.0], more: [c.opacity, 0.0, 0.0, 0.0], ..q
+                            color: form.m,
+                            shape: [form.to[0], form.to[1], form.far[0], form.far[1]],
+                            clip: [
+                                snap(clip.shape.x),
+                                snap(clip.shape.y),
+                                snap(clip.shape.right()) - snap(clip.shape.x),
+                                snap(clip.shape.bottom()) - snap(clip.shape.y),
+                            ],
+                            bounds: [
+                                snap(clip.rect.x),
+                                snap(clip.rect.y),
+                                snap(clip.rect.right()),
+                                snap(clip.rect.bottom()),
+                            ],
+                            extra: [cut(&clip, scale), if form.adds { 3.0 } else { 2.0 }, q.extra[2], 0.0],
+                            more: [c.opacity, 0.0, 0.0, 0.0],
+                            ..q
                         });
                         self.sheets[sheet].free = true;
                     }
-                    continue
+                    continue;
                 }
                 None => {}
             }
-            if open.last().is_some_and(|o| o.is_none()) || c.bounds.intersect(near).area() <= 0.0 { continue }
+            if open.last().is_some_and(|o| o.is_none()) || c.bounds.intersect(near).area() <= 0.0 {
+                continue;
+            }
             let mut behind = Vec::new();
-            if let Some(whole) = c.whole.filter(|_| inside) && let Some(area) = pixels(whole) && let Some((rect, blur)) = c.items.iter().find_map(Item::behind) {
+            if let Some(whole) = c.whole.filter(|_| inside)
+                && let Some(area) = pixels(whole)
+                && let Some((rect, blur)) = c.items.iter().find_map(Item::behind)
+            {
                 // Three more at most, each of which is halved as much or less.
-                let (sigma, room) = if blur.from == blur.to { (blur.most() * scale, area) } else { (0.0, [area[0], area[1], area[2] * 4, area[3]]) };
-                let joins = last.as_ref().is_some_and(|(i, since)| since.iter().all(|r| r.intersect(whole).area() <= 0.0) && matches!(&ops[*i], Op::Blur(all) if self.has_room(all, room, sigma)));
+                let (sigma, room) = if blur.from == blur.to {
+                    (blur.most() * scale, area)
+                } else {
+                    (0.0, [area[0], area[1], area[2] * 4, area[3]])
+                };
+                let joins = last.as_ref().is_some_and(|(i, since)| {
+                    since.iter().all(|r| r.intersect(whole).area() <= 0.0)
+                        && matches!(&ops[*i], Op::Blur(all) if self.has_room(all, room, sigma))
+                });
                 if !joins {
                     flush(quads, ops, &mut from);
                     let mut on = None;
                     if !open.is_empty() {
                         let sheets: Vec<(usize, usize)> = open.iter().flatten().map(|o| (o.sheet, o.at)).collect();
-                        let sheet = open.last().unwrap().as_ref().unwrap().behind.unwrap_or_else(|| self.sheet(width, height));
+                        let sheet = open
+                            .last()
+                            .unwrap()
+                            .as_ref()
+                            .unwrap()
+                            .behind
+                            .unwrap_or_else(|| self.sheet(width, height));
                         open.last_mut().unwrap().as_mut().unwrap().behind = Some(sheet);
                         // Everything as it would be before it's posed, from the closest to the frame itself.
-                        let (all, mut to, mut found) = ([0.0, 0.0, width as f32, height as f32], Some(STILL), Vec::new());
+                        let (all, mut to, mut found) =
+                            ([0.0, 0.0, width as f32, height as f32], Some(STILL), Vec::new());
                         for i in (0..=sheets.len()).rev() {
                             let Some(f) = to else { break };
-                            let of = if i > 0 { (SHEETS + sheets[i - 1].0 as u32) as f32 } else { 0.0 };
-                            found.push(Quad { rect: all, uv: [0.0, 0.0, 1.0, 1.0], color: f.m, clip: all, shape: [f.to[0], f.to[1], f.far[0], f.far[1]], bounds: all, extra: [0.0, 2.0, of, 0.0], more: [1.0, 0.0, 0.0, 0.0] });
-                            if i > 0 { to = ending(&frame.frame.cmds, sheets[i - 1].1).scaled(scale).undo().map(|u| u.then(&f)) }
+                            let of = if i > 0 {
+                                (SHEETS + sheets[i - 1].0 as u32) as f32
+                            } else {
+                                0.0
+                            };
+                            found.push(Quad {
+                                rect: all,
+                                uv: [0.0, 0.0, 1.0, 1.0],
+                                color: f.m,
+                                clip: all,
+                                shape: [f.to[0], f.to[1], f.far[0], f.far[1]],
+                                bounds: all,
+                                extra: [0.0, 2.0, of, 0.0],
+                                more: [1.0, 0.0, 0.0, 0.0],
+                            });
+                            if i > 0 {
+                                to = ending(&frame.frame.cmds, sheets[i - 1].1)
+                                    .scaled(scale)
+                                    .undo()
+                                    .map(|u| u.then(&f))
+                            }
                         }
                         let first = quads.len() as u32;
                         quads.extend(found.into_iter().rev());
@@ -742,18 +1801,34 @@ impl Gpu {
                         on = Some(sheet);
                     }
                     last = Some((ops.len(), Vec::new()));
-                    ops.push(Op::Blur(Blurs { from: on, steps: Vec::new() }));
-                } else if let Some(i) = last.as_ref().unwrap().0.checked_sub(1) && let Op::Behind(.., a) = &mut ops[i] {
+                    ops.push(Op::Blur(Blurs {
+                        from: on,
+                        steps: Vec::new(),
+                    }));
+                } else if let Some(i) = last.as_ref().unwrap().0.checked_sub(1)
+                    && let Op::Behind(.., a) = &mut ops[i]
+                {
                     let (x, y) = (a[0].min(area[0]), a[1].min(area[1]));
-                    *a = [x, y, (a[0] + a[2]).max(area[0] + area[2]) - x, (a[1] + a[3]).max(area[1] + area[3]) - y];
+                    *a = [
+                        x,
+                        y,
+                        (a[0] + a[2]).max(area[0] + area[2]) - x,
+                        (a[1] + a[3]).max(area[1] + area[3]) - y,
+                    ];
                 }
-                let Op::Blur(all) = &mut ops[last.as_ref().unwrap().0] else { unreachable!() };
+                let Op::Blur(all) = &mut ops[last.as_ref().unwrap().0] else {
+                    unreachable!()
+                };
                 let r = rect.at(c.x, c.y);
                 behind = self.haze(all, area, [r.x, r.y, r.w, r.h].map(|v| v * scale), blur, scale);
             }
             // A few pixels more, as a frame's edge is a pixel's.
-            if let Some((_, since)) = &mut last { since.push(c.bounds.grow(1.0)) }
-            if !self.encode(c, scale, &behind, quads) && !anyway { return false }
+            if let Some((_, since)) = &mut last {
+                since.push(c.bounds.grow(1.0))
+            }
+            if !self.encode(c, scale, &behind, quads) && !anyway {
+                return false;
+            }
         }
         flush(quads, ops, &mut from);
         true
@@ -764,35 +1839,80 @@ impl Gpu {
         let target = self.target.as_ref().unwrap();
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
-        let whole = ops.iter().any(|o| matches!(o, Op::Behind(..)) || matches!(o, Op::Blur(b) if b.from.is_none())).then(|| self.binding(&view));
+        let whole = ops
+            .iter()
+            .any(|o| matches!(o, Op::Behind(..)) || matches!(o, Op::Blur(b) if b.from.is_none()))
+            .then(|| self.binding(&view));
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let begin = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool, pipeline: &wgpu::RenderPipeline| {
-            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
-                ..Default::default()
-            }).forget_lifetime();
+        let begin = |encoder: &mut wgpu::CommandEncoder,
+                     view: &wgpu::TextureView,
+                     clear: bool,
+                     pipeline: &wgpu::RenderPipeline| {
+            let load = if clear {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, self.quads.slice(..));
             pass
         };
-        let (mut region, mut open, mut pass): ([u32; 4], Vec<usize>, Option<wgpu::RenderPass>) = ([0; 4], Vec::new(), None);
+        let (mut region, mut open, mut pass): ([u32; 4], Vec<usize>, Option<wgpu::RenderPass>) =
+            ([0; 4], Vec::new(), None);
         let mut at = all;
         for op in ops {
             match op {
-                Op::Region(at) => { region = *at; if let Some(p) = &mut pass { p.set_scissor_rect(at[0], at[1], at[2], at[3]) } }
-                Op::Open(sheet) => { drop(pass.take()); open.push(*sheet); drop(begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pipeline)) }
-                Op::Close => { drop(pass.take()); open.pop(); }
+                Op::Region(at) => {
+                    region = *at;
+                    if let Some(p) = &mut pass {
+                        p.set_scissor_rect(at[0], at[1], at[2], at[3])
+                    }
+                }
+                Op::Open(sheet) => {
+                    drop(pass.take());
+                    open.push(*sheet);
+                    drop(begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pipeline))
+                }
+                Op::Close => {
+                    drop(pass.take());
+                    open.pop();
+                }
                 Op::Mask(quad) => {
                     drop(pass.take());
-                    let mut p = begin(&mut encoder, open.last().map_or(&view, |s| &self.sheets[*s].view), false, self.mask.as_ref().unwrap());
+                    let mut p = begin(
+                        &mut encoder,
+                        open.last().map_or(&view, |s| &self.sheets[*s].view),
+                        false,
+                        self.mask.as_ref().unwrap(),
+                    );
                     p.set_scissor_rect(region[0], region[1], region[2], region[3]);
-                    p.set_bind_group(0, &self.sheets[(quads[*quad as usize].extra[2] as u32 - SHEETS) as usize].bind, &[]);
+                    p.set_bind_group(
+                        0,
+                        &self.sheets[(quads[*quad as usize].extra[2] as u32 - SHEETS) as usize].bind,
+                        &[],
+                    );
                     p.draw(0..4, *quad..quad + 1);
                 }
                 Op::Blur(b) => {
                     drop(pass.take());
-                    let mut of = match b.from.or(open.last().copied()) { Some(s) => &self.sheets[s].bind, None => whole.as_ref().unwrap() };
+                    let mut of = match b.from.or(open.last().copied()) {
+                        Some(s) => &self.sheets[s].bind,
+                        None => whole.as_ref().unwrap(),
+                    };
                     for s in &b.steps {
                         let mut p = begin(&mut encoder, &self.sheets[s.sheet].view, true, &self.step);
                         p.set_bind_group(0, of, &[]);
@@ -803,28 +1923,60 @@ impl Gpu {
                 }
                 Op::Behind(sheet, of, area) => {
                     drop(pass.take());
-                    let mut p = begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pose.as_ref().unwrap()[0]);
+                    let mut p = begin(
+                        &mut encoder,
+                        &self.sheets[*sheet].view,
+                        true,
+                        &self.pose.as_ref().unwrap()[0],
+                    );
                     p.set_scissor_rect(area[0], area[1], area[2], area[3]);
                     for i in of.clone() {
                         let id = quads[i as usize].extra[2] as u32;
-                        p.set_bind_group(0, if id >= SHEETS { &self.sheets[(id - SHEETS) as usize].bind } else { whole.as_ref().unwrap() }, &[]);
+                        p.set_bind_group(
+                            0,
+                            if id >= SHEETS {
+                                &self.sheets[(id - SHEETS) as usize].bind
+                            } else {
+                                whole.as_ref().unwrap()
+                            },
+                            &[],
+                        );
                         p.draw(0..4, i..i + 1);
                     }
                 }
                 Op::Quads(range) => {
                     let p = pass.get_or_insert_with(|| {
-                        let mut p = begin(&mut encoder, open.last().map_or(&view, |s| &self.sheets[*s].view), false, &self.pipeline);
+                        let mut p = begin(
+                            &mut encoder,
+                            open.last().map_or(&view, |s| &self.sheets[*s].view),
+                            false,
+                            &self.pipeline,
+                        );
                         p.set_scissor_rect(region[0], region[1], region[2], region[3]);
                         p
                     });
                     // One draw, unless there are pictures to change textures for.
                     let mut from = range.start;
-                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| a.extra[2] == b.extra[2] && a.is_glass() == b.is_glass() && (a.extra[1] == b.extra[1] || !a.poses() && !b.poses())) {
+                    for run in quads[range.start as usize..range.end as usize].chunk_by(|a, b| {
+                        a.extra[2] == b.extra[2]
+                            && a.is_glass() == b.is_glass()
+                            && (a.extra[1] == b.extra[1] || !a.poses() && !b.poses())
+                    }) {
                         let id = run[0].extra[2] as u32;
-                        let bind = if id >= SHEETS { &self.sheets[(id - SHEETS) as usize].bind } else { self.pictures.get(&id).unwrap_or(&self.bind) };
+                        let bind = if id >= SHEETS {
+                            &self.sheets[(id - SHEETS) as usize].bind
+                        } else {
+                            self.pictures.get(&id).unwrap_or(&self.bind)
+                        };
                         match &self.lens {
-                            Some(l) if run[0].is_glass() => { p.set_pipeline(&l.pipeline); p.set_bind_group(1, &l.bind, &[]) }
-                            _ => p.set_pipeline(match &self.pose { Some(p) if run[0].poses() => &p[(run[0].extra[1] > 2.0) as usize], _ => &self.pipeline }),
+                            Some(l) if run[0].is_glass() => {
+                                p.set_pipeline(&l.pipeline);
+                                p.set_bind_group(1, &l.bind, &[])
+                            }
+                            _ => p.set_pipeline(match &self.pose {
+                                Some(p) if run[0].poses() => &p[(run[0].extra[1] > 2.0) as usize],
+                                _ => &self.pipeline,
+                            }),
                         }
                         p.set_bind_group(0, bind, &[]);
                         p.draw(0..4, from..from + run.len() as u32);

@@ -1,22 +1,40 @@
 #![cfg(feature = "headless")]
 //! Loops in grids and in layouts of one's own only build what's near the view too.
-use oi_ui::{stage::Event, grid::{Ask, Axis, Cell, Room}, headless::Harness, prelude::*};
+use oi_ui::{
+    grid::{Ask, Axis, Cell, Room},
+    headless::Harness,
+    prelude::*,
+    stage::Event,
+};
 
 /// Every child in the shortest column so far.
 fn masonry(ask: &Ask) -> Vec<Cell> {
     let n = 3;
-    let w = if let Room::Of(w) = ask.room && ask.axis == Axis::X { w } else { ask.width };
+    let w = if let Room::Of(w) = ask.room
+        && ask.axis == Axis::X
+    {
+        w
+    } else {
+        ask.width
+    };
     let w = (w - ask.gap * (n - 1) as f32) / n as f32;
-    if ask.axis == Axis::X { return ask.kids.iter().map(|_| Cell::new(0.0, w)).collect() }
+    if ask.axis == Axis::X {
+        return ask.kids.iter().map(|_| Cell::new(0.0, w)).collect();
+    }
     let mut ends = vec![0.0; n];
-    ask.kids.iter().map(|k| {
-        let c = (0..n).min_by(|a, b| f32::total_cmp(&ends[*a], &ends[*b])).unwrap();
-        let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
-        ends[c] += cell.size + ask.gap;
-        cell
-    }).collect()
+    ask.kids
+        .iter()
+        .map(|k| {
+            let c = (0..n).min_by(|a, b| f32::total_cmp(&ends[*a], &ends[*b])).unwrap();
+            let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
+            ends[c] += cell.size + ask.gap;
+            cell
+        })
+        .collect()
 }
-fn tall(i: i32) -> f32 { 10.0 + (i * 7919 % 13) as f32 }
+fn tall(i: i32) -> f32 {
+    10.0 + (i * 7919 % 13) as f32
+}
 
 ui! {
     Tile(i: i32) =
@@ -43,30 +61,77 @@ ui! {
 fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
     let out = std::rc::Rc::new(std::cell::Cell::new(None));
     let to = out.clone();
-    let h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| to.set(Some(make())));
+    let h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 400.0,
+            ..Default::default()
+        },
+        move |_| to.set(Some(make())),
+    );
     (h, out.get().unwrap())
 }
-macro_rules! scene { ($c:ident, $n:expr) => { app(move || { let items = Signal::new((0..$n).collect::<Vec<i32>>()); oi_ui::element::component($c::props().items(items)); items }) } }
+macro_rules! scene {
+    ($c:ident, $n:expr) => {
+        app(move || {
+            let items = Signal::new((0..$n).collect::<Vec<i32>>());
+            oi_ui::element::component($c::props().items(items));
+            items
+        })
+    };
+}
 /// Tiles there are elements for: which, and where on the page.
 fn built(h: &Harness) -> Vec<(i32, [i32; 4])> {
-    let mut all: Vec<_> = h.stage.elements().iter().filter_map(|e| {
-        let i = e.style.label()?.get().strip_prefix("tile ")?.split(' ').next()?.parse().ok()?;
-        let r = h.stage.locate(e);
-        Some((i, [r.x, r.y, r.w, r.h].map(|v| v.round() as i32)))
-    }).collect();
+    let mut all: Vec<_> = h
+        .stage
+        .elements()
+        .iter()
+        .filter_map(|e| {
+            let i = e
+                .style
+                .label()?
+                .get()
+                .strip_prefix("tile ")?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()?;
+            let r = h.stage.locate(e);
+            Some((i, [r.x, r.y, r.w, r.h].map(|v| v.round() as i32)))
+        })
+        .collect();
     all.sort();
     all
 }
-fn shows(h: &Harness) -> Vec<(i32, [i32; 4])> { built(h).into_iter().filter(|b| b.1[1] < 400 && b.1[1] + b.1[3] > 0).collect() }
-fn wheel(h: &mut Harness, dy: f32) { h.send(Event::Wheel { x: 100.0, y: 60.0, dx: 0.0, dy }) }
+fn shows(h: &Harness) -> Vec<(i32, [i32; 4])> {
+    built(h)
+        .into_iter()
+        .filter(|b| b.1[1] < 400 && b.1[1] + b.1[3] > 0)
+        .collect()
+}
+fn wheel(h: &mut Harness, dy: f32) {
+    h.send(Event::Wheel {
+        x: 100.0,
+        y: 60.0,
+        dx: 0.0,
+        dy,
+    })
+}
 
 /// What's in view is what would be if everything was there.
 #[track_caller]
-fn same(a: &Harness, b: &Harness) { assert_eq!(shows(a), shows(b)) }
+fn same(a: &Harness, b: &Harness) {
+    assert_eq!(shows(a), shows(b))
+}
 
 #[test]
 fn only_those_near_are_built() {
-    for (mut h, items) in [scene!(Wall, 5000), scene!(Known, 5000), scene!(Gallery, 5000), scene!(Even, 5000)] {
+    for (mut h, items) in [
+        scene!(Wall, 5000),
+        scene!(Known, 5000),
+        scene!(Gallery, 5000),
+        scene!(Even, 5000),
+    ] {
         let n = built(&h).len();
         assert!(n > 12 && n < 80, "{n}");
         for _ in 0..30 {
@@ -94,21 +159,37 @@ fn they_are_where_they_would_be() {
     assert_eq!(built(&all).len(), 300);
     for _ in 0..20 {
         same(&h, &all);
-        for h in [&mut h, &mut all] { wheel(h, 260.0) }
+        for h in [&mut h, &mut all] {
+            wheel(h, 260.0)
+        }
     }
-    for _ in 0..8 { for h in [&mut h, &mut all] { wheel(h, -700.0) } same(&h, &all); }
+    for _ in 0..8 {
+        for h in [&mut h, &mut all] {
+            wheel(h, -700.0)
+        }
+        same(&h, &all);
+    }
 }
 
 #[test]
 fn what_is_in_view_stays_when_there_are_more_above() {
     for (mut h, items) in [scene!(Known, 1000), scene!(Even, 999)] {
-        for _ in 0..10 { wheel(&mut h, 300.0) }
+        for _ in 0..10 {
+            wheel(&mut h, 300.0)
+        }
         let was = shows(&h);
         // Three more on top, so each is in the column it was in only if they're even, but none moves up or down much.
-        items.update(|i| { for n in 0..3 { i.insert(0, -1 - n) } });
+        items.update(|i| {
+            for n in 0..3 {
+                i.insert(0, -1 - n)
+            }
+        });
         h.wait(20.0);
         let now = shows(&h);
-        let kept = was.iter().filter(|w| now.iter().any(|n| n.0 == w.0 && (n.1[1] - w.1[1]).abs() <= 60)).count();
+        let kept = was
+            .iter()
+            .filter(|w| now.iter().any(|n| n.0 == w.0 && (n.1[1] - w.1[1]).abs() <= 60))
+            .count();
         assert!(kept * 10 >= was.len() * 8, "{was:?}\n{now:?}");
         assert!(built(&h).len() < 140);
     }
@@ -119,16 +200,29 @@ fn rows_keep_what_was_done_to_them() {
     let (mut h, _) = scene!(Wall, 1000);
     h.click("tile 4 0");
     assert!(h.find("tile 4 1").is_some());
-    for _ in 0..12 { wheel(&mut h, 600.0) }
+    for _ in 0..12 {
+        wheel(&mut h, 600.0)
+    }
     assert!(!built(&h).iter().any(|b| b.0 == 3) && built(&h).iter().any(|b| b.0 == 4));
-    for _ in 0..14 { wheel(&mut h, -600.0) }
+    for _ in 0..14 {
+        wheel(&mut h, -600.0)
+    }
     assert!(h.find("tile 4 1").is_some() && h.find("tile 3 0").is_some());
 }
 
 #[test]
 fn it_follows_the_width() {
-    let (mut h, w) = app(|| { let (items, w) = (Signal::new((0..3000).collect::<Vec<i32>>()), Signal::new(Num(90.0))); oi_ui::element::component(Gallery::props().items(items).w(w)); w });
-    let columns = |h: &Harness| { let mut x: Vec<_> = shows(h).iter().map(|b| b.1[0]).collect(); x.sort(); x.dedup(); x.len() };
+    let (mut h, w) = app(|| {
+        let (items, w) = (Signal::new((0..3000).collect::<Vec<i32>>()), Signal::new(Num(90.0)));
+        oi_ui::element::component(Gallery::props().items(items).w(w));
+        w
+    });
+    let columns = |h: &Harness| {
+        let mut x: Vec<_> = shows(h).iter().map(|b| b.1[0]).collect();
+        x.sort();
+        x.dedup();
+        x.len()
+    };
     assert_eq!(columns(&h), 4);
     wheel(&mut h, 900.0);
     w.set(Num(45.0));
@@ -148,7 +242,9 @@ fn all_are_built_when_the_layout_needs_them() {
 #[test]
 fn the_end_can_be_reached() {
     for (mut h, _) in [scene!(Wall, 2000), scene!(Known, 2000), scene!(Gallery, 2000)] {
-        for _ in 0..3 { wheel(&mut h, 1e7) }
+        for _ in 0..3 {
+            wheel(&mut h, 1e7)
+        }
         let s = shows(&h);
         assert!(s.iter().any(|b| b.0 == 1999), "{s:?}");
         let end = s.iter().map(|b| b.1[1] + b.1[3]).max().unwrap();
@@ -161,21 +257,44 @@ fn the_end_can_be_reached() {
 fn it_is_as_if_all_were_there() {
     for seed in 1..12u32 {
         let mut x = seed.wrapping_mul(0x9e37_79b9);
-        let mut below = |n: u32| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x % n };
-        let mut both = [false, true].map(|all| app(move || {
-            let (items, w) = (Signal::new((0..400).collect::<Vec<i32>>()), Signal::new(Num(90.0)));
-            oi_ui::element::component(Late::props().items(items).w(w).all(Signal::new(all)));
-            (items, w)
-        }));
+        let mut below = |n: u32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x % n
+        };
+        let mut both = [false, true].map(|all| {
+            app(move || {
+                let (items, w) = (Signal::new((0..400).collect::<Vec<i32>>()), Signal::new(Num(90.0)));
+                oi_ui::element::component(Late::props().items(items).w(w).all(Signal::new(all)));
+                (items, w)
+            })
+        });
         let mut new = 400;
         for step in 0..60 {
             let (what, a, b) = (below(8), below(1000) as usize, below(9) as usize);
             new += 10;
             for (h, (items, w)) in &mut both {
                 match what {
-                    0 => items.update(|i| for n in 0..b { i.insert(a % (i.len() + 1), new + n as i32) }),
-                    1 => items.update(|i| for _ in 0..b { if !i.is_empty() { i.remove(a % i.len()); } }),
-                    2 => items.update(|i| if !i.is_empty() { let n = i.len(); let v = i.remove(a % n); i.insert((a * 7) % n, v) }),
+                    0 => items.update(|i| {
+                        for n in 0..b {
+                            i.insert(a % (i.len() + 1), new + n as i32)
+                        }
+                    }),
+                    1 => items.update(|i| {
+                        for _ in 0..b {
+                            if !i.is_empty() {
+                                i.remove(a % i.len());
+                            }
+                        }
+                    }),
+                    2 => items.update(|i| {
+                        if !i.is_empty() {
+                            let n = i.len();
+                            let v = i.remove(a % n);
+                            i.insert((a * 7) % n, v)
+                        }
+                    }),
                     3 => w.set(Num(40.0 + (a % 50) as f32)),
                     4 => wheel(h, a as f32 * 20.0 - 10_000.0),
                     _ => wheel(h, a as f32 - 400.0),
@@ -184,10 +303,30 @@ fn it_is_as_if_all_were_there() {
             }
             let (some, all) = (built(&both[0].0), built(&both[1].0));
             let all: std::collections::BTreeMap<_, _> = all.into_iter().collect();
-            let Some(first) = some.first() else { assert!(all.is_empty()); continue };
+            let Some(first) = some.first() else {
+                assert!(all.is_empty());
+                continue;
+            };
             let by = all[&first.0][1] - first.1[1];
-            for (i, r) in &some { let o = all[i]; assert!(o[0].abs_diff(r[0]) < 2 && o[2].abs_diff(r[2]) < 2 && o[3].abs_diff(r[3]) < 2 && (o[1] - r[1] - by).abs() < 3, "{seed} {step} {what}: {i} at {r:?} rather than {o:?}, {by} off") }
-            for (i, o) in &all { let y = o[1] - by; if y < 398 && y + o[3] > 2 { assert!(some.iter().any(|s| s.0 == *i), "{seed} {step} {what}: {i} is missing at {y}") } }
+            for (i, r) in &some {
+                let o = all[i];
+                assert!(
+                    o[0].abs_diff(r[0]) < 2
+                        && o[2].abs_diff(r[2]) < 2
+                        && o[3].abs_diff(r[3]) < 2
+                        && (o[1] - r[1] - by).abs() < 3,
+                    "{seed} {step} {what}: {i} at {r:?} rather than {o:?}, {by} off"
+                )
+            }
+            for (i, o) in &all {
+                let y = o[1] - by;
+                if y < 398 && y + o[3] > 2 {
+                    assert!(
+                        some.iter().any(|s| s.0 == *i),
+                        "{seed} {step} {what}: {i} is missing at {y}"
+                    )
+                }
+            }
             assert!(some.len() < 160, "{}", some.len());
         }
     }
@@ -199,11 +338,24 @@ ui! {
 
 #[test]
 fn one_can_be_asked_for_and_tab_gets_to_all() {
-    let (mut h, to) = app(|| { let (items, to) = (Signal::new((0..3000).collect::<Vec<i32>>()), Signal::new(None)); oi_ui::element::component(Asked::props().items(items).to(to)); to });
+    let (mut h, to) = app(|| {
+        let (items, to) = (Signal::new((0..3000).collect::<Vec<i32>>()), Signal::new(None));
+        oi_ui::element::component(Asked::props().items(items).to(to));
+        to
+    });
     to.set(Some(2500));
     h.wait(20.0);
-    assert!(shows(&h).iter().any(|b| b.0 == 2500 && b.1[1] >= 0 && b.1[1] + b.1[3] <= 400), "{:?}", shows(&h));
+    assert!(
+        shows(&h)
+            .iter()
+            .any(|b| b.0 == 2500 && b.1[1] >= 0 && b.1[1] + b.1[3] <= 400),
+        "{:?}",
+        shows(&h)
+    );
     assert!(built(&h).len() < 140);
     let (mut h, _) = scene!(Wall, 120);
-    for i in 0..120 { h.key("Tab"); assert!(h.get(&format!("tile {i} 0")).focused) }
+    for i in 0..120 {
+        h.key("Tab");
+        assert!(h.get(&format!("tile {i} 0")).focused)
+    }
 }

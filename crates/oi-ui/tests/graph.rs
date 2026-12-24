@@ -7,7 +7,10 @@ fn derived_values_are_lazy_memoized_and_writable() {
     root(|| {
         let (count, runs) = (Signal::new(1), Rc::new(Cell::new(0)));
         let r = runs.clone();
-        let double = Signal::derive(move || { r.set(r.get() + 1); count.get() * 2 });
+        let double = Signal::derive(move || {
+            r.set(r.get() + 1);
+            count.get() * 2
+        });
         assert_eq!(runs.get(), 0, "nothing runs until it's read");
         assert_eq!((double.get(), double.get(), runs.get()), (2, 2, 1));
         double.set(99);
@@ -21,10 +24,16 @@ fn derived_values_are_lazy_memoized_and_writable() {
 fn a_diamond_evaluates_each_node_once_and_unchanged_results_stop_there() {
     root(|| {
         let a = Signal::new(1);
-        let (b, c) = (Signal::derive(move || a.get() % 2), Signal::derive(move || a.get() / 10));
+        let (b, c) = (
+            Signal::derive(move || a.get() % 2),
+            Signal::derive(move || a.get() / 10),
+        );
         let runs = Rc::new(Cell::new(0));
         let r = runs.clone();
-        let d = Signal::derive(move || { r.set(r.get() + 1); b.get() + c.get() });
+        let d = Signal::derive(move || {
+            r.set(r.get() + 1);
+            b.get() + c.get()
+        });
         d.get();
         a.set(3);
         assert_eq!((d.get(), runs.get()), (1, 1), "neither input changed, so d didn't run");
@@ -36,18 +45,30 @@ fn a_diamond_evaluates_each_node_once_and_unchanged_results_stop_there() {
 #[test]
 fn fields_wake_only_their_own_readers() {
     #[derive(Clone, PartialEq)]
-    struct User { name: String, age: u32 }
+    struct User {
+        name: String,
+        age: u32,
+    }
     root(|| {
-        let u = Signal::new(User { name: "Ada".into(), age: 36 });
+        let u = Signal::new(User {
+            name: "Ada".into(),
+            age: 36,
+        });
         let runs = Rc::new(Cell::new(0));
         let r = runs.clone();
         let name = u.at("name", |u| &u.name, |u| &mut u.name);
-        let shout = Signal::derive(move || { r.set(r.get() + 1); name.get().to_uppercase() });
+        let shout = Signal::derive(move || {
+            r.set(r.get() + 1);
+            name.get().to_uppercase()
+        });
         shout.get();
         u.at("age", |u| &u.age, |u| &mut u.age).set(37);
         assert_eq!((shout.get().as_str(), runs.get()), ("ADA", 1));
         name.set("Grace".into());
-        assert_eq!((shout.get().as_str(), u.get().name.as_str(), u.get().age), ("GRACE", "Grace", 37));
+        assert_eq!(
+            (shout.get().as_str(), u.get().name.as_str(), u.get().age),
+            ("GRACE", "Grace", 37)
+        );
     });
 }
 
@@ -57,7 +78,10 @@ fn editing_an_item_leaves_the_list_alone() {
         let list = List::from([1, 2, 3]);
         let runs = Rc::new(Cell::new(0));
         let r = runs.clone();
-        let len = Signal::derive(move || { r.set(r.get() + 1); list.len() });
+        let len = Signal::derive(move || {
+            r.set(r.get() + 1);
+            list.len()
+        });
         let odd = Signal::derive(move || list.filter(|v| v % 2 == 1));
         assert_eq!((len.get(), odd.get().snapshot()), (3, vec![1, 3]));
         list.signals()[0].set(4);
@@ -74,9 +98,18 @@ fn disposing_a_scope_ends_its_effects_and_frees_its_signals() {
     let (scope, a, runs) = (Scope::new(), root(|| Signal::new(0)), Rc::new(Cell::new(0)));
     let (r, cleaned) = (runs.clone(), Rc::new(Cell::new(false)));
     let c = cleaned.clone();
-    scope.run(|| { effect(move || { a.get(); r.set(r.get() + 1) }); on_cleanup(move || c.set(true)) });
+    scope.run(|| {
+        effect(move || {
+            a.get();
+            r.set(r.get() + 1)
+        });
+        on_cleanup(move || c.set(true))
+    });
     a.set(1);
-    batch(|| { a.set(2); a.set(3) });
+    batch(|| {
+        a.set(2);
+        a.set(3)
+    });
     assert_eq!(runs.get(), 3, "one run at first, one per write or batch");
     scope.dispose();
     a.set(4);
@@ -96,7 +129,11 @@ fn reading_a_disposed_signal_says_so() {
 fn an_effect_that_writes_what_it_read_runs_until_it_settles() {
     root(|| {
         let c = Signal::new(0);
-        effect(move || if c.get() < 5 { c.set(c.get() + 1) });
+        effect(move || {
+            if c.get() < 5 {
+                c.set(c.get() + 1)
+            }
+        });
         assert_eq!(c.get(), 5);
     });
 }
@@ -107,10 +144,17 @@ fn writing_the_same_value_is_not_a_change() {
         let (a, runs) = (Signal::new(1), Rc::new(Cell::new(0)));
         let double = Signal::derive(move || a.get() * 2);
         let r = runs.clone();
-        effect(move || { a.get(); r.set(r.get() + 1) });
+        effect(move || {
+            a.get();
+            r.set(r.get() + 1)
+        });
         double.set(99);
         a.set(1);
-        assert_eq!((runs.get(), double.get()), (1, 99), "an override lasts until a dependency changes");
+        assert_eq!(
+            (runs.get(), double.get()),
+            (1, 99),
+            "an override lasts until a dependency changes"
+        );
         a.set(2);
         assert_eq!((runs.get(), double.get()), (2, 4));
     });

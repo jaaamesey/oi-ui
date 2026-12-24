@@ -51,9 +51,24 @@ ui! {
     Ring() = <v w=25 h=25><stroke w=3 from=0.0 sweep=0.25 color="#ff0000" /></>
 }
 
-fn open(w: f32, h: f32, scale: f32, app: impl FnOnce() + 'static) -> Harness { Harness::new(Window { w, h, scale, ..Default::default() }, move |_| app()) }
-fn at(p: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] { let i = ((y * p.0 + x) * 4) as usize; [p.2[i], p.2[i + 1], p.2[i + 2]] }
-fn near(a: [u8; 3], b: [u8; 3]) { assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 26), "{a:?}, not {b:?}") }
+fn open(w: f32, h: f32, scale: f32, app: impl FnOnce() + 'static) -> Harness {
+    Harness::new(
+        Window {
+            w,
+            h,
+            scale,
+            ..Default::default()
+        },
+        move |_| app(),
+    )
+}
+fn at(p: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * p.0 + x) * 4) as usize;
+    [p.2[i], p.2[i + 1], p.2[i + 2]]
+}
+fn near(a: [u8; 3], b: [u8; 3]) {
+    assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 26), "{a:?}, not {b:?}")
+}
 
 #[test]
 fn gradients_go_where_they_say() {
@@ -84,11 +99,19 @@ fn glass_runs_together_and_blur_fades() {
     let p = open(100.0, 200.0, 1.0, || oi_ui::__component(Near::props())).pixels();
     let row = |y: u32| (0..100).map(|x| at(&p, x, y)).collect::<Vec<_>>();
     // Between the two, where neither is.
-    assert!(row(20)[26] != [255; 3] && row(20)[70] == [255; 3], "{:?} {:?}", row(20)[26], row(20)[70]);
+    assert!(
+        row(20)[26] != [255; 3] && row(20)[70] == [255; 3],
+        "{:?} {:?}",
+        row(20)[26],
+        row(20)[70]
+    );
     // How sharp a line is.
     let sharp = |y: u32| row(y).windows(2).map(|w| w[0][0].abs_diff(w[1][0])).max().unwrap();
     let all = [102, 120, 138, 156, 178].map(sharp);
-    assert!(all.windows(2).all(|w| w[0] < w[1]) && all[0] < 30 && all[4] > 200, "{all:?}");
+    assert!(
+        all.windows(2).all(|w| w[0] < w[1]) && all[0] < 30 && all[4] > 200,
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -99,7 +122,10 @@ fn a_mask_cuts_what_its_in() {
     near(at(&p, 60, 20), [255, 255, 255]);
     near(at(&p, 20, 60), [255, 255, 255]);
     let faded = [2, 50, 98].map(|x| at(&p, x, 150)[1]);
-    assert!(faded[0] < 10 && faded[1].abs_diff(128) < 26 && faded[2] > 245, "{faded:?}");
+    assert!(
+        faded[0] < 10 && faded[1].abs_diff(128) < 26 && faded[2] > 245,
+        "{faded:?}"
+    );
     near(at(&p, 20, 220), [255, 255, 255]);
     near(at(&p, 60, 210), [0, 0, 255]);
     near(at(&p, 60, 260), [255, 0, 0]);
@@ -123,19 +149,34 @@ fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
         let first = h.pixels();
         let px = |x: f32, y: f32| at(&first, (x * scale) as u32, (y * scale) as u32);
         let glass = px(150.0, 150.0);
-        assert!(glass[0] > 100 && glass[2] > 100 && glass[0] < 255 && glass[2] < 255, "red and blue run into each other behind glass: {glass:?}");
+        assert!(
+            glass[0] > 100 && glass[2] > 100 && glass[0] < 255 && glass[2] < 255,
+            "red and blue run into each other behind glass: {glass:?}"
+        );
         near(px(20.0, 250.0), [255, 0, 0]);
         let (over, edge, under) = (px(350.0, 205.0), px(350.0, 239.0), px(350.0, 275.0));
-        assert!(over[0] < edge[0] && edge[0] < under[0], "a blurred edge is soft: {over:?} {edge:?} {under:?}");
+        assert!(
+            over[0] < edge[0] && edge[0] < under[0],
+            "a blurred edge is soft: {over:?} {edge:?} {under:?}"
+        );
         for i in 1..14 {
-            if i % 5 == 0 { on.set(i % 2 == 0) }
+            if i % 5 == 0 {
+                on.set(i % 2 == 0)
+            }
             x.set(i as f32 * 5.0);
             h.wait(16.0);
             let parts = h.pixels();
             h.stage.redraw();
             h.wait(16.0);
             let whole = h.pixels();
-            let off = parts.2.iter().zip(&whole.2).enumerate().filter(|(_, (a, b))| a.abs_diff(**b) > 1).map(|(i, _)| (i as u32 / 4 % parts.0, i as u32 / 4 / parts.0)).next();
+            let off = parts
+                .2
+                .iter()
+                .zip(&whole.2)
+                .enumerate()
+                .filter(|(_, (a, b))| a.abs_diff(**b) > 1)
+                .map(|(i, _)| (i as u32 / 4 % parts.0, i as u32 / 4 / parts.0))
+                .next();
             assert_eq!(off, None, "at {i}, scale {scale}");
         }
     }
@@ -161,7 +202,9 @@ ui! {
 #[test]
 fn moving_takes_no_walk() {
     let (x, on) = (Signal::new(0.0f32), Signal::new(false));
-    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Movers::props().n(5usize).x(x).on(on).up(0.0f32)));
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(Movers::props().n(5usize).x(x).on(on).up(0.0f32))
+    });
     let before = h.last.as_ref().unwrap().frame.laid.clone();
     let was = h.get("mover 0").rect;
     // So far that both in one would take longer.
@@ -170,7 +213,11 @@ fn moving_takes_no_walk() {
     let d = h.last.as_ref().unwrap();
     assert!(std::rc::Rc::ptr_eq(&before, &d.frame.laid), "it was all walked again");
     // Where it was and where it is, and a pixel around those.
-    assert!(d.damage.len() == 2 && d.damage.iter().all(|r| r.w <= was.w + 2.0 && r.h <= was.h + 2.0), "{:?}", d.damage);
+    assert!(
+        d.damage.len() == 2 && d.damage.iter().all(|r| r.w <= was.w + 2.0 && r.h <= was.h + 2.0),
+        "{:?}",
+        d.damage
+    );
     let now = h.get("mover 0").rect;
     assert!(now.x > was.x && now.y == was.y);
     h.click_at(was.x + 1.0, was.y + 1.0);
@@ -197,18 +244,35 @@ ui! {
 /// another size doesn't cut off. And that's all there was to draw.
 #[test]
 fn only_what_differs_is_drawn_again() {
-    let (n, room, last, wide, tall) = (Signal::new(6usize), Signal::new(70.0f32), Signal::new(11), Signal::new(25.0f32), Signal::new(9.0f32));
-    let window = || Window { w: 300.0, h: 300.0, ..Window::default() };
-    let mut h = Harness::new(window(), move |_| oi_ui::element::component(Card::props().n(n).room(room).last(last).wide(wide).tall(tall)));
+    let (n, room, last, wide, tall) = (
+        Signal::new(6usize),
+        Signal::new(70.0f32),
+        Signal::new(11),
+        Signal::new(25.0f32),
+        Signal::new(9.0f32),
+    );
+    let window = || Window {
+        w: 300.0,
+        h: 300.0,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window(), move |_| {
+        oi_ui::element::component(Card::props().n(n).room(room).last(last).wide(wide).tall(tall))
+    });
     let mut step = |what: &str, most: f32, set: &dyn Fn()| {
         h.last = None;
         set();
         h.wait(16.0);
         let d = h.last.as_ref().map(|d| d.damage.clone()).unwrap_or_default();
         let area: f32 = d.iter().map(|r| r.area()).sum();
-        assert!((area > 0.0) == (most > 0.0) && area <= most, "{what}: {area} of {most}, {d:?}");
+        assert!(
+            (area > 0.0) == (most > 0.0) && area <= most,
+            "{what}: {area} of {most}, {d:?}"
+        );
         let at = (n.get(), room.get(), last.get(), wide.get(), tall.get());
-        let mut fresh = Harness::new(window(), move |_| oi_ui::element::component(Card::props().n(at.0).room(at.1).last(at.2).wide(at.3).tall(at.4)));
+        let mut fresh = Harness::new(window(), move |_| {
+            oi_ui::element::component(Card::props().n(at.0).room(at.1).last(at.2).wide(at.3).tall(at.4))
+        });
         let (is, should) = (h.pixels(), fresh.pixels());
         let off = is.2.iter().zip(&should.2).filter(|(a, b)| a != b).count();
         assert!(off == 0, "{what}: {off} are off, {d:?}");
@@ -236,27 +300,48 @@ ui! {
 }
 #[test]
 fn what_reaches_into_view_from_outside_is_there() {
-    let (to, from) = { let c = std::rc::Rc::new(std::cell::Cell::new(None)); (c.clone(), c) };
-    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| {
-        let s = (Signal::new(10.0f32), Signal::new(0));
-        to.set(Some(s));
-        oi_ui::__component(Beyond::props().by(s.0).look(s.1))
-    });
+    let (to, from) = {
+        let c = std::rc::Rc::new(std::cell::Cell::new(None));
+        (c.clone(), c)
+    };
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 400.0,
+            ..Default::default()
+        },
+        move |_| {
+            let s = (Signal::new(10.0f32), Signal::new(0));
+            to.set(Some(s));
+            oi_ui::__component(Beyond::props().by(s.0).look(s.1))
+        },
+    );
     let (by, look) = from.get().unwrap();
-    let at = |h: &mut Harness, x: usize, y: usize| { let (w, _, px) = h.pixels(); let i = (y * w as usize + x) * 4; [px[i], px[i + 1], px[i + 2]] };
+    let at = |h: &mut Harness, x: usize, y: usize| {
+        let (w, _, px) = h.pixels();
+        let i = (y * w as usize + x) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
     assert_eq!(at(&mut h, 20, 40), [255; 3], "it's still out of view");
     assert!(at(&mut h, 40, 398)[0] < 250, "the shadow of what's out of view");
     assert_eq!(at(&mut h, 12, 180), [255; 3], "cut off by what's out of view");
     by.set(62.0);
     h.wait(16.0);
-    assert_eq!(at(&mut h, 20, 40), [255, 0, 0], "it's in view, though what it's in isn't");
+    assert_eq!(
+        at(&mut h, 20, 40),
+        [255, 0, 0],
+        "it's in view, though what it's in isn't"
+    );
     h.click_at(20.0, 40.0);
     assert!(h.find("pressed 1").is_some(), "and can be pressed");
     // What's all out of view can change as much as it likes.
     h.last = None;
     look.set(1);
     h.wait(16.0);
-    assert!(h.last.as_ref().is_none_or(|d| d.damage.is_empty()), "nothing on screen has changed");
+    assert!(
+        h.last.as_ref().is_none_or(|d| d.damage.is_empty()),
+        "nothing on screen has changed"
+    );
     by.set(10.0);
     h.wait(16.0);
     assert_eq!(at(&mut h, 20, 40), [255; 3], "it's gone again");
@@ -273,8 +358,22 @@ ui! {
 #[test]
 fn only_what_a_clip_uncovers_is_drawn_again() {
     for r in [0.0, 6.0] {
-        let (to, from) = { let c = std::rc::Rc::new(std::cell::Cell::new(None)); (c.clone(), c) };
-        let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| { let s = Signal::new(60.0f32); to.set(Some(s)); oi_ui::__component(Cut::props().h(s).r(Signal::new(r))) });
+        let (to, from) = {
+            let c = std::rc::Rc::new(std::cell::Cell::new(None));
+            (c.clone(), c)
+        };
+        let mut h = Harness::new(
+            Window {
+                w: 400.0,
+                h: 400.0,
+                ..Default::default()
+            },
+            move |_| {
+                let s = Signal::new(60.0f32);
+                to.set(Some(s));
+                oi_ui::__component(Cut::props().h(s).r(Signal::new(r)))
+            },
+        );
         let high = from.get().unwrap();
         h.pixels();
         for to in [70.0, 64.0, 64.5, 80.0] {
@@ -289,7 +388,10 @@ fn only_what_a_clip_uncovers_is_drawn_again() {
             h.last = None;
             h.stage.redraw();
             h.wait(1e-6);
-            assert!(is.iter().zip(&h.pixels().2).all(|(a, b)| a.abs_diff(*b) <= 1), "r {r}, to {to}");
+            assert!(
+                is.iter().zip(&h.pixels().2).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "r {r}, to {to}"
+            );
         }
     }
 }
@@ -305,8 +407,19 @@ ui! {
 #[test]
 fn what_reaches_into_view_can_take_its_time_to_leave() {
     let on = Signal::new(true);
-    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| oi_ui::__component(Leaver::props().on(on)));
-    let red = |h: &mut Harness| { let (w, _, px) = h.pixels(); let i = (390 * w as usize + 20) * 4; 255 - px[i + 1] };
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 400.0,
+            ..Default::default()
+        },
+        move |_| oi_ui::__component(Leaver::props().on(on)),
+    );
+    let red = |h: &mut Harness| {
+        let (w, _, px) = h.pixels();
+        let i = (390 * w as usize + 20) * 4;
+        255 - px[i + 1]
+    };
     assert_eq!(red(&mut h), 255);
     on.set(false);
     h.wait(100.0);
@@ -327,7 +440,17 @@ ui! {
 #[test]
 fn an_outline_comes_and_goes_without_a_walk() {
     for (scale, r) in [(1.0, 0.0f32), (1.0, 3.0), (1.5, 3.0), (2.0, 99.0)] {
-        let new = |own: bool, on: Signal<bool>| Harness::new(Window { w: 200.0, h: 100.0, scale, ..Default::default() }, move |_| oi_ui::__component(Lined::props().own(own).on(on).r(r)));
+        let new = |own: bool, on: Signal<bool>| {
+            Harness::new(
+                Window {
+                    w: 200.0,
+                    h: 100.0,
+                    scale,
+                    ..Default::default()
+                },
+                move |_| oi_ui::__component(Lined::props().own(own).on(on).r(r)),
+            )
+        };
         let [none, should] = [false, true].map(|on| new(false, Signal::new(on)).pixels().2);
         let on = Signal::new(false);
         let mut h = new(true, on);
@@ -335,7 +458,10 @@ fn an_outline_comes_and_goes_without_a_walk() {
         let before = h.last.as_ref().unwrap().frame.laid.clone();
         on.set(true);
         h.wait(16.0);
-        assert!(std::rc::Rc::ptr_eq(&before, &h.last.as_ref().unwrap().frame.laid), "it was all walked again");
+        assert!(
+            std::rc::Rc::ptr_eq(&before, &h.last.as_ref().unwrap().frame.laid),
+            "it was all walked again"
+        );
         assert!(should == h.pixels().2, "{scale} {r}");
         on.set(false);
         h.wait(16.0);

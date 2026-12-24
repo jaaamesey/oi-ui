@@ -4,7 +4,15 @@ use oi_ui::{headless::Harness, prelude::*, stage::Event};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
-struct State { n: Signal<i32>, many: Signal<i32>, x: Signal<f32>, on: Signal<bool>, over: Signal<bool>, haze: Signal<f32>, text: Signal<Str> }
+struct State {
+    n: Signal<i32>,
+    many: Signal<i32>,
+    x: Signal<f32>,
+    on: Signal<bool>,
+    over: Signal<bool>,
+    haze: Signal<f32>,
+    text: Signal<Str>,
+}
 
 ui! {
     /// Things of every kind, in scrollers and out, with others over them.
@@ -40,12 +48,40 @@ ui! {
 const W: f32 = 240.0;
 const H: f32 = 330.0;
 fn scene(scale: f32) -> (Harness, State) {
-    let (to, from) = { let c = Rc::new(Cell::new(None)); (c.clone(), c) };
-    let h = Harness::new(Window { w: W, h: H, scale, ..Default::default() }, move |_| {
-        let s = State { n: Signal::new(6), many: Signal::new(4), x: Signal::new(0.0), on: Signal::new(false), over: Signal::new(false), haze: Signal::new(0.0), text: Signal::new("hello".into()) };
-        to.set(Some(s));
-        oi_ui::__component(Scene::props().n(s.n).many(s.many).x(s.x).on(s.on).over(s.over).haze(s.haze).text(s.text))
-    });
+    let (to, from) = {
+        let c = Rc::new(Cell::new(None));
+        (c.clone(), c)
+    };
+    let h = Harness::new(
+        Window {
+            w: W,
+            h: H,
+            scale,
+            ..Default::default()
+        },
+        move |_| {
+            let s = State {
+                n: Signal::new(6),
+                many: Signal::new(4),
+                x: Signal::new(0.0),
+                on: Signal::new(false),
+                over: Signal::new(false),
+                haze: Signal::new(0.0),
+                text: Signal::new("hello".into()),
+            };
+            to.set(Some(s));
+            oi_ui::__component(
+                Scene::props()
+                    .n(s.n)
+                    .many(s.many)
+                    .x(s.x)
+                    .on(s.on)
+                    .over(s.over)
+                    .haze(s.haze)
+                    .text(s.text),
+            )
+        },
+    );
     (h, from.get().unwrap())
 }
 
@@ -59,24 +95,48 @@ fn whatever_changes_it_is_as_if_drawn_from_scratch() {
         for step in 0..100 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let (what, r) = ((seed >> 16) % 10, seed >> 20);
-            if step > 0 { match what {
-                0 => s.n.set((r % 12) as i32),
-                1 => s.x.set((r % 90) as f32 * 0.7 - 20.0),
-                2 => s.on.set(!*s.on.peek()),
-                3 => s.text.set(format!("hello {}", r % 100).into()),
-                4 => s.many.set([0, 1, 2, 3, 40, 41, 42, 43, 44, 45, 46, 47, 48, 60][r as usize % 14]),
-                5 => s.over.set(!*s.over.peek()),
-                6 => s.haze.set((r % 3) as f32),
-                _ => h.stage.event(Event::Wheel { x: 20.0, y: 100.0, dx: 0.0, dy: (r % 60) as f32 * 0.75 - 20.0 }, h.now),
-            } }
+            if step > 0 {
+                match what {
+                    0 => s.n.set((r % 12) as i32),
+                    1 => s.x.set((r % 90) as f32 * 0.7 - 20.0),
+                    2 => s.on.set(!*s.on.peek()),
+                    3 => s.text.set(format!("hello {}", r % 100).into()),
+                    4 => s
+                        .many
+                        .set([0, 1, 2, 3, 40, 41, 42, 43, 44, 45, 46, 47, 48, 60][r as usize % 14]),
+                    5 => s.over.set(!*s.over.peek()),
+                    6 => s.haze.set((r % 3) as f32),
+                    _ => h.stage.event(
+                        Event::Wheel {
+                            x: 20.0,
+                            y: 100.0,
+                            dx: 0.0,
+                            dy: (r % 60) as f32 * 0.75 - 20.0,
+                        },
+                        h.now,
+                    ),
+                }
+            }
             h.wait(16.0 * (1 + r % 3) as f64);
             let is = h.pixels().2;
             h.stage.redraw();
             h.wait(1e-6);
             let (w, _, should) = h.pixels();
             // What fades is rounded twice, which may come out one apart.
-            let off = if is == should { None } else { (0..is.len()).find(|i| is[*i].abs_diff(should[*i]) > 1) };
-            if let Some(i) = off { panic!("scale {scale}, step {step}, change {what}: {}, {} is {} instead of {}", i / 4 % w as usize, i / 4 / w as usize, is[i], should[i]) }
+            let off = if is == should {
+                None
+            } else {
+                (0..is.len()).find(|i| is[*i].abs_diff(should[*i]) > 1)
+            };
+            if let Some(i) = off {
+                panic!(
+                    "scale {scale}, step {step}, change {what}: {}, {} is {} instead of {}",
+                    i / 4 % w as usize,
+                    i / 4 / w as usize,
+                    is[i],
+                    should[i]
+                )
+            }
         }
     }
 }
@@ -85,8 +145,24 @@ fn whatever_changes_it_is_as_if_drawn_from_scratch() {
 #[test]
 fn what_is_not_drawn_moves_too() {
     let (open, hit, x) = (Signal::new(false), Signal::new(0), Signal::new(0.0f32));
-    let mut h = Harness::new(Window::default(), move |_| oi_ui::__component(Zone::props().open(open).hit(hit)));
-    let tap = |h: &mut Harness, x: f32| { h.send(Event::Down { id: 1, x, y: 5.0, touch: true, shift: false }); h.send(Event::Up { id: 1, x, y: 5.0, touch: true }) };
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::__component(Zone::props().open(open).hit(hit))
+    });
+    let tap = |h: &mut Harness, x: f32| {
+        h.send(Event::Down {
+            id: 1,
+            x,
+            y: 5.0,
+            touch: true,
+            shift: false,
+        });
+        h.send(Event::Up {
+            id: 1,
+            x,
+            y: 5.0,
+            touch: true,
+        })
+    };
     tap(&mut h, 300.0);
     h.wait(500.0);
     open.set(true);

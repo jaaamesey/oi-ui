@@ -28,12 +28,21 @@ ui! {
     Shown(at: f32, rest: f32) = <text>"shown {at * 100.0:.0} left {rest * 100.0:.0}"</>
 }
 
-fn at(h: &Harness) -> f32 { h.find("at ").unwrap().label[3..].parse().unwrap() }
+fn at(h: &Harness) -> f32 {
+    h.find("at ").unwrap().label[3..].parse().unwrap()
+}
 
 /// Hosts stop drawing while nothing changes. What starts after that starts then, not at the last frame.
 #[test]
 fn starts_when_asked_however_long_it_was_still() {
-    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Moving::props()));
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 400.0,
+            ..Window::default()
+        },
+        |_| oi_ui::__component(Moving::props()),
+    );
     for goal in [100.0, 0.0] {
         h.wait(400.0);
         let from = at(&h);
@@ -48,27 +57,55 @@ fn starts_when_asked_however_long_it_was_still() {
 
 #[test]
 fn hooks_work_where_theyre_used() {
-    let mut h = Harness::new(Window { w: 400.0, h: 600.0, ..Window::default() }, |_| oi_ui::__component(Inline::props()));
-    let has = |h: &Harness, s: &str| assert!(h.find(s).is_some(), "no {s:?} in\n{}", oi_ui::debug::semantics(&h.stage));
-    for s in ["at 0", "half 50", "shown 0 left 100", "not yet", "first half"] { has(&h, s) }
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 600.0,
+            ..Window::default()
+        },
+        |_| oi_ui::__component(Inline::props()),
+    );
+    let has = |h: &Harness, s: &str| {
+        assert!(
+            h.find(s).is_some(),
+            "no {s:?} in\n{}",
+            oi_ui::debug::semantics(&h.stage)
+        )
+    };
+    for s in ["at 0", "half 50", "shown 0 left 100", "not yet", "first half"] {
+        has(&h, s)
+    }
     h.click("Go");
     h.wait(100.0);
     let mid = at(&h);
     assert!(mid > 10.0 && mid < 60.0, "{mid}");
     h.wait(250.0);
-    for s in ["nearly", "second half", "dot 0", "dot 1"] { has(&h, s) }
+    for s in ["nearly", "second half", "dot 0", "dot 1"] {
+        has(&h, s)
+    }
     h.wait(400.0);
-    for s in ["at 100", "half 100", "shown 100 left 0", "there", "dot 2"] { has(&h, s) }
+    for s in ["at 100", "half 100", "shown 100 left 0", "there", "dot 2"] {
+        has(&h, s)
+    }
 }
 
 mod own {
     use super::*;
     /// An app's own function, which happens to be called what one of ours is.
-    fn ease(t: f32) -> f32 { t * t }
+    fn ease(t: f32) -> f32 {
+        t * t
+    }
     ui! { Curve(t = 0.5) = <text>"curve {ease(t) * 100.0:.0}"</> }
     #[test]
     fn a_function_of_the_same_name_is_left_alone() {
-        let h = Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Curve::props()));
+        let h = Harness::new(
+            Window {
+                w: 400.0,
+                h: 400.0,
+                ..Window::default()
+            },
+            |_| oi_ui::__component(Curve::props()),
+        );
         assert!(h.find("curve 25").is_some());
     }
 }
@@ -82,22 +119,55 @@ mod shapes {
             <v><v role=button label="Go" w=10 h=10 onClick={|| on = !on} /><text>"at {ease(on, motion) * 100.0:.1}"</></>
     }
     /// Where it is every frame for a while after a click.
-    fn run(h: &mut Harness, frames: usize) -> Vec<f32> { h.click("Go"); (0..frames).map(|_| { h.wait(16.0); at(h) }).collect() }
-    fn open(m: impl Into<Motion>) -> Harness { let m = m.into(); Harness::new(Window { w: 400.0, h: 400.0, ..Window::default() }, |_| oi_ui::__component(Mover::props().motion(m))) }
+    fn run(h: &mut Harness, frames: usize) -> Vec<f32> {
+        h.click("Go");
+        (0..frames)
+            .map(|_| {
+                h.wait(16.0);
+                at(h)
+            })
+            .collect()
+    }
+    fn open(m: impl Into<Motion>) -> Harness {
+        let m = m.into();
+        Harness::new(
+            Window {
+                w: 400.0,
+                h: 400.0,
+                ..Window::default()
+            },
+            |_| oi_ui::__component(Mover::props().motion(m)),
+        )
+    }
 
     #[test]
     fn any_function_can_be_the_way_something_moves() {
         let went = run(&mut open(over(160, |t| t * t)), 11);
-        assert!((went[4] - 25.0).abs() < 0.2, "a quarter of the way after half the time, not {}", went[4]);
+        assert!(
+            (went[4] - 25.0).abs() < 0.2,
+            "a quarter of the way after half the time, not {}",
+            went[4]
+        );
         assert_eq!(went[10], 100.0);
         // In steps, and with no end in sight until it says so.
-        let went = run(&mut open(Motion::new(|ms| (ms < 100.0).then_some(if ms < 50.0 { 0.0 } else { 0.5 }))), 8);
+        let went = run(
+            &mut open(Motion::new(|ms| {
+                (ms < 100.0).then_some(if ms < 50.0 { 0.0 } else { 0.5 })
+            })),
+            8,
+        );
         assert_eq!((went[1], went[4], went[7]), (0.0, 50.0, 100.0));
     }
 
     #[test]
     fn springs_overshoot_as_much_as_they_are_told_to_and_come_to_rest() {
-        let most = |bounce: f32| { let mut h = open(spring(300, bounce)); let went = run(&mut h, 200); assert_eq!(went[199], 100.0); assert!(!h.stage.is_dirty()); went.into_iter().fold(0.0, f32::max) };
+        let most = |bounce: f32| {
+            let mut h = open(spring(300, bounce));
+            let went = run(&mut h, 200);
+            assert_eq!(went[199], 100.0);
+            assert!(!h.stage.is_dirty());
+            went.into_iter().fold(0.0, f32::max)
+        };
         assert_eq!(most(0.0), 100.0);
         assert!((most(0.3) - 104.6).abs() < 0.5, "{}", most(0.3));
         assert!(most(0.6) > 120.0);
@@ -110,7 +180,11 @@ mod shapes {
         let went = run(&mut h, 6);
         let speed = went[5] - went[4];
         let back = run(&mut h, 200);
-        assert!(speed > 5.0 && (back[0] - went[5] - speed).abs() < speed * 0.5, "going {speed} a frame, then {}", back[0] - went[5]);
+        assert!(
+            speed > 5.0 && (back[0] - went[5] - speed).abs() < speed * 0.5,
+            "going {speed} a frame, then {}",
+            back[0] - went[5]
+        );
         assert_eq!(back[199], 0.0);
     }
 }
@@ -126,8 +200,18 @@ ui! {
 }
 #[test]
 fn things_go_between_two_values() {
-    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, |_| oi_ui::element::component(Ways::props().on(Signal::new(false))));
-    let size = |h: &Harness, n: &str| { let r = h.get(n).rect; (r.w, r.h) };
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 400.0,
+            ..Default::default()
+        },
+        |_| oi_ui::element::component(Ways::props().on(Signal::new(false))),
+    );
+    let size = |h: &Harness, n: &str| {
+        let r = h.get(n).rect;
+        (r.w, r.h)
+    };
     assert_eq!((size(&h, "box"), size(&h, "whole").0), ((40.0, 8.0), 80.0));
     assert_eq!((size(&h, "short").0, size(&h, "not").0), (40.0, 72.0));
     h.click("box");

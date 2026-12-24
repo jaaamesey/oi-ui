@@ -6,8 +6,8 @@ use oi_ui_kit::prelude::*;
 
 mod compiler;
 mod rust;
-pub mod tidy;
 pub mod share;
+pub mod tidy;
 use compiler::{Problem, Status, build};
 
 /// Each is a program of its own, ready to run.
@@ -34,15 +34,36 @@ const TICK: &str = "M5 12.5 L10 17.5 L19 7.5";
 const BACK: &str = "M4 9 H14 a5.5 5.5 0 0 1 0 11 H8 M8 5 L4 9 L8 13";
 const INDENT: &str = "M4 5 V19 M8 12 H20 M15 7 L20 12 L15 17";
 
-fn example(tab: Str) -> &'static str { EXAMPLES.iter().find(|e| tab == e.0).map_or("", |e| e.1) }
-fn tabs(shared: bool) -> Vec<Str> { EXAMPLES.iter().map(|e| e.0).chain(shared.then_some(SHARED)).map(Str::from).collect() }
+fn example(tab: Str) -> &'static str {
+    EXAMPLES.iter().find(|e| tab == e.0).map_or("", |e| e.1)
+}
+fn tabs(shared: bool) -> Vec<Str> {
+    EXAMPLES
+        .iter()
+        .map(|e| e.0)
+        .chain(shared.then_some(SHARED))
+        .map(Str::from)
+        .collect()
+}
 
 /// Components were in `oi_ui` itself once. Code from then goes on working.
-pub fn updated(code: Str) -> Str { if code.contains("oi_ui_kit") { code } else { code.replace("use oi_ui::prelude::*;", "use oi_ui_kit::prelude::*;").into() } }
+pub fn updated(code: Str) -> Str {
+    if code.contains("oi_ui_kit") {
+        code
+    } else {
+        code.replace("use oi_ui::prelude::*;", "use oi_ui_kit::prelude::*;")
+            .into()
+    }
+}
 fn update_saved() {
     for tab in tabs(true) {
         let key = format!("code/{tab}");
-        if let Some(old) = storage::load(&key) { let new = updated(old.clone()); if new != old { storage::save(&key, &new) } }
+        if let Some(old) = storage::load(&key) {
+            let new = updated(old.clone());
+            if new != old {
+                storage::save(&key, &new)
+            }
+        }
     }
 }
 
@@ -164,4 +185,6 @@ ui! {
     Note() = <v h=fill pad=6 gap=3 align=center justify=center ink=on_surface_dim>{children}</>
 }
 
-fn underline(problems: Vec<Problem>, color: Color) -> Marks { problems.into_iter().map(|p| (p.at, color)).collect() }
+fn underline(problems: Vec<Problem>, color: Color) -> Marks {
+    problems.into_iter().map(|p| (p.at, color)).collect()
+}

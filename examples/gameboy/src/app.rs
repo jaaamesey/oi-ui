@@ -43,4 +43,10 @@ ui! {
 }
 
 const GAP: &str = "   ";
-fn spread(keys: &str) -> String { keys.chars().flat_map(|c| [if c == ' ' { '_' } else { c }].into_iter().chain(GAP.chars())).collect::<String>().trim_end().into() }
+fn spread(keys: &str) -> String {
+    keys.chars()
+        .flat_map(|c| [if c == ' ' { '_' } else { c }].into_iter().chain(GAP.chars()))
+        .collect::<String>()
+        .trim_end()
+        .into()
+}

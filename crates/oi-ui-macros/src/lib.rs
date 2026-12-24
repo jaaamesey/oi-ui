@@ -17,53 +17,123 @@ pub fn ui(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         match definition(&mut t) {
             Ok(d) => out.extend(d),
             // Report it, then carry on with the next definition so its names still resolve.
-            Err(e) => { out.extend(e.to_compile_error()); while !t.done() && !t.at_definition() { t.next(); } }
+            Err(e) => {
+                out.extend(e.to_compile_error());
+                while !t.done() && !t.at_definition() {
+                    t.next();
+                }
+            }
         }
     }
     out.into()
 }
 
-struct Param { name: Ident, ty: Type, kind: Kind, default: Option<TokenStream> }
+struct Param {
+    name: Ident,
+    ty: Type,
+    kind: Kind,
+    default: Option<TokenStream>,
+}
 
 fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     let mut attrs = TokenStream::new();
-    while t.punct("#") { attrs.extend([t.next().unwrap(), t.next().unwrap()]) }
-    if !t.at_definition() { return Err(fail(t.span(), "expected a component (`Name =`) or a hook (`use_name(..) -> Type =`)")) }
+    while t.punct("#") {
+        attrs.extend([t.next().unwrap(), t.next().unwrap()])
+    }
+    if !t.at_definition() {
+        return Err(fail(
+            t.span(),
+            "expected a component (`Name =`) or a hook (`use_name(..) -> Type =`)",
+        ));
+    }
     let name = t.ident()?;
     // Without it, calling one would hand it values, and make it again whenever they changed.
     let named = name.to_string();
-    if !named.starts_with(char::is_uppercase) && !named.starts_with("use_") { return Err(fail(name.span(), &format!("hooks start with `use_`, so `ui!` can tell them from plain functions: `use_{named}`"))) }
-    let params = match t.group('(') { Some(g) => self::params(g)?, None => Vec::new() };
-    let ret = if t.eat("->") { Some(t.until(|t| t.punct("="))) } else { None };
+    if !named.starts_with(char::is_uppercase) && !named.starts_with("use_") {
+        return Err(fail(
+            name.span(),
+            &format!("hooks start with `use_`, so `ui!` can tell them from plain functions: `use_{named}`"),
+        ));
+    }
+    let params = match t.group('(') {
+        Some(g) => self::params(g)?,
+        None => Vec::new(),
+    };
+    let ret = if t.eat("->") {
+        Some(t.until(|t| t.punct("=")))
+    } else {
+        None
+    };
     t.expect("=")?;
     let mut body = Tokens::empty(name.span());
-    while !t.done() && !t.at_definition() && !(t.first_on_line() && t.punct("#")) { body.push(t.next().unwrap()) }
+    while !t.done() && !t.at_definition() && !(t.first_on_line() && t.punct("#")) {
+        body.push(t.next().unwrap())
+    }
 
     let mut scope = Scope::default();
-    for p in &params { scope.add(&p.name, p.kind) }
+    for p in &params {
+        scope.add(&p.name, p.kind)
+    }
     let is_component = name.to_string().starts_with(char::is_uppercase);
-    if is_component { scope.add(&Ident::new("children", Span::call_site()), Kind::Ui) }
+    if is_component {
+        scope.add(&Ident::new("children", Span::call_site()), Kind::Ui)
+    }
     let shadowed = params.iter().any(|p| p.name == "space");
-    if !shadowed { scope.add(&Ident::new("space", Span::call_site()), Kind::Space) }
+    if !shadowed {
+        scope.add(&Ident::new("space", Span::call_site()), Kind::Space)
+    }
     let uses_space = !shadowed && body.mentions("space");
     let body = statements(&mut body, &mut scope, is_component)?;
-    let space = uses_space.then(|| { let s = Ident::new("space", name.span()); quote!(let #s = ::oi_ui::element::space();) });
+    let space = uses_space.then(|| {
+        let s = Ident::new("space", name.span());
+        quote!(let #s = ::oi_ui::element::space();)
+    });
 
     if !is_component {
-        let args = params.iter().map(|p| { let (n, ty) = (&p.name, &p.ty); if p.kind == Kind::Signal { quote!(#n: impl ::core::convert::Into<::oi_ui::Signal<#ty>>) } else { quote!(#n: #ty) } });
-        let into = params.iter().filter(|p| p.kind == Kind::Signal).map(|p| { let (n, ty) = (&p.name, &p.ty); quote!(let #n: ::oi_ui::Signal<#ty> = #n.into();) });
-        if let Some(p) = params.iter().find(|p| p.default.is_some()) { return Err(fail(p.name.span(), "hook parameters can't have defaults, because hooks are plain Rust functions")) }
+        let args = params.iter().map(|p| {
+            let (n, ty) = (&p.name, &p.ty);
+            if p.kind == Kind::Signal {
+                quote!(#n: impl ::core::convert::Into<::oi_ui::Signal<#ty>>)
+            } else {
+                quote!(#n: #ty)
+            }
+        });
+        let into = params.iter().filter(|p| p.kind == Kind::Signal).map(|p| {
+            let (n, ty) = (&p.name, &p.ty);
+            quote!(let #n: ::oi_ui::Signal<#ty> = #n.into();)
+        });
+        if let Some(p) = params.iter().find(|p| p.default.is_some()) {
+            return Err(fail(
+                p.name.span(),
+                "hook parameters can't have defaults, because hooks are plain Rust functions",
+            ));
+        }
         let ret = ret.map(|r| quote!(-> #r));
         return Ok(quote!(#attrs pub fn #name(#(#args),*) #ret { #(#into)* #space #body }));
     }
-    if ret.is_some() { return Err(fail(name.span(), "components always return interface, so they have no return type")) }
+    if ret.is_some() {
+        return Err(fail(
+            name.span(),
+            "components always return interface, so they have no return type",
+        ));
+    }
 
     // Which required props are set is tracked in the type, so forgetting one is a compile error.
     let required: Vec<_> = params.iter().filter(|p| p.default.is_none()).collect();
     let flag = |p: &Param| format_ident!("has_{}", p.name);
     let flags: Vec<_> = required.iter().map(|p| flag(p)).collect();
-    let (on, off) = (flags.iter().map(|_| quote!(true)).collect::<Vec<_>>(), flags.iter().map(|_| quote!(false)).collect::<Vec<_>>());
-    let field_ty = |p: &Param| { let ty = &p.ty; if p.kind == Kind::Signal { quote!(::oi_ui::Signal<#ty>) } else { quote!(#ty) } };
+    let (on, off) = (
+        flags.iter().map(|_| quote!(true)).collect::<Vec<_>>(),
+        flags.iter().map(|_| quote!(false)).collect::<Vec<_>>(),
+    );
+    let field_ty = |p: &Param| {
+        let ty = &p.ty;
+        if p.kind == Kind::Signal {
+            quote!(::oi_ui::Signal<#ty>)
+        } else {
+            quote!(#ty)
+        }
+    };
     let names: Vec<_> = params.iter().map(|p| &p.name).collect();
     let types: Vec<_> = params.iter().map(field_ty).collect();
     let setters = params.iter().map(|p| {
@@ -81,7 +151,10 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         }
     });
     // The type is said twice, as only then may it be private.
-    let takes = params.iter().filter(|p| p.kind != Kind::Ui).map(|p| { let (h, ty) = (markup::hash(&p.name.to_string()), &p.ty); quote!(impl ::oi_ui::element::Takes<#h, #ty> for #name<#(#on),*> { type Prop = #ty; }) });
+    let takes = params.iter().filter(|p| p.kind != Kind::Ui).map(|p| {
+        let (h, ty) = (markup::hash(&p.name.to_string()), &p.ty);
+        quote!(impl ::oi_ui::element::Takes<#h, #ty> for #name<#(#on),*> { type Prop = #ty; })
+    });
     let children = Ident::new("children", Span::call_site());
     Ok(quote! {
         #attrs #[allow(non_upper_case_globals)]
@@ -111,19 +184,39 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
         let ty = if t.eat(":") {
             let tokens = t.until_type_end();
             Some(syn::parse2::<Type>(tokens)?)
-        } else { None };
-        let default = if t.eat("=") { Some(Tokens::new(t.until(|t| t.punct(",")))) } else { None };
+        } else {
+            None
+        };
+        let default = if t.eat("=") {
+            Some(Tokens::new(t.until(|t| t.punct(","))))
+        } else {
+            None
+        };
         t.eat(",");
         let ty = match (ty, &default) {
             (Some(ty), _) => ty,
-            (None, Some(d)) => d.literal_type().ok_or_else(|| fail(name.span(), "this prop needs a type, like `name: Str = ..`"))?,
-            (None, None) => return Err(fail(name.span(), "props need a type (`name: Str`) or a default (`name = 0`)")),
+            (None, Some(d)) => d
+                .literal_type()
+                .ok_or_else(|| fail(name.span(), "this prop needs a type, like `name: Str = ..`"))?,
+            (None, None) => {
+                return Err(fail(
+                    name.span(),
+                    "props need a type (`name: Str`) or a default (`name = 0`)",
+                ));
+            }
         };
         let kind = Kind::of(&ty);
         let mut scope = Scope::default();
-        for p in &out { scope.add(&p.name, p.kind) }
+        for p in &out {
+            scope.add(&p.name, p.kind)
+        }
         let default = default.map(|mut d| markup::handle(&mut d, &scope)).transpose()?;
-        out.push(Param { name, ty, kind, default });
+        out.push(Param {
+            name,
+            ty,
+            kind,
+            default,
+        });
     }
     Ok(out)
 }
@@ -140,14 +233,30 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
         let mut needs: Vec<Ident> = Vec::new();
         if !late.is_empty() {
             let Some((next, eager)) = t.declaration() else { break };
-            for (name, from) in &late { if next.mentions(name) { for i in from { if !needs.contains(i) { needs.push(i.clone()) } } } }
-            if eager && !needs.is_empty() { break }
+            for (name, from) in &late {
+                if next.mentions(name) {
+                    for i in from {
+                        if !needs.contains(i) {
+                            needs.push(i.clone())
+                        }
+                    }
+                }
+            }
+            if eager && !needs.is_empty() {
+                break;
+            }
         }
         if t.declares() {
             let pat = t.until(|t| t.punct(":"));
             t.expect(":")?;
-            let ty = if t.punct("=") { None } else { Some(t.until(|t| t.punct(":") && t.punct_at(1, "="))) };
-            if ty.is_some() { t.expect(":")?; }
+            let ty = if t.punct("=") {
+                None
+            } else {
+                Some(t.until(|t| t.punct(":") && t.punct_at(1, "=")))
+            };
+            if ty.is_some() {
+                t.expect(":")?;
+            }
             t.expect("=")?;
             let pat = syn::parse::Parser::parse2(Pat::parse_single, pat)?;
             let ty = ty.map(|ty| quote!(: ::oi_ui::Signal<#ty>));
@@ -157,12 +266,29 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 quote!(::oi_ui::element::Ui::new(move || { #e }))
             } else {
                 let tokens = t.expression();
-                if tokens.is_empty() { return Err(fail(pat.span(), "expected a value after `:=`")) }
-                if tokens.clone().into_iter().next().is_some_and(|t| t.to_string() == "await") {
-                    let Pat::Ident(name) = &pat else { return Err(fail(pat.span(), "an awaited value goes in one name")) };
-                    if !component { return Err(fail(pat.span(), "hooks can't `await`; do it in the component and pass the value")) }
+                if tokens.is_empty() {
+                    return Err(fail(pat.span(), "expected a value after `:=`"));
+                }
+                if tokens
+                    .clone()
+                    .into_iter()
+                    .next()
+                    .is_some_and(|t| t.to_string() == "await")
+                {
+                    let Pat::Ident(name) = &pat else {
+                        return Err(fail(pat.span(), "an awaited value goes in one name"));
+                    };
+                    if !component {
+                        return Err(fail(
+                            pat.span(),
+                            "hooks can't `await`; do it in the component and pass the value",
+                        ));
+                    }
                     // What fails goes to the nearest `failed`.
-                    let (start, work) = match syn::parse2(tokens.into_iter().skip(1).collect())? { syn::Expr::Try(t) => (quote!(attempt), *t.expr), e => (quote!(start), e) };
+                    let (start, work) = match syn::parse2(tokens.into_iter().skip(1).collect())? {
+                        syn::Expr::Try(t) => (quote!(attempt), *t.expr),
+                        e => (quote!(start), e),
+                    };
                     let work = rewrite::alone(work, scope);
                     let task = format_ident!("__{}", name.ident);
                     out.extend(quote!(
@@ -173,12 +299,21 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                     tasks.push(task);
                     scope.add(&name.ident, Kind::Signal);
                     late.push((name.ident.to_string(), needs));
-                    continue
+                    continue;
                 }
                 let e: syn::Expr = syn::parse2(tokens)?;
                 // `save := || ..` is a callback, usable by name wherever one is wanted.
-                let (kind, v) = if matches!(e, syn::Expr::Closure(_)) { (Kind::Callback, rewrite::handle(e, scope)) } else { (Kind::Signal, rewrite::declaration(e, scope)) };
-                rewrite::bindings(&pat).iter().for_each(|b| { scope.add(b, kind); if !needs.is_empty() { late.push((b.to_string(), needs.clone())) } });
+                let (kind, v) = if matches!(e, syn::Expr::Closure(_)) {
+                    (Kind::Callback, rewrite::handle(e, scope))
+                } else {
+                    (Kind::Signal, rewrite::declaration(e, scope))
+                };
+                rewrite::bindings(&pat).iter().for_each(|b| {
+                    scope.add(b, kind);
+                    if !needs.is_empty() {
+                        late.push((b.to_string(), needs.clone()))
+                    }
+                });
                 v
             };
             out.extend(quote!(let #pat #ty = #value;));
@@ -186,11 +321,17 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
             out.extend(markup::child(t, scope)?);
         } else {
             let tokens = t.expression();
-            if tokens.is_empty() { return Err(fail(t.span(), "unexpected token")) }
+            if tokens.is_empty() {
+                return Err(fail(t.span(), "unexpected token"));
+            }
             let last = t.done() && !component;
             let e: syn::Expr = syn::parse2(tokens)?;
             // A hook hands back the signals themselves, not their current values.
-            let e = if last { rewrite::returned(e, scope) } else { rewrite::statement(e, scope) };
+            let e = if last {
+                rewrite::returned(e, scope)
+            } else {
+                rewrite::statement(e, scope)
+            };
             out.extend(if last { e } else { quote!(#e;) });
         }
     }
@@ -203,7 +344,14 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
 
 pub(crate) fn snake(i: &Ident) -> Ident {
     let mut s = String::new();
-    for c in i.to_string().chars() { if c.is_uppercase() { s.push('_') } s.extend(c.to_lowercase()) }
-    if s.starts_with('_') { s.remove(0); }
+    for c in i.to_string().chars() {
+        if c.is_uppercase() {
+            s.push('_')
+        }
+        s.extend(c.to_lowercase())
+    }
+    if s.starts_with('_') {
+        s.remove(0);
+    }
     Ident::new(&s, i.span())
 }

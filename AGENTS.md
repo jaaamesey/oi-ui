@@ -15,5 +15,5 @@
 - Markup must never look worse than unoptimised React markup. We own the DSL and every layer, so where Rust shows through (clones, wrappers, long paths, ceremony), fix the DSL or the library, not the example.
 - Components go in `crates/oi-ui-kit`, which may only use what `COMPONENTS.md` promises everyone. Their looks come from tokens, never from numbers that an app can't change.
 - `tools/compat` is what others wrote for older versions. Never edit it: if it breaks, fix the library.
-- The formatting is deliberate and dense; `cargo fmt` is off.
+- Code is for people to read. Run `cargo fmt --all` before committing: CI refuses anything else. It can't format what's in `ui!`, so keep lines there to 120 columns by hand, with one statement on each.
 - Answer questions as they come up, before going on with the work, even in the middle of it. Run anything long in the background, so that there's always room to answer.

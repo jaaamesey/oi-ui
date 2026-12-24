@@ -2,15 +2,36 @@
 use oi_ui::{headless::Harness, prelude::*};
 
 fn open(w: f32, h: f32, route: &str) -> Harness {
-    Harness::new(Window { w, h, route: route.into(), ..Default::default() }, |window| oi_ui::element::component(repl::App::props().window(window)))
+    Harness::new(
+        Window {
+            w,
+            h,
+            route: route.into(),
+            ..Default::default()
+        },
+        |window| oi_ui::element::component(repl::App::props().window(window)),
+    )
 }
-fn code(h: &Harness) -> Str { h.get("Code editor").value.unwrap() }
+fn code(h: &Harness) -> Str {
+    h.get("Code editor").value.unwrap()
+}
 
 #[test]
 fn links_carry_code_there_and_back() {
-    for text in ["", "a", "fn main() {}\n", repl::EXAMPLES[1].1, "日本語 🎉"] { assert_eq!(repl::share::read(repl::share::write(text.into())).as_deref(), Some(text)) }
-    assert_eq!(&*repl::updated("use oi_ui::prelude::*;\noi".into()), "use oi_ui_kit::prelude::*;\noi", "from before the kit was a crate");
-    for bad in ["", "code=", "code=!!!!", "code=AAAA", "/active", "code=é"] { let _ = repl::share::read(bad.into()); }
+    for text in ["", "a", "fn main() {}\n", repl::EXAMPLES[1].1, "日本語 🎉"] {
+        assert_eq!(
+            repl::share::read(repl::share::write(text.into())).as_deref(),
+            Some(text)
+        )
+    }
+    assert_eq!(
+        &*repl::updated("use oi_ui::prelude::*;\noi".into()),
+        "use oi_ui_kit::prelude::*;\noi",
+        "from before the kit was a crate"
+    );
+    for bad in ["", "code=", "code=!!!!", "code=AAAA", "/active", "code=é"] {
+        let _ = repl::share::read(bad.into());
+    }
     let bomb = repl::share::write("a".repeat(2 << 20).into());
     assert_eq!(repl::share::read(bomb), None, "a short link can't unpack to megabytes");
 }
@@ -21,7 +42,9 @@ fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
     let mut h = open(1200.0, 800.0, &route);
     assert_eq!(&*code(&h), "hello");
     assert_eq!(h.get("Radio:Shared").checked, Some(true));
-    h.click("Code editor"); h.key("Ctrl+End"); h.text("!");
+    h.click("Code editor");
+    h.key("Ctrl+End");
+    h.text("!");
     assert_eq!(&*code(&h), "hello!");
     let mut h = open(1200.0, 800.0, &route);
     assert_eq!(&*code(&h), "hello!", "opening the same link again is a reload");
@@ -34,8 +57,11 @@ fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
 #[test]
 fn edits_stay_with_their_tab_until_undone() {
     let mut h = open(1200.0, 800.0, "");
-    h.click("Code editor"); h.key("Ctrl+a"); h.text("mine");
-    h.click("Motion"); h.click("Counter");
+    h.click("Code editor");
+    h.key("Ctrl+a");
+    h.text("mine");
+    h.click("Motion");
+    h.click("Counter");
     assert_eq!(&*code(&h), "mine");
     h.click("Reset");
     assert_eq!(&*code(&h), repl::EXAMPLES[0].1);
@@ -47,7 +73,10 @@ fn sharing_copies_a_link_to_what_is_there() {
     let mut h = open(1200.0, 800.0, "");
     h.click("Copy link");
     let link = h.clipboard.clone().unwrap();
-    assert_eq!(repl::share::read(link.split_once('#').unwrap().1.into()).as_deref(), Some(repl::EXAMPLES[0].1));
+    assert_eq!(
+        repl::share::read(link.split_once('#').unwrap().1.into()).as_deref(),
+        Some(repl::EXAMPLES[0].1)
+    );
     assert!(h.find("Link copied").is_some());
     assert_eq!(h.get("Radio:Counter").checked, Some(true), "it stays where it is");
 }
@@ -56,13 +85,23 @@ fn sharing_copies_a_link_to_what_is_there() {
 fn problems_lead_to_where_they_are() {
     let mut h = open(390.0, 780.0, "");
     h.stage.window.update(|w| w.touch = true);
-    h.tap("Code editor"); h.key("Ctrl+a"); h.text("ui! {\n    App() = (\n");
+    h.tap("Code editor");
+    h.key("Ctrl+a");
+    h.text("ui! {\n    App() = (\n");
     h.tap("Run");
-    assert_eq!(h.get("Radio:Code").checked, Some(true), "back to the code, which is what needs work");
+    assert_eq!(
+        h.get("Radio:Code").checked,
+        Some(true),
+        "back to the code, which is what needs work"
+    );
     h.tap("Line 2");
     assert_eq!(h.get("Code editor").selection, (18, 18));
     h.tap("Button:)");
-    assert_eq!(&*code(&h), "ui! {\n    App() = )(\n", "a key on the screen types where the caret is");
+    assert_eq!(
+        &*code(&h),
+        "ui! {\n    App() = )(\n",
+        "a key on the screen types where the caret is"
+    );
 }
 
 #[test]
@@ -78,16 +117,25 @@ fn a_phone_has_room_for_one_side_at_a_time() {
 #[test]
 fn saving_tidies_and_runs() {
     let mut h = open(390.0, 780.0, "");
-    h.click("Code editor"); h.key("Ctrl+a"); h.text("ui!{\nA()=\n<v   pad = 2>\n\"b\"\n</>\n}"); h.key("ArrowLeft"); h.key("ArrowLeft");
+    h.click("Code editor");
+    h.key("Ctrl+a");
+    h.text("ui!{\nA()=\n<v   pad = 2>\n\"b\"\n</>\n}");
+    h.key("ArrowLeft");
+    h.key("ArrowLeft");
     let messy = code(&h);
     h.key("Ctrl+s");
     let neat = "ui! {\n    A() =\n        <v pad=2>\n            \"b\"\n        </>\n}\n";
     assert_eq!(&*code(&h), neat);
-    assert_eq!(h.get("Code editor").selection.1, neat.len() - 3, "the caret stays by what it was by");
+    assert_eq!(
+        h.get("Code editor").selection.1,
+        neat.len() - 3,
+        "the caret stays by what it was by"
+    );
     assert_eq!(h.get("Radio:Code").checked, Some(true), "it stays with the code");
     h.key("Ctrl+z");
     assert_eq!(code(&h), messy, "one step takes it back");
-    h.key("Ctrl+a"); h.text("ui! {\nA() = (");
+    h.key("Ctrl+a");
+    h.text("ui! {\nA() = (");
     h.key("Ctrl+s");
     assert_eq!(&*code(&h), "ui! {\nA() = (", "what doesn't add up is left alone");
     assert!(h.find("Line 2").is_some(), "and says why: {}", h.command("see"));
@@ -96,28 +144,62 @@ fn saving_tidies_and_runs() {
 #[test]
 fn tidy_code_stays_as_it_is() {
     let tidy = |s: &str| repl::tidy::tidy(s, 0).map(|t| t.0);
-    let own = [include_str!("../src/lib.rs"), include_str!("../src/tidy.rs"), include_str!("../src/rust.rs"), include_str!("../../todomvc/src/lib.rs"), include_str!("../../gallery/src/lib.rs"), include_str!("../../../crates/oi-ui-kit/src/fields.rs"), include_str!("../../../crates/oi-ui-kit/src/overlays.rs")];
-    for s in own { let once = tidy(s).expect("brackets match"); assert_eq!(tidy(&once).unwrap(), once, "tidying twice changes nothing more") }
+    let own = [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/tidy.rs"),
+        include_str!("../src/rust.rs"),
+        include_str!("../../todomvc/src/lib.rs"),
+        include_str!("../../gallery/src/lib.rs"),
+        include_str!("../../../crates/oi-ui-kit/src/fields.rs"),
+        include_str!("../../../crates/oi-ui-kit/src/overlays.rs"),
+    ];
+    for s in own {
+        let once = tidy(s).expect("brackets match");
+        assert_eq!(tidy(&once).unwrap(), once, "tidying twice changes nothing more")
+    }
     for (name, s) in repl::EXAMPLES {
         assert_eq!(tidy(s).as_deref(), Some(s), "{name}");
         let flat = s.lines().map(|l| l.trim_start()).collect::<Vec<_>>().join("\n");
-        assert_eq!(tidy(&flat).as_deref(), Some(s.trim_end()).map(|s| [s, "\n"].concat()).as_deref(), "{name}, from no indents at all");
+        assert_eq!(
+            tidy(&flat).as_deref(),
+            Some(s.trim_end()).map(|s| [s, "\n"].concat()).as_deref(),
+            "{name}, from no indents at all"
+        );
     }
 }
 
 #[test]
 fn tidying_knows_rust() {
     for (from, to) in [
-        ("fn  a( x:u32 ,y : &str )->u32{\nlet b=x+1 ;\n\n\n\nb\n}", "fn a( x: u32, y: &str ) -> u32 {\n    let b = x+1;\n\n    b\n}\n"),
+        (
+            "fn  a( x:u32 ,y : &str )->u32{\nlet b=x+1 ;\n\n\n\nb\n}",
+            "fn a( x: u32, y: &str ) -> u32 {\n    let b = x+1;\n\n    b\n}\n",
+        ),
         ("let a = b\n.c()\n.d();\ne", "let a = b\n    .c()\n    .d();\ne\n"),
         ("let a = b\n&& c\n&& d;", "let a = b\n    && c\n    && d;\n"),
-        ("let s = r#\"a  \"  {\"#;\nlet t=\"x\n  y\";", "let s = r#\"a  \"  {\"#;\nlet t = \"x\n  y\";\n"),
-        ("a <= b; a >= b; a..=b; a += 1; a<b; x::<Y>()", "a <= b; a >= b; a..=b; a += 1; a<b; x::<Y>()\n"),
-        ("match a {\nB=>c,\n_ => d // e  f\n}", "match a {\n    B => c,\n    _ => d // e  f\n}\n"),
-        ("ui! {\nA(n: u32) =\nif n < 3 && n > 1 { <v/> }\n/// B's.\nB() = <v />\n}", "ui! {\n    A(n: u32) =\n        if n < 3 && n > 1 { <v /> }\n    /// B's.\n    B() = <v />\n}\n"),
+        (
+            "let s = r#\"a  \"  {\"#;\nlet t=\"x\n  y\";",
+            "let s = r#\"a  \"  {\"#;\nlet t = \"x\n  y\";\n",
+        ),
+        (
+            "a <= b; a >= b; a..=b; a += 1; a<b; x::<Y>()",
+            "a <= b; a >= b; a..=b; a += 1; a<b; x::<Y>()\n",
+        ),
+        (
+            "match a {\nB=>c,\n_ => d // e  f\n}",
+            "match a {\n    B => c,\n    _ => d // e  f\n}\n",
+        ),
+        (
+            "ui! {\nA(n: u32) =\nif n < 3 && n > 1 { <v/> }\n/// B's.\nB() = <v />\n}",
+            "ui! {\n    A(n: u32) =\n        if n < 3 && n > 1 { <v /> }\n    /// B's.\n    B() = <v />\n}\n",
+        ),
         ("", ""),
-    ] { assert_eq!(repl::tidy::tidy(from, 0).map(|t| t.0).as_deref(), Some(to)) }
-    for bad in ["(", ")", "(]", "ui! { A() = <v> }", "ui! { A() = </> }"] { assert_eq!(repl::tidy::tidy(bad, 0), None, "{bad}") }
+    ] {
+        assert_eq!(repl::tidy::tidy(from, 0).map(|t| t.0).as_deref(), Some(to))
+    }
+    for bad in ["(", ")", "(]", "ui! { A() = <v> }", "ui! { A() = </> }"] {
+        assert_eq!(repl::tidy::tidy(bad, 0), None, "{bad}")
+    }
 }
 
 /// The same files the REPL offers, built the ordinary way.
@@ -146,9 +228,28 @@ fn the_middle_can_be_moved() {
     assert!((r.x + r.w / 2.0 - 600.0).abs() < 1.0);
     let (x, y) = (r.x + r.w / 2.0, 400.0);
     let to = |h: &mut Harness, by: f32| {
-        h.send(oi_ui::stage::Event::Down { id: 0, x, y, touch: false, shift: false });
-        for i in 1..=10 { h.wait(16.0); h.send(oi_ui::stage::Event::Move { id: 0, x: x + by * i as f32 / 10.0, y, touch: false }) }
-        h.send(oi_ui::stage::Event::Up { id: 0, x: x + by, y, touch: false });
+        h.send(oi_ui::stage::Event::Down {
+            id: 0,
+            x,
+            y,
+            touch: false,
+            shift: false,
+        });
+        for i in 1..=10 {
+            h.wait(16.0);
+            h.send(oi_ui::stage::Event::Move {
+                id: 0,
+                x: x + by * i as f32 / 10.0,
+                y,
+                touch: false,
+            })
+        }
+        h.send(oi_ui::stage::Event::Up {
+            id: 0,
+            x: x + by,
+            y,
+            touch: false,
+        });
         h.wait(300.0);
     };
     to(&mut h, 200.0);

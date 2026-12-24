@@ -5,9 +5,14 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq)]
-pub struct Post { pub id: usize, pub liked: bool }
+pub struct Post {
+    pub id: usize,
+    pub liked: bool,
+}
 /// The ones from `from` up, as they'd come from a server.
-pub fn posts(from: usize, count: usize) -> Vec<Post> { (from..from + count).map(|id| Post { id, liked: false }).collect() }
+pub fn posts(from: usize, count: usize) -> Vec<Post> {
+    (from..from + count).map(|id| Post { id, liked: false }).collect()
+}
 
 const PEOPLE: [&str; 6] = ["Mario", "Λουίτζι", "Дейзи", "Koopa", "Toad", "Lena"];
 /// All from the Super Mario Bros. film of 1993, some of it translated.
@@ -22,21 +27,48 @@ const SAID: [&str; 8] = [
     "Thợ sửa ống nước à? Báo động, có thợ sửa ống nước!",
 ];
 /// Numbers that look random but are always the same for a post.
-fn mix(id: usize, salt: usize) -> usize { let x = (id as u64 ^ ((salt as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15); ((x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 33) as usize }
+fn mix(id: usize, salt: usize) -> usize {
+    let x = (id as u64 ^ ((salt as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 33) as usize
+}
 /// Mostly short. One in twenty goes on for up to forty lines.
 fn words(id: usize) -> Str {
-    let lines = if mix(id, 1) % 20 == 0 { 8 + mix(id, 2) % 33 } else { 1 + mix(id, 2) % 4 };
-    (0..lines).map(|i| SAID[mix(id, 3 + i) % SAID.len()]).collect::<Vec<_>>().join(if lines > 4 { "\n" } else { " " }).into()
+    let lines = if mix(id, 1) % 20 == 0 {
+        8 + mix(id, 2) % 33
+    } else {
+        1 + mix(id, 2) % 4
+    };
+    (0..lines)
+        .map(|i| SAID[mix(id, 3 + i) % SAID.len()])
+        .collect::<Vec<_>>()
+        .join(if lines > 4 { "\n" } else { " " })
+        .into()
 }
 
 pub const ROWS: usize = 100_000;
 pub const COLUMNS: usize = 1_000;
 /// Every column has its own width, from narrow to wide.
-fn width(c: usize) -> f32 { 14.0 + (mix(c, 9) % 5) as f32 * 5.0 }
+fn width(c: usize) -> f32 {
+    14.0 + (mix(c, 9) % 5) as f32 * 5.0
+}
 /// A, B, … Z, AA, AB, …
-fn letters(c: usize) -> String { let last = (b'A' + (c % 26) as u8) as char; if c < 26 { last.into() } else { letters(c / 26 - 1) + last.encode_utf8(&mut [0; 4]) } }
+fn letters(c: usize) -> String {
+    let last = (b'A' + (c % 26) as u8) as char;
+    if c < 26 {
+        last.into()
+    } else {
+        letters(c / 26 - 1) + last.encode_utf8(&mut [0; 4])
+    }
+}
 fn formula(r: usize, c: usize) -> Str {
-    match c % 5 { 0 => format!("{}{}", letters(c), r + 1), 1 => PEOPLE[mix(r, c) % 6].into(), 2 => format!("£{}.{:02}", mix(r, c) % 9000, mix(c, r) % 100), 3 => format!("{}%", mix(r, c) % 100), _ => format!("{}", mix(r, c) % 100_000) }.into()
+    match c % 5 {
+        0 => format!("{}{}", letters(c), r + 1),
+        1 => PEOPLE[mix(r, c) % 6].into(),
+        2 => format!("£{}.{:02}", mix(r, c) % 9000, mix(c, r) % 100),
+        3 => format!("{}%", mix(r, c) % 100),
+        _ => format!("{}", mix(r, c) % 100_000),
+    }
+    .into()
 }
 
 oi_ui::launch!(App);

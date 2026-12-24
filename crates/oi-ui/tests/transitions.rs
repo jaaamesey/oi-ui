@@ -50,15 +50,33 @@ fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
     let h = Harness::new(window(), move |_| to.set(Some(make())));
     (h, out.get().unwrap())
 }
-fn window() -> Window { Window { w: 400.0, h: 400.0, ..Default::default() } }
-fn at(h: &mut Harness, x: u32, y: u32) -> [u8; 3] { let (w, _, p) = h.pixels(); let i = ((y * w + x) * 4) as usize; [p[i], p[i + 1], p[i + 2]] }
-fn near(a: [u8; 3], b: [u8; 3]) -> bool { a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 4) }
+fn window() -> Window {
+    Window {
+        w: 400.0,
+        h: 400.0,
+        ..Default::default()
+    }
+}
+fn at(h: &mut Harness, x: u32, y: u32) -> [u8; 3] {
+    let (w, _, p) = h.pixels();
+    let i = ((y * w + x) * 4) as usize;
+    [p[i], p[i + 1], p[i + 2]]
+}
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 4)
+}
 #[track_caller]
-fn is(h: &mut Harness, x: u32, y: u32, want: [u8; 3]) { let got = at(h, x, y); assert!(near(got, want), "{got:?} rather than {want:?} at {x}, {y}") }
+fn is(h: &mut Harness, x: u32, y: u32, want: [u8; 3]) {
+    let got = at(h, x, y);
+    assert!(near(got, want), "{got:?} rather than {want:?} at {x}, {y}")
+}
 
 #[test]
 fn what_is_gone_still_fades() {
-    let mut h = Harness::new(window(), |_| { let on = Signal::new(true); oi_ui::element::component(Leaving::props().on(on)) });
+    let mut h = Harness::new(window(), |_| {
+        let on = Signal::new(true);
+        oi_ui::element::component(Leaving::props().on(on))
+    });
     // Nothing plays as the app opens.
     is(&mut h, 20, 20, [255, 0, 0]);
     h.click_at(300.0, 300.0);
@@ -78,7 +96,10 @@ fn what_is_gone_still_fades() {
 
 #[test]
 fn what_has_the_same_name_turns_into_the_other() {
-    let mut h = Harness::new(window(), |_| { let open = Signal::new(false); oi_ui::element::component(Hero::props().open(open)) });
+    let mut h = Harness::new(window(), |_| {
+        let open = Signal::new(false);
+        oi_ui::element::component(Hero::props().open(open))
+    });
     is(&mut h, 40, 240, [255, 0, 0]);
     h.click("small");
     // It's all there already as far as pressing goes, and looks as it did.
@@ -104,10 +125,17 @@ fn what_has_the_same_name_turns_into_the_other() {
 
 #[test]
 fn a_finger_can_take_it_there_and_back() {
-    let (mut h, (page, t)) = app(|| { let (p, t) = (Signal::new(0), Signal::new(Num(1.0))); oi_ui::element::component(Pages::props().page(p).t(t).keep(true)); (p, t) });
+    let (mut h, (page, t)) = app(|| {
+        let (p, t) = (Signal::new(0), Signal::new(Num(1.0)));
+        oi_ui::element::component(Pages::props().page(p).t(t).keep(true));
+        (p, t)
+    });
     h.click_at(10.0, 10.0);
     assert!(h.find("1 times").is_some());
-    oi_ui::reactive::batch(|| { page.set(1); t.set(Num(0.0)) });
+    oi_ui::reactive::batch(|| {
+        page.set(1);
+        t.set(Num(0.0))
+    });
     h.wait(0.01);
     is(&mut h, 200, 200, [255, 0, 0]);
     t.set(Num(0.25));
@@ -119,11 +147,17 @@ fn a_finger_can_take_it_there_and_back() {
     is(&mut h, 350, 200, [255, 0, 0]);
     is(&mut h, 370, 200, [0, 255, 0]);
     // Let go of, it's as it was, and still knows what it knew.
-    oi_ui::reactive::batch(|| { page.set(0); t.set(Num(1.0)) });
+    oi_ui::reactive::batch(|| {
+        page.set(0);
+        t.set(Num(1.0))
+    });
     h.wait(0.01);
     is(&mut h, 370, 200, [255, 0, 0]);
     assert!(h.find("1 times").is_some());
-    oi_ui::reactive::batch(|| { page.set(1); t.set(Num(0.0)) });
+    oi_ui::reactive::batch(|| {
+        page.set(1);
+        t.set(Num(0.0))
+    });
     h.wait(0.01);
     t.set(Num(1.0));
     h.wait(0.01);
@@ -133,25 +167,45 @@ fn a_finger_can_take_it_there_and_back() {
 
 #[test]
 fn poses_turn_and_scale() {
-    let (mut h, pose) = app(|| { let p = Signal::new(Pose::new()); oi_ui::element::component(Shown::props().pose(p)); p });
+    let (mut h, pose) = app(|| {
+        let p = Signal::new(Pose::new());
+        oi_ui::element::component(Shown::props().pose(p));
+        p
+    });
     // 200 by 80 in the middle of the window.
-    for (x, y, on) in [(105, 200, true), (200, 130, false)] { is(&mut h, x, y, if on { [255; 3] } else { [0; 3] }) }
-    pose.set(Pose::new().turn(0.25)); h.wait(0.01);
-    for (x, y, on) in [(105, 200, false), (200, 130, true), (155, 200, false), (165, 200, true)] { is(&mut h, x, y, if on { [255; 3] } else { [0; 3] }) }
-    pose.set(Pose::new().scale(0.5)); h.wait(0.01);
-    for (x, y, on) in [(140, 200, false), (160, 200, true), (200, 175, false), (200, 185, true)] { is(&mut h, x, y, if on { [255; 3] } else { [0; 3] }) }
+    for (x, y, on) in [(105, 200, true), (200, 130, false)] {
+        is(&mut h, x, y, if on { [255; 3] } else { [0; 3] })
+    }
+    pose.set(Pose::new().turn(0.25));
+    h.wait(0.01);
+    for (x, y, on) in [(105, 200, false), (200, 130, true), (155, 200, false), (165, 200, true)] {
+        is(&mut h, x, y, if on { [255; 3] } else { [0; 3] })
+    }
+    pose.set(Pose::new().scale(0.5));
+    h.wait(0.01);
+    for (x, y, on) in [(140, 200, false), (160, 200, true), (200, 175, false), (200, 185, true)] {
+        is(&mut h, x, y, if on { [255; 3] } else { [0; 3] })
+    }
     // On its side, it's a line. Halfway there it's narrower, and its far end is lower.
-    pose.set(Pose::new().tilt(0.125, 0)); h.wait(0.01);
-    for (x, y, on) in [(110, 200, false), (290, 200, false), (200, 165, true)] { is(&mut h, x, y, if on { [255; 3] } else { [0; 3] }) }
+    pose.set(Pose::new().tilt(0.125, 0));
+    h.wait(0.01);
+    for (x, y, on) in [(110, 200, false), (290, 200, false), (200, 165, true)] {
+        is(&mut h, x, y, if on { [255; 3] } else { [0; 3] })
+    }
     let edge = |h: &mut Harness, x| (100..200).find(|y| at(h, x, *y)[0] > 128).unwrap();
     assert!(edge(&mut h, 145).abs_diff(edge(&mut h, 255)) >= 6);
-    pose.set(Pose::new().fade(0.5).shift(10, 0)); h.wait(0.01);
+    pose.set(Pose::new().fade(0.5).shift(10, 0));
+    h.wait(0.01);
     is(&mut h, 330, 200, [128; 3]);
 }
 
 #[test]
 fn rows_go_to_their_new_places() {
-    let (mut h, items) = app(|| { let i = Signal::new(vec![1, 2, 3]); oi_ui::element::component(Order::props().items(i)); i });
+    let (mut h, items) = app(|| {
+        let i = Signal::new(vec![1, 2, 3]);
+        oi_ui::element::component(Order::props().items(i));
+        i
+    });
     is(&mut h, 200, 20, [255, 0, 0]);
     items.set(vec![2, 3, 1]);
     h.wait(0.01);
@@ -166,17 +220,36 @@ fn rows_go_to_their_new_places() {
 
 #[test]
 fn rows_only_arrive_when_they_are_new() {
-    let (mut h, items) = app(|| { let i = Signal::new((0..500).collect::<Vec<_>>()); oi_ui::element::component(Feed::props().items(i)); i });
-    h.send(oi_ui::stage::Event::Wheel { x: 200.0, y: 200.0, dx: 0.0, dy: 5000.0 });
+    let (mut h, items) = app(|| {
+        let i = Signal::new((0..500).collect::<Vec<_>>());
+        oi_ui::element::component(Feed::props().items(i));
+        i
+    });
+    h.send(oi_ui::stage::Event::Wheel {
+        x: 200.0,
+        y: 200.0,
+        dx: 0.0,
+        dy: 5000.0,
+    });
     h.wait(17.0);
     is(&mut h, 200, 200, [255, 0, 0]);
     assert!(!h.stage.is_dirty() || at(&mut h, 200, 200) == [255, 0, 0]);
     items.set((-1..500).collect());
-    h.send(oi_ui::stage::Event::Wheel { x: 200.0, y: 200.0, dx: 0.0, dy: -50000.0 });
+    h.send(oi_ui::stage::Event::Wheel {
+        x: 200.0,
+        y: 200.0,
+        dx: 0.0,
+        dy: -50000.0,
+    });
     h.wait(17.0);
     is(&mut h, 200, 200, [255, 0, 0]);
     items.set((-2..500).collect());
-    h.send(oi_ui::stage::Event::Wheel { x: 200.0, y: 200.0, dx: 0.0, dy: -50000.0 });
+    h.send(oi_ui::stage::Event::Wheel {
+        x: 200.0,
+        y: 200.0,
+        dx: 0.0,
+        dy: -50000.0,
+    });
     h.wait(50.0);
     assert!((60..200).contains(&at(&mut h, 200, 40)[0]));
     is(&mut h, 200, 200, [255, 0, 0]);

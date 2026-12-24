@@ -14,12 +14,18 @@ struct Slides(f32);
 /// Where a sheet that's let go comes to rest: the nearest of `stops` to where it was going, each a distance from the top.
 fn landing(at: f32, speed: f32, stops: &[f32]) -> usize {
     let to = at + speed * 0.18;
-    (0..stops.len()).min_by(|a, b| (stops[*a] - to).abs().total_cmp(&(stops[*b] - to).abs())).unwrap_or(0)
+    (0..stops.len())
+        .min_by(|a, b| (stops[*a] - to).abs().total_cmp(&(stops[*b] - to).abs()))
+        .unwrap_or(0)
 }
 
 // A page that comes from the side, and the one it covers, which goes a third as far and darkens.
-fn aside(t: Num) -> Pose { Pose::new().slide(1 - t, 0).over() }
-fn under(t: Num) -> Pose { Pose::new().slide((t - 1) * 0.3, 0).fade(t.between(0.7, 1)) }
+fn aside(t: Num) -> Pose {
+    Pose::new().slide(1 - t, 0).over()
+}
+fn under(t: Num) -> Pose {
+    Pose::new().slide((t - 1) * 0.3, 0).fade(t.between(0.7, 1))
+}
 
 ui! {
     /// Pages one on top of the other, of which `at` is how many the one that shows is on: `<pages at={deep}>match deep { .. }</>`.

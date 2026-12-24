@@ -1,43 +1,68 @@
 //! What holds things and says how they are.
 use crate::{DOWN, UP, buttons::*, kit, sizes::*};
 use alloc::vec::Vec;
-use oi_ui::{grid::{Arrange, Ask, Axis, Cell, Kid, Room}, prelude::*};
+use oi_ui::{
+    grid::{Arrange, Ask, Axis, Cell, Kid, Room},
+    prelude::*,
+};
 
 /// Which of the things around is the open one, if there can only be one.
 #[derive(Clone, PartialEq, Default)]
-struct Folds { one: bool, at: Str }
+struct Folds {
+    one: bool,
+    at: Str,
+}
 
 /// How a card stands out from what it's on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
-pub enum Frame { Raised, Flat, Outline }
+pub enum Frame {
+    Raised,
+    Flat,
+    Outline,
+}
 
 /// As much of what's inside as `part` says, from the top.
 struct Part(f32);
 impl Arrange for Part {
     fn place(&self, ask: &Ask) -> Vec<Cell> {
-        let size = |k: &Kid| match (ask.axis, ask.room) { (Axis::X, Room::Of(w)) => w, (Axis::X, _) => k.most(), _ => k.most() * self.0.max(0.0) };
+        let size = |k: &Kid| match (ask.axis, ask.room) {
+            (Axis::X, Room::Of(w)) => w,
+            (Axis::X, _) => k.most(),
+            _ => k.most() * self.0.max(0.0),
+        };
         ask.kids.iter().map(|k| Cell::new(0.0, size(k))).collect()
     }
 }
 
 /// Columns no narrower than `min`, each child going where there's least above it: `<layout by={masonry(60)} gap=4>`.
-pub fn masonry(min: impl Into<Num>) -> Masonry { Masonry(min.into().0) }
+pub fn masonry(min: impl Into<Num>) -> Masonry {
+    Masonry(min.into().0)
+}
 #[derive(Clone, Copy, PartialEq)]
 pub struct Masonry(f32);
 impl Arrange for Masonry {
-    fn settled(&self, axis: Axis, room: bool) -> bool { axis == Axis::X && room }
+    fn settled(&self, axis: Axis, room: bool) -> bool {
+        axis == Axis::X && room
+    }
     fn place(&self, ask: &Ask) -> Vec<Cell> {
         let x = ask.axis == Axis::X;
         let (n, w) = if x { ask.room } else { Room::Of(ask.width) }.columns(self.0, ask.gap, ask.kids);
-        if x { return (0..ask.kids.len()).map(|i| Cell::new((i % n) as f32 * (w + ask.gap), w)).collect() }
+        if x {
+            return (0..ask.kids.len())
+                .map(|i| Cell::new((i % n) as f32 * (w + ask.gap), w))
+                .collect();
+        }
         let mut ends = alloc::vec![0.0; n];
-        ask.kids.iter().map(|k| {
-            let c = (1..n).fold(0, |c, i| if ends[i] < ends[c] { i } else { c });
-            let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
-            ends[c] += cell.size + ask.gap;
-            cell
-        }).collect()
+        ask.kids
+            .iter()
+            .map(|k| {
+                let c = (1..n).fold(0, |c, i| if ends[i] < ends[c] { i } else { c });
+                let cell = Cell::new(ends[c], k.most()).across(c as f32 * (w + ask.gap));
+                ends[c] += cell.size + ask.gap;
+                cell
+            })
+            .collect()
     }
 }
 

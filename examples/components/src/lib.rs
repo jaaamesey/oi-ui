@@ -11,11 +11,37 @@ const PIN: &str = "M12 21 C7 15.5 5 12.5 5 9.5 A7 7 0 0 1 19 9.5 C19 12.5 17 15.
 const HEART: &str = "M12 20 C4 14.5 3 11 3 8.5 A4.6 4.6 0 0 1 12 7 A4.6 4.6 0 0 1 21 8.5 C21 11 20 14.5 12 20 Z";
 
 const CROSS: &str = "M7 7 L17 17 M17 7 L7 17";
-struct Place { name: &'static str, from: u32, to: u32 }
-impl Place { fn paint(&self) -> Paint { linear(160, [Color::rgb(self.from), Color::rgb(self.to)]) } }
+struct Place {
+    name: &'static str,
+    from: u32,
+    to: u32,
+}
+impl Place {
+    fn paint(&self) -> Paint {
+        linear(160, [Color::rgb(self.from), Color::rgb(self.to)])
+    }
+}
 const VIEWS: [Place; 4] = [
-    Place { name: "Sintra", from: 0x2b7a5a, to: 0xbfe3a1 }, Place { name: "Cabo da Roca", from: 0x1f5fbf, to: 0xffb27a },
-    Place { name: "Arrábida", from: 0x0f8f9f, to: 0xf3e3a1 }, Place { name: "Óbidos", from: 0x8a4fbf, to: 0xffc0cb },
+    Place {
+        name: "Sintra",
+        from: 0x2b7a5a,
+        to: 0xbfe3a1,
+    },
+    Place {
+        name: "Cabo da Roca",
+        from: 0x1f5fbf,
+        to: 0xffb27a,
+    },
+    Place {
+        name: "Arrábida",
+        from: 0x0f8f9f,
+        to: 0xf3e3a1,
+    },
+    Place {
+        name: "Óbidos",
+        from: 0x8a4fbf,
+        to: 0xffc0cb,
+    },
 ];
 
 ui! {
@@ -342,4 +368,8 @@ ui! {
         </>
 }
 /// Back and forth.
-fn sway(turn: f32) -> f32 { let x = (turn % 1.0) * 2.0 - 1.0; let x = x.abs(); x * x * (3.0 - 2.0 * x) }
+fn sway(turn: f32) -> f32 {
+    let x = (turn % 1.0) * 2.0 - 1.0;
+    let x = x.abs();
+    x * x * (3.0 - 2.0 * x)
+}

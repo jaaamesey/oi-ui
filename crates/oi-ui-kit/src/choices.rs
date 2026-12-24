@@ -168,4 +168,7 @@ ui! {
         </>
 }
 /// Where something is that's part of the way round, from the top.
-fn around(size: f32, far: f32, t: f32) -> (f32, f32) { let a = (t - 0.25) * core::f32::consts::TAU; (size / 2.0 + far * libm::cosf(a), size / 2.0 + far * libm::sinf(a)) }
+fn around(size: f32, far: f32, t: f32) -> (f32, f32) {
+    let a = (t - 0.25) * core::f32::consts::TAU;
+    (size / 2.0 + far * libm::cosf(a), size / 2.0 + far * libm::sinf(a))
+}

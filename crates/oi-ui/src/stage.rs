@@ -1,49 +1,155 @@
 //! Runs an app: input in, frames out. Hosts are thin adapters around this.
-use crate::{Signal, Str, animate::{self, Clocks, Grabbed, clocks}, element::*, input, layout::{Axis, val}, paint::{self, Rect}, reactive::*, rows::Rows, scroll::{self, Fling}, theme::{Motions, Palette, Radii, Type}, window::Window};
-use alloc::{boxed::Box, collections::BTreeSet, format, rc::{Rc, Weak}, string::String, vec::Vec};
+use crate::{
+    Signal, Str,
+    animate::{self, Clocks, Grabbed, clocks},
+    element::*,
+    input,
+    layout::{Axis, val},
+    paint::{self, Rect},
+    reactive::*,
+    rows::Rows,
+    scroll::{self, Fling},
+    theme::{Motions, Palette, Radii, Type},
+    window::Window,
+};
+use alloc::{
+    boxed::Box,
+    collections::BTreeSet,
+    format,
+    rc::{Rc, Weak},
+    string::String,
+    vec::Vec,
+};
 use core::{cell::RefCell, ops::Range};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// `id` tells fingers apart; `touch` pointers scroll and don't hover.
-    Down { id: i32, x: f32, y: f32, touch: bool, shift: bool },
-    Move { id: i32, x: f32, y: f32, touch: bool },
-    Up { id: i32, x: f32, y: f32, touch: bool },
-    Cancel { id: i32 },
+    Down {
+        id: i32,
+        x: f32,
+        y: f32,
+        touch: bool,
+        shift: bool,
+    },
+    Move {
+        id: i32,
+        x: f32,
+        y: f32,
+        touch: bool,
+    },
+    Up {
+        id: i32,
+        x: f32,
+        y: f32,
+        touch: bool,
+    },
+    Cancel {
+        id: i32,
+    },
     /// The mouse left the window.
     Leave,
     /// A wheel with notches, which stops at the edges. Sideways it also moves the text in a field that's wider than it.
-    Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    Wheel {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
     /// Fingers moving on a trackpad, which is the same as on glass. Only for hosts that know when they leave it and
     /// add no glide of their own; from any other, a trackpad is a `Wheel`.
-    Pad { x: f32, y: f32, dx: f32, dy: f32 },
+    Pad {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
     /// They've left it.
     PadUp,
     /// A right click, or whatever else asks for a menu there.
-    Menu { x: f32, y: f32 },
-    Key { key: Str, shift: bool, word: bool },
+    Menu {
+        x: f32,
+        y: f32,
+    },
+    Key {
+        key: Str,
+        shift: bool,
+        word: bool,
+    },
     Text(Str),
     /// What an input method has so far, with the caret in it. It replaces what it had before.
-    Compose { text: Str, at: usize },
+    Compose {
+        text: Str,
+        at: usize,
+    },
     /// A native text input changed the focused field: new value and selection.
-    Edit { value: Str, anchor: usize, focus: usize },
+    Edit {
+        value: Str,
+        anchor: usize,
+        focus: usize,
+    },
     /// Assistive tech, or the host's own focus handling, acting on an element by id.
-    Focus(u32), Activate(u32), Blur,
+    Focus(u32),
+    Activate(u32),
+    Blur,
 }
 
-struct Press { id: i32, touch: bool, x: f32, y: f32, last: (f32, f32), target: Option<Rc<El>>, path: Vec<Rc<El>>, selecting: bool, scrolling: bool, bar: Option<Bar>, drag: Option<Dragging>, pull: Option<Pulling>, /** When it landed, and whether it has stayed there for long enough to mean something else. */ since: f64, held: bool }
+struct Press {
+    id: i32,
+    touch: bool,
+    x: f32,
+    y: f32,
+    last: (f32, f32),
+    target: Option<Rc<El>>,
+    path: Vec<Rc<El>>,
+    selecting: bool,
+    scrolling: bool,
+    bar: Option<Bar>,
+    drag: Option<Dragging>,
+    pull: Option<Pulling>,
+    /** When it landed, and whether it has stayed there for long enough to mean something else. */
+    since: f64,
+    held: bool,
+}
 /// An element that wants to know of a finger before what's in it scrolls, and how far that has come lately.
-struct Pulling { el: Rc<El>, on: On<Pull>, axis: Axis, trail: Vec<(f64, f32)> }
+struct Pulling {
+    el: Rc<El>,
+    on: On<Pull>,
+    axis: Axis,
+    trail: Vec<(f64, f32)>,
+}
 /// An element being dragged, or that may be. `from` is where it started to move.
-struct Dragging { el: Rc<El>, on: On<Drag>, axis: Option<Axis>, moved: bool, lost: bool, from: (f32, f32), /** Where it went down. */ down: (f32, f32), /** Where the pointer was lately, and when. */ trail: Vec<(f64, f32, f32)> }
+struct Dragging {
+    el: Rc<El>,
+    on: On<Drag>,
+    axis: Option<Axis>,
+    moved: bool,
+    lost: bool,
+    from: (f32, f32),
+    /** Where it went down. */
+    down: (f32, f32),
+    /** Where the pointer was lately, and when. */
+    trail: Vec<(f64, f32, f32)>,
+}
 impl Dragging {
-    fn note(&mut self, now: f64, x: f32, y: f32) { self.trail.retain(|t| now - t.0 < 80.0); self.trail.push((now, x, y)) }
+    fn note(&mut self, now: f64, x: f32, y: f32) {
+        self.trail.retain(|t| now - t.0 < 80.0);
+        self.trail.push((now, x, y))
+    }
 }
 /// A press on a scroll bar. A mouse takes hold at once; a finger has to rest on it first, or it's scrolling as usual.
-struct Bar { el: Rc<El>, axis: Axis, since: f64, held: bool }
+struct Bar {
+    el: Rc<El>,
+    axis: Axis,
+    since: f64,
+    held: bool,
+}
 
 /// Something Tab comes past: an element, or rows of a list that aren't built.
-enum Stop { El(Rc<El>), Rows(Rc<Rows>, Range<usize>) }
+enum Stop {
+    El(Rc<El>),
+    Rows(Rc<Rows>, Range<usize>),
+}
 /// How many rows Tab builds in search of something to focus before it goes on after the list.
 const SEARCH: usize = 256;
 
@@ -51,14 +157,18 @@ pub struct Stage {
     scope: Scope,
     pub window: Signal<Window>,
     root: Rc<El>,
-    frame: Signal<Rc<paint::Laid>>, looks: Signal<Vec<paint::Look>>,
+    frame: Signal<Rc<paint::Laid>>,
+    looks: Signal<Vec<paint::Look>>,
     /// What the host last put on screen.
-    shown: Rc<paint::Frame>, /** What it has of `looks`. */ styled: Rc<Vec<paint::Look>>,
+    shown: Rc<paint::Frame>,
+    /** What it has of `looks`. */
+    styled: Rc<Vec<paint::Look>>,
     last_size: (f32, f32, f32),
     now: f64,
     focus: Option<Rc<El>>,
     /// What had it last, from where Tab goes on. And the field and caret that were last scrolled to.
-    left: Option<u32>, followed: Option<(u32, usize)>,
+    left: Option<u32>,
+    followed: Option<(u32, usize)>,
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
     fling: Option<Fling>,
@@ -83,10 +193,19 @@ pub struct Stage {
 /// Something the host shows that isn't ours, by the name an element's `foreign` gave: where it goes, how much
 /// of that shows, and how round its corners are.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Foreign { pub name: Str, pub rect: Rect, pub clip: Rect, pub r: f32 }
+pub struct Foreign {
+    pub name: Str,
+    pub rect: Rect,
+    pub clip: Rect,
+    pub r: f32,
+}
 
 /// What a renderer needs for one frame.
-pub struct Drawn { pub frame: Rc<paint::Frame>, pub damage: Vec<Rect>, pub window: Window }
+pub struct Drawn {
+    pub frame: Rc<paint::Frame>,
+    pub damage: Vec<Rect>,
+    pub window: Window,
+}
 
 impl Stage {
     pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
@@ -95,97 +214,240 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), turns: Signal::new(0), tags: Default::default(), blink: Signal::new(true), focused: Signal::new(None), typing: Signal::new(false), ringed: Signal::new(0), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
+            animate::install(Clocks {
+                alarms: RefCell::default(),
+                now: Signal::new(0.0),
+                turns: Signal::new(0),
+                tags: Default::default(),
+                blink: Signal::new(true),
+                focused: Signal::new(None),
+                typing: Signal::new(false),
+                ringed: Signal::new(0),
+                scrolled: Signal::new((0, 0.0)),
+                grabbed: Signal::new(Grabbed {
+                    id: 0,
+                    since: 0.0,
+                    on: false,
+                    axis: Axis::Y,
+                    at: 0.0,
+                }),
+                held: RefCell::default(),
+                fonts: Signal::new(0),
+                images: Signal::new(0),
+            });
             crate::image::forget();
             crate::task::forget();
             crate::slow::forget();
             let root = Scope::new().run(|| {
                 provide(window);
-                provide(Signal::named("palette", move || if window.it().dark { Palette::dark() } else { Palette::light() }));
+                provide(Signal::named("palette", move || {
+                    if window.it().dark {
+                        Palette::dark()
+                    } else {
+                        Palette::light()
+                    }
+                }));
                 provide(Signal::new(Radii::default()));
                 provide(Signal::new(Type::default()));
                 provide(Signal::new(Motions::default()));
-                make(Kind::V, false, Props::default(), Weak::new(), Box::new(move || app(window)))
+                make(
+                    Kind::V,
+                    false,
+                    Props::default(),
+                    Weak::new(),
+                    Box::new(move || app(window)),
+                )
             });
             let frame = paint::frame_node(root.clone());
             Stage {
-                scope, window, frame, looks: paint::looks_node(frame), styled: Rc::default(), root, shown: Rc::default(), last_size: (0.0, 0.0, 0.0), now: 0.0,
-                focus: None, left: None, followed: None, hovered: Vec::new(), press: None, fling: None, strayed: false, lets_out: false, mouse: (0.0, 0.0), traps: Vec::new(), keyed: false, clicked: None, native_fields: false, blink_from: 0.0, rolled: None,
+                scope,
+                window,
+                frame,
+                looks: paint::looks_node(frame),
+                styled: Rc::default(),
+                root,
+                shown: Rc::default(),
+                last_size: (0.0, 0.0, 0.0),
+                now: 0.0,
+                focus: None,
+                left: None,
+                followed: None,
+                hovered: Vec::new(),
+                press: None,
+                fling: None,
+                strayed: false,
+                lets_out: false,
+                mouse: (0.0, 0.0),
+                traps: Vec::new(),
+                keyed: false,
+                clicked: None,
+                native_fields: false,
+                blink_from: 0.0,
+                rolled: None,
             }
         })
     }
     /// Everything foreign in the last frame.
     pub fn foreign(&self) -> Vec<Foreign> {
-        let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect(), clip: h.rect().intersect(h.clip), r: h.el.radius() });
+        let of = |h: &paint::Hit| {
+            h.el.style.foreign().map(|f| Foreign {
+                name: f.get(),
+                rect: h.rect(),
+                clip: h.rect().intersect(h.clip),
+                r: h.el.radius(),
+            })
+        };
         self.shown.laid.hits.iter().filter_map(of).collect()
     }
-    pub fn root(&self) -> &Rc<El> { &self.root }
-    pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
+    pub fn root(&self) -> &Rc<El> {
+        &self.root
+    }
+    pub fn focused(&self) -> Option<&Rc<El>> {
+        self.focus.as_ref()
+    }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.is_followed() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
+    pub fn is_dirty(&self) -> bool {
+        self.fling.as_ref().is_some_and(|f| !f.held)
+            || self.looks.is_stale()
+            || crate::task::woken()
+            || effects_waiting()
+            || clocks().now.is_followed()
+            || crate::slow::waits(&self.root)
+            || !Rc::ptr_eq(&self.styled, &self.looks.peek())
+    }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
-        let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
-        let alarm = clocks().alarms.borrow().iter().filter(|a| a.1.is_live()).map(|a| a.0).reduce(f64::min);
+        let blink = clocks()
+            .blink
+            .has_subscribers()
+            .then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
+        let alarm = clocks()
+            .alarms
+            .borrow()
+            .iter()
+            .filter(|a| a.1.is_live())
+            .map(|a| a.0)
+            .reduce(f64::min);
         let hold = self.press.as_ref().filter(|p| p.waits()).map(|p| p.since + HOLD);
-        blink.into_iter().chain(alarm).chain(hold).chain(self.rolled.as_ref().map(|r| r.1 + ROLLED)).reduce(f64::min)
+        blink
+            .into_iter()
+            .chain(alarm)
+            .chain(hold)
+            .chain(self.rolled.as_ref().map(|r| r.1 + ROLLED))
+            .reduce(f64::min)
     }
 
     /// Whether something still shows as it was, as it's being measured again.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn keeps(&self) -> bool { crate::slow::keeps(&self.root) }
+    pub(crate) fn keeps(&self) -> bool {
+        crate::slow::keeps(&self.root)
+    }
     #[cfg(target_os = "linux")]
-    pub(crate) fn keeps(&self) -> bool { crate::slow::keeps_briefly(&self.root) }
+    pub(crate) fn keeps(&self) -> bool {
+        crate::slow::keeps_briefly(&self.root)
+    }
     /// Whether a finger is scrolling something, or it's still gliding.
     #[cfg(any(target_family = "wasm", feature = "headless"))]
-    pub fn is_scrolling(&self) -> bool { self.fling.is_some() }
+    pub fn is_scrolling(&self) -> bool {
+        self.fling.is_some()
+    }
     /// Lets go of whatever is held down, for when the host missed it ending.
-    pub fn release(&mut self, now: f64) { if let Some(p) = &self.press { let id = p.id; self.event(Event::Cancel { id }, now) } }
+    pub fn release(&mut self, now: f64) {
+        if let Some(p) = &self.press {
+            let id = p.id;
+            self.event(Event::Cancel { id }, now)
+        }
+    }
     /// Forgets what's on screen, so the next frame draws all of it.
-    pub fn redraw(&mut self) { self.last_size = (0.0, 0.0, 0.0) }
+    pub fn redraw(&mut self) {
+        self.last_size = (0.0, 0.0, 0.0)
+    }
     /// Focus goes to something that isn't ours. It comes back in at the first thing, or at the last.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn step_out(&mut self) { self.set_focus(None, false); self.left = None }
+    pub(crate) fn step_out(&mut self) {
+        self.set_focus(None, false);
+        self.left = None
+    }
     /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
     #[cfg(target_family = "wasm")]
     pub(crate) fn tapped_field(&self, x: f32, y: f32) -> bool {
-        self.fling.is_none() && !self.strayed && self.focus.as_ref().is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
+        self.fling.is_none()
+            && !self.strayed
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
-    pub(crate) fn hit(&self, x: f32, y: f32) -> Vec<u32> { self.path_at(x, y).iter().map(|e| e.id).collect() }
+    pub(crate) fn hit(&self, x: f32, y: f32) -> Vec<u32> {
+        self.path_at(x, y).iter().map(|e| e.id).collect()
+    }
 
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
-                self.scope.run(|| {
+        self.scope.run(|| {
             let now = self.now.max(now);
             self.now = now;
             crate::slow::begin(now);
             let clock = clocks();
-            if !catch_up(now) { clock.now.set(now) }
-            let mut due: Vec<_> = clock.alarms.borrow_mut().extract_if(.., |a| a.0 <= now || !a.1.is_live()).collect();
+            if !catch_up(now) {
+                clock.now.set(now)
+            }
+            let mut due: Vec<_> = clock
+                .alarms
+                .borrow_mut()
+                .extract_if(.., |a| a.0 <= now || !a.1.is_live())
+                .collect();
             due.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, scope, f) in due { if scope.is_live() { batch(|| scope.run(f)) } }
+            for (_, scope, f) in due {
+                if scope.is_live() {
+                    batch(|| scope.run(f))
+                }
+            }
             let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
-            if *clock.blink.peek() != lit { quietly(|| clock.blink.set(lit)) }
-            if let Some(p) = &mut self.press && !p.scrolling && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0) {
+            if *clock.blink.peek() != lit {
+                quietly(|| clock.blink.set(lit))
+            }
+            if let Some(p) = &mut self.press
+                && !p.scrolling
+                && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0)
+            {
                 b.held = true;
                 p.target = None;
-                for e in &p.path { write(e.style.press(), false) }
+                for e in &p.path {
+                    write(e.style.press(), false)
+                }
                 self.fling = Some(Fling::grab(b.el.clone()));
                 scroll::grab_bar(&b.el, b.axis, true);
             }
-            if self.press.as_ref().is_some_and(|p| p.waits() && now - p.since >= HOLD) { self.hold() }
-            if let Some((el, _)) = self.rolled.take_if(|r| now - r.1 >= ROLLED) && self.fling.is_none() && el.scope.is_live() { self.fling = Fling::rest(el, now) }
-            if let Some(f) = &mut self.fling && !f.step(now) { self.fling = None }
+            if self.press.as_ref().is_some_and(|p| p.waits() && now - p.since >= HOLD) {
+                self.hold()
+            }
+            if let Some((el, _)) = self.rolled.take_if(|r| now - r.1 >= ROLLED)
+                && self.fling.is_none()
+                && el.scope.is_live()
+            {
+                self.fling = Fling::rest(el, now)
+            }
+            if let Some(f) = &mut self.fling
+                && !f.step(now)
+            {
+                self.fling = None
+            }
         });
         self.settle(false);
         self.follow(false, false);
         self.tidy();
         self.turn();
-        let size = { let w = self.window.peek(); (w.w, w.h, w.scale) };
-        if size != self.last_size && let Some(f) = &self.focus {
+        let size = {
+            let w = self.window.peek();
+            (w.w, w.h, w.scale)
+        };
+        if size != self.last_size
+            && let Some(f) = &self.focus
+        {
             // A keyboard may have opened over it.
             scroll::reveal(f);
             self.settle(false);
@@ -194,19 +456,31 @@ impl Stage {
         let (laid, looks) = (self.frame.peek(), self.looks.peek());
         let window = (*self.window.peek()).clone();
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
-        if size == self.last_size && Rc::ptr_eq(&self.styled, &looks) { return None }
+        if size == self.last_size && Rc::ptr_eq(&self.styled, &looks) {
+            return None;
+        }
         // Mostly everything is where it was, and only looks different.
         let mut damage = Vec::new();
-        if Rc::ptr_eq(&self.shown.laid, &laid) { damage = self.shown.restyle(&looks, screen) } else {
+        if Rc::ptr_eq(&self.shown.laid, &laid) {
+            damage = self.shown.restyle(&looks, screen)
+        } else {
             let mut new = Rc::new(laid.first());
             new.restyle(&looks, screen);
-            if size == self.last_size { damage = paint::damage(&self.shown.cmds, &new.cmds, screen) }
+            if size == self.last_size {
+                damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
+            }
             self.shown = new
         }
-        if size != self.last_size { damage = alloc::vec![screen] }
+        if size != self.last_size {
+            damage = alloc::vec![screen]
+        }
         crate::image::seen(&self.shown.cmds, window.scale);
         (self.last_size, self.styled) = (size, looks);
-        (!damage.is_empty()).then(|| Drawn { frame: self.shown.clone(), damage, window })
+        (!damage.is_empty()).then(|| Drawn {
+            frame: self.shown.clone(),
+            damage,
+            window,
+        })
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -214,32 +488,83 @@ impl Stage {
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
         let laid = self.scope.run(|| paint::walk(&self.root, [0; 3], true));
         let (again, shown) = (laid.first(), &self.shown);
-        let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
-        if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }
-        let hits = |l: &paint::Laid| l.hits.iter().filter(|h| h.rect().intersect(h.clip).area() > 0.0).map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
+        let damage = paint::damage(
+            &shown.cmds,
+            &again.cmds,
+            Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h),
+        );
+        if !damage.is_empty() {
+            return Err(alloc::format!(
+                "nothing changed, yet this would be drawn again: {damage:?}"
+            ));
+        }
+        let hits = |l: &paint::Laid| {
+            l.hits
+                .iter()
+                .filter(|h| h.rect().intersect(h.clip).area() > 0.0)
+                .map(|h| (h.el.id, h.rect(), h.clip))
+                .collect::<Vec<_>>()
+        };
         let (now, then) = (hits(&laid), hits(&shown.laid));
         // What only moved is rounded once more.
-        let near = |a: Rect, b: Rect| [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.01);
-        let other = now.iter().zip(&then).find(|(a, b)| a.0 != b.0 || !near(a.1, b.1) || !near(a.2, b.2));
-        if now.len() != then.len() || other.is_some() { return Err(alloc::format!("nothing changed, yet something is pressed elsewhere: {other:?}")) }
-        if laid.layers.iter().map(|l| l.id).ne(shown.laid.layers.iter().map(|l| l.id)) { return Err("nothing changed, yet the layers differ".into()) }
+        let near = |a: Rect, b: Rect| {
+            [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 0.01)
+        };
+        let other = now
+            .iter()
+            .zip(&then)
+            .find(|(a, b)| a.0 != b.0 || !near(a.1, b.1) || !near(a.2, b.2));
+        if now.len() != then.len() || other.is_some() {
+            return Err(alloc::format!(
+                "nothing changed, yet something is pressed elsewhere: {other:?}"
+            ));
+        }
+        if laid
+            .layers
+            .iter()
+            .map(|l| l.id)
+            .ne(shown.laid.layers.iter().map(|l| l.id))
+        {
+            return Err("nothing changed, yet the layers differ".into());
+        }
         Ok(())
     }
 
     /// What scrollers need once everything in them has its place.
     fn tidy(&mut self) {
-        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.shown.laid, &self.frame.peek()) { return }
+        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.shown.laid, &self.frame.peek()) {
+            return;
+        }
         // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
         for _ in 0..4 {
             let frame = self.frame.peek();
             let mut again = false;
-            for h in frame.hits.iter().filter(|h| h.el.scroll.is_some() && !h.el.is_covered()) {
+            for h in frame
+                .hits
+                .iter()
+                .filter(|h| h.el.scroll.is_some() && !h.el.is_covered())
+            {
                 again |= scroll::tidy(&h.el);
-                if h.el.style.snapped().is_some() && let Some(f) = scroll::rest(&h.el, self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, &h.el))) { self.fling = Some(f) }
+                if h.el.style.snapped().is_some()
+                    && let Some(f) = scroll::rest(&h.el, self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, &h.el)))
+                {
+                    self.fling = Some(f)
+                }
             }
             again |= self.frame.is_stale();
-            for h in &frame.hits { if let Some(f) = h.el.style.on_near_end() && scroll::near_end(&h.el) { self.scope.run(|| f.call()); again = true } }
-            if !again { return }
+            for h in &frame.hits {
+                if let Some(f) = h.el.style.on_near_end()
+                    && scroll::near_end(&h.el)
+                {
+                    self.scope.run(|| f.call());
+                    again = true
+                }
+            }
+            if !again {
+                return;
+            }
             self.settle(false);
         }
     }
@@ -247,7 +572,9 @@ impl Stage {
     /// Sets transitions going for what has changed since the last frame, which is then drawn as it is when they've only begun.
     fn turn(&mut self) {
         let frame = self.frame.peek();
-        if Rc::ptr_eq(&self.shown.laid, &frame) { return }
+        if Rc::ptr_eq(&self.shown.laid, &frame) {
+            return;
+        }
         if untrack(|| crate::morph::compare(&self.shown, &frame)) {
             quietly(|| clocks().turns.set(*clocks().turns.peek() + 1));
             self.settle(false)
@@ -266,51 +593,112 @@ impl Stage {
             let clocks = clocks();
             let mut held = clocks.held.borrow_mut();
             held.clear();
-            held.extend(self.focus.iter().chain(self.press.iter().flat_map(|p| p.path.first().into_iter().chain(&p.target))).chain(self.hovered.first()).chain(self.fling.iter().flat_map(|f| f.all())).cloned());
+            held.extend(
+                self.focus
+                    .iter()
+                    .chain(
+                        self.press
+                            .iter()
+                            .flat_map(|p| p.path.first().into_iter().chain(&p.target)),
+                    )
+                    .chain(self.hovered.first())
+                    .chain(self.fling.iter().flat_map(|f| f.all()))
+                    .cloned(),
+            );
         }
         crate::task::run();
         for _ in 0..16 {
             batch(|| ());
             crate::slow::run(&self.root);
             self.looks.peek();
-            if crate::slow::again() { continue }
+            if crate::slow::again() {
+                continue;
+            }
             crate::slow::tell();
             self.forget_removed();
             let typed = crate::inserted();
-            if let Some(f) = &self.focus { typed.iter().for_each(|t| match t { crate::Edit::Insert(t) => f.insert(t), crate::Edit::Rewrite(t, at) => f.rewrite(t, *at) }) }
+            if let Some(f) = &self.focus {
+                typed.iter().for_each(|t| match t {
+                    crate::Edit::Insert(t) => f.insert(t),
+                    crate::Edit::Rewrite(t, at) => f.rewrite(t, *at),
+                })
+            }
             let wanted = input::take_request();
-            if let Some(el) = &wanted && !self.is_focused(el) {
-                if !acting && self.window.peek().touch { focused(el, false); continue }
+            if let Some(el) = &wanted
+                && !self.is_focused(el)
+            {
+                if !acting && self.window.peek().touch {
+                    focused(el, false);
+                    continue;
+                }
                 self.set_focus(Some(el.clone()), true)
             }
-            if !self.looks.is_stale() && self.trap_focus(acting) { continue }
-            if !self.looks.is_stale() && wanted.is_none() && !effects_waiting() { return }
+            if !self.looks.is_stale() && self.trap_focus(acting) {
+                continue;
+            }
+            if !self.looks.is_stale() && wanted.is_none() && !effects_waiting() {
+                return;
+            }
         }
         warn("effects are changing the UI after every layout (possible infinite loop); drew the current state".into());
     }
 
     /// What lies over the rest of what's on screen, lowest first.
-    pub(crate) fn layers(&self) -> Vec<Rc<El>> { self.frame.peek().layers.clone() }
+    pub(crate) fn layers(&self) -> Vec<Rc<El>> {
+        self.frame.peek().layers.clone()
+    }
     /// The layer that has to be dealt with before anything under it.
-    pub(crate) fn trap(&self) -> Option<&Rc<El>> { self.traps.last().map(|t| &t.0) }
+    pub(crate) fn trap(&self) -> Option<&Rc<El>> {
+        self.traps.last().map(|t| &t.0)
+    }
     /// Moves focus into layers that opened, and back out of those that closed. Whether it did.
     fn trap_focus(&mut self, acting: bool) -> bool {
         let frame = self.frame.peek();
-        let now: Vec<_> = untrack(|| frame.layers.iter().filter(|l| l.style.on_dismiss().is_some() && !val(l.style.inert(), false)).cloned().collect());
-        if now.len() == self.traps.len() && now.iter().zip(&self.traps).all(|(a, b)| Rc::ptr_eq(a, &b.0)) { return false }
+        let now: Vec<_> = untrack(|| {
+            frame
+                .layers
+                .iter()
+                .filter(|l| l.style.on_dismiss().is_some() && !val(l.style.inert(), false))
+                .cloned()
+                .collect()
+        });
+        if now.len() == self.traps.len() && now.iter().zip(&self.traps).all(|(a, b)| Rc::ptr_eq(a, &b.0)) {
+            return false;
+        }
         let (keyed, focus) = (self.keyed, self.focus.as_ref().map(|f| f.id));
-        let shut: Vec<_> = self.traps.extract_if(.., |t| !now.iter().any(|l| Rc::ptr_eq(l, &t.0))).collect();
+        let shut: Vec<_> = self
+            .traps
+            .extract_if(.., |t| !now.iter().any(|l| Rc::ptr_eq(l, &t.0)))
+            .collect();
         // Whatever had it before the first of them.
-        if let Some((_, before)) = shut.into_iter().next() && self.focus.as_ref().is_none_or(|f| f.top().is_some_and(|t| !now.iter().any(|l| Rc::ptr_eq(l, &t)))) {
+        if let Some((_, before)) = shut.into_iter().next()
+            && self
+                .focus
+                .as_ref()
+                .is_none_or(|f| f.top().is_some_and(|t| !now.iter().any(|l| Rc::ptr_eq(l, &t))))
+        {
             self.set_focus(before.filter(|b| b.scope.is_live()), keyed)
         }
         for l in now {
-            if self.traps.iter().any(|t| Rc::ptr_eq(&t.0, &l)) { continue }
+            if self.traps.iter().any(|t| Rc::ptr_eq(&t.0, &l)) {
+                continue;
+            }
             self.traps.push((l.clone(), self.focus.clone()));
-            if self.focus.as_ref().and_then(El::top).is_some_and(|t| Rc::ptr_eq(&t, &l)) { continue }
+            if self
+                .focus
+                .as_ref()
+                .and_then(El::top)
+                .is_some_and(|t| Rc::ptr_eq(&t, &l))
+            {
+                continue;
+            }
             // On phones a field would open the keyboard.
             let field = acting || !self.window.peek().touch;
-            let first = untrack(|| inside(&l).into_iter().find(|e| is_focusable(e) && self.is_stop(e) && (field || e.edit.is_none())));
+            let first = untrack(|| {
+                inside(&l)
+                    .into_iter()
+                    .find(|e| is_focusable(e) && self.is_stop(e) && (field || e.edit.is_none()))
+            });
             self.set_focus(first, keyed)
         }
         self.focus.as_ref().map(|f| f.id) != focus || self.frame.is_stale()
@@ -319,25 +707,44 @@ impl Stage {
     pub(crate) fn is_stop(&self, el: &Rc<El>) -> bool {
         let Some(group) = arrows(el) else { return true };
         let all = roving(&group);
-        let at = all.iter().find(|e| self.is_focused(e)).or_else(|| all.iter().find(|e| val(e.style.checked(), false))).or(all.first());
+        let at = all
+            .iter()
+            .find(|e| self.is_focused(e))
+            .or_else(|| all.iter().find(|e| val(e.style.checked(), false)))
+            .or(all.first());
         at.is_some_and(|a| Rc::ptr_eq(a, el))
     }
 
     /// The selected text, for the clipboard.
-    pub fn selected(&self) -> Option<Str> { self.focus.as_ref()?.selected() }
+    pub fn selected(&self) -> Option<Str> {
+        self.focus.as_ref()?.selected()
+    }
     /// Where the caret is, while a text field has focus.
-    pub fn caret(&self) -> Option<Rect> { let f = self.focus.as_ref().filter(|f| f.edit.is_some())?; let r = self.locate(f); Some(f.caret_rect().at(r.x, r.y)) }
+    pub fn caret(&self) -> Option<Rect> {
+        let f = self.focus.as_ref().filter(|f| f.edit.is_some())?;
+        let r = self.locate(f);
+        Some(f.caret_rect().at(r.x, r.y))
+    }
 
     /// Whether what has focus takes text.
-    pub fn typing(&self) -> bool { self.focus.as_ref().is_some_and(|f| f.edit.is_some()) }
+    pub fn typing(&self) -> bool {
+        self.focus.as_ref().is_some_and(|f| f.edit.is_some())
+    }
 
-    fn is_focused(&self, el: &Rc<El>) -> bool { self.focus.as_ref().is_some_and(|f| Rc::ptr_eq(f, el)) }
+    fn is_focused(&self, el: &Rc<El>) -> bool {
+        self.focus.as_ref().is_some_and(|f| Rc::ptr_eq(f, el))
+    }
 
     /// Keeps the caret in sight when it has moved, whoever moved it.
     fn follow(&mut self, always: bool, acting: bool) {
-        let Some(f) = self.focus.clone().filter(|f| f.edit.is_some()) else { self.followed = None; return };
+        let Some(f) = self.focus.clone().filter(|f| f.edit.is_some()) else {
+            self.followed = None;
+            return;
+        };
         let to = Some((f.id, f.edit.as_ref().unwrap().at.peek().1));
-        if core::mem::replace(&mut self.followed, to) == to && !always { return }
+        if core::mem::replace(&mut self.followed, to) == to && !always {
+            return;
+        }
         scroll::reveal(&f);
         self.settle(acting)
     }
@@ -350,24 +757,38 @@ impl Stage {
             clocks().typing.sync(false);
             clocks().ringed.sync(0);
             // Said only here, or it would take the focus again if it came back.
-            for e in lit(&old) { write(e.style.focus_ring(), false) }
+            for e in lit(&old) {
+                write(e.style.focus_ring(), false)
+            }
             focused(&old, false)
         }
-        for e in self.hovered.extract_if(.., |e| !alive(e)) { write(e.style.hover(), false) }
+        for e in self.hovered.extract_if(.., |e| !alive(e)) {
+            write(e.style.hover(), false)
+        }
         // What's around it still has the finger, and may be what took it away.
-        if let Some(p) = &mut self.press && !p.path.iter().all(alive) {
-            for e in p.path.extract_if(.., |e| !alive(e)) { write(e.style.press(), false) }
+        if let Some(p) = &mut self.press
+            && !p.path.iter().all(alive)
+        {
+            for e in p.path.extract_if(.., |e| !alive(e)) {
+                write(e.style.press(), false)
+            }
             p.target = p.target.take().filter(alive);
             p.drag = p.drag.take().filter(|d| alive(&d.el));
             p.pull = p.pull.take().filter(|d| alive(&d.el));
             p.bar = p.bar.take().filter(|b| alive(&b.el));
-            if p.path.is_empty() { self.press = None }
+            if p.path.is_empty() {
+                self.press = None
+            }
         }
-        if self.fling.as_ref().is_some_and(|f| !f.all().iter().all(alive)) { self.fling = None }
+        if self.fling.as_ref().is_some_and(|f| !f.all().iter().all(alive)) {
+            self.fling = None
+        }
     }
 
     pub fn set_focus(&mut self, el: Option<Rc<El>>, ring: bool) {
-        if el.as_ref().map(|e| e.id) == self.focus.as_ref().map(|e| e.id) { return }
+        if el.as_ref().map(|e| e.id) == self.focus.as_ref().map(|e| e.id) {
+            return;
+        }
         let old_id = self.focus.as_ref().map(|e| e.id);
         let old = core::mem::replace(&mut self.focus, el.clone());
         batch(|| {
@@ -376,27 +797,56 @@ impl Stage {
             clocks().ringed.sync(el.as_ref().filter(|_| ring).map_or(0, |e| e.id));
             if let Some(old) = old {
                 old.settle();
-                if let Some(f) = old.style.on_blur() { f.call() }
-                for e in lit(&old) { write(e.style.focus_ring(), false) }
+                if let Some(f) = old.style.on_blur() {
+                    f.call()
+                }
+                for e in lit(&old) {
+                    write(e.style.focus_ring(), false)
+                }
                 focused(&old, false);
             }
             if let Some(el) = &el {
                 focused(el, true);
-                for e in lit(el) { write(e.style.focus_ring(), ring) }
-                if ring && !el.multiline() && let Some(edit) = &el.edit { edit.select(el.text_value().len(), el.text_value().len()) }
+                for e in lit(el) {
+                    write(e.style.focus_ring(), ring)
+                }
+                if ring
+                    && !el.multiline()
+                    && let Some(edit) = &el.edit
+                {
+                    edit.select(el.text_value().len(), el.text_value().len())
+                }
             }
         });
         self.blink_from = self.now;
-        match &el { Some(el) => if el.edit.is_none() { scroll::reveal(el) }, None => self.left = old_id }
+        match &el {
+            Some(el) => {
+                if el.edit.is_none() {
+                    scroll::reveal(el)
+                }
+            }
+            None => self.left = old_id,
+        }
     }
 
     /// The element under a point, then its ancestors.
     fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
         let frame = self.frame.peek();
-        let hit = frame.hits.iter().rev().find(|h| h.rect().contains(x, y) && h.clip.contains(x, y));
+        let hit = frame
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.rect().contains(x, y) && h.clip.contains(x, y));
         around(hit.map(|h| h.el.clone()))
     }
-    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits.iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect()) }
+    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> {
+        self.frame
+            .peek()
+            .hits
+            .iter()
+            .find(|h| Rc::ptr_eq(&h.el, el))
+            .map(|h| h.rect())
+    }
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
@@ -414,13 +864,19 @@ impl Stage {
 
     fn handle(&mut self, e: Event) {
         if let Event::Down { x, y, touch, .. } | Event::Move { x, y, touch, .. } = e {
-            if self.window.peek().touch != touch { self.window.update(|w| w.touch = touch) }
+            if self.window.peek().touch != touch {
+                self.window.update(|w| w.touch = touch)
+            }
             // Nobody moves the pointer while scrolling. Browsers do send moves to where it already is.
-            if !touch && core::mem::replace(&mut self.mouse, (x, y)) != (x, y) { self.lift_pad() }
+            if !touch && core::mem::replace(&mut self.mouse, (x, y)) != (x, y) {
+                self.lift_pad()
+            }
         }
         match e {
             Event::Down { id, x, y, touch, shift } => {
-                if self.press.is_some() { return }
+                if self.press.is_some() {
+                    return;
+                }
                 (self.keyed, self.strayed) = (false, false);
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned() {
@@ -428,30 +884,80 @@ impl Stage {
                     let layers = self.layers();
                     let level = |e: &Rc<El>| layers.iter().position(|l| Rc::ptr_eq(l, e)).map_or(0, |i| i + 1);
                     let on = path.last().map_or(0, level);
-                    if on < level(&top) || path.first().is_some_and(|e| Rc::ptr_eq(e, &top)) && top.style.at().is_none() {
-                        if let Some(f) = top.style.on_dismiss() { f.call() }
-                        return
+                    if on < level(&top) || path.first().is_some_and(|e| Rc::ptr_eq(e, &top)) && top.style.at().is_none()
+                    {
+                        if let Some(f) = top.style.on_dismiss() {
+                            f.call()
+                        }
+                        return;
                     }
                 }
-                let bar = path.iter().find_map(|e| { let r = self.rect_of(e)?; Some((e.clone(), scroll::on_bar(e, x - r.x, y - r.y, touch)?)) });
-                if let Some((el, axis)) = &bar && !touch {
+                let bar = path.iter().find_map(|e| {
+                    let r = self.rect_of(e)?;
+                    Some((e.clone(), scroll::on_bar(e, x - r.x, y - r.y, touch)?))
+                });
+                if let Some((el, axis)) = &bar
+                    && !touch
+                {
                     scroll::grab_bar(el, *axis, true);
                     self.fling = Some(Fling::grab(el.clone()));
-                    let bar = Some(Bar { el: el.clone(), axis: *axis, since: self.now, held: true });
-                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, bar, drag: None, pull: None, since: self.now, held: false });
-                    return
+                    let bar = Some(Bar {
+                        el: el.clone(),
+                        axis: *axis,
+                        since: self.now,
+                        held: true,
+                    });
+                    self.press = Some(Press {
+                        id,
+                        touch,
+                        x,
+                        y,
+                        last: (x, y),
+                        target: None,
+                        path,
+                        selecting: false,
+                        scrolling: false,
+                        bar,
+                        drag: None,
+                        pull: None,
+                        since: self.now,
+                        held: false,
+                    });
+                    return;
                 }
-                let bar = bar.map(|(el, axis)| Bar { el, axis, since: self.now, held: false });
+                let bar = bar.map(|(el, axis)| Bar {
+                    el,
+                    axis,
+                    since: self.now,
+                    held: false,
+                });
                 // A finger landing on a moving list stops it, and means nothing else.
                 if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| f.is_on(e))) {
                     f.catch();
-                    self.press = Some(Press { id, touch, x, y, last: (x, y), target: None, path, selecting: false, scrolling: false, bar, drag: None, pull: None, since: self.now, held: false });
-                    return
+                    self.press = Some(Press {
+                        id,
+                        touch,
+                        x,
+                        y,
+                        last: (x, y),
+                        target: None,
+                        path,
+                        selecting: false,
+                        scrolling: false,
+                        bar,
+                        drag: None,
+                        pull: None,
+                        since: self.now,
+                        held: false,
+                    });
+                    return;
                 }
                 self.fling = None;
                 self.hover(if touch { Vec::new() } else { path.clone() });
                 let target = path.iter().find(|e| is_target(e)).cloned();
-                for e in &path { write(e.style.press(), true) }
+                for e in &path {
+                    write(e.style.press(), true)
+                }
                 let mut selecting = false;
                 if !touch {
                     self.focus_target(&path);
@@ -459,95 +965,216 @@ impl Stage {
                         let at = self.caret_at(t, x, y);
                         let edit = t.edit.as_ref().unwrap();
                         let twice = self.clicked.is_some_and(|c| self.again(c, t, x, y));
-                        if twice { let w = { let r = self.locate(t); t.word_at(x - r.x, y - r.y) }; edit.select(w.start, w.end) }
-                        else { edit.select(if shift { edit.at.peek().0 } else { at }, at) }
+                        if twice {
+                            let w = {
+                                let r = self.locate(t);
+                                t.word_at(x - r.x, y - r.y)
+                            };
+                            edit.select(w.start, w.end)
+                        } else {
+                            edit.select(if shift { edit.at.peek().0 } else { at }, at)
+                        }
                         selecting = !twice;
                     }
                 }
                 // Selecting text is dragging too.
-                let drag = path.iter().take_while(|e| e.edit.is_none()).find_map(|e| Some((e, e.style.on_drag()?))).filter(|d| !val(d.0.style.disabled(), false));
-                let mut drag = drag.map(|(e, on)| Dragging { el: e.clone(), on, axis: e.style.axis().map(Val::get), moved: false, lost: false, from: (x, y), down: (x, y), trail: Vec::new() });
-                if let Some(d) = drag.as_mut().filter(|_| !touch) { d.note(self.now, x, y); self.dragged(d, false) }
-                self.press = Some(Press { id, touch, x, y, last: (x, y), target, path, selecting, scrolling: false, bar, drag, pull: None, since: self.now, held: false });
+                let drag = path
+                    .iter()
+                    .take_while(|e| e.edit.is_none())
+                    .find_map(|e| Some((e, e.style.on_drag()?)))
+                    .filter(|d| !val(d.0.style.disabled(), false));
+                let mut drag = drag.map(|(e, on)| Dragging {
+                    el: e.clone(),
+                    on,
+                    axis: e.style.axis().map(Val::get),
+                    moved: false,
+                    lost: false,
+                    from: (x, y),
+                    down: (x, y),
+                    trail: Vec::new(),
+                });
+                if let Some(d) = drag.as_mut().filter(|_| !touch) {
+                    d.note(self.now, x, y);
+                    self.dragged(d, false)
+                }
+                self.press = Some(Press {
+                    id,
+                    touch,
+                    x,
+                    y,
+                    last: (x, y),
+                    target,
+                    path,
+                    selecting,
+                    scrolling: false,
+                    bar,
+                    drag,
+                    pull: None,
+                    since: self.now,
+                    held: false,
+                });
             }
             Event::Move { id, x, y, touch } => {
-                if !touch { let path = self.path_at(x, y); self.hover(path) }
+                if !touch {
+                    let path = self.path_at(x, y);
+                    self.hover(path)
+                }
                 let now = self.now;
-                if let Some(mut d) = self.press.as_mut().filter(|p| p.id == id && !p.scrolling).and_then(|p| p.drag.take()) {
+                if let Some(mut d) = self
+                    .press
+                    .as_mut()
+                    .filter(|p| p.id == id && !p.scrolling)
+                    .and_then(|p| p.drag.take())
+                {
                     let p = self.press.as_mut().unwrap();
                     let (dx, dy) = ((x - p.x).abs(), (y - p.y).abs());
                     if !d.moved && dx.max(dy) > if touch { 8.0 } else { 3.0 } {
                         // A finger going the other way means something else.
-                        if touch && d.axis.is_some_and(|a| (a == Axis::X) != (dx > dy)) { return self.handle(Event::Move { id, x, y, touch }) }
+                        if touch && d.axis.is_some_and(|a| (a == Axis::X) != (dx > dy)) {
+                            return self.handle(Event::Move { id, x, y, touch });
+                        }
                         (d.moved, d.from, p.target) = (true, (x, y), None);
                     }
                     d.note(now, x, y);
-                    if d.moved || !touch { self.dragged(&d, false) }
+                    if d.moved || !touch {
+                        self.dragged(&d, false)
+                    }
                     let p = self.press.as_mut().unwrap();
                     (p.last, p.drag) = ((x, y), Some(d));
-                    return
+                    return;
                 }
-                let Some(p) = self.press.as_mut().filter(|p| p.id == id) else { return };
+                let Some(p) = self.press.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
                 let by = (x - p.last.0, y - p.last.1);
                 self.strayed |= p.touch && (x - p.x).abs().max((y - p.y).abs()) > 8.0;
-                if let Some(b) = p.bar.as_ref().filter(|b| b.held) { if let Some(f) = &mut self.fling { f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, touch, now) } p.last = (x, y); return }
+                if let Some(b) = p.bar.as_ref().filter(|b| b.held) {
+                    if let Some(f) = &mut self.fling {
+                        f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, touch, now)
+                    }
+                    p.last = (x, y);
+                    return;
+                }
                 if p.held {
                     // With a menu that opened under it, it can go straight on to what it wants there.
-                    if (x - p.x).abs().max((y - p.y).abs()) > 8.0 { let path = self.path_at(x, y); if path.last().is_some_and(|e| e.layer) { self.hover(path) } }
+                    if (x - p.x).abs().max((y - p.y).abs()) > 8.0 {
+                        let path = self.path_at(x, y);
+                        if path.last().is_some_and(|e| e.layer) {
+                            self.hover(path)
+                        }
+                    }
                     self.press.as_mut().unwrap().last = (x, y);
-                    return
+                    return;
                 }
                 let across = (x - p.x).abs();
                 let main = if across > (y - p.y).abs() { Axis::X } else { Axis::Y };
                 // The other way if nothing goes this one, so long as the finger does.
-                let el = |pulls: bool| [main, main.other()].into_iter().filter(|a| *a == main || !pulls && across.min((y - p.y).abs()) > 8.0).find_map(|a| p.path.iter().find(|e| scroll::max(e, a) > 0.0));
-                let pull = || p.path.iter().find_map(|e| Some(Pulling { on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?, el: e.clone(), axis: main, trail: Vec::new() }));
-                if p.touch && !p.scrolling && across.max((y - p.y).abs()) > 8.0 && let pull = pull() && let el = el(pull.is_some()).cloned() && (el.is_some() || pull.is_some()) {
+                let el = |pulls: bool| {
+                    [main, main.other()]
+                        .into_iter()
+                        .filter(|a| *a == main || !pulls && across.min((y - p.y).abs()) > 8.0)
+                        .find_map(|a| p.path.iter().find(|e| scroll::max(e, a) > 0.0))
+                };
+                let pull = || {
+                    p.path.iter().find_map(|e| {
+                        Some(Pulling {
+                            on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?,
+                            el: e.clone(),
+                            axis: main,
+                            trail: Vec::new(),
+                        })
+                    })
+                };
+                if p.touch
+                    && !p.scrolling
+                    && across.max((y - p.y).abs()) > 8.0
+                    && let pull = pull()
+                    && let el = el(pull.is_some()).cloned()
+                    && (el.is_some() || pull.is_some())
+                {
                     // The finger is scrolling, so it's no longer pressing anything.
-                    if self.fling.is_none() { self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64])) }
+                    if self.fling.is_none() {
+                        self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64]))
+                    }
                     p.pull = pull;
                     p.scrolling = true;
                     p.target = None;
-                    for e in &p.path { write(e.style.press(), false) }
+                    for e in &p.path {
+                        write(e.style.press(), false)
+                    }
                 }
                 if p.scrolling {
                     p.last = (x, y);
                     let axis = p.pull.as_ref().map(|p| p.axis);
-                    let by = match axis { Some(Axis::X) => (self.pulled(by.0, false), by.1), Some(Axis::Y) => (by.0, self.pulled(by.1, false)), None => by };
-                    if let Some(f) = &mut self.fling { f.drag([-by.0 as f64, -by.1 as f64], now) }
-                    return
+                    let by = match axis {
+                        Some(Axis::X) => (self.pulled(by.0, false), by.1),
+                        Some(Axis::Y) => (by.0, self.pulled(by.1, false)),
+                        None => by,
+                    };
+                    if let Some(f) = &mut self.fling {
+                        f.drag([-by.0 as f64, -by.1 as f64], now)
+                    }
+                    return;
                 }
                 p.last = (x, y);
-                if p.selecting && let Some(t) = p.target.clone() {
+                if p.selecting
+                    && let Some(t) = p.target.clone()
+                {
                     let (at, edit) = (self.caret_at(&t, x, y), t.edit.as_ref().unwrap());
                     edit.select(edit.at.peek().0, at)
                 }
             }
             Event::Up { id, x, y, touch } => {
-                if self.press.as_ref().is_some_and(|p| p.id == id) { self.pulled(0.0, true); }
-                let Some(p) = self.press.take_if(|p| p.id == id) else { return };
-                for e in &p.path { write(e.style.press(), false) }
+                if self.press.as_ref().is_some_and(|p| p.id == id) {
+                    self.pulled(0.0, true);
+                }
+                let Some(p) = self.press.take_if(|p| p.id == id) else {
+                    return;
+                };
+                for e in &p.path {
+                    write(e.style.press(), false)
+                }
                 if let Some(mut d) = p.drag.filter(|_| !p.scrolling) {
                     d.note(self.now, x, y);
                     self.dragged(&d, true);
-                    if d.moved { return }
+                    if d.moved {
+                        return;
+                    }
                 }
                 if let Some(b) = p.bar.filter(|b| b.held) {
                     scroll::grab_bar(&b.el, b.axis, false);
                     // A finger can throw the bar. A mouse puts it down.
-                    if touch && let Some(f) = &mut self.fling { f.release(self.now) } else { self.fling = None }
-                    return
+                    if touch && let Some(f) = &mut self.fling {
+                        f.release(self.now)
+                    } else {
+                        self.fling = None
+                    }
+                    return;
                 }
-                if let Some(f) = &mut self.fling { f.release(self.now); return }
-                if p.pull.is_some() { return }
+                if let Some(f) = &mut self.fling {
+                    f.release(self.now);
+                    return;
+                }
+                if p.pull.is_some() {
+                    return;
+                }
                 let path = self.path_at(x, y);
                 if p.held && (p.x - x).abs().max((p.y - y).abs()) > 8.0 {
-                    let on = path.iter().find(|e| is_target(e)).filter(|_| path.last().is_some_and(|e| e.layer)).filter(|e| !val(e.style.disabled(), false)).cloned();
+                    let on = path
+                        .iter()
+                        .find(|e| is_target(e))
+                        .filter(|_| path.last().is_some_and(|e| e.layer))
+                        .filter(|e| !val(e.style.disabled(), false))
+                        .cloned();
                     self.hover(Vec::new());
-                    if let Some(f) = on.and_then(|e| e.style.on_click()) { f.call() }
-                    return
+                    if let Some(f) = on.and_then(|e| e.style.on_click()) {
+                        f.call()
+                    }
+                    return;
                 }
-                if touch && self.strayed && path.iter().find(|e| is_target(e)).is_some_and(|t| t.edit.is_some()) { return }
+                if touch && self.strayed && path.iter().find(|e| is_target(e)).is_some_and(|t| t.edit.is_some()) {
+                    return;
+                }
                 if touch {
                     self.focus_target(&path);
                     if let Some(t) = path.iter().find(|e| is_target(e)).filter(|t| t.edit.is_some()) {
@@ -555,52 +1182,125 @@ impl Stage {
                         t.edit.as_ref().unwrap().select(at, at)
                     }
                 }
-                let Some(target) = p.target.filter(|t| path.iter().any(|e| Rc::ptr_eq(e, t))) else { return };
-                if val(target.style.disabled(), false) { return }
+                let Some(target) = p.target.filter(|t| path.iter().any(|e| Rc::ptr_eq(e, t))) else {
+                    return;
+                };
+                if val(target.style.disabled(), false) {
+                    return;
+                }
                 let twice = self.clicked.take().is_some_and(|c| self.again(c, &target, x, y));
-                if let Some(f) = target.style.on_click() { f.call() }
-                if !twice { self.clicked = Some((self.now, target.id, x, y)) }
-                else if let Some(f) = path.iter().find_map(|e| e.style.on_double_click()) { f.call() }
+                if let Some(f) = target.style.on_click() {
+                    f.call()
+                }
+                if !twice {
+                    self.clicked = Some((self.now, target.id, x, y))
+                } else if let Some(f) = path.iter().find_map(|e| e.style.on_double_click()) {
+                    f.call()
+                }
             }
-            Event::Cancel { id } => if { if self.press.as_ref().is_some_and(|p| p.id == id) { self.pulled(0.0, true); } true } && let Some(p) = self.press.take_if(|p| p.id == id) {
-                for e in &p.path { write(e.style.press(), false) }
-                if let Some(mut d) = p.drag.filter(|d| d.moved || !p.touch) { d.note(self.now, p.last.0, p.last.1); d.lost = true; self.dragged(&d, true) }
-                if let Some(b) = p.bar.filter(|b| b.held) { scroll::grab_bar(&b.el, b.axis, false) }
-                if let Some(f) = &mut self.fling { f.release(self.now) }
-            },
+            Event::Cancel { id } => {
+                if {
+                    if self.press.as_ref().is_some_and(|p| p.id == id) {
+                        self.pulled(0.0, true);
+                    }
+                    true
+                } && let Some(p) = self.press.take_if(|p| p.id == id)
+                {
+                    for e in &p.path {
+                        write(e.style.press(), false)
+                    }
+                    if let Some(mut d) = p.drag.filter(|d| d.moved || !p.touch) {
+                        d.note(self.now, p.last.0, p.last.1);
+                        d.lost = true;
+                        self.dragged(&d, true)
+                    }
+                    if let Some(b) = p.bar.filter(|b| b.held) {
+                        scroll::grab_bar(&b.el, b.axis, false)
+                    }
+                    if let Some(f) = &mut self.fling {
+                        f.release(self.now)
+                    }
+                }
+            }
             Event::Leave => self.hover(Vec::new()),
             Event::Wheel { x, y, dx, dy } => {
                 let path = self.path_at(x, y);
-                if let Some(e) = path.first() { self.fling = None; self.rolled = scroll::scroll_by(e, [dx as f64, dy as f64]).filter(|e| e.style.snap().is_some()).map(|e| (e, self.now)) }
-            }
-            Event::Pad { x, y, dx, dy } => if self.press.is_none() {
-                let by = [dx as f64, dy as f64];
-                if !self.fling.as_ref().is_some_and(|f| f.held) {
-                    let path = self.path_at(x, y);
-                    self.fling = path.first().and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e, by)))
+                if let Some(e) = path.first() {
+                    self.fling = None;
+                    self.rolled = scroll::scroll_by(e, [dx as f64, dy as f64])
+                        .filter(|e| e.style.snap().is_some())
+                        .map(|e| (e, self.now))
                 }
-                if let Some(f) = &mut self.fling { f.drag(by, self.now) }
-            },
+            }
+            Event::Pad { x, y, dx, dy } => {
+                if self.press.is_none() {
+                    let by = [dx as f64, dy as f64];
+                    if !self.fling.as_ref().is_some_and(|f| f.held) {
+                        let path = self.path_at(x, y);
+                        self.fling = path
+                            .first()
+                            .and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e, by)))
+                    }
+                    if let Some(f) = &mut self.fling {
+                        f.drag(by, self.now)
+                    }
+                }
+            }
             Event::PadUp => self.lift_pad(),
             Event::Menu { x, y } => {
                 let path = self.path_at(x, y);
-                if let Some(top) = self.trap().cloned() && !path.last().is_some_and(|e| Rc::ptr_eq(e, &top)) {
+                if let Some(top) = self.trap().cloned()
+                    && !path.last().is_some_and(|e| Rc::ptr_eq(e, &top))
+                {
                     // Any other menu makes way for this one.
-                    if top.style.at().is_none() { return }
-                    if let Some(f) = top.style.on_dismiss() { f.call() }
+                    if top.style.at().is_none() {
+                        return;
+                    }
+                    if let Some(f) = top.style.on_dismiss() {
+                        f.call()
+                    }
                 }
-                if let Some(e) = path.iter().find(|e| e.style.on_menu().is_some()) { self.menu(e, (x, y), false) }
+                if let Some(e) = path.iter().find(|e| e.style.on_menu().is_some()) {
+                    self.menu(e, (x, y), false)
+                }
             }
             Event::Key { key, shift, word } => self.key(&key, shift, word),
-            Event::Text(t) => if let Some(f) = &self.focus { f.insert(&t) },
-            Event::Compose { text, at } => if let Some(f) = &self.focus { f.compose(&text, at); self.blink_from = self.now },
-            Event::Edit { value, anchor, focus } => if let Some(f) = self.focus.clone() && let (Some(v), Some(edit)) = (f.style.value(), &f.edit) {
-                if *v.peek() != value { v.set(value) }
-                edit.select(anchor, focus);
-                self.blink_from = self.now;
-            },
-            Event::Focus(id) => if let Some(el) = self.by_id(id) { self.set_focus(Some(el), true) },
-            Event::Activate(id) => if let Some(f) = self.by_id(id).filter(|e| !val(e.style.disabled(), false)).and_then(|e| e.style.on_click()) { f.call() },
+            Event::Text(t) => {
+                if let Some(f) = &self.focus {
+                    f.insert(&t)
+                }
+            }
+            Event::Compose { text, at } => {
+                if let Some(f) = &self.focus {
+                    f.compose(&text, at);
+                    self.blink_from = self.now
+                }
+            }
+            Event::Edit { value, anchor, focus } => {
+                if let Some(f) = self.focus.clone()
+                    && let (Some(v), Some(edit)) = (f.style.value(), &f.edit)
+                {
+                    if *v.peek() != value {
+                        v.set(value)
+                    }
+                    edit.select(anchor, focus);
+                    self.blink_from = self.now;
+                }
+            }
+            Event::Focus(id) => {
+                if let Some(el) = self.by_id(id) {
+                    self.set_focus(Some(el), true)
+                }
+            }
+            Event::Activate(id) => {
+                if let Some(f) = self
+                    .by_id(id)
+                    .filter(|e| !val(e.style.disabled(), false))
+                    .and_then(|e| e.style.on_click())
+                {
+                    f.call()
+                }
+            }
             Event::Blur => self.set_focus(None, false),
         }
     }
@@ -608,103 +1308,236 @@ impl Stage {
     /// Has whatever wants to know of it take its part of a finger's movement, and returns the rest.
     fn pulled(&mut self, by: f32, done: bool) -> f32 {
         let (now, unit) = (self.now, Window::unit());
-        let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else { return by };
+        let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else {
+            return by;
+        };
         let so_far = p.trail.last().map_or(0.0, |t| t.1);
         p.trail.retain(|t| now - t.0 < 80.0);
         p.trail.push((now, so_far + by));
         let (first, last) = (p.trail[0], p.trail[p.trail.len() - 1]);
-        let speed = if last.0 - first.0 >= 8.0 { (last.1 - first.1) / (now - first.0).max(1.0) as f32 * 1000.0 } else { 0.0 };
-        let room = self.fling.as_ref().filter(|f| scroll::is_in(&f.el, &p.el)).map_or(0.0, |f| untrack(|| scroll::room(&f.el, p.axis, by < 0.0))) as f32;
-        let pull = Pull { by: Num(by / unit), speed: Num(speed / unit), room: Num(room / unit), done, taken: Rc::default() };
+        let speed = if last.0 - first.0 >= 8.0 {
+            (last.1 - first.1) / (now - first.0).max(1.0) as f32 * 1000.0
+        } else {
+            0.0
+        };
+        let room = self
+            .fling
+            .as_ref()
+            .filter(|f| scroll::is_in(&f.el, &p.el))
+            .map_or(0.0, |f| untrack(|| scroll::room(&f.el, p.axis, by < 0.0))) as f32;
+        let pull = Pull {
+            by: Num(by / unit),
+            speed: Num(speed / unit),
+            room: Num(room / unit),
+            done,
+            taken: Rc::default(),
+        };
         p.on.call_with(pull.clone());
         let taken = pull.taken.get() * unit;
-        if done && taken != 0.0 && let Some(f) = &mut self.fling { f.halt() }
+        if done
+            && taken != 0.0
+            && let Some(f) = &mut self.fling
+        {
+            f.halt()
+        }
         by - taken
     }
     /// A finger has stayed where it is for long enough to mean more than a tap.
     fn hold(&mut self) {
         let Some(p) = &mut self.press else { return };
         p.held = true;
-        let on = p.path.iter().find(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()).cloned();
+        let on = p
+            .path
+            .iter()
+            .find(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some())
+            .cloned();
         let Some(el) = on else { return };
         (p.target, p.drag) = (None, None);
         let at = (p.x, p.y);
-        if let Some(f) = el.style.on_hold() { return f.call() }
-        for e in &p.path { write(e.style.press(), false) }
+        if let Some(f) = el.style.on_hold() {
+            return f.call();
+        }
+        for e in &p.path {
+            write(e.style.press(), false)
+        }
         self.menu(&el, at, true)
     }
     fn menu(&self, el: &Rc<El>, (x, y): (f32, f32), touch: bool) {
         let (r, unit) = (self.locate(el), Window::unit());
         let n = |v: f32| Num(v / unit);
-        if let Some(f) = el.style.on_menu() { f.call_with(Spot { x: n(x - r.x), y: n(y - r.y), w: n(r.w), h: n(r.h), touch }) }
+        if let Some(f) = el.style.on_menu() {
+            f.call_with(Spot {
+                x: n(x - r.x),
+                y: n(y - r.y),
+                w: n(r.w),
+                h: n(r.h),
+                touch,
+            })
+        }
     }
     /// Whether anything at a point has a menu of its own, instead of the one a host might show.
-    pub fn has_menu(&self, x: f32, y: f32) -> bool { self.path_at(x, y).iter().any(|e| e.style.on_menu().is_some()) }
+    pub fn has_menu(&self, x: f32, y: f32) -> bool {
+        self.path_at(x, y).iter().any(|e| e.style.on_menu().is_some())
+    }
 
     fn dragged(&self, d: &Dragging, done: bool) {
         let (r, unit) = (self.locate(&d.el), Window::unit());
-        let (Some(first), Some(last)) = (d.trail.first(), d.trail.last()) else { return };
+        let (Some(first), Some(last)) = (d.trail.first(), d.trail.last()) else {
+            return;
+        };
         let n = |v: f32| Num(v / unit);
-        let speed = |v: f32| if last.0 - first.0 > 1.0 { n(v / (last.0 - first.0) as f32 * 1000.0) } else { Num(0.0) };
+        let speed = |v: f32| {
+            if last.0 - first.0 > 1.0 {
+                n(v / (last.0 - first.0) as f32 * 1000.0)
+            } else {
+                Num(0.0)
+            }
+        };
         d.on.call_with(Drag {
-            x: n(last.1 - r.x), y: n(last.2 - r.y), w: n(r.w), h: n(r.h), dx: n(last.1 - d.from.0), dy: n(last.2 - d.from.1),
-            vx: speed(last.1 - first.1), vy: speed(last.2 - first.2), moved: d.moved, done, lost: d.lost, down: (n(d.down.0 - r.x), n(d.down.1 - r.y)),
+            x: n(last.1 - r.x),
+            y: n(last.2 - r.y),
+            w: n(r.w),
+            h: n(r.h),
+            dx: n(last.1 - d.from.0),
+            dy: n(last.2 - d.from.1),
+            vx: speed(last.1 - first.1),
+            vy: speed(last.2 - first.2),
+            moved: d.moved,
+            done,
+            lost: d.lost,
+            down: (n(d.down.0 - r.x), n(d.down.1 - r.y)),
         })
     }
 
     /// Whether a click is the second of two.
-    fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool { first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < 8.0 }
+    fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool {
+        first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < 8.0
+    }
 
-    fn lift_pad(&mut self) { if self.press.is_none() && let Some(f) = self.fling.as_mut().filter(|f| f.held) { f.release(self.now) } }
+    fn lift_pad(&mut self) {
+        if self.press.is_none()
+            && let Some(f) = self.fling.as_mut().filter(|f| f.held)
+        {
+            f.release(self.now)
+        }
+    }
 
     /// What saving does, wherever the focus is.
-    pub(crate) fn saver(&self) -> Option<On> { self.frame.peek().hits.iter().rev().find_map(|h| h.el.style.on_save()) }
+    pub(crate) fn saver(&self) -> Option<On> {
+        self.frame.peek().hits.iter().rev().find_map(|h| h.el.style.on_save())
+    }
 
     fn key(&mut self, key: &str, shift: bool, word: bool) {
         (self.blink_from, self.keyed) = (self.now, true);
-        if key == "s" && word { if let Some(save) = self.saver() { save.call() } return }
+        if key == "s" && word {
+            if let Some(save) = self.saver() {
+                save.call()
+            }
+            return;
+        }
         let k = Key::new(key, shift, word);
-        for on in around(self.focus.clone()).iter().filter_map(|e| e.style.on_key()) { on.call_with(k.clone()); if k.taken() { return } }
+        for on in around(self.focus.clone()).iter().filter_map(|e| e.style.on_key()) {
+            on.call_with(k.clone());
+            if k.taken() {
+                return;
+            }
+        }
         if key == "ContextMenu" || key == "F10" && shift {
-            if let Some(f) = &self.focus && let Some(e) = around(Some(f.clone())).iter().find(|e| e.style.on_menu().is_some()) { let r = self.locate(f); self.menu(e, (r.x + r.w / 2.0, r.bottom()), false) }
-            return
+            if let Some(f) = &self.focus
+                && let Some(e) = around(Some(f.clone())).iter().find(|e| e.style.on_menu().is_some())
+            {
+                let r = self.locate(f);
+                self.menu(e, (r.x + r.w / 2.0, r.bottom()), false)
+            }
+            return;
         }
         if key == "Tab" && !self.focus.as_ref().is_some_and(|f| f.edit_key(key, shift, word)) {
             let mut searched = Vec::new();
             match self.next_stop(shift, &mut searched) {
                 Some(next) => self.set_focus(Some(next), true),
-                None if self.lets_out => { self.set_focus(None, false); self.left = None }
+                None if self.lets_out => {
+                    self.set_focus(None, false);
+                    self.left = None
+                }
                 None => {}
             }
-            for list in searched { list.want(0..0); list.tried.set(0) }
-            return
+            for list in searched {
+                list.want(0..0);
+                list.tried.set(0)
+            }
+            return;
         }
-        if key == "Tab" { return }
-        if key == "Escape" && let Some(shut) = self.trap().and_then(|t| t.style.on_dismiss()) && !self.focus.as_ref().is_some_and(|f| f.style.on_escape().is_some()) { return shut.call() }
-        if let Some(f) = self.focus.clone().filter(|f| f.edit.is_none()) && let Some(group) = arrows(&f) && let all = roving(&group) && !all.is_empty() {
+        if key == "Tab" {
+            return;
+        }
+        if key == "Escape"
+            && let Some(shut) = self.trap().and_then(|t| t.style.on_dismiss())
+            && !self.focus.as_ref().is_some_and(|f| f.style.on_escape().is_some())
+        {
+            return shut.call();
+        }
+        if let Some(f) = self.focus.clone().filter(|f| f.edit.is_none())
+            && let Some(group) = arrows(&f)
+            && let all = roving(&group)
+            && !all.is_empty()
+        {
             let (at, n) = (all.iter().position(|e| Rc::ptr_eq(e, &f)).unwrap_or(0), all.len());
-            let to = match key { "ArrowDown" | "ArrowRight" => (at + 1) % n, "ArrowUp" | "ArrowLeft" => (at + n - 1) % n, "Home" => 0, "End" => n - 1, _ => n };
+            let to = match key {
+                "ArrowDown" | "ArrowRight" => (at + 1) % n,
+                "ArrowUp" | "ArrowLeft" => (at + n - 1) % n,
+                "Home" => 0,
+                "End" => n - 1,
+                _ => n,
+            };
             if let Some(to) = all.get(to) {
                 self.set_focus(Some(to.clone()), true);
                 // Of these one is always on, and it's the one with focus.
-                if matches!(to.style.role().map(Val::get), Some(Role::Radio | Role::Tab)) && let Some(f) = to.style.on_click() { f.call() }
-                return
+                if matches!(to.style.role().map(Val::get), Some(Role::Radio | Role::Tab))
+                    && let Some(f) = to.style.on_click()
+                {
+                    f.call()
+                }
+                return;
             }
         }
         let Some(f) = self.focus.clone() else {
             let page = self.window.peek().h as f64 * 0.9;
-            let by = match key { "ArrowDown" => [0.0, 40.0], "ArrowUp" => [0.0, -40.0], "ArrowRight" => [40.0, 0.0], "ArrowLeft" => [-40.0, 0.0], "PageDown" | " " => [0.0, page], "PageUp" => [0.0, -page], _ => return };
-            let first = self.frame.peek().hits.iter().find(|h| h.el.scroll.is_some()).map(|h| h.el.clone());
-            if let Some(e) = first { self.rolled = scroll::scroll_by(&e, by).filter(|e| e.style.snap().is_some()).map(|e| (e, self.now)) }
-            return
+            let by = match key {
+                "ArrowDown" => [0.0, 40.0],
+                "ArrowUp" => [0.0, -40.0],
+                "ArrowRight" => [40.0, 0.0],
+                "ArrowLeft" => [-40.0, 0.0],
+                "PageDown" | " " => [0.0, page],
+                "PageUp" => [0.0, -page],
+                _ => return,
+            };
+            let first = self
+                .frame
+                .peek()
+                .hits
+                .iter()
+                .find(|h| h.el.scroll.is_some())
+                .map(|h| h.el.clone());
+            if let Some(e) = first {
+                self.rolled = scroll::scroll_by(&e, by)
+                    .filter(|e| e.style.snap().is_some())
+                    .map(|e| (e, self.now))
+            }
+            return;
         };
-        if f.edit_key(key, shift, word) { return }
+        if f.edit_key(key, shift, word) {
+            return;
+        }
         let on = &f.style;
         match key {
             "Enter" if on.on_enter().is_some() => on.on_enter().unwrap().call(),
             "Escape" if on.on_escape().is_some() => on.on_escape().unwrap().call(),
             "Escape" => self.set_focus(None, false),
-            "Enter" | " " if f.edit.is_none() => if let Some(c) = on.on_click() { c.call() },
+            "Enter" | " " if f.edit.is_none() => {
+                if let Some(c) = on.on_click() {
+                    c.call()
+                }
+            }
             _ => {}
         }
     }
@@ -712,34 +1545,55 @@ impl Stage {
     /// Focuses the nearest focusable thing on the path, or nothing.
     fn focus_target(&mut self, path: &[Rc<El>]) {
         // Something that says it can't have focus leaves it where it is, like a key beside a text field.
-        if path.iter().take_while(|e| !is_focusable(e)).any(|e| e.style.on_click().is_some() && !val(e.style.focusable(), true)) { return }
+        if path
+            .iter()
+            .take_while(|e| !is_focusable(e))
+            .any(|e| e.style.on_click().is_some() && !val(e.style.focusable(), true))
+        {
+            return;
+        }
         let el = path.iter().find(|e| is_focusable(e)).cloned();
         self.set_focus(el, false)
     }
-    fn caret_at(&self, el: &Rc<El>, x: f32, y: f32) -> usize { let r = self.locate(el); el.offset_at(x - r.x, y - r.y) }
+    fn caret_at(&self, el: &Rc<El>, x: f32, y: f32) -> usize {
+        let r = self.locate(el);
+        el.offset_at(x - r.x, y - r.y)
+    }
 
     fn hover(&mut self, path: Vec<Rc<El>>) {
         let now: BTreeSet<u32> = path.iter().map(|e| e.id).collect();
-        for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) { write(e.style.hover(), false) }
-        for e in &path { write(e.style.hover(), true) }
+        for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) {
+            write(e.style.hover(), false)
+        }
+        for e in &path {
+            write(e.style.hover(), true)
+        }
         self.hovered = path;
     }
     pub fn cursor(&self) -> Cursor {
-        self.hovered.iter().find_map(|e| match e.style.cursor() {
-            Some(c) => Some(c.get()),
-            None if e.edit.is_some() => Some(Cursor::Text),
-            None => e.style.on_click().map(|_| Cursor::Pointer),
-        }).unwrap_or(Cursor::Default)
+        self.hovered
+            .iter()
+            .find_map(|e| match e.style.cursor() {
+                Some(c) => Some(c.get()),
+                None if e.edit.is_some() => Some(Cursor::Text),
+                None => e.style.on_click().map(|_| Cursor::Pointer),
+            })
+            .unwrap_or(Cursor::Default)
     }
 
     /// Every element there is, parents first. Rows of a long list that are far away aren't there.
     pub fn elements(&self) -> Vec<Rc<El>> {
-        fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { out.push(e.clone()); e.shown().0.iter().for_each(|c| go(c, out)) }
+        fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) {
+            out.push(e.clone());
+            e.shown().0.iter().for_each(|c| go(c, out))
+        }
         let mut out = Vec::new();
         go(&self.root, &mut out);
         out
     }
-    pub fn by_id(&self, id: u32) -> Option<Rc<El>> { self.elements().into_iter().find(|e| e.id == id) }
+    pub fn by_id(&self, id: u32) -> Option<Rc<El>> {
+        self.elements().into_iter().find(|e| e.id == id)
+    }
     /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
     fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
         fn go(e: &Rc<El>, out: &mut Vec<Stop>) {
@@ -747,7 +1601,9 @@ impl Stage {
             let kids = e.shown();
             let mut skips = kids.skips().iter().peekable();
             for (i, k) in kids.0.iter().enumerate() {
-                while let Some(s) = skips.next_if(|s| s.before <= i) { out.push(Stop::Rows(s.list.clone(), s.rows.clone())) }
+                while let Some(s) = skips.next_if(|s| s.before <= i) {
+                    out.push(Stop::Rows(s.list.clone(), s.rows.clone()))
+                }
                 go(k, out)
             }
             out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
@@ -756,25 +1612,60 @@ impl Stage {
         loop {
             let mut all = Vec::new();
             go(self.trap().unwrap_or(&self.root), &mut all);
-            if back { all.reverse() }
-            let after = from.and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id))).map_or(0, |i| i + 1);
-            let found = all[after..].iter().chain(if self.lets_out && self.trap().is_none() { &[] } else { &all[..after] }).find(|s| match s { Stop::El(e) => is_focusable(e) && self.can_tab(e), Stop::Rows(l, _) => l.tried.get() < SEARCH })?;
-            let (list, rows) = match found { Stop::El(e) => return Some(e.clone()), Stop::Rows(l, r) => (l, r) };
+            if back {
+                all.reverse()
+            }
+            let after = from
+                .and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id)))
+                .map_or(0, |i| i + 1);
+            let found = all[after..]
+                .iter()
+                .chain(if self.lets_out && self.trap().is_none() {
+                    &[]
+                } else {
+                    &all[..after]
+                })
+                .find(|s| match s {
+                    Stop::El(e) => is_focusable(e) && self.can_tab(e),
+                    Stop::Rows(l, _) => l.tried.get() < SEARCH,
+                })?;
+            let (list, rows) = match found {
+                Stop::El(e) => return Some(e.clone()),
+                Stop::Rows(l, r) => (l, r),
+            };
             let some = rows.len().min(16);
-            let new = if back { rows.end - some..rows.end } else { rows.start..rows.start + some };
+            let new = if back {
+                rows.end - some..rows.end
+            } else {
+                rows.start..rows.start + some
+            };
             let old = list.wanted();
             // Carries on where the last few ended, and lets go of those if it's somewhere else.
-            list.want(if old.end == new.start && !old.is_empty() { old.start..new.end } else if new.end == old.start && !old.is_empty() { new.start..old.end } else { new });
+            list.want(if old.end == new.start && !old.is_empty() {
+                old.start..new.end
+            } else if new.end == old.start && !old.is_empty() {
+                new.start..old.end
+            } else {
+                new
+            });
             list.tried.set(list.tried.get() + some);
-            if !searched.iter().any(|l| Rc::ptr_eq(l, list)) { searched.push(list.clone()) }
+            if !searched.iter().any(|l| Rc::ptr_eq(l, list)) {
+                searched.push(list.clone())
+            }
         }
     }
 
     /// Tab leaves where arrow keys go around, rather than going through it.
-    fn can_tab(&self, e: &Rc<El>) -> bool { arrows(e).is_none_or(|g| self.is_stop(e) && !self.focus.as_ref().and_then(arrows).is_some_and(|f| Rc::ptr_eq(&f, &g))) }
+    fn can_tab(&self, e: &Rc<El>) -> bool {
+        arrows(e).is_none_or(|g| {
+            self.is_stop(e) && !self.focus.as_ref().and_then(arrows).is_some_and(|f| Rc::ptr_eq(&f, &g))
+        })
+    }
     /// Whether anything around the focus listens to keys.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn wants_keys(&self) -> bool { around(self.focus.clone()).iter().any(|e| e.style.on_key().is_some()) }
+    pub(crate) fn wants_keys(&self) -> bool {
+        around(self.focus.clone()).iter().any(|e| e.style.on_key().is_some())
+    }
 
     /// Absolute position of an element, on screen or not.
     pub fn locate(&self, el: &Rc<El>) -> Rect {
@@ -782,40 +1673,91 @@ impl Stage {
         while let Some(p) = at.parent.upgrade() {
             let (dx, dy) = at.moved();
             (left, top) = (left + dx, top + dy);
-            if at.layer { let (x, y) = at.beside(self.locate(&p)); (left, top) = (left + x, top + y); break }
+            if at.layer {
+                let (x, y) = at.beside(self.locate(&p));
+                (left, top) = (left + x, top + y);
+                break;
+            }
             let (x, y) = at.offset();
-            (left, top) = (left + x - scroll::offset(&p, Axis::X), top + y - scroll::offset(&p, Axis::Y));
+            (left, top) = (
+                left + x - scroll::offset(&p, Axis::X),
+                top + y - scroll::offset(&p, Axis::Y),
+            );
             at = p;
         }
         Rect::new(left as f32, top as f32, el.w(), el.h())
     }
-    pub fn describe(&self) -> String { format!("{} live nodes, {} computations", live_nodes(), computed()) }
+    pub fn describe(&self) -> String {
+        format!("{} live nodes, {} computations", live_nodes(), computed())
+    }
 }
 
 /// For what a pointer does, which isn't state a row would be kept for.
 /// The signal is the app's, and may be gone, or still be there when the element isn't.
-fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s.filter(|s| s.is_live()) { s.sync(v) } }
+fn write(s: Option<Signal<bool>>, v: bool) {
+    if let Some(s) = s.filter(|s| s.is_live()) {
+        s.sync(v)
+    }
+}
 /// Apps ask for focus by the same signal, so that is.
-fn focused(e: &El, v: bool) { if let Some(s) = e.style.focus().filter(|s| s.is_live()) { s.set(v) } }
+fn focused(e: &El, v: bool) {
+    if let Some(s) = e.style.focus().filter(|s| s.is_live()) {
+        s.set(v)
+    }
+}
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
 impl Press {
     /// Whether staying put could still mean something.
-    fn waits(&self) -> bool { self.touch && !self.held && !self.scrolling && self.bar.is_none() && self.drag.as_ref().is_none_or(|d| !d.moved) && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0 && self.path.iter().any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()) }
+    fn waits(&self) -> bool {
+        self.touch
+            && !self.held
+            && !self.scrolling
+            && self.bar.is_none()
+            && self.drag.as_ref().is_none_or(|d| !d.moved)
+            && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0
+            && self
+                .path
+                .iter()
+                .any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some())
+    }
 }
 /// What shows that the keyboard is on something: that, and whatever around it can't have focus itself.
-fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> { let id = e.id; around(Some(e.clone())).into_iter().filter(move |e| e.id == id || !e.scope.is_live() || !is_focusable(e)) }
-fn is_target(e: &Rc<El>) -> bool { e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some() }
-pub(crate) fn is_focusable(e: &Rc<El>) -> bool { val(e.style.focusable(), e.edit.is_some() || e.style.on_click().is_some()) && !val(e.style.disabled(), false) }
+fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> {
+    let id = e.id;
+    around(Some(e.clone()))
+        .into_iter()
+        .filter(move |e| e.id == id || !e.scope.is_live() || !is_focusable(e))
+}
+fn is_target(e: &Rc<El>) -> bool {
+    e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some()
+}
+pub(crate) fn is_focusable(e: &Rc<El>) -> bool {
+    val(e.style.focusable(), e.edit.is_some() || e.style.on_click().is_some()) && !val(e.style.disabled(), false)
+}
 /// An element and what it's in, up to the layer it's on.
-fn around(from: Option<Rc<El>>) -> Vec<Rc<El>> { core::iter::successors(from, El::around).collect() }
+fn around(from: Option<Rc<El>>) -> Vec<Rc<El>> {
+    core::iter::successors(from, El::around).collect()
+}
 /// The nearest thing around an element that arrow keys go around in.
-fn arrows(el: &Rc<El>) -> Option<Rc<El>> { core::iter::successors(el.around(), El::around).find(|e| val(e.style.arrows(), false)) }
-fn roving(group: &Rc<El>) -> Vec<Rc<El>> { inside(group).into_iter().filter(|e| is_focusable(e) && arrows(e).is_some_and(|g| Rc::ptr_eq(&g, group))).collect() }
+fn arrows(el: &Rc<El>) -> Option<Rc<El>> {
+    core::iter::successors(el.around(), El::around).find(|e| val(e.style.arrows(), false))
+}
+fn roving(group: &Rc<El>) -> Vec<Rc<El>> {
+    inside(group)
+        .into_iter()
+        .filter(|e| is_focusable(e) && arrows(e).is_some_and(|g| Rc::ptr_eq(&g, group)))
+        .collect()
+}
 /// Everything in something, but for layers.
 fn inside(el: &Rc<El>) -> Vec<Rc<El>> {
-    fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) { for c in e.shown().0.iter().filter(|c| !c.layer && !c.mask) { out.push(c.clone()); go(c, out) } }
+    fn go(e: &Rc<El>, out: &mut Vec<Rc<El>>) {
+        for c in e.shown().0.iter().filter(|c| !c.layer && !c.mask) {
+            out.push(c.clone());
+            go(c, out)
+        }
+    }
     let mut out = Vec::new();
     go(el, &mut out);
     out
@@ -824,7 +1766,9 @@ fn inside(el: &Rc<El>) -> Vec<Rc<El>> {
 /// Sets the clock while nothing moves with it, which by itself changes nothing. `false` if something does move.
 fn catch_up(now: f64) -> bool {
     let clock = clocks().now;
-    if clock.has_subscribers() { return false }
+    if clock.has_subscribers() {
+        return false;
+    }
     quietly(|| clock.set(now));
     true
 }

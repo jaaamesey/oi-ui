@@ -22,8 +22,26 @@ ui! {
 type Opened = (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>);
 fn code(text: &str) -> Opened {
     let (value, sel, ran) = (Signal::new(Str::from(text)), Signal::new((0, 0)), Signal::new(0));
-    let mut h = Harness::new(Window { w: 400.0, h: 200.0, ..Default::default() }, move |_| oi_ui::element::component(Code::props().value(value).selection(sel).on_enter(On::new(move || ran.set(*ran.peek() + 1)))));
-    h.send(Event::Key { key: "Tab".into(), shift: false, word: false });
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 200.0,
+            ..Default::default()
+        },
+        move |_| {
+            oi_ui::element::component(
+                Code::props()
+                    .value(value)
+                    .selection(sel)
+                    .on_enter(On::new(move || ran.set(*ran.peek() + 1))),
+            )
+        },
+    );
+    h.send(Event::Key {
+        key: "Tab".into(),
+        shift: false,
+        word: false,
+    });
     (h, value, sel, ran)
 }
 
@@ -43,9 +61,13 @@ fn enter_keeps_the_indent_and_deepens_it() {
     assert_eq!(*value.peek(), "fn a() {\n    b();\n    c();\n}\n}");
     h.key("Ctrl+Enter");
     assert_eq!(*ran.peek(), 1);
-    for _ in 0..12 { h.key("Ctrl+z") }
+    for _ in 0..12 {
+        h.key("Ctrl+z")
+    }
     assert_eq!(*value.peek(), "");
-    for _ in 0..12 { h.key("Ctrl+Shift+z") }
+    for _ in 0..12 {
+        h.key("Ctrl+Shift+z")
+    }
     assert_eq!(*value.peek(), "fn a() {\n    b();\n    c();\n}\n}");
     assert_eq!(sel.peek().0, sel.peek().1);
 }
@@ -99,9 +121,25 @@ fn pointers_pick_a_line() {
     let line = r.h / 3.0;
     h.click_at(r.x + 300.0, r.y + line * 1.5);
     assert_eq!(*sel.peek(), (18, 18));
-    h.send(Event::Down { id: 0, x: r.x, y: r.y + line * 0.5, touch: false, shift: false });
-    h.send(Event::Move { id: 0, x: r.x + 300.0, y: r.y + line * 2.5, touch: false });
-    h.send(Event::Up { id: 0, x: r.x + 300.0, y: r.y + line * 2.5, touch: false });
+    h.send(Event::Down {
+        id: 0,
+        x: r.x,
+        y: r.y + line * 0.5,
+        touch: false,
+        shift: false,
+    });
+    h.send(Event::Move {
+        id: 0,
+        x: r.x + 300.0,
+        y: r.y + line * 2.5,
+        touch: false,
+    });
+    h.send(Event::Up {
+        id: 0,
+        x: r.x + 300.0,
+        y: r.y + line * 2.5,
+        touch: false,
+    });
     assert_eq!(*sel.peek(), (0, 23));
     assert_eq!(h.stage.selected().as_deref(), Some("one two\nthree four\nfive"));
     h.wait(500.0);
@@ -114,7 +152,11 @@ fn pointers_pick_a_line() {
 fn the_caret_stays_in_sight() {
     let text: String = (0..60).map(|i| format!("line {i} {}\n", "wide ".repeat(i))).collect();
     let (mut h, value, sel, _) = code(&text);
-    let seen = |h: &mut Harness| { h.wait(16.0); let c = h.stage.caret().unwrap(); c.x >= 0.0 && c.right() <= 400.0 && c.y >= 0.0 && c.bottom() <= 200.0 };
+    let seen = |h: &mut Harness| {
+        h.wait(16.0);
+        let c = h.stage.caret().unwrap();
+        c.x >= 0.0 && c.right() <= 400.0 && c.y >= 0.0 && c.bottom() <= 200.0
+    };
     assert!(seen(&mut h));
     h.key("Ctrl+End");
     assert!(seen(&mut h));
@@ -123,19 +165,45 @@ fn the_caret_stays_in_sight() {
     sel.set((300, 300));
     assert!(seen(&mut h), "wherever the app puts it");
     // Looking elsewhere is fine until something is typed.
-    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 900.0 });
+    h.send(Event::Wheel {
+        x: 100.0,
+        y: 100.0,
+        dx: 0.0,
+        dy: 900.0,
+    });
     assert!(!seen(&mut h));
     h.text("x");
     assert!(seen(&mut h));
     // Sideways too, by wheel or finger.
     let shift = |h: &Harness| h.get("Code").field.unwrap().shift;
     let was = shift(&h);
-    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 50.0, dy: 0.0 });
+    h.send(Event::Wheel {
+        x: 100.0,
+        y: 100.0,
+        dx: 50.0,
+        dy: 0.0,
+    });
     assert_eq!(shift(&h), was + 50.0);
     let before = *sel.peek();
-    h.send(Event::Down { id: 1, x: 200.0, y: 100.0, touch: true, shift: false });
-    h.send(Event::Move { id: 1, x: 150.0, y: 100.0, touch: true });
-    h.send(Event::Up { id: 1, x: 150.0, y: 100.0, touch: true });
+    h.send(Event::Down {
+        id: 1,
+        x: 200.0,
+        y: 100.0,
+        touch: true,
+        shift: false,
+    });
+    h.send(Event::Move {
+        id: 1,
+        x: 150.0,
+        y: 100.0,
+        touch: true,
+    });
+    h.send(Event::Up {
+        id: 1,
+        x: 150.0,
+        y: 100.0,
+        touch: true,
+    });
     assert_eq!((shift(&h), *sel.peek()), (was + 100.0, before));
     assert!(value.peek().contains('x'));
 }
@@ -145,24 +213,39 @@ fn the_caret_stays_in_sight() {
 fn edits_match_a_fresh_start() {
     let (mut h, value, sel, _) = code("a\nbb\nccc\n");
     let mut seed = 7u32;
-    let mut next = |n: usize| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as usize % n };
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
     for _ in 0..300 {
         let n = value.peek().len();
         sel.set((next(n + 1), next(n + 1)));
         h.text(["x", "\n", "", "yy\nz", "\n\n", "wide"][next(6)]);
         let (field, text) = (h.get("Code"), value.peek().clone());
-        let fresh = oi_ui::text::shape(&text, TextStyle { font: "mono", ..Type::default().code });
+        let fresh = oi_ui::text::shape(
+            &text,
+            TextStyle {
+                font: "mono",
+                ..Type::default().code
+            },
+        );
         assert_eq!(field.rect.h, fresh.height, "{text:?}");
         let caret = h.stage.caret().unwrap();
         let at = sel.peek().1;
-        assert_eq!((caret.x + field.field.unwrap().shift, caret.y - field.rect.y), (fresh.x_of(at), fresh.row_of(at) as f32 * fresh.line_height()), "{text:?} at {at}");
+        assert_eq!(
+            (caret.x + field.field.unwrap().shift, caret.y - field.rect.y),
+            (fresh.x_of(at), fresh.row_of(at) as f32 * fresh.line_height()),
+            "{text:?} at {at}"
+        );
     }
 }
 
 #[test]
 fn prose_wraps() {
     let value = Signal::new(Str::from("some words that have to wrap around"));
-    let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Prose::props().value(value)));
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(Prose::props().value(value))
+    });
     let tall = h.get("Prose").rect.h;
     assert!(tall >= 48.0);
     h.key("Tab");
@@ -178,10 +261,25 @@ fn prose_wraps() {
 #[test]
 fn a_place_for_something_foreign() {
     let open = Signal::new(true);
-    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Framed::props().open(open)));
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        move |_| oi_ui::element::component(Framed::props().open(open)),
+    );
     let at = h.stage.foreign();
-    assert_eq!((&*at[0].name, at[0].rect.y, at[0].clip.bottom()), ("preview", 220.0, 300.0));
-    h.send(Event::Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: 50.0 });
+    assert_eq!(
+        (&*at[0].name, at[0].rect.y, at[0].clip.bottom()),
+        ("preview", 220.0, 300.0)
+    );
+    h.send(Event::Wheel {
+        x: 100.0,
+        y: 100.0,
+        dx: 0.0,
+        dy: 50.0,
+    });
     assert_eq!(h.stage.foreign()[0].rect.y, 170.0);
     open.set(false);
     h.wait(16.0);
@@ -201,7 +299,14 @@ ui! {
 }
 #[test]
 fn whether_a_field_has_focus_is_known() {
-    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| oi_ui::__component(Keyed::props()));
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        |_| oi_ui::__component(Keyed::props()),
+    );
     assert!(h.find("no keys").is_some());
     h.click("name");
     assert!(h.find("keys").is_some());
@@ -213,7 +318,9 @@ fn whether_a_field_has_focus_is_known() {
 }
 
 /// Where the caret at the start of the text is drawn, which goes with it.
-fn start(h: &Harness) -> f32 { -h.get("Code").field.as_ref().unwrap().shift }
+fn start(h: &Harness) -> f32 {
+    -h.get("Code").field.as_ref().unwrap().shift
+}
 #[test]
 fn text_goes_on_gliding_sideways_when_a_finger_lets_go() {
     let (mut h, ..) = code(&"a long line that does not fit ".repeat(40));
@@ -227,7 +334,9 @@ fn text_goes_on_gliding_sideways_when_a_finger_lets_go() {
     let rest = start(&h);
     assert!(rest < on - 40.0);
     // Past the edge it gives, and comes back.
-    for _ in 0..8 { h.swipe(100.0, 20.0, 250.0, 0.0) }
+    for _ in 0..8 {
+        h.swipe(100.0, 20.0, 250.0, 0.0)
+    }
     assert!(start(&h) > 0.0);
     h.wait(3000.0);
     assert_eq!(start(&h), 0.0);
@@ -243,17 +352,36 @@ fn code_goes_both_ways_at_once() {
     assert!(lifted.0 < was.0 - 70.0 && lifted.1 < was.1 - 90.0, "{lifted:?}");
     h.wait(3000.0);
     let rest = at(&h);
-    assert!(rest.0 < lifted.0 - 40.0 && rest.1 < lifted.1 - 40.0, "{rest:?} after {lifted:?}");
+    assert!(
+        rest.0 < lifted.0 - 40.0 && rest.1 < lifted.1 - 40.0,
+        "{rest:?} after {lifted:?}"
+    );
     // One that lands while it glides stops both.
     h.swipe(300.0, 150.0, -90.0, -110.0);
     h.wait(32.0);
-    h.send(Event::Down { id: 1, x: 200.0, y: 100.0, touch: true, shift: false });
+    h.send(Event::Down {
+        id: 1,
+        x: 200.0,
+        y: 100.0,
+        touch: true,
+        shift: false,
+    });
     let held = at(&h);
     h.wait(300.0);
     assert_eq!(at(&h), held);
-    h.send(Event::Up { id: 1, x: 200.0, y: 100.0, touch: true });
+    h.send(Event::Up {
+        id: 1,
+        x: 200.0,
+        y: 100.0,
+        touch: true,
+    });
     // And so does a wheel or a trackpad.
-    h.send(Event::Wheel { x: 200.0, y: 100.0, dx: 20.0, dy: 30.0 });
+    h.send(Event::Wheel {
+        x: 200.0,
+        y: 100.0,
+        dx: 20.0,
+        dy: 30.0,
+    });
     assert_eq!(at(&h), (held.0 - 20.0, held.1 - 30.0));
 }
 /// A field that can't go further leaves the rest to what it's in.
@@ -261,10 +389,41 @@ fn code_goes_both_ways_at_once() {
 fn past_the_end_of_a_field_what_it_is_in_scrolls() {
     ui! { In(text: Str) = <h scroll w=fill h=60><v w=60 /><textarea value={text} nowrap w=60 h=40 label="Code" /><v w=200 /></> }
     for pad in [false, true] {
-        let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| oi_ui::element::component(In::props().text(Str::from("a line that doesn't fit in there at all"))));
+        let mut h = Harness::new(
+            Window {
+                w: 400.0,
+                h: 300.0,
+                ..Default::default()
+            },
+            |_| oi_ui::element::component(In::props().text(Str::from("a line that doesn't fit in there at all"))),
+        );
         let was = h.get("Code").rect.x;
-        for _ in 0..40 { h.send(if pad { Event::Pad { x: 300.0, y: 50.0, dx: 30.0, dy: 4.0 } } else { Event::Wheel { x: 300.0, y: 50.0, dx: 30.0, dy: 4.0 } }); h.wait(17.0); if pad { h.send(Event::PadUp) } }
-        assert!(h.get("Code").rect.x < was - 100.0, "pad {pad}: {} from {was}", h.get("Code").rect.x);
+        for _ in 0..40 {
+            h.send(if pad {
+                Event::Pad {
+                    x: 300.0,
+                    y: 50.0,
+                    dx: 30.0,
+                    dy: 4.0,
+                }
+            } else {
+                Event::Wheel {
+                    x: 300.0,
+                    y: 50.0,
+                    dx: 30.0,
+                    dy: 4.0,
+                }
+            });
+            h.wait(17.0);
+            if pad {
+                h.send(Event::PadUp)
+            }
+        }
+        assert!(
+            h.get("Code").rect.x < was - 100.0,
+            "pad {pad}: {} from {was}",
+            h.get("Code").rect.x
+        );
     }
 }
 #[test]
@@ -286,11 +445,29 @@ fn a_finger_that_goes_somewhere_is_not_after_the_field() {
 fn a_pull_has_the_finger_to_itself() {
     ui! { Page(gone: f32 = 0.0) = <v h=fill axis=x onPull={|p| { gone += p.by.0; p.take(p.by) }}><v scroll h=fill>for i in 0..60 { <text>"Row {i}"</> }</></> }
     let gone = oi_ui::reactive::root(|| Signal::new(0.0));
-    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, move |_| oi_ui::element::component(Page::props().gone(gone)));
+    let mut h = Harness::new(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        move |_| oi_ui::element::component(Page::props().gone(gone)),
+    );
     let y = h.get("Row 1").rect.y;
-    h.send(Event::Down { id: 1, x: 50.0, y: 200.0, touch: true, shift: false });
+    h.send(Event::Down {
+        id: 1,
+        x: 50.0,
+        y: 200.0,
+        touch: true,
+        shift: false,
+    });
     h.wait(16.0);
-    h.send(Event::Move { id: 1, x: 250.0, y: 130.0, touch: true });
+    h.send(Event::Move {
+        id: 1,
+        x: 250.0,
+        y: 130.0,
+        touch: true,
+    });
     h.wait(16.0);
     assert_eq!((*gone.peek() > 10.0, h.get("Row 1").rect.y), (true, y));
 }
