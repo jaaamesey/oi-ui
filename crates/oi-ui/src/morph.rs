@@ -363,14 +363,14 @@ fn shift(out: &mut Draft, from: usize, by: isize) {
     }
 }
 pub(crate) const STILL: Form = Form { m: [1.0, 0.0, 0.0, 1.0], to: [0.0; 2], far: [0.0; 2], adds: false };
-fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd { Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: opacity * w.opacity, bounds: all, layer: Some(alloc::boxed::Box::new(layer)), whole: Some(whole) } }
+fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd { Cmd { id, items: nothing(), x: all.x, y: all.y, clip: *w.clip, opacity: opacity * w.opacity, bounds: all, layer: Some(alloc::boxed::Box::new(layer)), whole: Some(whole) } }
 
 fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl FnOnce(Walk)) {
     let (from, hits) = (w.out.cmds.len(), w.out.hits.len());
     let screen = Rect::new(0.0, 0.0, Live::w(), Live::h());
     w.out.cmds.push(end(id | 5 << 28, &w, screen, screen, opacity, Layer::Open));
     // All of it, as what's cut off here may still show where it goes.
-    draw(Walk { clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, spread: 0.0, late: false, ..w.also() });
+    draw(Walk { clip: &Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, spread: 0.0, late: false, ..w.also() });
     // Pressed where it's drawn, as well as boxes can say.
     for h in &mut w.out.hits[hits..] { h.put(|r| form.bounds(r), w.clip.rect) }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
@@ -453,15 +453,16 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
     let body = match (a, b) { (Some(a), Some(b)) => Item::mixed(&own(from, a), &own(to, b), far).map(|i| (i, a.opacity + (b.opacity - a.opacity) * far)), _ => None };
     // What's in a box that's another size on the way stays in it.
     let clips = from.clips || to.clips || a.is_some() || b.is_some();
-    let clip = if clips { Clip { rect: w.clip.rect.intersect(at), shape: at, r, smooth: 0.0 } } else { w.clip };
-    let rest = |mut w: Walk, id: u32, p: &Picture, cmds: &[Cmd]| {
+    let clip = if clips { Clip { rect: w.clip.rect.intersect(at), shape: at, r, smooth: 0.0 } } else { *w.clip };
+    let rest = |w: Walk, id: u32, p: &Picture, cmds: &[Cmd]| {
         if cmds.is_empty() { return }
         let mut k = if p.text { at.h / p.rect.h.max(1.0) } else { at.w / p.rect.w.max(1.0) };
         let mut across = k;
         // The same words in another style don't end up quite as wide, which would show as two of them.
         if p.text && let (Some(a), Some(b)) = (wide(from), wide(to)) { let by = (a + (b - a) * t) / wide(p).unwrap_or(a).max(1.0); if (0.8..1.25).contains(&(by / k)) { across = by } }
         if (across - 1.0).abs() < 1e-4 && (k - 1.0).abs() < 0.02 { k = 1.0 }
-        if clips { w.clip = Clip { rect: w.clip.rect.intersect(clip.rect), ..clip } }
+        let clip = if clips { Clip { rect: w.clip.rect.intersect(clip.rect), ..clip } } else { *w.clip };
+        let w = Walk { clip: &clip, ..w };
         if (k - 1.0).abs() < 1e-4 && (across - 1.0).abs() < 1e-4 {
             again(cmds, p.clip, (at.x - p.rect.x, at.y - p.rect.y), w)
         } else if k > 0.0 { formed(id, w, Form { m: [across, 0.0, 0.0, k], to: [at.x - p.rect.x * across, at.y - p.rect.y * k], ..STILL }, 1.0, 0.0, |w| again(cmds, p.clip, (0.0, 0.0), w)) }
@@ -479,7 +480,7 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
 fn boxed(id: u32, items: Vec<Item>, at: Rect, w: &Walk, opacity: f32) -> Cmd {
     let bounds = items.iter().map(Item::bounds).reduce(Rect::union).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)).at(at.x, at.y).grow(w.spread);
     let whole = items.iter().find_map(Item::behind).map(|(r, blur)| r.at(at.x, at.y).grow(blur.most() * REACH + 1.0));
-    Cmd { id, items: Rc::new(items), x: at.x, y: at.y, clip: w.clip, opacity: opacity * w.opacity, bounds: bounds.intersect(w.clip.rect), layer: None, whole }
+    Cmd { id, items: Rc::new(items), x: at.x, y: at.y, clip: *w.clip, opacity: opacity * w.opacity, bounds: bounds.intersect(w.clip.rect), layer: None, whole }
 }
 
 /// Draws an element with whatever is going on with it, and leaves a mark of how that looked.
@@ -498,7 +499,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         match &enter { Some(p) => posed(el.id | 1 << 27, w, rect, p, own), None => own(w) }
     };
     let (from, marked) = (w.out.cmds.len(), w.out.marks.len());
-    let clip = w.clip;
+    let clip = *w.clip;
     let mark = |out: &mut Draft, at: Range<usize>, rect: Rect, r: f32, field: u32, moving, over: bool| {
         if !el.takes_part() { return }
         let leave = s.leave().filter(|_| is.is_none()).map(|l| {
@@ -513,15 +514,16 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         // Drawn where it belongs, to see what that looks like, and then on its way there. What it's in may be moving too, but that doesn't count.
         let home = rect.at(-w.drift.0 as f32, -w.drift.1 as f32);
         let (before, over) = (core::mem::take(&mut w.out.cmds), w.out.over.len());
-        all(Walk { x: w.x - w.drift.0, y: w.y - w.drift.1, drift: (0.0, 0.0), clip: w.field.clip, ..w.also() });
-        let new = Picture { cmds: core::mem::replace(&mut w.out.cmds, before).into(), clip: w.field.clip, rect: home, r: el.radius(), text: matches!(el.kind, Kind::Text | Kind::Icon), clips };
+        let field = w.field;
+        all(Walk { x: w.x - w.drift.0, y: w.y - w.drift.1, drift: (0.0, 0.0), clip: &field.clip, ..w.also() });
+        let new = Picture { cmds: core::mem::replace(&mut w.out.cmds, before).into(), clip: field.clip, rect: home, r: el.radius(), text: matches!(el.kind, Kind::Text | Kind::Icon), clips };
         let mut acts = el.acts.borrow_mut();
         let a = acts.as_mut().unwrap();
         let fly = a.fly.take().unwrap();
         let whence = fly.whence.at();
         let at = between(whence, home, t, &fly.path);
         let before = core::mem::take(&mut w.out.cmds);
-        let clip = if fly.apart { w.field.clip } else { w.clip };
+        let clip = if fly.apart { &field.clip } else { w.clip };
         flown(el.id | 1 << 22, Walk { clip, opacity: 1.0, ..w.also() }, &fly.from, &new, at, t);
         let mut done = core::mem::replace(&mut w.out.cmds, before);
         let moving = Some(Rc::new(Course { from: fly.whence.clone(), to: home, run: fly.run.clone(), path: fly.path.clone() }));
@@ -537,14 +539,15 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         let r = fly.from.r + (new.r - fly.from.r) * t.clamp(0.0, 1.0);
         a.fly = Some(fly);
         drop(acts);
-        let field = w.field.id;
-        mark(w.out, at_, at, r, field, moving, true);
+        mark(w.out, at_, at, r, field.id, moving, true);
         return
     }
     let swap = el.acts.borrow_mut().as_mut().and_then(|a| { let s = a.swap.take()?; let t = s.run.t()?; let old = s.old.clone(); a.swap = Some(s); Some((old, t)) });
     // What goes over it still stays in it, if it's one that nothing sticks out of.
-    let own = if clips { w.clip.within(el, rect) } else { w.clip };
-    let outer = is.as_ref().map(|_| (core::mem::take(&mut w.out.over), core::mem::replace(&mut w.field, Field { id: el.id, clip: own })));
+    let own = Field { id: el.id, clip: if clips { w.clip.within(el, rect) } else { *w.clip } };
+    let outer = is.as_ref().map(|_| core::mem::take(&mut w.out.over));
+    let field = w.field.id;
+    let mut w = Walk { field: if is.is_some() { &own } else { w.field }, ..w };
     match swap {
         None => all(w.also()),
         Some((old, t)) => {
@@ -568,15 +571,14 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
             }
         }
     }
-    if let Some((outer, field)) = outer {
-        let (over, inner) = (core::mem::replace(&mut w.out.over, outer), own);
+    if let Some(outer) = outer {
+        let over = core::mem::replace(&mut w.out.over, outer);
         put_over(w.out, over, marked);
         // What has left it goes over both.
         let at = (w.x, w.y);
-        if el.has_acts() { leaving(el, Walk { clip: inner, ..w.also() }, at) }
-        w.field = field
+        if el.has_acts() { leaving(el, Walk { clip: &own.clip, ..w.also() }, at) }
     }
-    let (to, field) = (w.out.cmds.len(), w.field.id);
+    let to = w.out.cmds.len();
     mark(w.out, from..to, rect, el.radius(), field, None, false);
     let mut acts = el.acts.borrow_mut();
     if acts.as_ref().is_some_and(|a| a.enter.is_none() && a.fly.is_none() && a.swap.is_none() && a.ghosts.is_empty()) { *acts = None }

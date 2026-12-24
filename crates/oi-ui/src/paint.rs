@@ -474,10 +474,11 @@ impl Frame {
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
 const SLACK: f64 = 64.0;
 
+/// Where a walk is. There's one for each element it's in, so it's kept small.
 pub(crate) struct Walk<'a> {
-    pub x: f64, pub y: f64, pub clip: Clip, pub opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ pub spread: f32, /** Whether pointers go through it. */ pub inert: bool,
+    pub x: f64, pub y: f64, pub clip: &'a Clip, pub opacity: f32, /** How far what's drawn spreads, by what's around it being blurred. */ pub spread: f32, /** Whether pointers go through it. */ pub inert: bool,
     /// What it's in as far as transitions go, how far that has moved it from where it belongs, and whether it only comes into view, rather than into being.
-    pub field: Field, pub drift: (f64, f64), pub quiet: bool,
+    pub field: &'a Field, pub drift: (f64, f64), pub quiet: bool,
     /// Whether what this draws only matters to itself. Around anything drawn apart, how large that is follows from what's in it.
     pub late: bool,
     /// Those found so far, and where each goes.
@@ -499,17 +500,17 @@ pub(crate) fn walk(root: &Rc<El>, last: [usize; 3]) -> Rc<Laid> {
     let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
     let field = Field { id: 0, clip };
     let over = |out: &mut Draft| { let over = core::mem::take(&mut out.over); morph::put_over(out, over, 0) };
-    visit(root, Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (rect.w, rect.h));
+    visit(root, Walk { x: 0.0, y: 0.0, clip: &clip, opacity: 1.0, spread: 0.0, inert: false, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (rect.w, rect.h));
     over(&mut out);
     // Each can have more in it.
     let mut i = 0;
     while let Some((el, (x, y))) = layers.get(i).cloned() {
         out.layers.push(el.clone());
-        visit(&el, Walk { x, y, clip, opacity: 1.0, spread: 0.0, inert: false, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (el.w(), el.h()));
+        visit(&el, Walk { x, y, clip: &clip, opacity: 1.0, spread: 0.0, inert: false, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out }, (el.w(), el.h()));
         over(&mut out);
         i += 1;
     }
-    morph::over(Walk { x: 0.0, y: 0.0, clip, opacity: 1.0, spread: 0.0, inert: true, field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
+    morph::over(Walk { x: 0.0, y: 0.0, clip: &clip, opacity: 1.0, spread: 0.0, inert: true, field: &field, drift: (0.0, 0.0), quiet: false, late: true, layers: &mut layers, out: &mut out });
     // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
     let Draft { late, cmds, .. } = &mut out;
     late.retain_mut(|l| {
@@ -546,22 +547,23 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk, size: (f32, f32)) {
 }
 
 /// Draws an element apart, to be blurred or masked. Its opacity is that of the whole.
+#[inline(never)]
 fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask: Option<Rc<El>>) {
     let reach = blur.most() * REACH;
     let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
     // What's just outside the clip still shows once it has spread.
     let clip = Clip { rect: wide, shape: wide, r: 0.0, smooth: 0.0 };
-    let edge = |w: &Walk, id, layer, all: Rect| Cmd { id, items: nothing(), x: all.x, y: all.y, clip: w.clip, opacity: w.opacity, bounds: all, layer: Some(boxed::Box::new(layer)), whole: (reach > 0.0).then_some(all) };
+    let edge = |w: &Walk, id, layer, all: Rect| Cmd { id, items: nothing(), x: all.x, y: all.y, clip: *w.clip, opacity: w.opacity, bounds: all, layer: Some(boxed::Box::new(layer)), whole: (reach > 0.0).then_some(all) };
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
-    inside(el, Walk { clip, opacity: 1.0, spread, late: false, ..w.also() }, rect, kids);
+    inside(el, Walk { clip: &clip, opacity: 1.0, spread, late: false, ..w.also() }, rect, kids);
     let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else { w.out.cmds.truncate(from); return };
     if all.intersect(w.clip.rect).area() <= 0.0 { w.out.cmds.truncate(from); return }
     w.out.cmds[from] = edge(&w, el.id | 1 << 30, Layer::Open, all);
     if let Some(m) = mask {
         w.out.cmds.push(edge(&w, m.id | 1 << 30, Layer::Open, all));
-        visit(&m, Walk { clip, opacity: 1.0, spread, inert: true, late: false, ..w.also() }, (m.w(), m.h()));
+        visit(&m, Walk { clip: &clip, opacity: 1.0, spread, inert: true, late: false, ..w.also() }, (m.w(), m.h()));
         w.out.cmds.push(edge(&w, m.id | 3 << 30, Layer::Mask(val(m.style.out(), false)), all));
     }
     w.out.cmds.push(edge(&w, el.id | 3 << 30, Layer::Close(blur), all));
@@ -569,20 +571,21 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
 pub(crate) fn nothing() -> Rc<Vec<Item>> { NOTHING.with(|n| n.clone()) }
 crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
 
-fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
+/// What an element draws itself, and where it's pressed. Apart from `inside`, so that nothing this needs stays on the stack
+/// while that goes on to what's in it.
+#[inline(never)]
+fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
     let s = &el.style;
-    w.inert |= val(s.inert(), false);
     let loose = w.late && el.is_loose();
     if el.draws() {
         let (cmd, from) = (w.out.cmds.len(), loose.then_some((w.x, w.y)));
         let put = |w: &mut Walk| {
             let (dx, dy) = if loose { el.moved() } else { (0.0, 0.0) };
-            let painted = el.painted();
-            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, painted)
+            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, el.painted())
         };
-        if w.late { untrack(|| put(&mut w)) }
+        if w.late { untrack(|| put(w)) }
         // Something that doesn't show may once it's painted or moved differently, and then has to find its place among the rest.
-        if w.out.cmds.len() > cmd { w.out.late.push(Late { cmd, el: el.clone(), from }) } else { put(&mut w) }
+        if w.out.cmds.len() > cmd { w.out.late.push(Late { cmd, el: el.clone(), from }) } else { put(w) }
     }
     if el.kind == Kind::Part {
         // It has a place for each line it's on, rather than one around all of them.
@@ -592,9 +595,15 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect, loose }) }
+}
+fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
+    let s = &el.style;
+    w.inert |= val(s.inert(), false);
+    alone(el, &mut w, rect);
+    if el.kind == Kind::Part { return }
     if let Some(c) = el.cover() { return visit(&c, w, (c.w(), c.h())) }
     if kids.is_empty() && !el.has_acts() { return }
-    let mut clip = w.clip;
+    let mut clip = *w.clip;
     let (mut dx, mut dy) = (0.0, 0.0);
     if let Some(at) = s.snapped() { at.it(); }
     if el.scroll.is_some() || val(s.clip(), false) {
@@ -608,14 +617,14 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         let (x, y) = placed.at[i];
         if kids[i].mask { continue }
         if kids[i].layer { w.layers.push((kids[i].clone(), kids[i].beside(rect))); continue }
-        let w = Walk { x: w.x + x - dx, y: w.y + y - dy, clip, ..w.also() };
+        let w = Walk { x: w.x + x - dx, y: w.y + y - dy, clip: &clip, ..w.also() };
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
         let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
         if outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) { continue }
         visit(&kids[i], w, size);
     }
-    if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip, ..w.also() }, at) }
+    if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip: &clip, ..w.also() }, at) }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars)) }
 }
@@ -649,7 +658,7 @@ pub(crate) fn near(el: &El, kids: &[Rc<El>], at: &[(f64, f64)], part: impl FnOnc
 
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else { return };
-    w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole })
+    w.out.cmds.push(Cmd { id, items, x, y, clip: *w.clip, opacity: w.opacity, bounds, layer: None, whole })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
