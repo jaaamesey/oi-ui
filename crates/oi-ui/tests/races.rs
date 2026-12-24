@@ -6,6 +6,7 @@ use std::{cell::{Cell, RefCell}, future::poll_fn, rc::Rc, task::{Poll, Waker}};
 fn show(app: impl FnOnce() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, font::ENGLISH, |_| app()) }
 fn full(app: impl FnOnce() + 'static) -> Harness { Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| app()) }
 fn sig<T: 'static>(v: T) -> Signal<T> { root(|| Signal::new(v)) }
+type Knobs = (Signal<i32>, Signal<bool>, Signal<bool>, Signal<bool>, Signal<f32>);
 type Log<T> = Rc<RefCell<Vec<T>>>;
 
 struct Net(Vec<task::Want>);
@@ -50,7 +51,7 @@ fn superseded_work_that_is_running_does_not_answer() {
 #[test]
 fn superseded_work_leaves_loading_on() {
     ui! { Save(id: i32, gate: Gate) =
-        name := await { let (gate, me) = (gate.clone(), id); async move { gate.wait().await; if me == 1 { id = 2 } if me == 2 { fetch_text("two").await; } me } }
+        name := await { let (gate, me) = (gate.clone(), id); async move { gate.wait().await; if me == 1 { id = 2 } else { fetch_text("two").await; } me } }
         <text>{name}{if loading(name) { "..." } else { "." }}</>
     }
     let (id, gate) = (sig(1), Gate::default());
@@ -631,7 +632,7 @@ fn the_screen_is_what_a_fresh_one_would_be() {
                     5 => list.each(|v| *v += x), 6 => batch(|| { a.set(*x); b.set(*y); on.set(x > y) }),
                     _ => all.set((0..*x).map(|i| (i * 7 + y) % 11).collect()),
                 }
-                if let Some(h) = &mut h { if x != y { h.wait(17.0) } }
+                if let Some(h) = &mut h && x != y { h.wait(17.0) }
             }
             if late { start(&mut h) }
             let mut h = h.unwrap();
@@ -666,7 +667,7 @@ fn cleanups_that_write_leave_nothing_out_of_date() {
     for seed in 1..=cases {
         let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (n, a, b, c, w) = (sig(0), sig(true), sig(true), sig(true), sig(5.0f32));
-        let start = move |(n, a, b, c, w): (Signal<i32>, Signal<bool>, Signal<bool>, Signal<bool>, Signal<f32>)| full(move || oi_ui::element::component(Told::props().n(n).a(a).b(b).c(c).w(w)));
+        let start = move |(n, a, b, c, w): Knobs| full(move || oi_ui::element::component(Told::props().n(n).a(a).b(b).c(c).w(w)));
         // What was drawn, as asking for anything else would work out what's out of date.
         let see = drawn;
         let mut h = start((n, a, b, c, w));
