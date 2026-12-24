@@ -490,7 +490,8 @@ pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) { Scope::new().run
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
     let (home, at) = (Scope::current().unwrap(), place());
-    let (key, shown): (Rc<dyn Fn() -> usize>, Cell<Option<(usize, Scope)>>) = (Rc::new(key), Cell::new(None));
+    let key: Rc<dyn Fn() -> usize> = Rc::new(key);
+    let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
     // Those that aren't shown, where they're kept.
     struct Arm { key: usize, scope: Scope, kids: Rc<Vec<Child>> }
     let kept: RefCell<Vec<Arm>> = RefCell::default();
