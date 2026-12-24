@@ -246,7 +246,7 @@ try {
     // A field takes what's typed even while something else is being measured again.
     await page.getByRole("textbox", { name: "Code editor" }).focus();
     await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = n := 0 name := ""\n <v align=start><v w=40 h=20 role=button label="Go" onClick={|| n += 1} /><v w=60 h=20><input value={name} label="Name" w=fill h=fill /></><text>"Hi {name}!"</><v h=40 w=fill scroll><v deferred>for i in 0..12000 eager { <text>"line {i} {n} has some words"</> }</></></> }\n`);
+    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n n := 0\n name := ""\n <v align=start><v w=40 h=20 role=button label="Go" onClick={|| n += 1} /><v w=60 h=20><input value={name} label="Name" w=fill h=fill /></><text>"Hi {name}!"</><v h=40 w=fill scroll><v deferred>for i in 0..12000 eager { <text>"line {i} {n} has some words"</> }</></></> }\n`);
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("line 1 0");
     const { x, y } = await page.locator("#preview").boundingBox();
