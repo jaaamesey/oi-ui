@@ -555,6 +555,11 @@ impl Shaped {
     /// Each line's left end, width and baseline.
     pub fn lines(&self) -> impl Iterator<Item = (f32, f32, f32)> { self.rows.iter().enumerate().map(|(i, r)| (r.x, r.width, i as f32 * self.line_height() + self.first().baseline - self.above)) }
     pub fn line_height(&self) -> f32 { self.first().height }
+    /// How far letters may stick out of their lines, which can be much closer together than the letters are tall.
+    pub(crate) fn overhang(&self) -> f32 {
+        let (line, px) = (self.line_height(), self.paras.iter().flat_map(|p| &p.line.runs).map(|r| r.px).fold(0.0, f32::max));
+        4.0 + if self.curved() { line.max(px) } else { line.max(px) * 0.25 } + ((px * 1.2 - line) / 2.0).max(0.0)
+    }
     pub(crate) fn ascent(&self) -> f32 { self.first().baseline }
     pub fn width(&self) -> f32 { if let Some(t) = &self.track { return t.w } self.rows.iter().map(|r| r.x + r.width).fold(0.0, f32::max) }
 

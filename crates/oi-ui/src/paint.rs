@@ -80,7 +80,7 @@ impl Item {
             Item::Fused { shapes, shadow, .. } => { let all = shapes.iter().map(|d| d.rect).reduce(Rect::union).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)); shadow.map_or(all, |s| all.union(shadows(s.0, false).map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 1.0).at(0.0, dy)).reduce(Rect::union).unwrap())) }
             Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
             // Glyphs may overhang their advance box.
-            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(4.0 + text.line_height() * if text.curved() { 1.0 } else { 0.25 }),
+            Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(text.overhang()),
             Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
         }
     }
@@ -214,7 +214,7 @@ impl El {
             if rect.w <= 0.0 || rect.h <= 0.0 { continue }
             (thick, wide) = (thick.max(len(s.glass())), wide.max(Haze::of(s.backdrop_blur()).most()));
             if let Some((depth, color, _)) = k.shade().filter(|k| shadow.is_none_or(|s| k.0 > s.0)) { shadow = Some((depth, color)) }
-            shapes.push(Drop { rect, r: (k.radius() - small).max(0.0), smooth: val(s.squircle(), Num(0.0)).0, color: s.bg().map_or(Color::CLEAR, |b| b.get().first()) })
+            shapes.push(Drop { rect, r: (k.radius() - small).max(0.0), smooth: s.smooth(), color: s.bg().map_or(Color::CLEAR, |b| b.get().first()) })
         }
         (!shapes.is_empty()).then(|| Item::Fused { shapes, by: px(val(self.style.fuse(), Len::U(0.0))), blur: wide, glass: thick, shadow })
     }
@@ -231,7 +231,7 @@ impl El {
         let s = &self.style;
         let mut out = Items::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
-        let smooth = val(s.squircle(), Num(0.0)).0;
+        let smooth = s.smooth();
         let fill = |rect, r, color| Item::Box { rect, r, color, stroke: 0.0, blur: 0.0, smooth };
         // What's around it draws the glass this is part of.
         let fused = self.parent.upgrade().is_some_and(|p| p.fuses()) && self.is_glass();
@@ -320,7 +320,7 @@ impl El {
                 }
                 let r = p.radius();
                 let r = if r > 0.0 { r + out_by } else { 0.0 };
-                let (rect, smooth) = (full().grow(out_by), val(p.style.squircle(), Num(0.0)).0);
+                let (rect, smooth) = (full().grow(out_by), p.style.smooth());
                 out.push(match paint() {
                     Paint::Flat(color) => Item::Box { rect, r, color, stroke: w, blur: 0.0, smooth },
                     Paint::Gradient(colors) => Item::Gradient { rect, r, colors, stroke: w, smooth },
@@ -339,7 +339,7 @@ impl Clip {
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
         let (r, cut) = (el.radius(), self.rect.intersect(rect));
-        if r == 0.0 { Clip { rect: cut, ..self } } else { Clip { rect: cut, shape: rect, r, smooth: val(el.style.squircle(), Num(0.0)).0 } }
+        if r == 0.0 { Clip { rect: cut, ..self } } else { Clip { rect: cut, shape: rect, r, smooth: el.style.smooth() } }
     }
 }
 
@@ -628,7 +628,7 @@ fn push(w: &mut Walk, id: u32, items: Rc<Vec<Item>>) {
     w.out.cmds.push(Cmd { id, items, x, y, clip: w.clip, opacity: w.opacity, bounds, layer: None, whole })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
-fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
+pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
     let bounds = items.iter().map(Item::bounds).reduce(Rect::union)?.at(x, y).grow(spread).intersect(clip);
     let behind = items.iter().find_map(Item::behind).map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
     (bounds.area() > 0.0).then_some((bounds, behind))

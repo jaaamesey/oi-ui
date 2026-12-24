@@ -238,6 +238,10 @@ pub struct Props(Vec<Prop>);
 /// The props an element was given. Most have a handful out of dozens, so only those are stored.
 /// The bits say which, as layout mostly asks for ones that aren't there.
 pub struct Style(Box<[Prop]>, u128);
+impl Style {
+    /// How far its corners are from round to square, as `squircle` says.
+    pub(crate) fn smooth(&self) -> f32 { self.squircle().map_or(0.0, |v| v.get().0.clamp(0.0, 1.0)) }
+}
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
