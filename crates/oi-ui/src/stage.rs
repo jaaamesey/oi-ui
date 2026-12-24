@@ -93,7 +93,7 @@ impl Stage {
             let window = Signal::new(window);
             Window::install(window);
             Window::rescale();
-            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), turns: Signal::new(0), tags: Default::default(), blink: Signal::new(true), focused: Signal::new(None), ringed: Signal::new(0), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
+            animate::install(Clocks { alarms: RefCell::default(), now: Signal::new(0.0), turns: Signal::new(0), tags: Default::default(), blink: Signal::new(true), focused: Signal::new(None), typing: Signal::new(false), ringed: Signal::new(0), scrolled: Signal::new((0, 0.0)), grabbed: Signal::new(Grabbed { id: 0, since: 0.0, on: false, axis: Axis::Y, at: 0.0 }), held: RefCell::default(), fonts: Signal::new(0), images: Signal::new(0) });
             crate::image::forget();
             crate::task::forget();
             let root = Scope::new().run(|| {
@@ -329,7 +329,7 @@ impl Stage {
     /// Elements that left the interface lose focus, hover and press.
     fn forget_removed(&mut self) {
         let alive = |e: &Rc<El>| e.is_here();
-        if self.focus.as_ref().is_some_and(|f| !alive(f)) { self.focus = None; input::focused().set(None) }
+        if self.focus.as_ref().is_some_and(|f| !alive(f)) { self.focus = None; input::focused().set(None); clocks().typing.sync(false) }
         self.hovered.retain(alive);
         // What's around it still has the finger, and may be what took it away.
         if let Some(p) = &mut self.press && !p.path.iter().all(alive) {
@@ -350,6 +350,7 @@ impl Stage {
         let old = core::mem::replace(&mut self.focus, el.clone());
         batch(|| {
             input::focused().set(el.as_ref().map(|e| e.id));
+            clocks().typing.sync(self.typing());
             clocks().ringed.sync(el.as_ref().filter(|_| ring).map_or(0, |e| e.id));
             if let Some(old) = old {
                 old.settle();

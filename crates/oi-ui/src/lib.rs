@@ -89,7 +89,7 @@ pub use theme::Color;
 
 /// Everything an app needs in scope.
 pub mod prelude {
-    pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, ui, storage::{self, storage}};
+    pub use crate::{Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite, typing, ui, storage::{self, storage}};
     pub use crate::{animate::{Between, Motion, after, at_once, ease, ease_from, over, spring, thrown, turning}, element::{Align, Drag, Key, Pull, Spot, Len, Num, On, Role, Ui}, grid::{at_least, each, fr}, morph::{Area, Pose, arc}, image::Src, text::{bow, circle}, reactive::{batch, effect, on_cleanup, untrack}, task::{fetch, fetch_text}};
     pub use crate::{element::fade, theme::{Motions, Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at}, window::Window};
 }
@@ -139,6 +139,8 @@ local!(static INSERTED: core::cell::RefCell<alloc::vec::Vec<Edit>> = core::cell:
 pub fn insert(text: impl Into<Str>) { INSERTED.with(|c| c.borrow_mut().push(Edit::Insert(text.into()))) }
 /// Replaces everything in whichever text field has focus, and puts the caret at `caret`. Undoing takes it back in one step.
 pub fn rewrite(text: impl Into<Str>, caret: usize) { INSERTED.with(|c| c.borrow_mut().push(Edit::Rewrite(text.into(), caret))) }
+/// Whether a text field has focus. What asks while it's built is brought up to date when that changes, like keys that only show then.
+pub fn typing() -> bool { *animate::clocks().typing.it() }
 pub(crate) fn inserted() -> alloc::vec::Vec<Edit> { INSERTED.with(|c| c.take()) }
 
 /// Small values that outlive the app. The browser's local storage on the web, and a file

@@ -187,3 +187,27 @@ fn a_place_for_something_foreign() {
     h.wait(16.0);
     assert!(h.stage.foreign().is_empty());
 }
+
+ui! {
+    /// Shows something only while there's a field to type in.
+    Keyed() =
+        name := ""
+        on := true
+        <v>
+            if on { <input value={name} label="name" /> }
+            <h role=button onClick={|| on = false}><text>"away"</></>
+            <text>{if typing() { "keys" } else { "no keys" }}</>
+        </>
+}
+#[test]
+fn whether_a_field_has_focus_is_known() {
+    let mut h = Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| oi_ui::__component(Keyed::props()));
+    assert!(h.find("no keys").is_some());
+    h.click("name");
+    assert!(h.find("keys").is_some());
+    h.key("Tab");
+    assert!(h.find("no keys").is_some());
+    h.click("name");
+    h.click("away");
+    assert!(h.find("no keys").is_some());
+}

@@ -1,25 +1,16 @@
 //! What there is of a host: buttons in, rows of pixels out.
 use crate::app::App;
-use alloc::rc::Rc;
-use core::cell::Cell;
-use oi_ui::{Signal, soft::{Pixel, Soft}, stage::{Event, Stage}, window::Window};
+use oi_ui::{soft::{Pixel, Soft}, stage::{Event, Stage}, window::Window};
 
 pub const W: usize = 240;
 pub const H: usize = 160;
 
-pub struct Console { stage: Stage, soft: Soft, typing: Rc<Cell<Option<Signal<bool>>>> }
+pub struct Console { stage: Stage, soft: Soft }
 impl Console {
     pub fn new(soft: Soft) -> Self {
         oi_ui::font::install(oi_ui::font::ENGLISH);
-        let typing = Rc::new(Cell::new(None));
-        let set = typing.clone();
         let window = Window { w: W as f32, h: H as f32, ui_scale: 0.55, ..Window::default() };
-        let stage = Stage::new(window, move |window| {
-            let typing = Signal::new(true);
-            set.set(Some(typing));
-            oi_ui::__component(App::props().window(window).typing(typing))
-        });
-        Console { stage, soft, typing }
+        Console { stage: Stage::new(window, |window| oi_ui::__component(App::props().window(window))), soft }
     }
 
     /// The buttons by their letters: `<` `>` `^` `v`, A, B, L, R, and S for start.
@@ -44,7 +35,6 @@ impl Console {
 
     /// Whether there was anything to draw.
     pub fn frame(&mut self, now: f64, put: impl FnMut(usize, usize, &[Pixel])) -> bool {
-        if let Some(t) = self.typing.get() { t.set(self.stage.typing()) }
         let drawn = self.stage.draw(now);
         if let Some(d) = &drawn { self.soft.draw(d, put) }
         drawn.is_some()
@@ -67,7 +57,6 @@ mod tests {
             c.press(b, now);
             for _ in 0..40 {
                 now += 16.0;
-                if let Some(t) = c.typing.get() { t.set(c.stage.typing()) }
                 let Some(d) = c.stage.draw(now) else { continue };
                 c.soft.draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
                 let (mut anew, all) = (vec![0; W * H], Drawn { damage: vec![Rect::new(0.0, 0.0, W as f32, H as f32)], ..d });

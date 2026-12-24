@@ -242,7 +242,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
-**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
+**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Debugging
 
