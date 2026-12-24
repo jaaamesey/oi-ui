@@ -483,9 +483,9 @@ fn boxed(id: u32, items: Vec<Item>, at: Rect, w: &Walk, opacity: f32) -> Cmd {
 }
 
 /// Draws an element with whatever is going on with it, and leaves a mark of how that looked.
-pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
+pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     let s = &el.style;
-    let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
+    let rect = Rect::new(w.x as f32, w.y as f32, size.0, size.1);
     if w.quiet { el.met.set(true) }
     let clips = val(s.clip(), false) || el.scroll.is_some();
     let (pose, is) = (s.pose().map(Val::get), s.on().map(Val::get));
@@ -494,7 +494,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk) {
     let enter = el.acts.borrow_mut().as_mut().and_then(|a| { let t = a.enter.as_ref()?.t(); if t.is_none() { a.enter = None } t }).and_then(|t| Some(s.enter()?.get().at(t)));
     let all = |w: Walk| {
         // All that's posed is posed as one.
-        let own = |w: Walk| match &pose { Some(p) => { let at = Rect::new(w.x as f32, w.y as f32, rect.w, rect.h); posed(el.id, w, at, p, |w| shown(el, w)) }, None => shown(el, w) };
+        let own = |w: Walk| match &pose { Some(p) => { let at = Rect::new(w.x as f32, w.y as f32, rect.w, rect.h); posed(el.id, w, at, p, |w| shown(el, w, size)) }, None => shown(el, w, size) };
         match &enter { Some(p) => posed(el.id | 1 << 27, w, rect, p, own), None => own(w) }
     };
     let (from, marked) = (w.out.cmds.len(), w.out.marks.len());
