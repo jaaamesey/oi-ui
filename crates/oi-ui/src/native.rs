@@ -49,7 +49,7 @@ fn perform(j: Job) -> Done {
         Job::Font(Want::Shaper, _) => Done::Font(Want::Shaper, Some(Vec::new())),
         Job::Font(Want::System(c), _) => Done::Font(Want::System(c), system_font(&format!("sans-serif:color=false:charset={:x}", c as u32))),
         Job::Font(what, from) => Done::Font(what, fetch(&from)),
-        Job::Picture(ix, src, room) => Done::Picture(ix, match src { Ok(from) => fetch(&from), Err(b) => Some(b.to_vec()) }.and_then(|d| decode(&d, room))),
+        Job::Picture(ix, src, room) => Done::Picture(ix, match src { Ok(from) => fetch(&from), Err(b) => Some(b.to_vec()) }.and_then(|d| caught(|| decode(&d, room)))),
         Job::File(id, from) => Done::File(id, fetch(&from)),
     }
 }
@@ -181,6 +181,10 @@ pub fn save(key: &str, value: &str) {
 
 fn premultiply(rgba: &mut [u8]) { rgba.chunks_mut(4).for_each(|p| for c in 0..3 { p[c] = ((p[c] as u32 * p[3] as u32 + 127) / 255) as u8 }) }
 
+/// What `f` gives, or `None` if it panics. Decoders are other people's code, and a panic in one would take its thread along,
+/// so that the picture was never heard of again. An app built with `panic = "abort"` still goes down with it.
+fn caught<T>(f: impl FnOnce() -> Option<T> + std::panic::UnwindSafe) -> Option<T> { std::panic::catch_unwind(f).unwrap_or(None) }
+
 fn decode(data: &[u8], room: (f32, f32)) -> Option<Got> {
     if data.starts_with(b"\x89PNG") || data.starts_with(b"\xff\xd8") {
         let (w, h, all) = if data[0] == 0xff {
@@ -244,5 +248,24 @@ mod emoji {
         super::premultiply(&mut pixels);
         let out = crate::image::shrink(&pixels, (iw, ih), (w, h));
         Some(Mask { left: (width * 0.03) as i32, top: -((h as f32 + 0.72 * px) / 2.0) as i32, w: w as u32, h: h as u32, data: out })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decoder_that_panics_only_loses_its_picture() {
+        assert_eq!(caught(|| Some(1)), Some(1));
+        assert_eq!(caught(|| -> Option<i32> { panic!("a bad picture") }), None);
+    }
+
+    #[test]
+    fn a_damaged_picture_is_no_picture() {
+        let photo = include_bytes!("../../../examples/gallery/web/pictures/dawn.jpg");
+        assert!(decode(photo, (16.0, 16.0)).is_some());
+        assert!(decode(&photo[..20], (16.0, 16.0)).is_none());
+        assert!(decode(b"\x89PNG and nothing more", (16.0, 16.0)).is_none());
     }
 }
