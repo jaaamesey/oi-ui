@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, slow::{Slow, Why}, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
+use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, slow::Slow, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -353,7 +353,7 @@ pub struct El {
     /// The same for `failed`.
     broken: OnceCell<Rc<El>>,
     /// How far measuring it is, if that may take more than one frame, and why it's `busy`.
-    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way, and how far. */ pub(crate) turn: Cell<u32>,
+    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way, and how far. */ pub(crate) turn: Cell<u32>, /** How many branches in it show what's out of date. */ pub(crate) held: Cell<u32>,
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
@@ -395,7 +395,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), held: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -496,22 +496,26 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     let kept: RefCell<Vec<Arm>> = RefCell::default();
     // One that isn't ready to take over yet.
     let next: RefCell<Option<Arm>> = RefCell::default();
+    // Whether it's this that has its container show what's out of date.
+    let held = Rc::new(Cell::new(false));
+    let hold = { let (held, of) = (held.clone(), at.parent.clone()); move |on: bool| if held.replace(on) != on && let Some(p) = of.upgrade() { p.holds(on) } };
+    { let hold = hold.clone(); on_cleanup(move || hold(false)) }
     push(Child::Slot(Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
         let k = key();
-        let holds = |on| if let Some(p) = at.parent.upgrade() { p.waits_for(Why::Old, on) };
-        let ahead = next.take().and_then(|a| if a.key == k { Some(a) } else { holds(false); a.scope.dispose(); None });
+        let keeps = || at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get())));
+        let ahead = next.take().and_then(|a| { if a.key == k { return Some(a) } hold(false); if keeps() { put(&a.kids, true); kept.borrow_mut().push(a) } else { a.scope.dispose() } None });
         if shown.get().is_some_and(|s| s.0 == k) { return None }
         let again = ahead.or_else(|| { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) }.inspect(|a| put(&a.kids, false)));
         let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new); Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
         if shown.get().is_some() && at.parent.upgrade().is_some_and(|p| p.style.keep_old().is_some_and(Val::get)) {
             let mut failed = Vec::new();
             crate::slow::failures(kids.iter(), &mut failed);
-            if failed.is_empty() && El::any_waits(&kids) { holds(true); *next.borrow_mut() = Some(Arm { key: k, scope, kids }); return None }
-            holds(false)
+            if failed.is_empty() && El::any_waits(&kids) { hold(true); *next.borrow_mut() = Some(Arm { key: k, scope, kids }); return None }
+            hold(false)
         }
         if let Some((of, old)) = shown.take() {
             if let Some(p) = at.parent.upgrade() && let Some(s) = &p.slow && !p.style.keep_old().is_some_and(|k| untrack(|| k.get())) { s.swapped.set(true) }
-            if let Some(was) = was && at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get()))) {
+            if let Some(was) = was && keeps() {
                 put(was, true);
                 kept.borrow_mut().push(Arm { key: of, scope: old, kids: was.clone() })
             } else { old.dispose() }

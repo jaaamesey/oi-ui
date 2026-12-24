@@ -410,6 +410,8 @@ fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
         let still = deep == 0 && c.clip.rect == was.rect;
         c.clip.rect = if still { w.clip.rect } else { c.clip.rect.at(dx, dy) };
         c.bounds = c.bounds.at(dx, dy).grow(w.spread);
+        // More of it may show now than did then.
+        if deep == 0 && still && let Some(all) = c.items.iter().map(crate::paint::Item::bounds).reduce(Rect::union) { c.bounds = all.at(c.x, c.y).grow(w.spread) }
         if deep == 0 { c.clip.rect = c.clip.rect.intersect(w.clip.rect); if c.layer.is_none() { c.bounds = c.bounds.intersect(w.clip.rect) } }
         c.whole = c.whole.map(|r| r.at(dx, dy));
         if let Some(Layer::Pose(f, _)) = &mut c.layer { *f = f.along(dx, dy) }

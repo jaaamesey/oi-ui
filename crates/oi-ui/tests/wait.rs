@@ -3,7 +3,7 @@
 use oi_ui::{font, headless::Harness, prelude::*, stage::Event, task, window::Window};
 use std::{cell::RefCell, rc::Rc};
 
-fn show(app: impl FnOnce() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, font::ENGLISH, |_| app()) }
+fn show_slowly(app: impl FnOnce() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, font::ENGLISH, |_| app()) }
 /// With its fonts.
 fn full(app: impl FnOnce() + 'static) -> Harness { Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| app()) }
 fn has(h: &Harness, what: &[&str]) -> Vec<bool> { what.iter().map(|w| h.find(w).is_some()).collect() }
@@ -34,7 +34,7 @@ ui! {
 #[test]
 fn another_page_brings_the_fallback_back() {
     let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
-    let mut h = show(move || oi_ui::element::component(Pages::props().at(at).keep(false).busy(busy)));
+    let mut h = show_slowly(move || oi_ui::element::component(Pages::props().at(at).keep(false).busy(busy)));
     let mut net = Net(Vec::new());
     let look = ["Home", "One moment", "First"];
     assert_eq!(has(&h, &look), [true, false, false]);
@@ -48,7 +48,7 @@ fn another_page_brings_the_fallback_back() {
 #[test]
 fn or_the_old_one_stays_until_it_is_ready() {
     let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
-    let mut h = show(move || oi_ui::element::component(Pages::props().at(at).keep(true).busy(busy)));
+    let mut h = show_slowly(move || oi_ui::element::component(Pages::props().at(at).keep(true).busy(busy)));
     let mut net = Net(Vec::new());
     let look = ["Home", "One moment", "First", "Second"];
     at.set(1);
@@ -93,7 +93,7 @@ fn what_is_out_of_date_can_say_so() {
         <text opacity={if loading(name) { 0.5 } else { 1.0 }}>{name.unwrap_or_default()}{if loading(name) { "..." } else { "." }}</>
     }
     let id = oi_ui::reactive::root(|| Signal::new(1));
-    let mut h = show(move || oi_ui::element::component(Who::props().id(id)));
+    let mut h = show_slowly(move || oi_ui::element::component(Who::props().id(id)));
     let mut net = Net(Vec::new());
     net.answer(&mut h, "name/1", "Ada");
     h.get("Ada.");
@@ -119,7 +119,7 @@ ui! {
 #[test]
 fn failures_go_to_the_nearest_that_deals_with_them() {
     let shown = oi_ui::reactive::root(|| Signal::new(true));
-    let mut h = show(move || oi_ui::element::component(Parts::props().shown(shown)));
+    let mut h = show_slowly(move || oi_ui::element::component(Parts::props().shown(shown)));
     let mut net = Net(Vec::new());
     let look = ["Nothing came back!", "One moment", "Heading", "one", "two"];
     net.say(&mut h, "part/2", None);
@@ -143,7 +143,7 @@ fn failures_go_to_the_nearest_that_deals_with_them() {
 fn a_reload_that_fails_says_so_too() {
     ui! { One(id: i32) = <v failed={|why| <text>"{why}!"</>}><Part of={id} /></> }
     let id = oi_ui::reactive::root(|| Signal::new(1));
-    let mut h = show(move || oi_ui::element::component(One::props().id(id)));
+    let mut h = show_slowly(move || oi_ui::element::component(One::props().id(id)));
     let mut net = Net(Vec::new());
     net.answer(&mut h, "part/1", "one");
     id.set(2);
@@ -158,7 +158,7 @@ fn a_reload_that_fails_says_so_too() {
 
 #[test]
 fn a_failure_nobody_deals_with_is_reported() {
-    let mut h = show(|| oi_ui::element::component(Part::props().of(1)));
+    let mut h = show_slowly(|| oi_ui::element::component(Part::props().of(1)));
     Net(Vec::new()).say(&mut h, "part/1", None);
     assert!(oi_ui::reactive::warnings()[0].contains("Nothing came back"));
 }
@@ -363,4 +363,108 @@ fn presses_between_frames_land() {
         h.send(Event::Up { id: 1, x, y, touch: false });
     }
     assert_eq!(*n.peek(), 3);
+}
+
+/// A list that was emptied has nothing to keep showing, so what was in it before doesn't come back.
+#[test]
+fn what_was_emptied_stays_gone() {
+    let of = oi_ui::reactive::root(|| Signal::new((0..900).collect::<Vec<usize>>()));
+    let mut h = full(move || oi_ui::element::component(Others::props().of(of)));
+    frames(&mut h, "line 1 has");
+    let first = h.pixels().2;
+    of.set(vec![]);
+    h.wait(200.0);
+    of.set((5000..5900).collect());
+    h.wait(16.0);
+    assert!(h.find("One moment").is_some() && h.pixels().2 != first);
+}
+
+/// More of it shows than did when the picture was taken: that's drawn too.
+#[test]
+fn a_picture_that_is_cut_off_less_shows_more() {
+    ui! { Cut(tall: f32, n: i32) = <v><v h={tall} clip><v deferred><v h=100 bg="#ff0000" />for i in 0..900 eager { <text>"line {i} {n}"</> }</></></> }
+    let (tall, n) = oi_ui::reactive::root(|| (Signal::new(10.0f32), Signal::new(0)));
+    let mut h = full(move || oi_ui::element::component(Cut::props().tall(tall).n(n)));
+    h.wait(1000.0);
+    h.pixels();
+    n.set(1);
+    h.wait(16.0);
+    tall.set(50.0);
+    h.wait(16.0);
+    let (w, _, p) = h.pixels();
+    let at = |y: usize| p[(y * w as usize + 20) * 4 + 1];
+    assert_eq!((at(20), at(150)), (0, 0));
+}
+
+ui! {
+    Shown(show: bool, busy: bool) = <v>if show { <Report of=900 busy /> }</>
+    Kept(at: i32, busy: bool) = <v keep>if at == 0 { <Report of=900 busy /> } else { <text>"other tab"</> }</>
+    Asks(show: bool, busy: bool) = <v>if show { <v busy={busy} fallback={<text>"One moment"</>}><Page of=1 /></> }</>
+    Two(a: i32, b: i32, busy: bool) = <v keepOld busy={busy}>
+        if a > 0 { <Page of={a} /> } else { <text>"a"</> }
+        if b > 0 { <Page of={b} /> } else { <text>"b"</> }
+    </>
+}
+/// Nothing's busy once it's gone.
+#[test]
+fn what_is_gone_or_put_away_is_not_busy() {
+    let on = || oi_ui::reactive::root(|| (Signal::new(false), Signal::new(1), Signal::new(false)));
+    let (show, _, busy) = on();
+    let mut h = full(move || oi_ui::element::component(Shown::props().show(show).busy(busy)));
+    show.set(true);
+    h.wait(32.0);
+    assert!(*busy.peek());
+    show.set(false);
+    h.wait(32.0);
+    assert!(!*busy.peek());
+    let (_, at, busy) = on();
+    let mut h = full(move || oi_ui::element::component(Kept::props().at(at).busy(busy)));
+    at.set(0);
+    h.wait(32.0);
+    assert!(*busy.peek());
+    at.set(1);
+    h.wait(32.0);
+    assert!(!*busy.peek());
+    at.set(0);
+    h.wait(32.0);
+    assert!(*busy.peek());
+    h.wait(1000.0);
+    assert!(!*busy.peek());
+    let (show, _, busy) = on();
+    let mut h = show_slowly(move || oi_ui::element::component(Asks::props().show(show).busy(busy)));
+    show.set(true);
+    h.wait(32.0);
+    assert!(*busy.peek());
+    show.set(false);
+    h.wait(32.0);
+    assert!(!*busy.peek());
+}
+
+#[test]
+fn it_is_busy_until_the_last_of_them_is_ready() {
+    let (a, b, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(0), Signal::new(false)));
+    let mut h = show_slowly(move || oi_ui::element::component(Two::props().a(a).b(b).busy(busy)));
+    let mut net = Net(Vec::new());
+    a.set(1);
+    b.set(2);
+    h.wait(40.0);
+    net.answer(&mut h, "page/1", "First");
+    assert_eq!((has(&h, &["First", "Second", "b"]), *busy.peek()), (vec![true, false, true], true));
+    net.answer(&mut h, "page/2", "Second");
+    assert_eq!((has(&h, &["First", "Second"]), *busy.peek()), (vec![true, true], false));
+}
+
+/// With `keep`, one that wasn't ready yet is still there for when it's asked for again.
+#[test]
+fn a_change_of_mind_loses_nothing() {
+    ui! { Mind(at: i32) = <v keep keepOld>match at { 0 => <text>"Home"</>, 1 => <v><Once />if true { <Page of=1 /> }</>, _ => <text>"Else"</> }</>
+        Once() =
+            effect(|| MADE.with(|m| m.set(m.get() + 1)))
+            <text>"once"</>
+    }
+    thread_local!(static MADE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) });
+    let at = oi_ui::reactive::root(|| Signal::new(0));
+    let mut h = show_slowly(move || oi_ui::element::component(Mind::props().at(at)));
+    for to in [1, 0, 1, 2, 1] { at.set(to); h.wait(40.0); }
+    assert_eq!(MADE.with(|m| m.get()), 1);
 }

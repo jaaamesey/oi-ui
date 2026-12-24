@@ -132,7 +132,10 @@ impl Stage {
     }
 
     /// Whether something still shows as it was, as it's being measured again.
+    #[cfg(target_family = "wasm")]
     pub(crate) fn keeps(&self) -> bool { crate::slow::keeps(&self.root) }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn keeps(&self) -> bool { crate::slow::keeps_briefly(&self.root) }
     /// Whether a finger is scrolling something, or it's still gliding.
     #[cfg(any(target_family = "wasm", feature = "headless"))]
     pub fn is_scrolling(&self) -> bool { self.fling.is_some() }

@@ -461,7 +461,7 @@ fn listen() {
     for of in [&mirror, &pad] {
         on(of, "focusout", |e: dom::FocusEvent| if !SYNCING.with(Cell::get) {
             match e.related_target().and_then(|t| t.dyn_into::<dom::Element>().ok()) {
-                Some(to) => if is_outside(&to) { host(|h| h.stage.step_out()); schedule() },
+                Some(to) => if is_outside(&to) { host(|h| { h.stage.step_out(); if !h.whole { h.end.set_tab_index(0) } }); schedule() },
                 None => if document().has_focus().unwrap_or(true) { send(Event::Blur) }
             }
         });
@@ -651,9 +651,11 @@ impl Host {
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
     fn sync(&mut self, t: f64) {
         let written = writes();
-        if written == self.synced.1 || self.stage.keeps() { return }
-        self.synced = (t, written, self.stage.focused().map(|f| f.id));
-        self.sync_mirror();
+        if written == self.synced.1 { return }
+        // What's in something that's being measured again stays as it was, so once that's done there's more to say.
+        let keeps = self.stage.keeps();
+        self.synced = (t, if keeps { u64::MAX } else { written }, self.stage.focused().map(|f| f.id));
+        self.sync_mirror(keeps);
         self.sync_focus();
         let cursor = self.stage.cursor();
         if cursor != self.cursor {
@@ -673,13 +675,13 @@ impl Host {
         self.sync(now())
     }
 
-    fn sync_mirror(&mut self) {
+    fn sync_mirror(&mut self, keeps: bool) {
         let _quiet = Quiet::new();
         // Tab goes past fields on their own, as we take it where the interface says. The buttons over a phone's keyboard go by the page.
         let mut now = if self.whole { semantics::nearby(&self.stage) } else { semantics::fields(&self.stage) };
         if !self.whole && !self.stage.native_fields { now.iter_mut().for_each(|n| n.stop = false) }
         let ids: alloc::collections::BTreeSet<u32> = now.iter().map(|n| n.id).collect();
-        self.nodes.retain(|id, (e, _)| { let keep = ids.contains(id); if !keep { e.remove() } keep });
+        self.nodes.retain(|id, (e, _)| { let keep = keeps || ids.contains(id); if !keep { e.remove() } keep });
         self.follow(&now);
         let mut at = self.moved.first_child();
         for mut n in now {
@@ -689,6 +691,8 @@ impl Host {
             // Only elements out of order move, so the focused one stays focused.
             // Not worth touching the page for what's only rounding.
             if let Some(o) = old && [o.rect.x - n.rect.x, o.rect.y - n.rect.y, o.rect.w - n.rect.w, o.rect.h - n.rect.h].iter().all(|d| d.abs() < 0.05) { n.rect = o.rect }
+            // Those that only stay for now aren't in the way.
+            while keeps && let Some(a) = &at && a != e.as_ref() && !a.dyn_ref::<dom::Element>().and_then(|a| id_of(Some(a.clone().into()))).is_some_and(|id| ids.contains(&id)) { at = a.next_sibling() }
             if at.as_ref() == Some(e.as_ref()) { at = e.next_sibling() } else { self.moved.insert_before(e, at.as_ref()).unwrap(); }
             if old.as_ref() != Some(&n) { describe(e, &n, old.as_ref()); *old = Some(n) }
         }

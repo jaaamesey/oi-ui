@@ -444,7 +444,11 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     }
     let (start, around) = (w.out.cmds.len(), w.clip);
     let kids = el.children().0;
-    if kids.is_empty() && !el.has_acts() { return }
+    if kids.is_empty() && !el.has_acts() {
+        // There's nothing to keep showing, least of all what was there before it was emptied.
+        if let Some(s) = &el.slow { s.old.take(); }
+        return
+    }
     let mut clip = w.clip;
     let (mut dx, mut dy) = (0.0, 0.0);
     if let Some(at) = s.snapped() { at.it(); }

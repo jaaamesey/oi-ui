@@ -32,6 +32,8 @@ const PATIENCE: f64 = 500.0;
 const LATE: f64 = 5000.0;
 /// How much longer its slices get for every millisecond past that, if it changed at all: more may come in than fits in one.
 const MORE: f64 = 1.0 / 32.0;
+/// How many elements it remembers before looking whether they're all still there.
+const MANY: usize = 1024;
 /// Milliseconds before `busy` says that what still shows is out of date. A spinner for less than that only flickers.
 const QUIET: f64 = 200.0;
 
@@ -57,21 +59,24 @@ pub(crate) struct Slow {
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
     turn: Cell<u32>, since: Cell<f64>,
     /// What it has spent, and how much of that was for nothing. What each element took, to know that when it's gone.
-    spent: Cell<f64>, vain: Cell<f64>, took: RefCell<Vec<(Weak<El>, f64)>>,
+    spent: Cell<f64>, vain: Cell<f64>, took: RefCell<Vec<(Weak<El>, f64)>>, most: Cell<usize>,
     warned: Cell<bool>,
 }
 impl Slow {
     pub fn new() -> Self {
         Slow {
             phase: Signal::new(Phase::Unknown), known: Cell::new(None), old: RefCell::default(), room: Signal::new(None), fixed: Cell::new(false), swapped: Cell::new(false), wrong: Signal::new(false),
-            listed: Cell::new(false), done: Cell::new(0), turn: Cell::new(0), since: Cell::new(0.0), spent: Cell::new(0.0), vain: Cell::new(0.0), took: RefCell::default(), warned: Cell::new(false),
+            listed: Cell::new(false), done: Cell::new(0), turn: Cell::new(0), since: Cell::new(0.0), spent: Cell::new(0.0), vain: Cell::new(0.0), took: RefCell::default(), most: Cell::new(MANY), warned: Cell::new(false),
         }
     }
     /// Whether it has been at this for too long, mostly for nothing.
     fn is_stuck(&self, waited: f64) -> bool {
-        if waited < 0.0 { return false }
-        self.took.borrow_mut().retain(|(e, ms)| { let there = e.upgrade().is_some_and(|e| e.scope.is_live()); if !there { self.vain.set(self.vain.get() + ms) } there });
-        self.vain.get() * 2.0 >= self.spent.get() && self.vain.get() > 0.0
+        let mut took = self.took.borrow_mut();
+        if waited >= 0.0 || took.len() > self.most.get() {
+            took.retain(|(e, ms)| { let there = e.upgrade().is_some_and(|e| e.scope.is_live()); if !there { self.vain.set(self.vain.get() + ms) } there });
+            self.most.set(took.len() * 2 + MANY);
+        }
+        waited >= 0.0 && self.vain.get() * 2.0 >= self.spent.get() && self.vain.get() > 0.0
     }
 }
 
@@ -188,33 +193,48 @@ fn solve(el: &Rc<El>, slot: Slot, s: &Slow) -> bool {
 /// Whether some of them aren't done, and so another frame is needed.
 pub(crate) fn waits(root: &Rc<El>) -> bool { seen_to(root).iter().any(|e| { let s = e.slow.as_ref().unwrap(); *s.phase.peek() != Phase::Done || is_behind(e, s) }) }
 /// Whether the last picture of any still shows. What a screen reader was told stays with it, or it'd lose its place.
+#[cfg(target_family = "wasm")]
 pub(crate) fn keeps(root: &Rc<El>) -> bool { untrack(|| seen_to(root).iter().any(|e| e.keeps())) }
+/// The same, but not for so long that the rest of what's there goes unsaid.
+#[cfg(target_os = "linux")]
+pub(crate) fn keeps_briefly(root: &Rc<El>) -> bool { let now = all(|a| a.now); untrack(|| seen_to(root).iter().any(|e| e.keeps() && now - e.slow.as_ref().unwrap().since.get() < 1000.0)) }
 /// Whether there's one that hasn't had a go in this frame, and time for it.
 pub(crate) fn again() -> bool { all(|a| a.fresh) && !spent() }
 
-// What `busy` is told, once it's safe to write.
-crate::local!(static TOLD: RefCell<Vec<Weak<El>>> = RefCell::default());
+/// Something that has `busy`, while there's a reason for that or it was told so. The signal outlives it.
+struct Busy { of: Weak<El>, signal: Signal<bool> }
+crate::local!(static BUSY: RefCell<Vec<Busy>> = RefCell::default());
 /// Why a container waits: it shows something else instead, what it shows is out of date, or it's being measured.
 #[derive(Clone, Copy)]
 pub(crate) enum Why { Hidden = 1, Old = 2, Slow = 4 }
 impl El {
     pub(crate) fn waits_for(self: &Rc<Self>, why: Why, on: bool) {
-        if self.style.busy().is_none() { return }
+        let Some(signal) = self.style.busy() else { return };
         let (was, bit) = (self.why.get(), why as u8);
-        let now = if on { was | bit } else { was & !bit };
-        if now != was { self.why.set(now); TOLD.with(|t| t.borrow_mut().push(Rc::downgrade(self))) }
+        self.why.set(if on { was | bit } else { was & !bit });
+        if was == 0 && on { BUSY.with(|b| b.borrow_mut().push(Busy { of: Rc::downgrade(self), signal })) }
+    }
+    /// An `if` or `match` right inside starts or stops showing what's out of date. There may be several.
+    pub(crate) fn holds(self: &Rc<Self>, on: bool) {
+        self.held.set(if on { self.held.get() + 1 } else { self.held.get() - 1 });
+        self.waits_for(Why::Old, self.held.get() > 0);
     }
 }
+/// Tells `busy`, now that it's safe to write.
 pub(crate) fn tell() {
     let now = all(|a| a.now);
-    for e in TOLD.with(|t| t.take()).iter().filter_map(Weak::upgrade) {
-        if !e.scope.is_live() { continue }
-        let Some(b) = e.style.busy() else { continue };
-        let why = e.why.get();
+    let mut list = BUSY.with(|b| b.take());
+    list.retain(|b| {
+        if !b.signal.is_live() { return false }
+        let of = b.of.upgrade().filter(|e| e.scope.is_live());
+        // What's gone or put away isn't busy. The latter may be again.
+        let why = of.as_ref().filter(|e| e.is_kept_up()).map_or(0, |e| e.why.get());
         // There's another frame soon, as it isn't done.
-        let early = why == Why::Slow as u8 && e.slow.as_ref().is_some_and(|s| now - s.since.get() < QUIET);
-        if early { TOLD.with(|t| t.borrow_mut().push(Rc::downgrade(&e))) } else { b.sync(why != 0) }
-    }
+        let early = why == Why::Slow as u8 && of.as_ref().and_then(|e| e.slow.as_ref()).is_some_and(|s| now - s.since.get() < QUIET);
+        if !early { b.signal.sync(why != 0) }
+        of.is_some_and(|e| e.why.get() != 0)
+    });
+    BUSY.with(|b| b.borrow_mut().extend(list));
 }
 
 // What isn't there yet, for `suspended` in `layout.rs`.

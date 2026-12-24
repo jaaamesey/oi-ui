@@ -243,6 +243,18 @@ try {
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = on := true\n <page><switch value={on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("Mine");
+    // A field takes what's typed even while something else is being measured again.
+    await page.getByRole("textbox", { name: "Code editor" }).focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = n := 0 name := ""\n <v align=start><v w=40 h=20 role=button label="Go" onClick={|| n += 1} /><v w=60 h=20><input value={name} label="Name" w=fill h=fill /></><text>"Hi {name}!"</><v h=40 w=fill scroll><v deferred>for i in 0..12000 eager { <text>"line {i} {n} has some words"</> }</></></> }\n`);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await says("line 1 0");
+    const { x, y } = await page.locator("#preview").boundingBox();
+    await page.mouse.click(x + 60, y + 40);
+    await page.mouse.click(x + 100, y + 120);
+    await page.keyboard.type("cd");
+    await says("Hi cd!");
+    await says("line 1 1");
     await page.close();
   }
 
@@ -331,6 +343,10 @@ try {
     assert(!last.includes("Mark all") && !last.includes("TextField"), last);
     await page.keyboard.press("Tab");
     assert.equal(await at(), "theirs");
+    // And the same way back, now that it was Tab that left.
+    await page.keyboard.press("Shift+Tab");
+    await until(async () => (await see()).split("\n").find((l) => l.endsWith("focused")) === last, "Shift+Tab is back at the last thing");
+    await page.keyboard.press("Tab");
     assert(!(await see()).split("\n").some((l) => l.endsWith("focused")), "nothing in the app has it any more");
     await page.close();
   }
