@@ -1,0 +1,18 @@
+[package]
+name = "oi-ui-fmt"
+description = "Formats Rust with ui! in it: rustfmt for the Rust, and Prettier's rules for the markup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "oi-fmt"
+path = "src/main.rs"
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full"] }
+
+[lints]
+workspace = true

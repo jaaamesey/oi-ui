@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
-      - run: cargo fmt --all --check
       - uses: actions/cache/restore@v4
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "check-${{ hashFiles('Cargo.lock') }}", restore-keys: check- }
+      - run: cargo run -q -p oi-ui-fmt -- --check
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-noto-color-emoji
       - run: cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
       - run: cargo clippy --workspace --all-targets --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless -- -D warnings
