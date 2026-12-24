@@ -177,7 +177,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. Use `fit=cover` (the default) or `fit=contain` when the box has a different aspect ratio. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `tile` both ways, `fit={tiled(8)}` with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
 **Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 

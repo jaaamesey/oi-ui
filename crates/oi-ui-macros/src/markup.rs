@@ -192,10 +192,12 @@ const WORDS: [&str; 39] = [
 /// FNV-1a.
 pub fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 fn word(i: &Ident, of: &TokenStream, prop: &Ident) -> TokenStream {
-    if WORDS.contains(&i.to_string().as_str()) { return quote!(::oi_ui::element::kw::#i) }
+    if WORDS.contains(&i.to_string().as_str()) && !(prop == "fit" && i == "stretch") { return quote!(::oi_ui::element::kw::#i) }
     let (n, h) = (camel(i), hash(&prop.to_string()));
     quote_spanned!(i.span()=> <<#of as ::oi_ui::element::Takes<#h, _>>::Prop>::#n)
 }
+/// The same for the library's own elements. `stretch` is also what a picture does.
+fn own_word(i: &Ident, prop: &str) -> TokenStream { if prop == "fit" && i == "stretch" { quote!(::oi_ui::image::Fit::Stretch) } else { quote!(::oi_ui::element::kw::#i) } }
 fn camel(i: &Ident) -> Ident {
     let mut n = String::new();
     for part in i.to_string().split('_').filter(|p| !p.is_empty()) { n.push_str(&part[..1].to_uppercase()); n.push_str(&part[1..]) }
@@ -237,7 +239,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             return Ok(value(e, scope))
         }
         let Some(tokens) = tokens else {
-            rewrite::words(&mut e, scope, &|i| syn::parse_quote!(::oi_ui::element::kw::#i));
+            rewrite::words(&mut e, scope, &|i| syn::parse2(own_word(i, &p)).unwrap());
             return Ok(value(e, scope))
         };
         if colour { rewrite::hexes(&mut e) }
@@ -262,7 +264,8 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             if i == "true" || i == "false" { return Ok(is(quote!(::core::convert::Into::into(#i)))) }
             let Some(tokens) = tokens else {
                 let i = if p == "edge" && i == "center" { Ident::new("middle", i.span()) } else { i };
-                return Ok(is(quote!(::core::convert::Into::into(::oi_ui::element::kw::#i))));
+                let v = own_word(&i, &p);
+                return Ok(is(quote!(::core::convert::Into::into(#v))));
             };
             let key = i.to_string();
             Ok(quote!({

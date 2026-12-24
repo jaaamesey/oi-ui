@@ -155,6 +155,9 @@ pub mod kw {
     pub const pretty: Wrap = Wrap::Pretty;
     pub const cover: Fit = Fit::Cover;
     pub const contain: Fit = Fit::Contain;
+    pub const tile: Fit = Fit::Tile;
+    pub const tile_x: Fit = Fit::TileX;
+    pub const tile_y: Fit = Fit::TileY;
     pub const inside: Edge = Edge::Inside;
     pub const middle: Edge = Edge::Center;
     pub const outside: Edge = Edge::Outside;
@@ -262,7 +265,7 @@ props! { {
     leading: Num, tracking: Num, font: Str, width: Num, slant: Num, features: Str,
     // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
-    edge: Edge, src: Src, fit: Fit, path: Str, stroke: Num, placeholder: Str,
+    edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,

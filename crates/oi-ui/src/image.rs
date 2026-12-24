@@ -3,7 +3,7 @@
 //! Hosts do the decoding, a browser with what it already has. They're asked for a picture at the size
 //! it shows at, so a photo from a camera takes no more memory than the thumbnail it becomes, and an SVG
 //! is drawn afresh rather than stretched. Pictures nobody has looked at lately make room for others.
-use crate::{Str, animate::clocks, paint::{Cmd, Item, Rect}};
+use crate::{Str, animate::clocks, element::Num, paint::{Cmd, Item, Rect}, window::Window};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::cell::RefCell;
 
@@ -16,9 +16,47 @@ impl From<String> for Src { fn from(s: String) -> Self { Src::At(s.into()) } }
 impl From<&'static [u8]> for Src { fn from(b: &'static [u8]) -> Self { Src::Bytes(b) } }
 impl<const N: usize> From<&'static [u8; N]> for Src { fn from(b: &'static [u8; N]) -> Self { Src::Bytes(b) } }
 
-/// How a picture sits in a box of another shape: covering it, with the rest cut off, or whole.
+/// How a picture sits in a box of another shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Fit { Cover, Contain }
+pub enum Fit {
+    /// All over it, with what sticks out cut off.
+    Cover,
+    /// Whole, with room left over.
+    Contain,
+    /// Whole and all over it, out of shape.
+    Stretch,
+    /// Over and over, from the top left, as large as it is by itself.
+    Tile,
+    /// The same, but this wide each.
+    Tiled(f32),
+    /// As high as the box, and over and over sideways.
+    TileX,
+    /// As wide as the box, and over and over downwards.
+    TileY,
+}
+/// Over and over, each this wide: `<img src="weave.png" fit={tiled(8)} />`.
+pub fn tiled(width: impl Into<Num>) -> Fit { Fit::Tiled(width.into().0) }
+
+impl Fit {
+    /// Which ways it repeats.
+    pub(crate) fn repeats(self) -> [bool; 2] { [matches!(self, Fit::Tile | Fit::Tiled(_) | Fit::TileX), matches!(self, Fit::Tile | Fit::Tiled(_) | Fit::TileY)] }
+    /// How large a picture is by itself.
+    pub(crate) fn own(self, (w, h): (f32, f32)) -> (f32, f32) { if let Fit::Tiled(to) = self && to > 0.0 { let to = to * Window::unit(); (to, h * to / w) } else { (w, h) } }
+    /// Where in a box it goes, and which part of it shows there: more than all of it where it repeats.
+    pub(crate) fn lay(self, own: (f32, f32), w: f32, h: f32) -> (Rect, Rect) {
+        let (across, down) = (w / own.0, h / own.1);
+        let (kx, ky) = match self {
+            Fit::Cover => (across.max(down), across.max(down)), Fit::Contain => (across.min(down), across.min(down)), Fit::Stretch => (across, down),
+            Fit::Tile | Fit::Tiled(_) => (1.0, 1.0), Fit::TileX => (down, down), Fit::TileY => (across, across),
+        };
+        let (fw, fh) = ((own.0 * kx).max(1e-3), (own.1 * ky).max(1e-3));
+        match self {
+            Fit::Contain => (Rect::new((w - fw) / 2.0, (h - fh) / 2.0, fw, fh), Rect::new(0.0, 0.0, 1.0, 1.0)),
+            Fit::Cover => (Rect::new(0.0, 0.0, w, h), Rect::new((1.0 - w / fw) / 2.0, (1.0 - h / fh) / 2.0, w / fw, h / fh)),
+            _ => (Rect::new(0.0, 0.0, w, h), Rect::new(0.0, 0.0, w / fw, h / fh)),
+        }
+    }
+}
 
 /// A decoded picture. Bytes are RGBA with the colours multiplied by alpha.
 pub struct Pixels { pub w: u32, pub h: u32, pub data: Data }

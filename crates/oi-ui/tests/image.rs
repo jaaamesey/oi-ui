@@ -106,3 +106,64 @@ fn a_fallback_waits_for_every_picture_at_once() {
     }
     assert!(h.find("One moment").is_none() && h.find("Caption").is_some() && h.find("first").is_some());
 }
+
+ui! {
+    Laid() =
+        <v align=start>
+            <img src={TWO} w=10 h=20 fit=stretch />
+            <img src={TWO} w=30 h=15 fit=tile />
+            <img src={TWO} w=30 h=5 fit={tiled(5)} />
+            <img src={TWO} w=30 h=10 fit=tile_x />
+            <img src={TWO} w=5 h=15 fit=tile_y />
+        </>
+    Rows(w = 40.0) = <v w={w}><img src={TWO} alt="across" w=fill fit=tile /><img src={TWO} alt="strip" w=fill fit=tile_x /><h h=30><img src={TWO} alt="down" h=fill fit=tile_y /></></>
+}
+
+#[test]
+fn stretched_and_repeated() {
+    let mut h = show(|| oi_ui::element::component(Laid::props()));
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let (w, _, p) = h.pixels();
+    let at = |x: f32, y: f32| { let i = (y as usize * w as usize + x as usize) * 4; [p[i], p[i + 1], p[i + 2]] };
+    let empty = at(390.0, 290.0);
+    // Halves as wide as those of the box, all the way down it.
+    for y in [1.0, 78.0] { assert_eq!([at(1.0, y), at(18.0, y), at(21.0, y), at(38.0, y), at(41.0, y)], [red, red, blue, blue, empty], "stretch at {y}") }
+    // 40 wide each, 20 each, and as high as the box, which makes them 80. From the top left, and cut off at the end.
+    for (y, half) in [(82.0, 20.0), (138.0, 20.0), (142.0, 10.0), (158.0, 10.0), (162.0, 40.0), (198.0, 40.0)] {
+        for i in 0..(120.0 / half) as i32 {
+            for x in [i as f32 * half + 1.0, (i + 1) as f32 * half - 2.0] { assert_eq!(at(x, y), if i % 2 == 0 { red } else { blue }, "at {x}, {y}") }
+        }
+        assert_eq!(at(121.0, y), empty);
+    }
+    for y in [201.0, 258.0] { assert_eq!([at(2.0, y), at(17.0, y)], [red, blue]) }
+}
+
+#[test]
+fn what_repeats_is_one_high_unless_told() {
+    let h = show(|| oi_ui::element::component(Rows::props()));
+    assert_eq!(rect(&h, "across"), (0.0, 0.0, 160.0, 20.0));
+    assert_eq!(rect(&h, "strip"), (0.0, 20.0, 160.0, 20.0));
+    assert_eq!(rect(&h, "down"), (0.0, 40.0, 40.0, 120.0));
+}
+
+/// 4 by 4 pixels, in squares of one, as a PNG.
+fn checks() -> &'static [u8] {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, 4, 4);
+    e.set_color(png::ColorType::Grayscale);
+    e.write_header().unwrap().write_image_data(&(0..16).map(|i| if (i % 4 + i / 4) % 2 == 0 { 0 } else { 255 }).collect::<Vec<u8>>()).unwrap();
+    out.leak()
+}
+
+#[test]
+fn pixel_art_stays_square() {
+    let art = checks();
+    for fit in [image::Fit::Cover, image::Fit::Stretch, image::Fit::TileX, image::Fit::Tiled(10.0)] {
+        for sharp in [true, false] {
+            let mut h = show(move || { ui! { Art(art: Src, fit: image::Fit, sharp: bool) = <v align=start><img src={art} w=20 h=10 fit={fit} pixelated={sharp} /></> } oi_ui::element::component(Art::props().art(Src::from(art)).fit(fit).sharp(sharp)) });
+            let (w, _, p) = h.pixels();
+            let grey = (0..80 * 40).map(|i| (i / 80 * w as usize + i % 80) * 4).filter(|i| !matches!(p[*i], 0 | 255)).count();
+            assert_eq!(grey == 0, sharp, "{fit:?} {sharp}: {grey} are neither");
+        }
+    }
+}

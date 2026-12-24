@@ -20,7 +20,7 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image::{self, Fit}, reactive::{Id, Value, property}, rows::{Across, Rows}, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
@@ -437,7 +437,7 @@ impl El {
             Kind::Icon => self.icon_size(),
             // A picture gives way before anything spills over, and keeps its shape.
             Kind::Img if narrow => 0.0,
-            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.styled(Y).filter(|_| !matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileY)).map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)),
             Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }
@@ -448,7 +448,8 @@ impl El {
         let room = match (room(X), room(Y)) { (None, None) => (Live::w() * Live::scale(), 0.0), (w, h) => (w.unwrap_or(0.0), h.unwrap_or(0.0)) };
         Some(image::get(&self.style.src()?.get(), room))
     }
-    fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0) }
+    fn natural_size(&self) -> Option<(f32, f32)> { self.picture()?.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0).map(|n| self.fits().own(n)) }
+    fn fits(&self) -> Fit { val(self.style.fit(), Fit::Cover) }
     pub(crate) fn icon_size(&self) -> f32 { val(self.style.size(), Num(5.0)).0 * Window::unit() }
 
     pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
@@ -477,7 +478,7 @@ impl El {
             Kind::H => { let lines = self.line_heights(); self.gaps(lines.len()) + lines.iter().sum::<f32>() }
             Kind::Text | Kind::Input => self.lines().height,
             Kind::Icon => self.icon_size(),
-            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| self.inner_w() * h / w),
+            Kind::Img => self.natural_size().map_or(0.0, |(w, h)| if matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileX) { h } else { self.inner_w() * h / w }),
             Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
         })
     }
