@@ -147,10 +147,9 @@ ui! {
         (hovered, _pressed, ring, _wash) := use_feel(false)
         <v gap=2.5 hover={hovered} role=list label={label}>
             <v h=fit>
-                <h scroll snap=start snapped={at} gap={gap} align=stretch focusable focusRing={ring} r=lg
+                <h scroll snap=start snapped={at} gap={gap} align=stretch focusable focusRing={ring} outline={halo(ring)} outlineColor=primary r=lg
                     onKey={|k| match &*k.key { "ArrowRight" if at + 1 < of => { at = at + 1; k.take() } "ArrowLeft" if at > 0 => { at = at - 1; k.take() } "Home" => { at = 0; k.take() } "End" => { at = of.max(1) - 1; k.take() } _ => {} }}>
                     <provide {wide}>{children}</>
-                    <FocusRing on={ring} />
                 </>
             </>
             <h justify=center gap=1.5 h=6>

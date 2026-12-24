@@ -111,10 +111,9 @@ ui! {
         pal := ctx(Palette)
         (hovered, pressed, ring, wash) := use_feel(false)
         <h px={ctx(Sizes).pad} py={ctx(Sizes).gap + 0.5} min_h={ctx(Sizes).control + 5.0} gap={ctx(Sizes).pad} r=lg bg={if on { pal.primary_soft.mix(pal.on_surface, wash * 0.6) } else { pal.on_surface.alpha(wash * 0.6) }}
-            role=button label="{title} {detail}" onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            role=button label="{title} {detail}" onClick={on_click} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             <v w=fill><text>{title}</> if !detail.is_empty() { <text style=label color=on_surface_dim>{detail}</> }</>
             {children}
-            <FocusRing on={ring} />
         </>
 
     /// Things to `<expand>`, only one of which is open at a time: the one whose title `at` is.
@@ -134,10 +133,9 @@ ui! {
         effect(|| if around.one { open = around.at == title })
         toggle := || { open = !open; if around.one { around = Folds { one: true, at: if open { title } else { "".into() } } } }
         <v>
-            <h min_h={ctx(Sizes).control + 3.0} px={ctx(Sizes).pad} gap={ctx(Sizes).gap} r=md bg={pal.on_surface.alpha(wash * 0.6)} role=button label={title} expanded={open} onClick={toggle} hover={hovered} press={pressed} focusRing={ring}>
+            <h min_h={ctx(Sizes).control + 3.0} px={ctx(Sizes).pad} gap={ctx(Sizes).gap} r=md bg={pal.on_surface.alpha(wash * 0.6)} role=button label={title} expanded={open} onClick={toggle} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
                 <text w=fill style=label>{title}</>
                 <icon path={if open { UP } else { DOWN }} size={ctx(Sizes).icon} stroke=2 color=on_surface_dim />
-                <FocusRing on={ring} />
             </>
             if open || t > 0.0 { <layout by={Part(t)} clip opacity={t.clamp(0.0, 1.0)}><v place=start px={ctx(Sizes).pad} pt=1 pb={ctx(Sizes).pad} gap={ctx(Sizes).gap + 1.0}>{children}</></> }
         </>

@@ -36,6 +36,9 @@ pub struct Material {
 impl Default for Material { fn default() -> Self { Material { depth: 4.0, blur: 2.5, tint: 0.62 } } }
 impl Material { pub fn plain() -> Self { Material { depth: 0.0, blur: 0.0, tint: 1.0 } } }
 
+/// How thick the `outline` is of something the keyboard may be on.
+pub(crate) fn halo(ring: bool) -> f32 { if ring { 0.5 } else { 0.0 } }
+
 /// What's filled with the primary colour runs into the accent.
 pub(crate) fn filled(pal: &Palette, degrees: f32, wash: f32) -> Paint { linear(degrees, [pal.primary.mix(pal.on_primary, wash), pal.accent.mix(pal.on_primary, wash)]) }
 

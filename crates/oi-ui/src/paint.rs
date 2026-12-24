@@ -178,7 +178,7 @@ impl El {
     /// Whether this element draws anything itself.
     pub(crate) fn draws(&self) -> bool {
         let s = &self.style;
-        !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some()
+        !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || s.bg().is_some() || s.border().is_some() || s.outline().is_some() || s.shadow().is_some() || s.backdrop_blur().is_some() || s.glass().is_some() || s.fuse().is_some()
     }
 
     /// Text colour set by the nearest container that chose one.
@@ -273,6 +273,12 @@ impl El {
         if let Some(b) = s.border() {
             let color = val(s.border_color(), self.ink().alpha(0.2));
             out.push(Item::Box { rect: full(), r: self.radius(), color, stroke: px(b.get()), blur: 0.0, smooth });
+        }
+        if let Some(o) = s.outline() {
+            // It's there while it's 0 thick too, so that showing it takes no other look at everything on screen.
+            let (line, color) = (px(o.get()).max(0.0), val(s.outline_color(), self.ink()));
+            let r = self.radius();
+            out.push(Item::Box { rect: full().grow(line), r: if r > 0.0 { r + line } else { 0.0 }, color: if line > 0.0 { color } else { Color::CLEAR }, stroke: line, blur: 0.0, smooth });
         }
         let [left, top, ..] = self.pad();
         let paint = || val(s.color(), self.ink().into());

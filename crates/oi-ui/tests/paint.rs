@@ -314,3 +314,31 @@ fn what_reaches_into_view_can_take_its_time_to_leave() {
     h.wait(300.0);
     assert_eq!(red(&mut h), 0, "it's gone");
 }
+
+ui! {
+    /// The same line around something: its own, or that of something in it.
+    Lined(own: bool, on: bool, r: f32) =
+        line := if on { 0.5 } else { 0.0 }
+        <v w=fill h=fill bg="#ffffff" pad=5>
+            if own { <v w=20 h=10 r={r} bg="#ddeeff" outline={line} outlineColor="#0044cc" /> }
+            else { <v w=20 h=10 r={r} bg="#ddeeff">if on { <stroke w=0.5 align=outside color="#0044cc" /> }</> }
+        </>
+}
+#[test]
+fn an_outline_comes_and_goes_without_a_walk() {
+    for (scale, r) in [(1.0, 0.0f32), (1.0, 3.0), (1.5, 3.0), (2.0, 99.0)] {
+        let new = |own: bool, on: Signal<bool>| Harness::new(Window { w: 200.0, h: 100.0, scale, ..Default::default() }, move |_| oi_ui::__component(Lined::props().own(own).on(on).r(r)));
+        let [none, should] = [false, true].map(|on| new(false, Signal::new(on)).pixels().2);
+        let on = Signal::new(false);
+        let mut h = new(true, on);
+        assert!(none == h.pixels().2, "there's nothing to see while it's 0 thick");
+        let before = h.last.as_ref().unwrap().frame.laid.clone();
+        on.set(true);
+        h.wait(16.0);
+        assert!(std::rc::Rc::ptr_eq(&before, &h.last.as_ref().unwrap().frame.laid), "it was all walked again");
+        assert!(should == h.pixels().2, "{scale} {r}");
+        on.set(false);
+        h.wait(16.0);
+        assert!(none == h.pixels().2, "{scale} {r}: it's gone");
+    }
+}

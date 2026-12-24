@@ -108,7 +108,7 @@ ui! { Wall() = <layout by={masonry} gap=4><v h=20 /><v h=8 /><v h=10 /></> }
 
 The kit has one for any number of columns: `<layout by={masonry(60)}>`.
 
-**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends what's behind around its edges, splits it a little into colours and catches light on the rim. The bend is [measured from Apple's](crates/oi-ui/src/glass.wgsl). `glass` works on text too. Inside `fuse=4`, pieces of glass that get that close run together like drops. `shadow=2` lifts something up, and glows with a `shadowColor`.
+**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `outline=0.5 outlineColor=primary` draws a line around the outside that takes no room. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends what's behind around its edges, splits it a little into colours and catches light on the rim. The bend is [measured from Apple's](crates/oi-ui/src/glass.wgsl). `glass` works on text too. Inside `fuse=4`, pieces of glass that get that close run together like drops. `shadow=2` lifts something up, and glows with a `shadowColor`.
 
 Blurs can vary: `backdropBlur={fade(180, 4, 0)}` goes from 4 to none, top to bottom, for a bar that things scroll under. `squircle` rounds corners like Apple's, and `squircle=0.5` halfway to that. In a container with a `<mask>`, the rest shows only where what's in the mask is, or isn't with `<mask out>`.
 

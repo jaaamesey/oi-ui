@@ -430,6 +430,7 @@ impl Gpu {
                     let r = rect.at(c.x, c.y).intersect(clip.rect);
                     base.bounds = [snap(r.x), snap(r.y), snap(r.right()), snap(r.bottom())];
                 }
+                Item::Box { color, .. } if color.a <= 0.0 => {}
                 Item::Box { rect, r, color, stroke, blur, smooth } => {
                     let q = rect.at(c.x, c.y);
                     // Edges land on whole pixels, so boxes that touch never show a seam.

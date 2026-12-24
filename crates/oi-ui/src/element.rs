@@ -249,6 +249,8 @@ props! { {
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
     bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: Num, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
+    // A line around the outside, which takes no room. It may be 0 thick until it shows.
+    outline: Len, outline_color: Color,
     // Blurs what's inside, and what's behind.
     blur: Blur, backdrop_blur: Blur,
     // Makes a lens this thick of it, that bends what's behind around its edges.
