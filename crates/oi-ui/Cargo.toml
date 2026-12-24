@@ -42,7 +42,7 @@ wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
 web-sys = { version = "0.3", default-features = false, features = [
   "AddEventListenerOptions", "CanvasRenderingContext2d", "ImageData", "ReadableStream", "ReadableWritablePair", "Response", "TextMetrics", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
-  "Blob", "BlobPropertyBag", "HtmlCanvasElement", "HtmlImageElement", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "Url", "HtmlElement", "HtmlInputElement", "InputEvent", "KeyboardEvent", "Location",
+  "Blob", "BlobPropertyBag", "HtmlCanvasElement", "HtmlImageElement", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "Url", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location",
   "MediaQueryList", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",
 ] }
 

@@ -101,7 +101,7 @@ pub fn install(fonts: &[Font]) {
     crate::text::forget();
 }
 
-/// Bumped whenever a font arrives, or is given up on.
+/// Whoever calls this runs again whenever a font arrives, or is given up on.
 pub(crate) fn watch() { clocks().fonts.it(); }
 
 /// What to fetch, once each.

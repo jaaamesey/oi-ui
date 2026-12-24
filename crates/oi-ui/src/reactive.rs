@@ -557,15 +557,13 @@ pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
 
 /// Runs now, and again whenever something it read changes.
 pub fn effect(f: impl Fn() + 'static) {
-    let id = rt(|r| {
+    rt(|r| {
         let id = r.create("effect", None, Compute::By(Rc::new(move |_| { f(); None })));
         r.node(id).effect = true;
         r.ages.insert(id, r.made);
         r.made = r.made.wrapping_add(1);
-        r.queue(id);
-        id
+        r.queue(id)
     });
-    let _ = id;
     flush();
 }
 
@@ -586,7 +584,9 @@ impl Scope {
         rt(|r| (r.owner, r.observer) = saved);
         out
     }
-    pub fn dispose(self) { dispose(self.0) }
+    pub fn dispose(self) { dispose(self.0); flush() }
+    /// Whether `s` was made right in here.
+    pub(crate) fn made<T>(self, s: Signal<T>) -> bool { rt(|r| r.try_node(s.id).is_some_and(|n| n.owner == self.0)) }
     /// One for a row of a `for`, which notices whether the app writes to anything in it.
     pub(crate) fn row() -> Self { let s = Self::new(); rt(|r| r.node(s.0).row = true); s }
     /// Effects inside only run while `f` says it's going to stay.
@@ -720,6 +720,13 @@ impl<T: 'static> Signal<T> {
         flush();
     }
 
+    /// Changes the value where it is, without copying it unless something else holds on to it. Always counts as a change.
+    pub(crate) fn edit(self, f: impl FnOnce(&mut T)) where T: Clone {
+        let Some(Value::Shared(value)) = rt(|r| r.node(self.id).value.take()) else { return };
+        let mut value: Rc<T> = value.downcast().unwrap();
+        f(Rc::make_mut(&mut value));
+        self.put(value, true)
+    }
     pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone + PartialEq {
         let mut v = (*self.peek()).clone();
         f(&mut v);

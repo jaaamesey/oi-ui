@@ -172,9 +172,9 @@ impl VisitMut for Rewriter {
                 // Handles are Copy, so capturing by value is always right.
                 c.capture = Some(Default::default());
                 let names = c.inputs.iter().flat_map(bindings).collect();
-                let outer = (self.reads, self.calls);
+                let calls = self.calls;
                 self.shadowed(names, |s| s.visit_expr_mut(&mut c.body));
-                self.calls = outer.1;
+                self.calls = calls;
             }
             Expr::If(i) => {
                 let names = lets(&i.cond);
@@ -190,14 +190,6 @@ impl VisitMut for Rewriter {
                 for f in &mut s.fields { f.colon_token = Some(Default::default()); strings(&mut f.expr) }
                 visit_mut::visit_expr_struct_mut(self, s)
             }
-            Expr::Macro(m) => {
-                self.calls = true;
-                let inside = m.mac.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated);
-                if let Ok(mut args) = inside {
-                    args.iter_mut().for_each(|a| self.visit_expr_mut(a));
-                    m.mac.tokens = args.into_token_stream();
-                }
-            }
             Expr::Async(a) => {
                 a.capture = Some(Default::default());
                 let outer = core::mem::replace(&mut self.waits, true);
@@ -206,6 +198,15 @@ impl VisitMut for Rewriter {
             }
             Expr::Await(a) if !self.waits => self.error = Some(fail(a.span(), "give it a name first: `value := await ..`")),
             _ => visit_mut::visit_expr_mut(self, e),
+        }
+    }
+    /// Both `format!(..)` as a value and `println!(..);` on its own.
+    fn visit_macro_mut(&mut self, m: &mut syn::Macro) {
+        self.calls = true;
+        let inside = m.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated);
+        if let Ok(mut args) = inside {
+            args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+            m.tokens = args.into_token_stream();
         }
     }
     fn visit_arm_mut(&mut self, a: &mut syn::Arm) { self.shadowed(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a)) }

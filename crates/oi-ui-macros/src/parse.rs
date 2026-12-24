@@ -72,11 +72,16 @@ impl Tokens {
         out.into_iter().collect()
     }
     pub fn mentions(&self, name: &str) -> bool {
+        /// Whether a text has the name between braces, as in `{name}`, `{name.len()}`, `{first + name}` or `{name:?}`.
+        fn in_braces(text: &str, name: &str) -> bool {
+            let is_part = |c: char| c.is_alphanumeric() || c == '_';
+            text.split('{').skip(1).any(|t| t.split('}').next().unwrap_or(t).split(|c| !is_part(c)).any(|word| word == name))
+        }
         fn any(t: &TokenTree, name: &str) -> bool {
             match t {
                 TokenTree::Ident(i) => i == name,
                 TokenTree::Group(g) => g.stream().into_iter().any(|t| any(&t, name)),
-                TokenTree::Literal(l) => { let l = l.to_string(); l.contains(&format!("{{{name}.")) || l.contains(&format!("{{{name}}}")) }
+                TokenTree::Literal(l) => in_braces(&l.to_string(), name),
                 _ => false,
             }
         }

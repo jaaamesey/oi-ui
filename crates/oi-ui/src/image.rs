@@ -174,7 +174,11 @@ pub fn deliver(ix: usize, got: Option<Got>) {
     }
     library(|l| {
         let Some(e) = l.all.get_mut(ix) else { return };
-        let Some(g) = got else { e.failed = true; e.asked.clear(); return };
+        let Some(g) = got else {
+            // If it's there in another size, that will do. This one stays noted as asked for, so it isn't again.
+            if e.prints.is_empty() { e.failed = true; e.asked.clear() }
+            return
+        };
         let size = (g.pixels.w, g.pixels.h);
         (e.natural, e.vector) = (Some(g.natural), g.vector);
         e.asked.retain(|a| *a != size);

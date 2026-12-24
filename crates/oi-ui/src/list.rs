@@ -21,34 +21,34 @@ impl<T: 'static> List<T> {
     /// A plain copy, tracking everything.
     pub fn snapshot(&self) -> Vec<T> where T: Clone { self.signals().into_iter().map(|s| s.get()).collect() }
 
-    pub fn push(&self, item: T) { self.insert(self.items.peek().len(), item) }
+    pub fn push(&self, item: T) { let end = self.items.peek().len(); self.insert(end, item) }
     pub fn insert(&self, at: usize, item: T) {
         let s = self.scope.run(|| Signal::new(item));
-        self.items.update(|v| v.insert(at, s))
+        self.items.edit(|v| v.insert(at, s))
     }
     /// Adds any number at the end, in one go.
-    pub fn extend(&self, items: impl IntoIterator<Item = T>) { self.splice(self.items.peek().len(), items) }
+    pub fn extend(&self, items: impl IntoIterator<Item = T>) { let end = self.items.peek().len(); self.splice(end, items) }
     /// The same, ahead of the item that's at `at` now.
     pub fn splice(&self, at: usize, items: impl IntoIterator<Item = T>) {
         let new: Vec<_> = self.scope.run(|| items.into_iter().map(Signal::new).collect());
-        if !new.is_empty() { self.items.update(|v| { v.splice(at..at, new); }) }
+        if !new.is_empty() { self.items.edit(|v| { v.splice(at..at, new); }) }
     }
     /// Removes one item, and only that one, however alike others are.
     pub fn remove(&self, item: Signal<T>) {
-        let mut keep = (*self.items.peek()).clone();
-        let Some(at) = keep.iter().position(|s| *s == item) else { return };
-        keep.remove(at);
-        self.items.set(keep);
-        dispose_later(item.id)
+        let Some(at) = self.items.peek().iter().position(|s| *s == item) else { return };
+        self.items.edit(|v| { v.remove(at); });
+        self.discard(item)
     }
     /// Keeps the items `f` accepts and removes the rest.
     pub fn retain(&self, f: impl Fn(&T) -> bool) {
         let (keep, gone): (Vec<_>, Vec<_>) = self.items.peek().iter().partition(|s| f(&s.peek()));
         if gone.is_empty() { return }
         self.items.set(keep);
-        gone.into_iter().for_each(|s| dispose_later(s.id));
+        gone.into_iter().for_each(|s| self.discard(s));
     }
-    /// The matching items. They're the same items, so writing to one writes to this list.
+    /// Items of a list that this one was filtered from live on in there.
+    fn discard(&self, item: Signal<T>) { if self.scope.made(item) { dispose_later(item.id) } }
+    /// The matching items. They're the same items, so writing to one writes to this list. Removing them from what this gives leaves them in here.
     pub fn filter(&self, f: impl Fn(&T) -> bool) -> List<T> { Self::of(self.signals().into_iter().filter(|s| f(&s.it())).collect()) }
     pub fn any(&self, f: impl Fn(&T) -> bool) -> bool { self.signals().iter().any(|s| f(&s.it())) }
     pub fn all(&self, f: impl Fn(&T) -> bool) -> bool { self.signals().iter().all(|s| f(&s.it())) }

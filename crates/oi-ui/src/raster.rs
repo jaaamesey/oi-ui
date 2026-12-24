@@ -10,6 +10,9 @@ type Point = (f32, f32);
 #[derive(Default)]
 pub struct Path { lines: Vec<(Point, Point)>, start: Point, at: Point }
 
+/// How many pixels a shape can take, which is more than any screen has. It would take seconds, and memory to match.
+const LARGEST: usize = 4096 * 4096;
+
 impl Path {
     pub fn move_to(&mut self, p: Point) { (self.start, self.at) = (p, p) }
     pub fn line_to(&mut self, p: Point) { self.lines.push((self.at, p)); self.at = p }
@@ -100,8 +103,10 @@ impl Path {
         (r > l && b > t).then_some((l, t, (r - l) as usize, (b - t) as usize))
     }
 
+    /// None if there's nothing to it, or it's too large to be drawn.
     pub fn fill(&self) -> Option<Mask> {
         let (left, top, w, h) = self.bounds(0.0)?;
+        if w.saturating_mul(h) > LARGEST { return None }
         // Each cell holds how much coverage changes there, so a running sum along the row gives it.
         let mut cells = alloc::vec![0.0f32; (w + 2) * h];
         for &(a, b) in &self.lines {
