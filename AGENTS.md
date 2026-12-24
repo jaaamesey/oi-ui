@@ -6,7 +6,7 @@
 - Native comes first; the web is where we started because it's the hardest. What any native host needs goes in `native.rs`, not `headless.rs` or `wayland.rs`.
 - Browser: `./build-web.sh && ./build-web.sh gallery && ./build-web.sh virtualisation && node tools/browser.mjs shots`. It needs Playwright, and Xvfb on Linux: headless Chromium shows software WebGPU as blank.
 - CI has no tests that depend on how fast the machine is: a flaky test is a bug, so fix it or take it out. That leaves out `tools/wayland.py check` and `tools/browser.mjs`. Run them yourself before merging, above all when `wayland.rs` or `web.rs` changed.
-- Game Boy Advance: `examples/gameboy/build.sh`, then `tools/gba.c` (it says how to build it) presses buttons and takes pictures. It logs what each frame took. There's 256 KB for everything, so memory counts.
+- Game Boy Advance: `examples/gameboy/build.sh`, then `tools/gba.c` (it says how to build it) presses buttons and takes pictures. It logs what each frame took. There's 256 KB for everything, so memory counts. `build-dmg.sh` makes the one for the first Game Boy, which runs none of oi-ui: `src/dmg.rs` tries every button in every state, and `dmg BUTTONS` writes the screens to hold that ROM to.
 - Performance: `cargo run --release -p todomvc --features headless --bin bench -- check`. Only `save` a worse baseline on purpose.
 - The library is `no_std`. Check with `cargo check -p oi-ui --target wasm32v1-none`.
 - Unsafe code is banned: the compiler refuses it. Where nothing safe can do it (exporting a function from wasm, say), an `expect` right there says why.
