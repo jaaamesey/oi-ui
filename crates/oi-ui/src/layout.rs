@@ -25,11 +25,11 @@ use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 15]);
-impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 15]) } }
+pub struct Slots([Cell<Id>; 16]);
+impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 16]) } }
 #[derive(Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended }
+pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended, spill }
 
 /// The elements inside another, and where rows that aren't built would be between them.
 #[derive(Clone)]
@@ -121,6 +121,8 @@ impl El {
     property!(/// 1 while the `fallback` shows instead of what's inside.
         pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
+    property!(/// How far everything in it reaches, only asked of what may be out of view.
+        pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
 
     /// The text on one line.
     pub(crate) fn shaped(self: &Rc<Self>) -> Rc<Shaped> {

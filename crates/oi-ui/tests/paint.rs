@@ -220,3 +220,43 @@ fn only_what_differs_is_drawn_again() {
     step("less room, but enough", 0.0, &|| room.set(65.0));
     step("not enough", 300.0 * 300.0, &|| room.set(30.0));
 }
+
+ui! {
+    /// Things that are out of view, all but for something in them.
+    Beyond(by: f32, look: i32) =
+        hits := 0
+        <v w=fill h=fill bg="#ffffff">
+            <v h=0><v h=102 /><v w=20 h=10 bg="#00ff00" shadow=6 shadowColor="#000000" /></>
+            <v h=0><v dx=-60 dy=5 w=20 h=20><v><v h=0><v dx={by} w=10 h=10 bg="#ff0000" role=button label="far" onClick={|| hits += 1} /></></></></>
+            <v h=0><v dx=-60 dy=40 w=20 h=10 clip><v h=0><v dx=62 w=10 h=10 bg="#0000ff" /></></></>
+            <v h=0><v dx=-60 dy=70 w=20 h=10><v h=0><v w=10 h=10 bg={if look == 1 { Color::hex(0xff00ffff) } else { Color::hex(0x00ffffff) }} /></></></>
+            <text>"pressed {hits}"</>
+        </>
+}
+#[test]
+fn what_reaches_into_view_from_outside_is_there() {
+    let (to, from) = { let c = std::rc::Rc::new(std::cell::Cell::new(None)); (c.clone(), c) };
+    let mut h = Harness::new(Window { w: 400.0, h: 400.0, ..Default::default() }, move |_| {
+        let s = (Signal::new(10.0f32), Signal::new(0));
+        to.set(Some(s));
+        oi_ui::__component(Beyond::props().by(s.0).look(s.1))
+    });
+    let (by, look) = from.get().unwrap();
+    let at = |h: &mut Harness, x: usize, y: usize| { let (w, _, px) = h.pixels(); let i = (y * w as usize + x) * 4; [px[i], px[i + 1], px[i + 2]] };
+    assert_eq!(at(&mut h, 20, 40), [255; 3], "it's still out of view");
+    assert!(at(&mut h, 40, 398)[0] < 250, "the shadow of what's out of view");
+    assert_eq!(at(&mut h, 12, 180), [255; 3], "cut off by what's out of view");
+    by.set(62.0);
+    h.wait(16.0);
+    assert_eq!(at(&mut h, 20, 40), [255, 0, 0], "it's in view, though what it's in isn't");
+    h.click_at(20.0, 40.0);
+    assert!(h.find("pressed 1").is_some(), "and can be pressed");
+    // What's all out of view can change as much as it likes.
+    h.last = None;
+    look.set(1);
+    h.wait(16.0);
+    assert!(h.last.as_ref().is_none_or(|d| d.damage.is_empty()), "nothing on screen has changed");
+    by.set(10.0);
+    h.wait(16.0);
+    assert_eq!(at(&mut h, 20, 40), [255; 3], "it's gone again");
+}

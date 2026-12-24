@@ -606,11 +606,33 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
         let (x, y) = placed.at[i];
         if kids[i].mask { continue }
         if kids[i].layer { w.layers.push((kids[i].clone(), kids[i].beside(rect))); continue }
-        visit(&kids[i], Walk { x: w.x + x - dx, y: w.y + y - dy, clip, ..w.also() });
+        let w = Walk { x: w.x + x - dx, y: w.y + y - dy, clip, ..w.also() };
+        // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
+        let outside = |r: Rect| r.at(w.x as f32, w.y as f32).grow(w.spread + 1.0).intersect(clip.rect).area() <= 0.0;
+        if outside(Rect::new(0.0, 0.0, kids[i].w(), kids[i].h())) && kids[i].spill().is_some_and(outside) { continue }
+        visit(&kids[i], w);
     }
     if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip, ..w.also() }, at) }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }
+}
+
+impl El {
+    /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
+    /// through than that, as for what scrolls, is on its way somewhere, or has a layer in it.
+    pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+        let s = &self.style;
+        let more = self.scroll.is_some() || self.layer || self.mask || self.kind == Kind::Part || self.takes_part() || self.has_acts() || s.pose().is_some() || s.blur().is_some()
+            || s.foreign().is_some() || s.on_save().is_some() || s.on_near_end().is_some() || s.snapped().is_some();
+        if more || self.cover().is_some() { return None }
+        let rect = Rect::new(0.0, 0.0, self.w(), self.h());
+        let own = if self.draws() { self.painted().iter().map(Item::bounds).fold(rect, Rect::union) } else { rect };
+        let (kids, placed) = (self.children().0, self.positions());
+        let mut inner = rect;
+        for (k, (x, y)) in kids.iter().zip(&placed.at) { inner = inner.union(crate::deep(|| k.compute_spill())?.at(*x as f32, *y as f32)) }
+        let (dx, dy) = self.moved();
+        Some(if val(s.clip(), false) { own } else { own.union(inner) }.at(dx as f32, dy as f32))
+    }
 }
 
 /// The children of a column or row that reach into the part between two corners, with some slack for shadows.
