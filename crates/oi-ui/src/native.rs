@@ -18,6 +18,9 @@ pub fn run(name: &'static str, files: &'static str, fonts: &[Font], app: impl Fn
 }
 static APP: OnceLock<(&str, &str)> = OnceLock::new();
 
+/// Milliseconds since some time.
+pub(crate) fn clock() -> f64 { static FROM: OnceLock<std::time::Instant> = OnceLock::new(); FROM.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0 }
+
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Has the host look again, from any thread.
 pub(crate) fn wake() { if let Some(w) = WAKE.get() { w() } }

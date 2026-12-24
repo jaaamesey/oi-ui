@@ -16,5 +16,6 @@ pub fn forget(key: &str) { unreachable!() }
 pub(crate) fn changed() { unreachable!() }
 pub(crate) fn warn(message: &str) { unreachable!() }
 pub(crate) fn schedule() { unreachable!() }
+pub(crate) fn now() -> f64 { unreachable!() }
 pub(crate) fn shaper_font(ix: u16, data: &[u8]) { unreachable!() }
 pub(crate) fn shape(text: &str, fonts: &[[u16; 2]], makes: &str) -> (bool, Vec<Full>) { unreachable!() }

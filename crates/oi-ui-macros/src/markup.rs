@@ -60,7 +60,7 @@ const TAGS: [&str; 13] = ["v", "h", "grid", "layout", "layer", "text", "input", 
 const PRESS: [&str; 10] = ["on_click", "on_menu", "on_hold", "hover", "press", "focus", "focus_ring", "role", "label", "disabled"];
 const SPAN: [&str; 12] = ["style", "size", "weight", "tracking", "font", "width", "slant", "features", "color", "underline", "strike", "leading"];
 /// Props bound to a signal, written as well as read.
-const BOUND: [&str; 7] = ["snapped", "value", "selection", "hover", "press", "focus", "focus_ring"];
+const BOUND: [&str; 8] = ["snapped", "busy", "value", "selection", "hover", "press", "focus", "focus_ring"];
 /// Props that take markup.
 const MARKUP: [&str; 1] = ["fallback"];
 
@@ -221,6 +221,19 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
     }
 }
 
+/// `failed={|why, retry| <..>}`. Either name can be left out, and so can both.
+fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
+    let mut names = Vec::new();
+    if t.eat("||") {} else if t.eat("|") { while !t.eat("|") { names.push(t.ident()?); t.eat(","); } }
+    if names.len() > 2 { return Err(fail(names[2].span(), "it's given why it failed and how to try again, and no more")) }
+    let mut inner = scope.clone();
+    let given: Vec<_> = (0..2).map(|i| names.get(i).cloned().unwrap_or_else(|| Ident::new("_", Span::call_site()))).collect();
+    for (n, kind) in given.iter().zip([Kind::Signal, Kind::Callback]) { if *n != "_" { inner.add(n, kind) } }
+    let (why, retry) = (&given[0], &given[1]);
+    let body = children(t, &inner)?;
+    Ok(quote!(::oi_ui::element::Failed::new(move |#why, #retry| { #body })))
+}
+
 fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<TokenStream> {
     let p = prop.to_string();
     let is = |v: TokenStream| quote!(::oi_ui::element::Val::Is(#v));
@@ -231,6 +244,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     if !t.eat("=") { return Ok(is(quote!(::core::convert::Into::into(true)))) }
     if let Some(mut g) = t.group('{') {
         if p.starts_with("on_") { return Ok(rewrite::prop(syn::parse2(g.rest())?, scope, &quote!(::oi_ui::element::Props), hash(&p))) }
+        if p == "failed" { return failed(&mut g, scope) }
         if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) { return handle(&mut g, scope) }
         let mut e = syn::parse2(g.rest())?;
         // So that it's known what these are given.

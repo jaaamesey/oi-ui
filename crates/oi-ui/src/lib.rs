@@ -48,6 +48,7 @@ pub mod raster;
 pub mod reactive;
 pub mod rows;
 mod scroll;
+mod slow;
 pub mod semantics;
 pub mod stage;
 mod str;

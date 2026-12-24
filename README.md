@@ -199,7 +199,45 @@ ui! {
 
 All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
-**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It only shows for the first load. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+`loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
+
+**Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it fails, the nearest `failed` around it shows instead of everything inside:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Bio(id: u32) =
+        bio := await fetch_text("users/{id}/bio")?
+        <text>{bio}</>
+
+    Card(id: u32) =
+        <v failed={|why, retry| <h role=button onClick={retry}><text>"{why}. Try again"</></>} fallback={<text>"One moment"</>}>
+            <Bio id />
+        </>
+}
+```
+
+`retry` sends only what failed. Panics aren't caught.
+
+**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+
+**Layout that takes long.** `gradual` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. The `fallback` shows until all of it is done, unless that takes less than a frame. Later changes only measure again what they affect, and go the same way:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Reports(rows: usize) =
+        waiting := false
+        <v>
+            if waiting { <text>"Working on it"</> }
+            <v gradual keepOld busy={waiting} fallback={<text>"One moment"</>}>
+                for i in 0..rows eager { <text>"Line {i}"</> }
+            </>
+        </>
+}
+```
+
+With `keepOld` the last picture stays meanwhile, though it can't be pressed. Without a `fallback` the one around it shows. It stops between elements, so one enormous text still takes as long as it takes, and a text field that's being typed in should stay outside. Lists don't need it: they only build what's near the view.
 
 **Scrolling** follows [iOS's physics](crates/oi-ui/src/input.rs) for touch, and for trackpads natively. On the web, trackpad scrolling uses the browser's own events and doesn't overscroll. Scroll bars are always visible with a mouse or trackpad, and only while scrolling with touch.
 

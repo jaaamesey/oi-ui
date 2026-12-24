@@ -105,10 +105,18 @@ fn cut(o: Out) -> f32 {
     }
     if (o.extra.z > 0.0) {
         var at = o.uv.xy + clamp((o.p - o.rect.xy) / o.rect.zw, vec2f(0.0), vec2f(1.0)) * o.uv.zw;
-        // Going past the end of a picture means it repeats.
-        at = select(at, fract(at), o.uv.xy + o.uv.zw > vec2f(1.0001));
-        // The middle of the nearest pixel, for those that are to stay squares.
+        // Going past the end of a picture means it repeats, and its last pixels run into the first.
+        let over = o.uv.xy + o.uv.zw > vec2f(1.0001);
         let size = vec2f(textureDimensions(colors));
+        if (any(over) && o.more.x != 1.0) {
+            let p = at * size - 0.5;
+            let u = vec4f(floor(p), floor(p) + 1.0);
+            let w = select(clamp(u, vec4f(0.0), size.xyxy - 1.0), u - floor(u / size.xyxy) * size.xyxy, over.xyxy);
+            let by = fract(p);
+            return mix(mix(textureLoad(colors, vec2i(w.xy), 0), textureLoad(colors, vec2i(w.zy), 0), by.x), mix(textureLoad(colors, vec2i(w.xw), 0), textureLoad(colors, vec2i(w.zw), 0), by.x), by.y) * a;
+        }
+        at = select(at, fract(at), over);
+        // The middle of the nearest pixel, for those that are to stay squares.
         if (o.more.x == 1.0 && all(o.more.zw == vec2f(0.0))) { at = (min(floor(at * size), size - 1.0) + 0.5) / size; }
         return textureSampleLevel(colors, smooth_, at, 0.0) * a;
     }

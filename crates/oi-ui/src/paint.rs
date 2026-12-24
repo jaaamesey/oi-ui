@@ -393,6 +393,7 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk) {
     let rect = Rect::new(w.x as f32, w.y as f32, el.w(), el.h());
     let blur = Haze::of(s.blur());
     // Building what's inside is what shows whether there's one.
+    if el.is_covered() { return inside(el, w, rect) }
     let kids = el.children().0;
     let mask = if el.masked.get() { kids.iter().find(|k| k.mask).cloned() } else { None };
     if blur.most() > 0.0 || mask.is_some() { return apart(el, w, blur, mask) }
@@ -436,7 +437,12 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
-    if let Some(c) = el.cover() { return visit(&c, w) }
+    if el.is_covered() {
+        if let Some(s) = &el.slow && !el.is_ready() && val(el.style.keep_old(), false) && let Some(p) = &*s.old.borrow() { return morph::redraw(p, w, rect) }
+        if let Some(c) = el.cover() { visit(&c, w) }
+        return
+    }
+    let (start, around) = (w.out.cmds.len(), w.clip);
     let kids = el.children().0;
     if kids.is_empty() && !el.has_acts() { return }
     let mut clip = w.clip;
@@ -458,6 +464,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip, ..w.also() }, at) }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }
+    if let Some(s) = &el.slow && val(el.style.keep_old(), false) { *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect)) }
 }
 
 /// The children of a column or row that reach into the part between two corners, with some slack for shadows.

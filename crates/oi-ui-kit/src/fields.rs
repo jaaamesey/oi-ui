@@ -24,7 +24,7 @@ ui! {
         go := |to: f32| { let to = stepped(to, min, max, step); if to != value { value = to; on_change() } }
 
         <h w=fill h=11 r=md role=slider focusable label={label} range={(value, min, max)} disabled={disabled} opacity={if disabled { 0.4 } else { 1.0 }} hover={hovered} press={pressed} focusRing={ring} cursor=pointer
-            axis=x onDrag={|d| if d.moved || d.done { go(min + ((d.x - 2) / (d.w - 4).max(0.1)).clamp(0, 1).0 * (max - min)) }}
+            axis=x onDrag={|d| if !d.lost && (d.moved || d.done) { go(min + ((d.x - 2) / (d.w - 4).max(0.1)).clamp(0, 1).0 * (max - min)) }}
             onKey={|k| {
                 let to = match &*k.key { "ArrowRight" | "ArrowUp" => value + by, "ArrowLeft" | "ArrowDown" => value - by, "PageUp" => value + by * 5.0, "PageDown" => value - by * 5.0, "Home" => min, "End" => max, _ => return };
                 k.take();

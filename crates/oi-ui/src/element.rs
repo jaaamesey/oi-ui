@@ -1,5 +1,5 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
+use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, slow::{Slow, Why}, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
 use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 
@@ -101,6 +101,8 @@ pub struct Drag {
     pub moved: bool,
     /// Whether this is the last of it.
     pub done: bool,
+    /// Whether that's because something took it away, such as a call coming in, rather than by letting go.
+    pub lost: bool,
     /// Where in the element it went down.
     pub down: (Num, Num),
 }
@@ -208,6 +210,20 @@ impl On {
 pub struct Ui(Signal<Rc<dyn Fn()>>);
 impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
 
+/// What shows where something failed. It's told why, and how to try again.
+#[derive(Clone, Copy)]
+pub struct Failed(Signal<Rc<Broken>>);
+type Broken = dyn Fn(Signal<Str>, On);
+impl Failed {
+    pub fn new(f: impl Fn(Signal<Str>, On) + 'static) -> Self { Failed(Signal::new(Rc::new(f))) }
+    fn place(self, of: Weak<El>) {
+        let all = move || { let mut all = Vec::new(); if let Some(e) = of.upgrade() { e.failures(&mut all) } all };
+        let first = all.clone();
+        let why = bind(move || first().first().and_then(|f| f.0.get()));
+        (self.0.peek())(why, On::new(move || untrack(&all).into_iter().for_each(|f| f.1.call())))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask, /** Lies where part of a text is, so that can be pressed. */ Part }
 
@@ -266,6 +282,8 @@ props! { {
     // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
+    // Whether it's measured a bit at a time, and whether what's there stays until what takes its place is ready.
+    gradual: bool, keep_old: bool,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
@@ -295,17 +313,21 @@ props! { {
     snapped: Signal<usize>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
+    // The same for once something in there has failed.
+    failed: Failed,
+    // Whether either shows, or something that's out of date.
+    busy: Signal<bool>,
 } }
 
-pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), Rows(Rc<Rows>), /** Something that still waits for an async value. */ Late }
+pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), Rows(Rc<Rows>), /** Something that still waits for an async value. */ Late, /** Why one didn't come, once it hasn't, and how to try again. */ Fails(Signal<Option<Str>>, On) }
 impl Clone for Child {
-    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Rows(r) => Child::Rows(r.clone()), Child::Late => Child::Late } }
+    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Rows(r) => Child::Rows(r.clone()), Child::Late => Child::Late, Child::Fails(why, retry) => Child::Fails(*why, *retry) } }
 }
 
 impl Child {
     /// The elements this comes to, in order, and the rows between them that aren't built.
     pub(crate) fn flatten(&self, out: &mut Vec<Rc<El>>, skips: &mut Vec<Skip>) {
-        match self { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| c.flatten(out, skips)), Child::Rows(r) => r.flatten(out, skips), Child::Late => {} }
+        match self { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| c.flatten(out, skips)), Child::Rows(r) => r.flatten(out, skips), Child::Late | Child::Fails(..) => {} }
     }
 }
 
@@ -328,6 +350,10 @@ pub struct El {
     pub(crate) edit: Option<crate::input::Edit>,
     /// The `fallback`, once it has been needed, and whether that's over.
     cover: OnceCell<Rc<El>>,
+    /// The same for `failed`.
+    broken: OnceCell<Rc<El>>,
+    /// How far measuring it is, if that may take more than one frame, and why it's `busy`.
+    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way. */ pub(crate) turn: Cell<u32>,
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
@@ -364,11 +390,12 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
     let scroll = style.scroll().is_some().then(Box::default);
+    let slow = style.gradual().is_some_and(|g| untrack(|| g.get())).then(|| Box::new(Slow::new()));
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
+        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -393,16 +420,22 @@ impl El {
     pub(crate) fn around(self: &Rc<Self>) -> Option<Rc<El>> { self.parent.upgrade().filter(|_| !self.layer) }
     /// The layer it's on, if it's on one.
     pub(crate) fn top(self: &Rc<Self>) -> Option<Rc<El>> { core::iter::successors(Some(self.clone()), El::around).find(|e| e.layer) }
-    /// The fallback, while it's what shows.
+    /// Whether something else, or nothing, shows instead of what's inside.
+    pub(crate) fn is_covered(self: &Rc<Self>) -> bool { (self.slow.is_some() || self.style.fallback().is_some() || self.style.failed().is_some()) && self.suspended() > 0.0 }
+    /// Whether that's because it's gone for now. What's only being measured keeps focus.
+    pub(crate) fn is_hidden(self: &Rc<Self>) -> bool { self.is_covered() && self.is_ready() }
+    /// The fallback, while it's what shows, or what says that something failed.
     pub(crate) fn cover(self: &Rc<Self>) -> Option<Rc<El>> {
-        let f = self.style.fallback()?;
-        (self.suspended() > 0.0).then(|| self.cover.get_or_init(|| {
+        if !self.is_covered() { return None }
+        let (of, build): (_, Box<dyn FnOnce()>) = if self.suspended() > 1.0 { (&self.broken, { let (el, f) = (Rc::downgrade(self), self.style.failed()?); Box::new(move || f.place(el)) }) }
+            else { (&self.cover, { let f = self.style.fallback()?; Box::new(move || f.place()) }) };
+        Some(of.get_or_init(|| {
             let props = Props::default().align(Val::Is(Align::Center)).justify(Val::Is(Align::Center));
-            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), Box::new(move || f.place())))
+            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), build))
         }).clone())
     }
     /// What there is to see inside: the children, or what stands in for them.
-    pub(crate) fn shown(self: &Rc<Self>) -> Kids { self.cover().map_or_else(|| self.children(), |c| Kids(Rc::new(alloc::vec![c]), None)) }
+    pub(crate) fn shown(self: &Rc<Self>) -> Kids { if self.is_covered() { Kids(Rc::new(self.cover().into_iter().collect()), None) } else { self.children() } }
 }
 
 /// Adds an element where the current component is building.
@@ -461,20 +494,29 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     // Those that aren't shown, where they're kept.
     struct Arm { key: usize, scope: Scope, kids: Rc<Vec<Child>> }
     let kept: RefCell<Vec<Arm>> = RefCell::default();
+    // One that isn't ready to take over yet.
+    let next: RefCell<Option<Arm>> = RefCell::default();
     push(Child::Slot(Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
         let k = key();
+        let holds = |on| if let Some(p) = at.parent.upgrade() { p.waits_for(Why::Old, on) };
+        let ahead = next.take().and_then(|a| if a.key == k { Some(a) } else { holds(false); a.scope.dispose(); None });
         if shown.get().is_some_and(|s| s.0 == k) { return None }
+        let again = ahead.or_else(|| { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) }.inspect(|a| put(&a.kids, false)));
+        let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new); Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
+        if shown.get().is_some() && at.parent.upgrade().is_some_and(|p| p.style.keep_old().is_some_and(Val::get)) {
+            let mut failed = Vec::new();
+            crate::slow::failures(kids.iter(), &mut failed);
+            if failed.is_empty() && El::any_waits(&kids) { holds(true); *next.borrow_mut() = Some(Arm { key: k, scope, kids }); return None }
+            holds(false)
+        }
         if let Some((of, old)) = shown.take() {
             if let Some(was) = was && at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get()))) {
                 put(was, true);
                 kept.borrow_mut().push(Arm { key: of, scope: old, kids: was.clone() })
             } else { old.dispose() }
         }
-        let again = { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) };
-        if let Some(Arm { scope, kids, .. }) = again { put(&kids, false); shown.set(Some((k, scope))); return Some(kids) }
-        let scope = home.run(Scope::new);
         shown.set(Some((k, scope)));
-        Some(Rc::new(collect(at.clone(), || scope.run(|| build(k)))))
+        Some(kids)
     })))
 }
 /// Puts things away, or gets them back out.

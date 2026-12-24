@@ -27,6 +27,7 @@ impl Harness {
     pub fn slow(window: Window, fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) -> Self {
         font::install(fonts);
         font::hold(true);
+        crate::slow::count();
         text::use_system(native::EMOJI);
         let mut h = Harness { stage: Stage::new(window, app), now: 1000.0, gpu: None, last: None, slow: true, clipboard: None };
         h.wait(400.0);

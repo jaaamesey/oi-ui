@@ -3,7 +3,7 @@
 //! Work starts as soon as the component that wants it is built, and starts over when a signal it read
 //! changes. What needs the value is built once it's there, and a `fallback` around it covers for it, as it
 //! does for fonts and pictures. All of a fallback's contents are asked for at once, so they load together.
-use crate::{Signal, Str, reactive::{effect, on_cleanup}};
+use crate::{Signal, Str, element::{Child, On, bind, place, push}, reactive::{Id, batch, effect, on_cleanup, warn}};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, sync::Arc, task::Wake, vec::Vec};
 use core::{cell::RefCell, future::{Future, poll_fn}, pin::Pin, sync::atomic::{AtomicBool, Ordering::Relaxed}, task::{Context, Poll, Waker}};
 
@@ -41,15 +41,41 @@ pub(crate) fn run() {
     ready.into_iter().for_each(step);
 }
 
+/// What `await ..?` takes the value out of. Whatever else it is goes to the nearest `failed`.
+pub trait Outcome { type Good; fn good(self) -> Result<Self::Good, Str>; }
+impl<T, E: core::fmt::Display> Outcome for Result<T, E> { type Good = T; fn good(self) -> Result<T, Str> { self.map_err(|e| format_args!("{e}").into()) } }
+impl<T> Outcome for Option<T> { type Good = T; fn good(self) -> Result<T, Str> { self.ok_or_else(|| "Nothing came back".into()) } }
+
 /// Starts work once `when` allows, and again when anything it read before its first wait changes. The old value stays until the new one is here.
-pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(when: impl Fn() -> bool + 'static, work: impl Fn() -> F + 'static) -> Signal<Option<T>> {
-    let out = Signal::new(None);
+pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(when: impl Fn() -> bool + 'static, work: impl Fn() -> F + 'static) -> Signal<Option<T>> { begin(when, work, Ok, None) }
+/// The same for work that can fail.
+pub fn attempt<T: PartialEq + 'static, R: Outcome<Good = T> + 'static, F: Future<Output = R> + 'static>(when: impl Fn() -> bool + 'static, work: impl Fn() -> F + 'static) -> Signal<Option<T>> {
+    let (why, tries) = (Signal::new(None), Signal::new(0u32));
+    push(Child::Fails(why, On::new(move || tries.update(|t| *t += 1))));
+    begin(move || { tries.it(); when() }, work, R::good, Some(why))
+}
+fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(when: impl Fn() -> bool + 'static, work: impl Fn() -> F + 'static, good: fn(R) -> Result<T, Str>, why: Option<Signal<Option<Str>>>) -> Signal<Option<T>> {
+    let (out, busy, at) = (Signal::new(None), Signal::new(true), place().parent);
+    know(out.id, busy);
+    let done = move |v| batch(|| {
+        busy.sync(false);
+        match good(v) {
+            Ok(v) => out.sync(Some(v)),
+            Err(e) => {
+                if !core::iter::successors(at.upgrade(), |e| e.parent.upgrade()).any(|e| e.style.failed().is_some()) { warn(alloc::format!("nothing deals with this, so what needs it never shows: {e}. Put `failed={{|why, retry| ..}}` on something around it")) }
+                if let Some(why) = why { why.sync(Some(e)) }
+            }
+        }
+    });
+    let done = Rc::new(done);
     effect(move || {
         if !when() { return }
-        let work = work();
+        let (work, done) = (work(), done.clone());
+        busy.sync(true);
+        if let Some(why) = why { why.sync(None) }
         let id = tasks(|t| {
             t.made += 1;
-            t.all.insert(t.made, Task { work: Some(Box::pin(async move { let v = work.await; out.sync(Some(v)) })), bell: Arc::new(Bell(AtomicBool::new(false))) });
+            t.all.insert(t.made, Task { work: Some(Box::pin(async move { done(work.await) })), bell: Arc::new(Bell(AtomicBool::new(false))) });
             t.made
         });
         on_cleanup(move || drop(tasks(|t| t.all.remove(&id))));
@@ -57,6 +83,19 @@ pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(when: impl
     });
     out
 }
+
+// Which values come from work, and whether that's going on.
+local!(static BUSY: RefCell<BTreeMap<Id, Signal<bool>>> = RefCell::default());
+fn know(id: Id, busy: Signal<bool>) { BUSY.with(|b| b.borrow_mut().insert(id, busy)); on_cleanup(move || BUSY.with(|b| { b.borrow_mut().remove(&id); })) }
+fn busy(id: Id) -> Option<Signal<bool>> { BUSY.with(|b| b.borrow().get(&id).copied()) }
+/// What an `await` came to, once it's there.
+pub fn value<T: PartialEq + Clone + 'static>(of: Signal<Option<T>>) -> Signal<T> {
+    let v = bind(move || of.get());
+    if let Some(b) = busy(of.id) { know(v.id, b) }
+    v
+}
+/// Whether a newer one is on its way: `loading(user)`, for the name an `await` was given.
+pub fn loading<T>(of: Signal<T>) -> bool { busy(of.id).is_some_and(|b| b.get()) }
 
 type Slot = Rc<RefCell<(Option<Option<Vec<u8>>>, Option<Waker>)>>;
 /// Something to fetch, for a host to `answer`. `None` means it can't be had.

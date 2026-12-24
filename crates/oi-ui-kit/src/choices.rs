@@ -91,7 +91,7 @@ ui! {
                 under = ((d.x.0 - 1.0) / (d.w.0 - 2.0).max(0.1) * names.len() as f32 - 0.5).clamp(0.0, names.len() as f32 - 1.0);
                 held = !d.done;
                 let i = libm::roundf(under) as usize;
-                if d.done && names[i] != value { value = names[i]; on_change() }
+                if d.done && !d.lost && names[i] != value { value = names[i]; on_change() }
             }}>
             <Mark at={at} late={late} of={names.len()} />
             for i in 0..names.len() { <Segment i={i} name={names[i]} on={names[i] == value} lit={i == near} onClick={|| { value = names[i]; on_change() }} /> }

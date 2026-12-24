@@ -167,3 +167,17 @@ fn pixel_art_stays_square() {
         }
     }
 }
+
+/// What's next to each other across the edge of a tile is as much alike as inside of one.
+#[test]
+fn smooth_tiles_run_into_each_other() {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, 4, 1);
+    e.set_color(png::ColorType::Grayscale);
+    e.write_header().unwrap().write_image_data(&[0, 255, 255, 255]).unwrap();
+    let art: &'static [u8] = out.leak();
+    let mut h = show(move || { ui! { Strip(art: Src) = <v align=start><img src={art} w=60 h=10 fit={tiled(20)} /></> } oi_ui::element::component(Strip::props().art(Src::from(art))) });
+    let p = h.pixels().2;
+    let row: Vec<i32> = (0..240).map(|x| p[(400 * 5 + x) * 4] as i32).collect();
+    assert_eq!(row.windows(2).map(|p| (p[0] - p[1]).abs()).max().map(|d| (1..30).contains(&d)), Some(true), "{row:?}");
+}

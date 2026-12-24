@@ -187,7 +187,7 @@ fn between(a: Rect, b: Rect, t: f32, path: &Option<Path>) -> Rect { if let Some(
 
 /// What something last drew.
 #[derive(Clone)]
-struct Picture { cmds: Rc<[Cmd]>, /** What it was all cut down to by what it was in. */ clip: Clip, rect: Rect, r: f32, text: bool, clips: bool }
+pub(crate) struct Picture { cmds: Rc<[Cmd]>, /** What it was all cut down to by what it was in. */ clip: Clip, rect: Rect, r: f32, text: bool, clips: bool }
 /// `apart` is whether it comes from something else, and so may go past the edges of what it's in on its way.
 struct Fly { from: Picture, whence: Whence, run: Run, path: Option<Path>, apart: bool }
 struct Swap { old: Picture, run: Run, was: Is }
@@ -223,7 +223,11 @@ impl El {
     pub(crate) fn takes_part(&self) -> bool { let s = &self.style; s.enter().is_some() || s.leave().is_some() || s.shared().is_some() || s.on().is_some() }
     pub(crate) fn has_acts(&self) -> bool { self.acts.borrow().is_some() }
     /// Whether it's still part of the interface, rather than gone or put away.
-    pub(crate) fn is_here(self: &Rc<Self>) -> bool { self.scope.is_live() && !core::iter::successors(Some(self.clone()), |e| e.parent.upgrade()).any(|e| e.away.get()) }
+    pub(crate) fn is_here(self: &Rc<Self>) -> bool {
+        self.is_kept_up() && core::iter::successors(Some(self.clone()), |e| e.parent.upgrade()).all(|e| e.parent.upgrade().is_none_or(|p| !p.is_hidden() || p.cover().is_some_and(|c| Rc::ptr_eq(&c, &e))))
+    }
+    /// Whether it exists and isn't put away, even if something shows instead of it.
+    pub(crate) fn is_kept_up(self: &Rc<Self>) -> bool { self.scope.is_live() && !core::iter::successors(Some(self.clone()), |e| e.parent.upgrade()).any(|e| e.away.get()) }
     fn act(&self, f: impl FnOnce(&mut Acts)) { f(self.acts.borrow_mut().get_or_insert_default()) }
 }
 
@@ -387,6 +391,9 @@ fn close(id: u32, w: Walk, from: usize, form: Form, opacity: f32, blur: f32) {
     w.out.cmds.push(end(id | 13 << 28, &w, all, whole, opacity, Layer::Pose(form, blur)));
 }
 
+/// What was drawn from `from` on, to do that again later with the corner at `rect`'s.
+pub(crate) fn taken(w: &Walk, from: usize, clip: Clip, rect: Rect) -> Picture { Picture { cmds: w.out.cmds[from..].into(), clip, rect, r: 0.0, text: false, clips: false } }
+pub(crate) fn redraw(p: &Picture, w: Walk, rect: Rect) { again(&p.cmds, p.clip, (rect.x - p.rect.x, rect.y - p.rect.y), w) }
 /// Draws a picture again, moved.
 fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
     let mut deep = 0;
