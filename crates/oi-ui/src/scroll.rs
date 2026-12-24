@@ -56,7 +56,7 @@ pub(crate) fn is_in(el: &Rc<El>, of: &Rc<El>) -> bool { path(el, of).is_some() }
 pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> { Some(path(el, of)?.split_last()?.1.iter().map(|e| a.of(e.offset())).sum()) }
 
 /// The text of a field goes sideways under a finger as content does.
-fn field(el: &El, a: Axis) -> Option<&crate::input::Edit> { el.edit.as_ref().filter(|_| a == X) }
+fn field(el: &El, a: Axis) -> Option<&crate::input::Edit> { el.edit.as_deref().filter(|_| a == X) }
 /// How far the content has moved, wherever that is.
 fn raw(el: &Rc<El>, a: Axis) -> f64 {
     if let Some(e) = field(el, a) { return e.shift.get() as f64 }

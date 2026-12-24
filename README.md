@@ -28,6 +28,7 @@ ui! {
 | `crates/oi-ui-kit` | components: buttons, switches, sliders, fields, menus, dialogs and more |
 | `examples/components` | all of them, with their tokens to play with |
 | `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
+| `examples/gameboy` | TodoMVC on a Game Boy Advance, drawn by its processor. [Try it in an emulator](https://jaaamesey.github.io/oi-ui/gameboy/) |
 | `examples/gallery` | image loading |
 | `examples/virtualisation` | a feed of 100,000 posts and a spreadsheet, scrolled hard |
 | `examples/repl` | the [browser REPL](examples/repl/README.md) |
@@ -51,7 +52,7 @@ This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `w
 Tests:
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
 ```
 
 ## How it works
@@ -107,7 +108,7 @@ ui! { Wall() = <layout by={masonry} gap=4><v h=20 /><v h=8 /><v h=10 /></> }
 
 The kit has one for any number of columns: `<layout by={masonry(60)}>`.
 
-**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends what's behind around its edges, splits it a little into colours and catches light on the rim. The bend is [measured from Apple's](crates/oi-ui/src/glass.wgsl). `glass` works on text too. Inside `fuse=4`, pieces of glass that get that close run together like drops. `shadow=2` lifts something up, and glows with a `shadowColor`.
+**Effects.** `bg={linear(90, ["#5b4bd6", "#f0a35e"])}` and `radial(..)` are gradients. `outline=0.5 outlineColor=primary` draws a line around the outside that takes no room. `blur=2` blurs an element, and `backdropBlur=2` what's behind it. `glass=4` makes a lens that thick, which bends what's behind around its edges, splits it a little into colours and catches light on the rim. The bend is [measured from Apple's](crates/oi-ui/src/glass.wgsl). `glass` works on text too. Inside `fuse=4`, pieces of glass that get that close run together like drops. `shadow=2` lifts something up, and glows with a `shadowColor`.
 
 Blurs can vary: `backdropBlur={fade(180, 4, 0)}` goes from 4 to none, top to bottom, for a bar that things scroll under. `squircle` rounds corners like Apple's, and `squircle=0.5` halfway to that. In a container with a `<mask>`, the rest shows only where what's in the mask is, or isn't with `<mask out>`.
 
@@ -285,7 +286,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
-**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
+**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Debugging
 

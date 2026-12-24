@@ -259,6 +259,10 @@ pub struct Props(Vec<Prop>);
 /// The props an element was given. Most have a handful out of dozens, so only those are stored.
 /// The bits say which, as layout mostly asks for ones that aren't there.
 pub struct Style(Box<[Prop]>, u128);
+impl Style {
+    /// How far its corners are from round to square, as `squircle` says.
+    pub(crate) fn smooth(&self) -> f32 { self.squircle().map_or(0.0, |v| v.get().0.clamp(0.0, 1.0)) }
+}
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
     gap: Len, pad: Len, px: Len, py: Len, pt: Len, pb: Len, pl: Len, pr: Len,
@@ -266,6 +270,8 @@ props! { {
     // A grid's tracks, or a layout of its own, and where in it a child goes.
     cols: Tracks, rows: Tracks, by: Layout, col: Num, row: Num, col_span: Num, row_span: Num,
     bg: Paint, ink: Color, border: Len, border_color: Color, r: Len, squircle: Num, shadow: Num, shadow_color: Color, opacity: Num, dx: Len, dy: Len,
+    // A line around the outside, which takes no room. It may be 0 thick until it shows.
+    outline: Len, outline_color: Color,
     // Blurs what's inside, and what's behind.
     blur: Blur, backdrop_blur: Blur,
     // Makes a lens this thick of it, that bends what's behind around its edges.
@@ -347,7 +353,8 @@ pub struct El {
     pub index: Cell<usize>,
     pub(crate) scope: Scope,
     pub(crate) slots: Slots,
-    pub(crate) edit: Option<crate::input::Edit>,
+    /// Boxed, as few elements are fields.
+    pub(crate) edit: Option<Box<crate::input::Edit>>,
     /// The `fallback`, once it has been needed, and whether that's over.
     cover: OnceCell<Rc<El>>,
     /// The same for `failed`.
@@ -379,16 +386,17 @@ pub(crate) fn place() -> Place { CURSOR.with(|k| k.borrow().at.clone()) }
 pub(crate) fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
 
 pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
-    let saved = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), core::mem::take(&mut k.out)) });
+    // Whatever is being collected around this waits at the start of the same list.
+    let (saved, from) = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), k.out.len()) });
     untrack(f);
-    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved.0; core::mem::replace(&mut k.out, saved.1) })
+    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved; k.out.split_off(from) })
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
     let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = props.done();
-    let edit = (kind == Kind::Input).then(|| crate::input::Edit::new(style.selection()));
+    let edit = (kind == Kind::Input).then(|| Box::new(crate::input::Edit::new(style.selection())));
     let scroll = style.scroll().is_some().then(Box::default);
     let slow = style.deferred().is_some_and(|g| untrack(|| g.get())).then(|| Box::new(Slow::new()));
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);

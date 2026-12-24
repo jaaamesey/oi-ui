@@ -16,11 +16,10 @@ bytemuck = { version = "1", features = ["derive"] }
 libm = "0.2"
 ttf-parser = { version = "0.25", default-features = false, features = ["no-std-float", "opentype-layout", "variable-fonts"] }
 smallvec = { version = "1", default-features = false, features = ["union"] }
-wgpu = { version = "31", default-features = false, features = ["wgsl"] }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+[target.'cfg(not(any(target_family = "wasm", target_os = "none")))'.dependencies]
 oi-ui-shaper = { path = "../oi-ui-shaper" }
-wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "metal", "dx12"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "std", "vulkan", "metal", "dx12"] }
 flate2 = "1"
 png = "0.18"
 pollster = "0.4"
@@ -37,7 +36,7 @@ zbus = "5"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 dlmalloc = { version = "0.2", features = ["global"] }
-wgpu = { version = "31", default-features = false, features = ["webgpu"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "webgpu"] }
 js-sys = { version = "0.3", default-features = false }
 wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }

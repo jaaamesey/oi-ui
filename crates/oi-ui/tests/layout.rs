@@ -298,11 +298,41 @@ fn a_size_forgets_what_it_no_longer_reads() {
     assert_eq!(widths(&|| a.set(Num(12.0))), (12.0 * unit, true));
 }
 
+ui! {
+    /// Fields of every kind, in something that scrolls and has more in it than fits, as in most apps.
+    Carets(text: Str, kind: usize) =
+        focused := true
+        <v h=fill scroll>
+            if kind == 0 { <input focus={focused} value={text} placeholder="What needs doing?" w=75 /> }
+            if kind == 1 { <input focus={focused} value={text} multiline w=30 /> }
+            if kind == 2 { <v r=4 clip pad=2 bg="#eeeeee"><input focus={focused} value={text} w=20 /></> }
+            if kind == 3 { <v h=40><v h=20 scroll><input focus={focused} value={text} multiline w=30 /><v h=50 /></></> }
+            if kind == 4 { <layer align=center justify=center><v pad=4 r=4 bg="#ffffff" shadow=2><input focus={focused} value={text} placeholder="Name" w=50 /></></> }
+            for i in 0..50 { <text>"row {i}"</> }
+        </>
+}
+
+/// Whatever it's in and whatever else is on screen, only the caret is drawn again.
+#[test]
+fn a_blink_redraws_only_the_caret() {
+    for kind in 0..5 { for text in ["", "Milk", "Milk and bread and butter and jam and honey"] { for selected in [false, true] {
+        let mut h = Harness::new(Window::default(), move |_| oi_ui::element::component(Carets::props().text(Signal::new(Str::from(text))).kind(kind)));
+        if selected { h.key("Shift+ArrowLeft") }
+        h.wait(600.0);
+        for _ in 0..4 {
+            h.wait(530.0);
+            let damage = &h.last.as_ref().unwrap().damage;
+            assert!(damage.len() == 1 && damage[0].w <= 4.0 && damage[0].h < 40.0, "{kind} {text:?} {selected}: {damage:?}");
+        }
+    } } }
+}
+
 /// Whatever comes, goes, moves or swaps places, what differs is inside what's redrawn.
 #[test]
 fn damage_covers_every_difference() {
     use oi_ui::paint::{Clip, Cmd, Rect, damage};
-    let screen = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+    // As low as they are, or two that are close would be cheaper as one.
+    let screen = Rect::new(0.0, 0.0, 1000.0, 10.0);
     let items = std::rc::Rc::new(vec![]);
     let cmd = |id: u32, x: f32| { let r = Rect::new(x, 0.0, 10.0, 10.0); Cmd { id, items: items.clone(), x, y: 0.0, clip: Clip { rect: screen, shape: screen, r: 0.0, smooth: 0.0 }, opacity: 1.0, bounds: r, layer: None, whole: None } };
     let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 100.0)).collect();
@@ -316,6 +346,10 @@ fn damage_covers_every_difference() {
     at(&with(&|n| { n.pop(); n.insert(0, cmd(9, 900.0)) }), &[500.0, 900.0]);
     at(&with(&|n| n.clear()), &[0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
     assert_eq!(with(&|n| n.swap(1, 4)), [screen]);
+    // However many there are, it's never all of the screen for a few small things.
+    let many: Vec<Cmd> = (0..40).map(|i| cmd(100 + i, i as f32 * 12.0)).chain([cmd(200, 900.0)]).collect();
+    let got = damage(&[], &many, screen);
+    assert!(got.len() <= 8 && many.iter().all(|c| got.iter().any(|g| g.holds(c.bounds))) && got.iter().map(|g| g.area()).sum::<f32>() < 5000.0, "{got:?}");
     // Something blurred is redrawn whole if any of what it depends on is, and so is whatever that touches.
     let whole = |c: Cmd, x: f32, w: f32| Cmd { whole: Some(Rect::new(x, 0.0, w, 10.0)), ..c };
     let (old, mut new) = { let o: Vec<Cmd> = old.iter().enumerate().map(|(i, c)| match i { 1 => whole(c.clone(), 90.0, 120.0), 3 => whole(c.clone(), 205.0, 120.0), _ => c.clone() }).collect(); (o.clone(), o) };

@@ -468,3 +468,32 @@ fn a_change_of_mind_loses_nothing() {
     for to in [1, 0, 1, 2, 1] { at.set(to); h.wait(40.0); }
     assert_eq!(MADE.with(|m| m.get()), 1);
 }
+
+/// A colour changes without anything having to go anywhere, which the picture that stays has to know of too.
+#[test]
+fn the_picture_that_stays_is_what_showed_last() {
+    ui! { Lit(on: bool, tail: Str) = <v deferred><v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />for i in 0..900 eager { <text>"line {i}{tail}"</> }</> }
+    let (on, tail) = oi_ui::reactive::root(|| (Signal::new(false), Signal::new(Str::from(""))));
+    let mut h = full(move || oi_ui::element::component(Lit::props().on(on).tail(tail)));
+    frames(&mut h, "line 1");
+    let red = |h: &mut Harness| { let (w, _, px) = h.pixels(); let i = (20 * w as usize + 20) * 4; (px[i], px[i + 2]) };
+    assert_eq!(red(&mut h), (0, 255));
+    on.set(true);
+    h.wait(16.0);
+    assert_eq!(red(&mut h), (255, 0));
+    tail.set("!".into());
+    h.wait(16.0);
+    assert!(h.find("line 1!").is_none(), "it's still being measured");
+    assert_eq!(red(&mut h), (255, 0));
+}
+
+/// What's out of view is asked how far it reaches, which mustn't have it measured all at once.
+#[test]
+fn out_of_view_it_takes_its_time_too() {
+    ui! { Below(tail: Str) = <v h=20 clip><v h=100 /><v><v deferred>for i in 0..900 eager { <text>"line {i}{tail}"</> }</></></> }
+    let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
+    let mut h = full(move || oi_ui::element::component(Below::props().tail(tail)));
+    tail.set("!".into());
+    let all: Vec<_> = (0..200).map(|_| { let from = oi_ui::reactive::computed(); h.wait(16.0); oi_ui::reactive::computed() - from }).collect();
+    assert!(all.iter().sum::<u64>() > 900 && *all.iter().max().unwrap() * 3 < all.iter().sum(), "{:?}", &all[..12]);
+}

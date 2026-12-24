@@ -1,0 +1,37 @@
+//! What an app needs from a machine without an operating system, such as a game console. That one owns the screen, the
+//! buttons and `main`, so it runs a `Stage` itself and draws with `soft`; this is only what the library asks of it.
+//!
+//! There has to be one thread, and nothing that interrupts it may call into the library.
+use crate::{Str, text::Full};
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+/// What the machine can do. All of it can be left out.
+#[derive(Clone, Copy)]
+pub struct Host { pub load: fn(&str) -> Option<Str>, pub save: fn(&str, &str), pub forget: fn(&str), /** Where warnings go. */ pub warn: fn(&str),
+    /// Milliseconds since some moment. Without one, what may take several frames is done in one.
+    pub clock: fn() -> f64,
+    /// Runs something that may go deep, for machines whose stack is short: they can go on with another.
+    pub deep: fn(&mut dyn FnMut()) }
+impl Default for Host { fn default() -> Self { Host { load: |_| None, save: |_, _| (), forget: |_| (), warn: |_| (), clock: || 0.0, deep: |f| f() } } }
+
+local!(static HOST: Cell<Host> = Cell::new(Host::default()));
+/// Says what this machine can do, before anything else.
+pub fn install(h: Host) { HOST.with(|c| c.set(h)) }
+fn host() -> Host { HOST.with(Cell::get) }
+
+pub(crate) fn load(key: &str) -> Option<Str> { (host().load)(key) }
+pub(crate) fn save(key: &str, value: &str) { (host().save)(key, value) }
+pub(crate) fn forget(key: &str) { (host().forget)(key) }
+pub(crate) fn warn(message: &str) { (host().warn)(message) }
+pub(crate) fn clock() -> f64 { (host().clock)() }
+
+pub(crate) fn deep<R>(f: impl FnOnce() -> R) -> R {
+    let (mut f, mut out) = (Some(f), None);
+    (host().deep)(&mut || out = f.take().map(|f| f()));
+    out.expect("deep has to run what it's given")
+}
+
+/// There's no full shaper, which `font::shaper` says.
+pub(crate) fn shaper_font(_: u16, _: &[u8]) {}
+pub(crate) fn shape(_: &str, _: &[[u16; 2]], _: &str) -> (bool, Vec<Full>) { (false, Vec::new()) }

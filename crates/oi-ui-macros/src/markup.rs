@@ -237,7 +237,7 @@ fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<TokenStream> {
     let p = prop.to_string();
     let is = |v: TokenStream| quote!(::oi_ui::element::Val::Is(#v));
-    let colour = matches!(p.as_str(), "color" | "bg" | "ink" | "border_color" | "shadow_color");
+    let colour = matches!(p.as_str(), "color" | "bg" | "ink" | "border_color" | "outline_color" | "shadow_color");
     // Tokens come from whichever set is in scope, so an app's own set wins and typos don't compile.
     let tokens = if colour { Some("Palette") } else if p == "r" { Some("Radii") } else if p == "style" { Some("Type") } else { None };
     let tokens = tokens.map(|t| Ident::new(t, Span::call_site()));

@@ -89,7 +89,9 @@ fn clock() -> f64 {
     if let Some(at) = all(|a| a.steps) { return at }
     #[cfg(target_family = "wasm")]
     return crate::web::now();
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(target_os = "none", not(target_family = "wasm")))]
+    return crate::bare::clock();
+    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
     return crate::native::clock();
 }
 /// Counts elements rather than time, so that tests go the same way on any machine.

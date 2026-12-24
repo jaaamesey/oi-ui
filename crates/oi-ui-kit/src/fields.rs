@@ -32,7 +32,7 @@ ui! {
             }}>
             <v w={fr(t)} min_w=1 h=4 r=sm bg={filled(&ctx(Palette), 90.0, 0.0)} />
             <h w=4 h=fill justify=center>
-                <v w={thumb} h={if ring { 11.0 } else { 9.0 + thumb * 1.0 }} r=full bg=primary><FocusRing on={ring} /></>
+                <v w={thumb} h={if ring { 11.0 } else { 9.0 + thumb * 1.0 }} r=full bg=primary outline={halo(ring)} outlineColor=primary />
             </>
             <v w={fr(1.0 - t)} min_w=1 h=4 r=sm bg=primary_soft />
         </>
@@ -63,13 +63,12 @@ ui! {
         open := false
         sizes := ctx(Sizes)
         <h r=md px={sizes.pad - 0.5} py={sizes.gap} gap={sizes.gap} bg={pal.surface_high.mix(pal.on_surface, wash * 0.6)} role=button label="{label} {value}" expanded={open} disabled={disabled} opacity={if disabled { 0.4 } else { 1.0 }}
-            onClick={|| open = true} hover={hovered} press={pressed} focusRing={ring}>
+            onClick={|| open = true} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             <v w=fill>
                 if !label.is_empty() { <text style=caption color=on_surface_dim>{label}</> }
                 <text nowrap h=6 color={if value.is_empty() { pal.on_surface_faint } else { pal.on_surface }}>{if value.is_empty() { placeholder } else { value }}</>
             </>
             <icon path={DOWN} size={sizes.icon} stroke=2 color=on_surface_dim dy={ease(open, motion.lively) * 0.5} />
-            <FocusRing on={ring} />
             <Menu open={open} label={label} wide>
                 for o in options key=o {
                     <MenuItem on={o == value} onClick={|| { value = o; on_change() }}>

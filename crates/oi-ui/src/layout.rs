@@ -20,17 +20,17 @@
 //! surroundings in place. One case is a contradiction by nature: filling the height left in a column by content that wraps,
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
-use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image::{self, Fit}, reactive::{Id, Value, property}, rows::{Across, Rows}, slow::{Phase, Why}, text::{Set, Shaped, Track, Wrap, shape, spans}, window::{Live, Window}};
+use crate::{element::*, paint::Rect, grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks}, image::{self, Fit}, reactive::{Id, Value, property}, rows::{Across, Rows}, slow::{Phase, Why}, text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans}, window::{Live, Window}};
 use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 17]);
-impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 17]) } }
+pub struct Slots([Cell<Id>; 18]);
+impl Default for Slots { fn default() -> Self { Slots([const { Cell::new(Id::NONE) }; 18]) } }
 impl Slots { pub(crate) fn get(&self, slot: Slot) -> Option<Id> { Some(self.0[slot as usize].get()).filter(|id| *id != Id::NONE) } }
 #[derive(Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended, measured, solved }
+pub(crate) enum Slot { min_w, max_w, w, nat_h, h, offer_w, offer_h, children, main, positions, shaped, lines, rows, paint, suspended, measured, solved, spill }
 
 /// The elements inside another, and where rows that aren't built would be between them.
 #[derive(Clone)]
@@ -115,8 +115,8 @@ impl El {
     property!(/// Where each child goes, relative to this element.
         pub positions -> Rc<Placed> = positions compute_positions);
     property!(live_children -> Rc<Kids> = children compute_children);
-    property!(/// The text on one line.
-        pub(crate) shaped -> Rc<Shaped> = shaped compute_shaped);
+    property!(/// What a field shows while there's nothing in it. It has no children to size, so it uses their place.
+        pub(crate) hint -> Rc<Shaped> = main compute_hint);
     property!(/// The text, broken into lines at the final width.
         pub(crate) lines -> Rc<Shaped> = lines compute_lines);
     property!(/// Has it that everything in here knows how wide it wants to be, and then what size it is. See `slow.rs`.
@@ -125,6 +125,17 @@ impl El {
     property!(/// 1 while the `fallback` shows instead of what's inside, and 2 while `failed` does.
         pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
+    property!(/// How far everything in it reaches, only asked of what may be out of view.
+        pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+
+    /// The text on one line.
+    pub(crate) fn shaped(self: &Rc<Self>) -> Rc<Shaped> {
+        let v = property(&self.slots.0[Slot::shaped as usize], "shaped", self, |el, old| {
+            let old = old.as_ref().and_then(|o| match o { Value::Shared(o) => o.downcast_ref::<Shaped>(), _ => None });
+            el.compute_shaped(old).filter(|new| old != Some(new)).map(|new| Value::Shared(Rc::new(new)))
+        });
+        match v { Value::Shared(v) => v.downcast().unwrap(), _ => unreachable!() }
+    }
 
     // Only values that combine something are stored. The rest follow directly from style or a neighbour.
 
@@ -247,7 +258,7 @@ impl El {
     fn waits(self: &Rc<Self>, deferred: bool) -> bool {
         if !self.is_ready() { return deferred }
         val(self.style.waiting(), false) | match self.kind {
-            Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
+            Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => self.hint().pending,
             Kind::Text | Kind::Input => self.shaped().pending,
             Kind::Img => self.picture().is_some_and(|p| p.pending),
             // Asks everything, even once the answer is known and behind fallbacks of their own, so it all loads
@@ -697,28 +708,30 @@ impl El {
         ends.fold(if a == self.along() { placed.end } else { 0.0 }, f64::max) + self.pad()[if a == X { 2 } else { 3 }] as f64
     }
 
-    /// Text style: this element's, or the nearest container's, with `size` and `weight` applied.
-    pub(crate) fn text_style(&self) -> crate::theme::TextStyle { self.text_style_for(self.scope) }
-    /// Where no container says, it's the `body` of the `Type` around the text itself.
-    fn text_style_for(&self, text: crate::reactive::Scope) -> crate::theme::TextStyle {
-        let up = || self.parent.upgrade().map_or_else(|| text.run(crate::reactive::ctx::<crate::theme::Type>).it().body, |p| p.text_style_for(text));
-        let mut style = self.style.style().map_or_else(up, Val::get);
-        if self.kind == Kind::Icon { return style }
-        self.style.restyle(&mut style);
+    /// Text style: this element's, or the nearest container's, with every `size` and `weight` on the way applied. Where no
+    /// container says, it's the `body` of the `Type` around the text itself.
+    pub(crate) fn text_style(&self) -> crate::theme::TextStyle {
+        let above = |e: &El| if e.style.style().is_none() { e.parent.upgrade() } else { None };
+        let way: smallvec::SmallVec<[Rc<El>; 16]> = core::iter::successors(above(self), |e| above(e)).collect();
+        let said = way.last().map_or(&self.style, |e| &e.style).style();
+        let mut style = said.map_or_else(|| self.scope.run(crate::reactive::ctx::<crate::theme::Type>).it().body, Val::get);
+        for e in way.iter().rev().map(|e| &**e).chain([self]).filter(|e| e.kind != Kind::Icon) { e.style.restyle(&mut style) }
         style
     }
     /// Whether this is a field that breaks its text into lines, rather than scrolling along them.
     pub(crate) fn wraps_text(&self) -> bool { self.multiline() && !val(self.style.nowrap(), false) }
     pub(crate) fn multiline(&self) -> bool { self.edit.is_some() && val(self.style.multiline(), false) }
-    fn compute_shaped(self: &Rc<Self>) -> Shaped {
-        match &self.edit { Some(e) => e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style()), None => {
+    /// Nothing if it's still `old`.
+    fn compute_shaped(self: &Rc<Self>, old: Option<&Shaped>) -> Option<Shaped> {
+        match &self.edit { Some(e) => Some(e.shape(self.style.value().map(|v| v.get()).unwrap_or_default(), self.text_style())), None => {
             let (text, base) = (val(self.style.label(), "".into()), self.text_style());
-            let Some(parts) = self.style.spans().map(Val::get) else { return shape(&text, base) };
+            let Some(parts) = self.style.spans().map(Val::get) else { return shape_unless(old, text, base) };
             let mut end = 0;
             let parts: Vec<_> = parts.iter().map(|p| { end += p.text.get().len(); let mut s = p.style.style().map_or(base, Val::get); p.style.restyle(&mut s); (end, s) }).collect();
-            spans(&text, base, &parts)
+            Some(spans(&text, base, &parts))
         } }
     }
+    fn compute_hint(self: &Rc<Self>) -> Shaped { shape(&val(self.style.placeholder(), "".into()), self.text_style()) }
     /// What text stands on.
     fn track(&self) -> Track { Track::new(&val(self.style.path(), "".into()), Window::unit(), val(self.style.from(), Num(0.0)).0, val(self.style.align(), Align::Start)) }
     fn compute_lines(self: &Rc<Self>) -> Shaped {

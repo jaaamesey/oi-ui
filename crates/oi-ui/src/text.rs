@@ -9,12 +9,16 @@ use core::{cell::{Cell, RefCell}, ops::Range};
 use smallvec::SmallVec;
 use ttf_parser::{Face, GlyphId, Tag, gpos::{Device, PairAdjustment, PositioningSubtable, ValueRecord}, gsub::{LigatureSubstitution, SingleSubstitution, SubstitutionSubtable}, opentype_layout::LayoutTable};
 
-#[cfg(not(target_family = "wasm"))]
-use oi_ui_shaper::{Glyph as Full, NO_FONT, Shaper};
+#[cfg(all(target_os = "none", not(target_family = "wasm")))]
+use crate::bare as host;
 #[cfg(target_family = "wasm")]
+use crate::web as host;
+#[cfg(not(any(target_family = "wasm", target_os = "none")))]
+use oi_ui_shaper::{Glyph as Full, NO_FONT, Shaper};
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 pub(crate) const NO_FONT: u16 = u16::MAX;
 /// As `oi-ui-shaper` has it.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "none"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Full { pub font: i32, pub id: i32, pub at: i32, pub level: i32, pub advance: i32, pub x: i32, pub y: i32 }
@@ -44,7 +48,7 @@ enum Tail { None, Hyphen, Dots }
 
 /// Text ready to draw, before or after wrapping.
 #[derive(Clone)]
-pub struct Shaped { paras: SmallVec<[Para; 1]>, rows: SmallVec<[Row; 1]>, /** A hyphen and an ellipsis, once a line ends in one. */ tails: Option<Rc<[Line; 2]>>, track: Option<Rc<Track>>, /** How much is cut off above the capitals. */ above: f32, pub min: f32, pub max: f32, pub height: f32, /** Some of it is blank while its font is on the way. */ pub pending: bool }
+pub struct Shaped { paras: SmallVec<[Para; 1]>, rows: SmallVec<[Row; 1]>, /** A hyphen and an ellipsis, once a line ends in one. */ tails: Option<Rc<[Line; 2]>>, track: Option<Rc<Track>>, /** What it was set from, if that's known. */ from: Option<Rc<(crate::Str, TextStyle, f32)>>, /** How much is cut off above the capitals. */ above: f32, pub min: f32, pub max: f32, pub height: f32, /** Some of it is blank while its font is on the way. */ pub pending: bool }
 impl PartialEq for Shaped { fn eq(&self, o: &Self) -> bool { self.paras == o.paras && self.rows == o.rows && self.track == o.track && self.above == o.above } }
 
 /// A glyph where it's drawn, with `y` on the baseline.
@@ -58,6 +62,9 @@ impl Make {
         let tenths = |v: f32| libm::roundf(v * 10.0);
         Make { weight: libm::roundf(s.weight).clamp(1.0, 1000.0) as u16, width: tenths(s.width) as u16, slant: tenths(s.slant) as i16, optical: tenths(s.optical) as u16, features: s.features }
     }
+    /// All there is to it, to tell one from another by.
+    #[cfg(any(feature = "headless", all(target_os = "none", not(target_family = "wasm"))))]
+    pub(crate) fn name(self) -> ([u8; 8], &'static str) { let ([a, b], [c, d], [e, f], [g, h]) = (self.weight.to_le_bytes(), self.width.to_le_bytes(), self.slant.to_le_bytes(), self.optical.to_le_bytes()); ([a, b, c, d, e, f, g, h], self.features) }
     fn axes(self) -> impl Iterator<Item = (&'static str, f32)> {
         let tenth = |v: f32| v / 10.0;
         [("wght", self.weight as f32), ("wdth", tenth(self.width as f32)), ("slnt", -tenth(self.slant as f32)), ("opsz", tenth(self.optical as f32))].into_iter().filter(|a| a.1 != 0.0)
@@ -92,15 +99,16 @@ const EMOJI: f32 = 1.25;
 
 /// A font at one weight.
 struct Cut {
-    face: Face<'static>, em: f32, kern: Vec<Vec<PairAdjustment<'static>>>, liga: Vec<LigatureSubstitution<'static>>,
+    /** Boxed as it's a big one, and what sets text goes deep already. */ face: Box<Face<'static>>, em: f32, kern: Vec<Vec<PairAdjustment<'static>>>, liga: Vec<LigatureSubstitution<'static>>,
     /** Glyphs that others stand in for. */ swaps: Vec<SingleSubstitution<'static>>, /** Whether what's asked for takes the full shaper. */ hard: bool, /** Leant over by this much for want of an axis. */ lean: f32,
     /** Glyph and width of each ASCII character. */ ascii: Box<[Option<(u16, u16)>; 128]>,
 }
 #[derive(Default)]
 struct Context {
-    cuts: BTreeMap<(u16, Make), Option<Cut>>,
+    /// Boxed, as a map keeps room for more than there are.
+    cuts: BTreeMap<(u16, Make), Option<Box<Cut>>>,
     drawn: Vec<Str>,
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "none")))]
     shaper: Shaper,
     /// Fonts the shaper has been given.
     given: Vec<u16>,
@@ -123,9 +131,14 @@ fn swap(s: &SingleSubstitution, g: GlyphId) -> GlyphId {
     }
 }
 
+/// Apart, so that the room it takes on the stack is given back at once.
+#[inline(never)]
+fn parse(data: &'static [u8]) -> Option<Box<Face<'static>>> { Face::parse(data, 0).ok().map(Box::new) }
+
 impl Cut {
-    fn new(data: &'static [u8], make: Make) -> Option<Cut> {
-        let mut face = Face::parse(data, 0).ok()?;
+    #[inline(never)]
+    fn new(data: &'static [u8], make: Make) -> Option<Box<Cut>> {
+        let mut face = parse(data)?;
         let mut lean = make.slant as f32 / 10.0;
         for (name, v) in make.axes() { if face.variation_axes().into_iter().any(|a| a.tag == tag(name)) { let _ = face.set_variation(tag(name), v); if name == "slnt" { lean = 0.0 } } }
         let lookups = |t: LayoutTable<'static>, name: &str| {
@@ -143,7 +156,11 @@ impl Cut {
             }
         }
         let kern = if off("kern") { Vec::new() } else { kern };
-        Some(Cut { em: face.units_per_em() as f32, face, kern, liga, swaps, hard, lean: libm::tanf(lean.to_radians()), ascii: Box::new([None; 128]) })
+        let trim = |mut v: Vec<PairAdjustment<'static>>| { v.shrink_to_fit(); v };
+        let kern = kern.into_iter().map(trim).collect();
+        liga.shrink_to_fit();
+        swaps.shrink_to_fit();
+        Some(Box::new(Cut { em: face.units_per_em() as f32, face, kern, liga, swaps, hard, lean: libm::tanf(lean.to_radians()), ascii: Box::new([None; 128]) }))
     }
     fn glyph(&mut self, c: char) -> Option<(u16, u16)> {
         let (face, swaps) = (&self.face, &self.swaps);
@@ -176,7 +193,7 @@ impl Cut {
 
 impl Context {
     fn cut(&mut self, font: u16, make: Make, data: impl FnOnce() -> &'static [u8]) -> Option<&mut Cut> {
-        self.cuts.entry((font, make)).or_insert_with(|| Cut::new(data(), make)).as_mut()
+        self.cuts.entry((font, make)).or_insert_with(|| Cut::new(data(), make)).as_deref_mut()
     }
     fn pick(&mut self, c: char, make: Make, font: &str) -> Pick { font::pick(c, font, |ix, data| self.cut(ix, make, || data).is_some_and(|k| k.glyph(c).is_some())) }
 
@@ -187,15 +204,15 @@ impl Context {
         for f in fonts.iter().map(|f| f[0]).filter(|f| *f != NO_FONT) {
             if self.given.contains(&f) { continue }
             self.given.push(f);
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(not(any(target_family = "wasm", target_os = "none")))]
             self.shaper.add(f as usize, font::data(f).to_vec());
-            #[cfg(target_family = "wasm")]
-            crate::web::shaper_font(f, font::data(f));
+            #[cfg(any(target_family = "wasm", target_os = "none"))]
+            host::shaper_font(f, font::data(f));
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "none")))]
         return self.shaper.shape(text, fonts, &makes);
-        #[cfg(target_family = "wasm")]
-        crate::web::shape(text, fonts, &makes)
+        #[cfg(any(target_family = "wasm", target_os = "none"))]
+        host::shape(text, fonts, &makes)
     }
 }
 
@@ -340,6 +357,14 @@ fn unit(s: &str) -> usize {
 }
 
 pub fn shape(text: &str, style: TextStyle) -> Shaped { reshape(text, style, &[], None) }
+/// The same, unless that's what `old` is already. Setting text takes long, and what it reads often changes without it saying anything else.
+pub(crate) fn shape_unless(old: Option<&Shaped>, text: crate::Str, style: TextStyle) -> Option<Shaped> {
+    let from = (text, style, scale());
+    if old.is_some_and(|o| !o.pending && o.from.as_deref() == Some(&from)) { return None }
+    let mut s = shape(&from.0, style);
+    s.from = Some(Rc::new(from));
+    Some(s)
+}
 /// Text in more than one style: `spans` has where each ends. The first decides how tall lines are.
 pub(crate) fn spans(text: &str, style: TextStyle, spans: &[(usize, TextStyle)]) -> Shaped { reshape(text, style, spans, None) }
 
@@ -373,7 +398,7 @@ pub(crate) fn reshape(text: &str, style: TextStyle, spans: &[(usize, TextStyle)]
     // Rounded up so a box sized from its text never wraps that text.
     let max = libm::ceilf(most(|l| l.width).max(paras.last().map_or(0.0, |p| p.line.width + p.line.spaces)));
     let tails = text.contains(SOFT).then(|| tails(style));
-    let mut s = Shaped { rows: SmallVec::new(), min: libm::ceilf(most(|l| l.min)), max, height: 0.0, paras, pending, tails, track: None, above: 0.0 };
+    let mut s = Shaped { rows: SmallVec::new(), min: libm::ceilf(most(|l| l.min)), max, height: 0.0, paras, pending, tails, track: None, from: None, above: 0.0 };
     s.breaks(f32::INFINITY, Set::default());
     s
 }
@@ -530,8 +555,40 @@ impl Shaped {
     /// Each line's left end, width and baseline.
     pub fn lines(&self) -> impl Iterator<Item = (f32, f32, f32)> { self.rows.iter().enumerate().map(|(i, r)| (r.x, r.width, i as f32 * self.line_height() + self.first().baseline - self.above)) }
     pub fn line_height(&self) -> f32 { self.first().height }
+    /// How far letters may stick out of their lines, which can be much closer together than the letters are tall.
+    pub(crate) fn overhang(&self) -> f32 {
+        let (line, px) = (self.line_height(), self.paras.iter().flat_map(|p| &p.line.runs).map(|r| r.px).fold(0.0, f32::max));
+        4.0 + if self.curved() { line.max(px) } else { line.max(px) * 0.25 } + ((px * 1.2 - line) / 2.0).max(0.0)
+    }
     pub(crate) fn ascent(&self) -> f32 { self.first().baseline }
     pub fn width(&self) -> f32 { if let Some(t) = &self.track { return t.w } self.rows.iter().map(|r| r.x + r.width).fold(0.0, f32::max) }
+
+    /// From where to where one line of text differs from another, if that's simple to tell. `alike` says whether what's at an offset
+    /// has the same colour in both.
+    pub(crate) fn apart(&self, o: &Shaped, alike: impl Fn(usize) -> bool) -> Option<(f32, f32)> {
+        let one = |s: &Shaped| s.rows.len() == 1 && s.paras.len() == 1 && s.track.is_none() && s.rows[0].tail == Tail::None && !s.paras[0].line.rtl && !s.paras[0].line.mixed;
+        let place = |s: &Shaped| (s.height, s.above, s.line_height(), s.ascent(), s.rows[0].x, s.rows[0].from, s.rows[0].gap);
+        if !one(self) || !one(o) || place(self) != place(o) { return None }
+        let (a, b, row) = (&*self.paras[0].line, &*o.paras[0].line, self.rows[0]);
+        let same = |i: usize| {
+            let (c, d) = (a.clusters[i], b.clusters[i]);
+            (c.at, c.advance, c.font, c.kind == Kind::Space) == (d.at, d.advance, d.font, d.kind == Kind::Space) && (a.run(i).px, a.run(i).make) == (b.run(i).px, b.run(i).make) && alike(c.at as usize)
+                && a.glyphs(i).iter().map(|g| (g.id, g.x, g.y)).eq(b.glyphs(i).iter().map(|g| (g.id, g.x, g.y)))
+        };
+        let (mut x, mut found) = (row.x, None);
+        for i in row.from as usize..row.to.min(o.rows[0].to) as usize {
+            let next = x + a.clusters[i].advance + if a.clusters[i].kind == Kind::Space { row.gap } else { 0.0 };
+            if !same(i) {
+                let from = found.map_or(x, |f: (f32, f32)| f.0);
+                // What comes after a letter of another width has moved.
+                if a.clusters[i].advance != b.clusters[i].advance { return Some((from, self.width().max(o.width()))) }
+                found = Some((from, next))
+            }
+            x = next
+        }
+        if row.to != o.rows[0].to { return Some((found.map_or(x, |f| f.0), self.width().max(o.width()))) }
+        found
+    }
 
     /// A line's clusters from left to right, with where each starts.
     fn across(&self, row: Row, mut f: impl FnMut(usize, f32)) {
@@ -876,4 +933,20 @@ impl ttf_parser::OutlineBuilder for Pen {
     fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) { let (c, p) = (self.at(a, b), self.at(x, y)); self.path.quad_to(c, p) }
     fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) { let (a, b, p) = (self.at(a, b), self.at(c, d), self.at(x, y)); self.path.cubic_to(a, b, p) }
     fn close(&mut self) { self.path.close() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_text_is_only_set_once() {
+        let style = TextStyle::default();
+        let s = shape_unless(None, "Milk".into(), style).unwrap();
+        assert!(shape_unless(Some(&s), "Milk".into(), style).is_none());
+        assert!(shape_unless(Some(&s), "Bread".into(), style).is_some());
+        assert!(shape_unless(Some(&s), "Milk".into(), TextStyle { size: style.size + 1.0, ..style }).is_some());
+        // Its font may have come since.
+        assert!(shape_unless(Some(&Shaped { pending: true, ..s }), "Milk".into(), style).is_some());
+    }
 }

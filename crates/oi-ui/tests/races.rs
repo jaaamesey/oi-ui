@@ -296,7 +296,7 @@ ui! {
     Count(n: i32, on: bool, leaves: bool) = <v align=start><v><text>"{n}"</></><v>if on && leaves { <Leaves n /> } else if on { <Comes n /> }</></>
 }
 /// How wide the number is as it was drawn. `find` would work out what's out of date, and so hide that.
-fn width(h: &Harness) -> f32 { h.last.as_ref().unwrap().frame.hits.iter().find(|h| h.el.kind == oi_ui::element::Kind::Text).unwrap().rect.w }
+fn width(h: &Harness) -> f32 { h.last.as_ref().unwrap().frame.laid.hits.iter().find(|h| h.el.kind == oi_ui::element::Kind::Text).unwrap().rect().w }
 #[test]
 fn what_a_cleanup_writes_is_drawn() {
     let (n, on) = (sig(0), sig(true));
@@ -644,7 +644,7 @@ fn the_screen_is_what_a_fresh_one_would_be() {
     eprintln!("{cases} scripts of {steps} steps");
 }
 
-fn drawn(h: &Harness) -> Vec<String> { h.last.as_ref().unwrap().frame.hits.iter().filter(|n| n.el.kind == oi_ui::element::Kind::Text).map(|n| format!("{:?}", n.rect)).collect() }
+fn drawn(h: &Harness) -> Vec<String> { h.last.as_ref().unwrap().frame.laid.hits.iter().filter(|n| n.el.kind == oi_ui::element::Kind::Text).map(|n| format!("{:?}", n.rect())).collect() }
 fn use_leave(n: Signal<i32>, by: Signal<i32>) { let by = *by.peek(); on_cleanup(move || n.set((*n.peek() * 7 + by) % 100_003)) }
 ui! {
     Quiet(n: i32, by: i32) =

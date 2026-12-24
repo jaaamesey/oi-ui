@@ -132,6 +132,11 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     }
 }
 
+/// How far past the view rows are built, and how much further than the view they're kept. A screen more on every side when it
+/// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
+/// drawn, and the rest is for screen readers.
+fn spare(view: f64, both: bool) -> (f64, f64) { if both { (16.0, view / 2.0) } else { (view, view * 2.0) } }
+
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
 #[derive(Default)]
 struct Sizes { all: Vec<f32>, /** What's known in each block, and how many are. */ blocks: Vec<(f64, u32)>, sum: f64, count: u32 }
@@ -467,7 +472,7 @@ impl Own {
         for i in had { stale |= self.tile(i, &across) }
         let same = |w: &Placed| Rc::ptr_eq(&w.0, &across) && match (&w.1, &known) { (Some(a), Some(b)) => Rc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() };
         let mut down = was.filter(|w| !stale && same(w)).map_or_else(|| self.place_down(&across), |w| w.2);
-        let (more, keep) = if scroller.scrolls(Axis::X) { (16.0, view / 2.0) } else { (view, view * 2.0) };
+        let (more, keep) = spare(view, scroller.scrolls(Axis::X));
         let near = |d: &Down, i: usize, by: f64| { let (c, top) = (d.cells[i], d.cells[at].at as f64 + past); (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by };
         loop {
             let new: Vec<usize> = (0..n).filter(|i| !self.kept.contains_key(i) && near(&down, *i, more)).collect();
@@ -546,22 +551,18 @@ impl Own {
             let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or((0, 0.0));
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
-            // Both ways at once, a screen more on every side would be nine of them. So only what shows, and a
-            // shadow's reach: rows are always there before they're drawn, and the rest is for screen readers.
-            let (more, keep) = if scroller.scrolls(a.other()) { (16.0, view / 2.0) } else { (view, view * 2.0) };
+            let (more, keep) = spare(view, scroller.scrolls(a.other()));
+            // What's far off goes first, so that there are never the old rows and the new ones at once.
+            let far = |list: &Rows, i: usize| { let zero = list.before(at) + past; list.before(i + 1) - zero < -keep || list.before(i) - zero > view + keep };
+            let mut held = None;
+            for i in self.kept.keys().copied().collect::<Vec<_>>() { if i != at && far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } }
             while to < n && (y < view + more || to == at) { y += self.size(to, gap); to += 1 }
             y = -past;
             while from > 0 && y > -more { from -= 1; y -= self.size(from, gap) }
             let also = (*self.list.also.it()).clone();
             for i in also.start..also.end.min(n) { self.size(i, gap); }
             let others: Vec<usize> = self.kept.keys().copied().filter(|i| !(from..to).contains(i) && !also.contains(i)).collect();
-            let zero = self.list.before(at) + past;
-            let mut held = None;
-            for i in others {
-                let (top, bottom) = (self.list.before(i) - zero, self.list.before(i + 1) - zero);
-                let far = bottom < -keep || top > view + keep;
-                if far && self.can_go(i, &home, &mut held) { self.drop(i) } else { self.size(i, gap); }
-            }
+            for i in others { if far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } else { self.size(i, gap); } }
         } else { for i in 0..n { self.build(i) } }
 
         let mut gaps = Vec::with_capacity(self.kept.len() + 1);

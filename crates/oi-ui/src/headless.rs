@@ -54,7 +54,11 @@ impl Harness {
         }
     }
     fn draw(&mut self) {
-        let Some(d) = self.stage.draw(self.now) else { return };
+        let drawn = self.stage.draw(self.now);
+        // Whatever the app and whatever just happened: what's shown is all there is to show, also if that was nothing new.
+        #[cfg(debug_assertions)]
+        if let Err(what) = self.stage.is_up_to_date() { panic!("{what}") }
+        let Some(d) = drawn else { return };
         if let Some(g) = &mut self.gpu { g.draw(&d) }
         self.last = Some(d);
     }

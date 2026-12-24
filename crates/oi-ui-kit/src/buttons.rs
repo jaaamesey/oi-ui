@@ -33,11 +33,10 @@ ui! {
 
         <h r=full px={sizes.pad} py=1 min_h={sizes.control} justify=center gap={sizes.gap} bg={shown} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
             shadow={if look == Look::Filled && !disabled { 0.5 + wash * 2.0 } else { 0.0 }} shadowColor={pal.primary.alpha(0.55)}
-            role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            role=button disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             {children}
             if look == Look::Filled { <stroke color={Color::rgb(0xffffff).alpha(0.16)} w={sizes.line} /> }
             if look == Look::Outline { <stroke color={pal.edge_strong.alpha(0.6)} w={sizes.line} /> }
-            <FocusRing on={ring} />
         </>
 
     /// A square button holding one icon. `label` is what screen readers say.
@@ -48,9 +47,8 @@ ui! {
         sizes := ctx(Sizes)
 
         <h w={size} h={size} r=full justify=center bg={color.alpha(wash)} opacity={if disabled { 0.4 } else { 1.0 }}
-            role=button label={label} disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring}>
+            role=button label={label} disabled={disabled} onClick={on_click} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             <icon path={path} size={sizes.icon.min(size * 0.625)} stroke=2 color={color} />
-            <FocusRing on={ring} />
         </>
 
     /// Something short to turn on and off, such as a filter. Writes through to the signal it's given.
@@ -66,10 +64,9 @@ ui! {
         ink := if on { pal.on_primary_soft } else { pal.on_surface_dim }
 
         <h h={h} px={sizes.pad - 1.0} r={round} bg={pal.surface.mix(pal.primary_soft, t.clamp(0.0, 1.0)).mix(ink, wash)} ink={ink} style=label opacity={if disabled { 0.4 } else { 1.0 }}
-            role=checkbox label={label} checked={on} disabled={disabled} onClick={|| { on = !on; on_change() }} hover={hovered} press={pressed} focusRing={ring}>
+            role=checkbox label={label} checked={on} disabled={disabled} onClick={|| { on = !on; on_change() }} hover={hovered} press={pressed} focusRing={ring} outline={halo(ring)} outlineColor=primary>
             <h w={(t * 5.0).max(0.0)} clip><icon path={crate::TICK} size=4 stroke=2.5 /></>
             <text nowrap>{label}</>
             <stroke w={sizes.line} color={pal.edge_strong.alpha(0.5 * (1.0 - t.clamp(0.0, 1.0)))} />
-            <FocusRing on={ring} />
         </>
 }
