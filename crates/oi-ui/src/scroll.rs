@@ -524,7 +524,7 @@ pub(crate) fn reveal(el: &Rc<El>) {
         let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);
         let (x, shift) = (c.x - left + el.shift(), el.shift());
         // Just enough to keep the caret inside.
-        let to = shift.clamp((x + 2.0 - room).max(0.0), x.max(0.0)).min(el.shift_max());
+        let to = shift.max(x + 2.0 - room).min(x).max(0.0).min(el.shift_max());
         if *edit.shift.peek() != to { edit.shift.set(to) }
         // The line it's on, with one more either side.
         if el.multiline() { let top = (c.y - c.h).max(0.0); part[1] = (top as f64, ((c.y + c.h * 2.0).min(el.h()) - top) as f64) }

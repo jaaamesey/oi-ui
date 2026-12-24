@@ -243,9 +243,9 @@ impl El {
         all.iter().find(|p| p.0 == name).map(|p| self.slots.0[p.1 as usize].get()).filter(|id| *id != Id::NONE)
     }
 
-    /// Where this is in its parent.
     /// How far it's drawn from where it was laid out, along with all that's in it.
     pub(crate) fn moved(&self) -> (f64, f64) { let by = |v: Option<&Val<Len>>| v.map_or(0.0, |v| px(v.get())) as f64; (by(self.style.dx()), by(self.style.dy())) }
+    /// Where this is in its parent.
     pub(crate) fn offset(self: &Rc<Self>) -> (f64, f64) {
         let Some(p) = self.parent.upgrade().filter(|_| !self.covers) else { return (0.0, 0.0) };
         p.children();
@@ -757,7 +757,12 @@ impl El {
 impl crate::element::Style {
     /// Applies whatever is said about text on its own.
     fn restyle(&self, s: &mut crate::theme::TextStyle) {
-        if let Some(v) = self.size() { let v = v.get().0; (s.line, s.tracking, s.size) = (s.line * v / s.size, s.tracking * v / s.size, v) }
+        if let Some(v) = self.size() {
+            let size = v.get().0;
+            // Nothing can be told from text of no size, so what's in it starts from the usual proportions.
+            let from = if s.size > 0.0 { *s } else { crate::theme::TextStyle::DEFAULT };
+            (s.line, s.tracking, s.size) = (from.line / from.size * size, from.tracking / from.size * size, size);
+        }
         if let Some(v) = self.weight() { s.weight = v.get().0 }
         if let Some(v) = self.leading() { s.line = v.get().0 }
         if let Some(v) = self.tracking() { s.tracking = v.get().0 }
@@ -771,16 +776,17 @@ impl crate::element::Style {
 /// Where the last of some cells ends.
 pub(crate) fn ends(cells: &[Tile]) -> f32 { cells.iter().map(|c| c.at + c.size).fold(0.0, f32::max) }
 
-/// The level `l` where every `clamp(weight * l, lo, hi)` adds up to `space`. The sum is piecewise
-/// linear in `l`, so walk its corners and interpolate.
+/// The level `l` where every `clamp(weight * l, lo, hi)` adds up to `space`. The sum only grows with `l`,
+/// and in straight lines between the corners where an item meets a limit, so find the two around it and interpolate.
 fn fill_level(items: &[(usize, f32, f32, f32)], space: f32) -> f32 {
     let total = |l: f32| items.iter().map(|&(_, w, lo, hi)| (w * l).min(hi).max(lo)).sum::<f32>();
     let mut corners: Vec<f32> = items.iter().flat_map(|&(_, w, lo, hi)| [lo / w, hi / w]).filter(|c| c.is_finite()).collect();
     corners.sort_by(f32::total_cmp);
-    let mut from = 0.0;
-    for c in corners {
-        if total(c) >= space { let (a, b) = (total(from), total(c)); return if b > a { from + (c - from) * ((space - a) / (b - a)).max(0.0) } else { from } }
-        from = c;
+    let next = corners.partition_point(|c| total(*c) < space);
+    let from = if next > 0 { corners[next - 1] } else { 0.0 };
+    if let Some(&to) = corners.get(next) {
+        let (least, most) = (total(from), total(to));
+        return if most > least { from + (to - from) * ((space - least) / (most - least)).max(0.0) } else { from }
     }
     let weight: f32 = items.iter().filter(|i| from * i.1 < i.3).map(|i| i.1).sum();
     if weight > 0.0 { from + (space - total(from)).max(0.0) / weight } else { from }

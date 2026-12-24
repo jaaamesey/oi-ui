@@ -123,7 +123,7 @@ impl Stage {
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.has_subscribers() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.is_followed() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
@@ -345,11 +345,18 @@ impl Stage {
     /// Elements that left the interface lose focus, hover and press.
     fn forget_removed(&mut self) {
         let alive = |e: &Rc<El>| e.is_here();
-        if self.focus.as_ref().is_some_and(|f| !alive(f)) { self.focus = None; input::focused().set(None); clocks().typing.sync(false) }
-        self.hovered.retain(alive);
+        if let Some(old) = self.focus.take_if(|f| !alive(f)) {
+            input::focused().set(None);
+            clocks().typing.sync(false);
+            clocks().ringed.sync(0);
+            // Said only here, or it would take the focus again if it came back.
+            for e in lit(&old) { write(e.style.focus_ring(), false) }
+            focused(&old, false)
+        }
+        for e in self.hovered.extract_if(.., |e| !alive(e)) { write(e.style.hover(), false) }
         // What's around it still has the finger, and may be what took it away.
         if let Some(p) = &mut self.press && !p.path.iter().all(alive) {
-            for e in p.path.extract_if(.., |e| !alive(e)) { if e.scope.is_live() { write(e.style.press(), false) } }
+            for e in p.path.extract_if(.., |e| !alive(e)) { write(e.style.press(), false) }
             p.target = p.target.take().filter(alive);
             p.drag = p.drag.take().filter(|d| alive(&d.el));
             p.pull = p.pull.take().filter(|d| alive(&d.el));
@@ -674,8 +681,7 @@ impl Stage {
         }
         if key == "Tab" { return }
         if key == "Escape" && let Some(shut) = self.trap().and_then(|t| t.style.on_dismiss()) && !self.focus.as_ref().is_some_and(|f| f.style.on_escape().is_some()) { return shut.call() }
-        if let Some(f) = self.focus.clone().filter(|f| f.edit.is_none()) && let Some(group) = arrows(&f) {
-            let all = roving(&group);
+        if let Some(f) = self.focus.clone().filter(|f| f.edit.is_none()) && let Some(group) = arrows(&f) && let all = roving(&group) && !all.is_empty() {
             let (at, n) = (all.iter().position(|e| Rc::ptr_eq(e, &f)).unwrap_or(0), all.len());
             let to = match key { "ArrowDown" | "ArrowRight" => (at + 1) % n, "ArrowUp" | "ArrowLeft" => (at + n - 1) % n, "Home" => 0, "End" => n - 1, _ => n };
             if let Some(to) = all.get(to) {
@@ -788,9 +794,10 @@ impl Stage {
 }
 
 /// For what a pointer does, which isn't state a row would be kept for.
-fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s { s.sync(v) } }
+/// The signal is the app's, and may be gone, or still be there when the element isn't.
+fn write(s: Option<Signal<bool>>, v: bool) { if let Some(s) = s.filter(|s| s.is_live()) { s.sync(v) } }
 /// Apps ask for focus by the same signal, so that is.
-fn focused(e: &El, v: bool) { if let Some(s) = e.style.focus() { s.set(v) } }
+fn focused(e: &El, v: bool) { if let Some(s) = e.style.focus().filter(|s| s.is_live()) { s.set(v) } }
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
@@ -799,7 +806,7 @@ impl Press {
     fn waits(&self) -> bool { self.touch && !self.held && !self.scrolling && self.bar.is_none() && self.drag.as_ref().is_none_or(|d| !d.moved) && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0 && self.path.iter().any(|e| e.style.on_hold().is_some() || e.style.on_menu().is_some()) }
 }
 /// What shows that the keyboard is on something: that, and whatever around it can't have focus itself.
-fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> { let id = e.id; around(Some(e.clone())).into_iter().filter(move |e| e.id == id || !is_focusable(e)) }
+fn lit(e: &Rc<El>) -> impl Iterator<Item = Rc<El>> { let id = e.id; around(Some(e.clone())).into_iter().filter(move |e| e.id == id || !e.scope.is_live() || !is_focusable(e)) }
 fn is_target(e: &Rc<El>) -> bool { e.style.on_click().is_some() || e.style.on_double_click().is_some() || e.edit.is_some() }
 pub(crate) fn is_focusable(e: &Rc<El>) -> bool { val(e.style.focusable(), e.edit.is_some() || e.style.on_click().is_some()) && !val(e.style.disabled(), false) }
 /// An element and what it's in, up to the layer it's on.

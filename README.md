@@ -52,7 +52,7 @@ This needs `rustup target add wasm32v1-none` and `wasm-bindgen-cli`, and uses `w
 Tests:
 
 ```bash
-cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
+cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,compat-v0/headless,gameboy/headless
 ```
 
 ## How it works
@@ -139,7 +139,7 @@ ui! {
 }
 ```
 
-`motion` is how it moves, and `flight={|from, to, t| ..}` which way named things take. With `t={some_signal}` it isn't up to the clock but to whatever sets that, such as a finger, for as long as it likes and in either direction. It's over once that's 1. Setting `on` back before then calls it off. `keep` holds on to the arms of an `if` or `match` in it that aren't shown, so that going back finds them as they were. The kit's `<pages at={deep}>` is made of these, and so goes back with a swipe.
+`motion` is how it moves, and `flight={|from, to, t| ..}` which way named things take. With `t={some_signal}` it isn't up to the clock but to whatever sets that, such as a finger, for as long as it likes and in either direction. It's over once that's 1. Setting `on` back before then calls it off. `keep` holds on to the arms of an `if` or `match` in it that aren't shown, so that going back finds them as they were. Effects and awaits in there pause until it's shown again, so what the condition promises always holds inside. The kit's `<pages at={deep}>` is made of these, and so goes back with a swipe.
 
 `pose={..}` shows anything turned, scaled or tilted, without a transition. Layout doesn't notice, as with CSS transforms.
 

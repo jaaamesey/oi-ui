@@ -58,12 +58,18 @@ pub(crate) fn take_request() -> Option<Rc<El>> { WANTED.with(|w| w.borrow_mut().
 impl El {
     pub(crate) fn text_value(&self) -> Str { self.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default() }
 
+    /// The app may have shortened the text since the caret was last moved. Everything that edits starts with this.
+    fn bring_caret_back(&self) {
+        let Some(edit) = &self.edit else { return };
+        let (text, (from, to)) = (self.text_value(), *edit.at.peek());
+        let nearest = |at: usize| text.floor_char_boundary(at);
+        if (nearest(from), nearest(to)) != (from, to) { edit.select(nearest(from), nearest(to)) }
+    }
     /// Replaces the selection.
     pub(crate) fn insert(self: &Rc<Self>, text: &str) {
         let (Some(edit), Some(value)) = (&self.edit, self.style.value()) else { return };
+        self.bring_caret_back();
         let (old, r) = (self.text_value(), edit.range());
-        // The app may have changed the text since the selection was made.
-        let r = old.floor_char_boundary(r.start)..old.floor_char_boundary(r.end);
         let new: Str = format!("{}{}{}", &old[..r.start], text, &old[r.end..]).into();
         if new != old && edit.marked.peek().0 == edit.marked.peek().1 {
             let mut h = edit.history.borrow_mut();
@@ -95,8 +101,22 @@ impl El {
         edit.select(c.select.0, c.select.1);
     }
     /// Leaves whatever is being composed as it is.
-    pub(crate) fn settle(&self) { if let Some(e) = &self.edit && e.marked.peek().0 != e.marked.peek().1 { e.marked.set((0, 0)) } }
+    pub(crate) fn settle(&self) {
+        let Some(edit) = &self.edit else { return };
+        let (from, to) = *edit.marked.peek();
+        if from == to { return }
+        edit.marked.set((0, 0));
+        // It stays, so it can be undone like anything that was typed, unless the app changed the text meanwhile.
+        let text = self.text_value();
+        let (Some(before), Some(composed), Some(after)) = (text.get(..from), text.get(from..to), text.get(to..)) else { return };
+        let mut history = edit.history.borrow_mut();
+        if *history.left != *format!("{before}{after}") { return }
+        history.past.push(Step { at: from, old: "".into(), new: composed.into(), carets: (from, to) });
+        history.future.clear();
+        (history.left, history.typing) = (text.clone(), None);
+    }
     fn step_back(&self, redo: bool) {
+        self.settle();
         let (Some(edit), Some(value)) = (&self.edit, self.style.value()) else { return };
         let (old, at) = (self.text_value(), edit.at.peek().1);
         let mut h = edit.history.borrow_mut();
@@ -139,6 +159,7 @@ impl El {
     /// Editing keys, for hosts without a native text input. Returns whether the key was used.
     pub(crate) fn edit_key(self: &Rc<Self>, key: &str, shift: bool, word: bool) -> bool {
         let Some(edit) = &self.edit else { return false };
+        self.bring_caret_back();
         let (s, text, (from, at)) = (self.lines(), self.text_value(), *edit.at.peek());
         let go = |to: usize| edit.select(if shift { from } else { to }, to);
         let (multiline, step) = (self.multiline(), self.style.indent().map(|i| i.get()));

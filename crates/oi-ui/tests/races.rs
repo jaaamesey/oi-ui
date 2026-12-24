@@ -365,18 +365,86 @@ ui! {
         effect(|| seen.borrow_mut().push(a.unwrap().unwrap()))
         <text>"one"</>
 }
-/// What's kept goes on while it isn't shown.
+/// What's kept waits while it isn't shown, and then catches up.
 #[test]
-fn effects_in_a_kept_arm_go_on() {
+fn effects_in_a_kept_arm_wait_until_it_is_shown() {
     let (at, n, seen) = (sig(0), sig(1), Log::default());
     let mut h = show({ let seen = seen.clone(); move || oi_ui::element::component(Tabs::props().at(at).n(n).seen(seen)) });
     at.set(1);
     h.wait(40.0);
     n.set(2);
-    batch(|| { at.set(0); n.set(3) });
-    batch(|| { at.set(1); n.set(4) });
-    assert_eq!(*seen.borrow(), [1, 2, 3, 4]);
+    n.set(3);
+    h.wait(40.0);
+    assert_eq!((seen.borrow().clone(), h.stage.is_dirty()), (vec![1], false));
+    at.set(0);
+    h.wait(40.0);
+    assert_eq!(*seen.borrow(), [1, 3]);
+    n.set(4);
+    assert_eq!(*seen.borrow(), [1, 3, 4]);
 }
+/// All the same, what's written to storage is saved.
+#[test]
+fn storage_in_a_kept_arm_is_saved_while_it_is_not_shown() {
+    ui! {
+        Draft() =
+            text := storage("races/kept", "")
+            effect(|| after(5000, || text = "typed"))
+            <text>{text}</>
+        Maybe(at: i32) = <v keep>if at == 0 { <Draft /> } else { <text>"other"</> }</>
+    }
+    let at = sig(0);
+    let mut h = show(move || oi_ui::element::component(Maybe::props().at(at)));
+    at.set(1);
+    h.wait(40.0);
+    assert_eq!(oi_ui::storage::load("races/kept"), None);
+    h.wait(6000.0);
+    assert_eq!(oi_ui::storage::load("races/kept").as_deref(), Some("typed"));
+}
+/// What moves in there doesn't have the rest drawn again and again.
+#[test]
+fn what_moves_in_a_kept_arm_lets_the_app_rest() {
+    ui! {
+        Spins(seen: Log<i32>) =
+            on := false
+            turn := ease(if on { 0.0 } else { 1.0 }, Motion::new(|ms| Some(ms / 1000.0 % 1.0)))
+            effect(|| on = true)
+            effect(|| seen.borrow_mut().push((turn * 100.0) as i32))
+            <v w=10 h=10 opacity={turn} />
+        Maybe(at: i32, seen: Log<i32>) = <v keep>if at == 0 { <Spins seen={seen} /> } else { <text>"other"</> }</>
+    }
+    let (at, seen) = (sig(0), Log::default());
+    let mut h = show({ let seen = seen.clone(); move || oi_ui::element::component(Maybe::props().at(at).seen(seen)) });
+    h.wait(100.0);
+    assert!(h.stage.is_dirty());
+    at.set(1);
+    h.wait(100.0);
+    let n = seen.borrow().len();
+    h.wait(500.0);
+    assert_eq!((seen.borrow().len(), h.stage.is_dirty()), (n, false));
+    at.set(0);
+    h.wait(100.0);
+    assert!(seen.borrow().len() > n && h.stage.is_dirty());
+}
+/// Nothing in an arm that's kept runs while its condition is false, so what the condition promises holds in there.
+#[test]
+fn a_kept_arm_never_sees_its_condition_false() {
+    ui! {
+        Person(id: i32, seen: Log<i32>) =
+            twice := id * 2
+            effect(|| seen.borrow_mut().push(twice))
+            name := await fetch_text("kept/{id}")
+            <text>{name.unwrap_or_default()}{twice}</>
+        Maybe(who: Option<i32>, seen: Log<i32>) = <v keep>if who.is_some() { <v><Person id={who.unwrap()} seen={seen} /><text w={who.unwrap()}>"{who.unwrap()}!"</></> } else { <text>"Nobody"</> }</>
+        Bound(who: Option<i32>, seen: Log<i32>) = <v keep>if let Some(id) = who { <Person id seen={seen} /> } else { <text>"Nobody"</> }</>
+    }
+    for bound in [false, true] {
+        let (who, seen) = (sig(Some(1)), Log::default());
+        let mut h = show({ let seen = seen.clone(); move || if bound { oi_ui::element::component(Bound::props().who(who).seen(seen)) } else { oi_ui::element::component(Maybe::props().who(who).seen(seen)) } });
+        for to in [None, Some(2), None, None, Some(3), Some(4)] { who.set(to); h.wait(40.0); h.pixels(); }
+        assert_eq!(*seen.borrow(), [2, 4, 6, 8]);
+    }
+}
+
 /// What's still shown though it isn't wanted any more waits, and goes on if it's wanted again.
 #[test]
 fn effects_wait_while_something_else_is_on_its_way() {
@@ -394,6 +462,7 @@ fn effects_wait_while_something_else_is_on_its_way() {
     batch(|| { at.set(1); n.set(3) });
     assert_eq!(*seen.borrow(), [1, 2]);
     at.set(0);
+    h.wait(40.0);
     assert_eq!(*seen.borrow(), [1, 2, 3]);
 }
 #[test]
@@ -414,6 +483,7 @@ fn the_outer_condition_comes_first() {
     for to in [None, Some(Some(2)), Some(None), None, Some(Some(3))] { a.set(to); a.set(to); h.wait(40.0); }
     a.set(None);
     a.set(Some(Some(4)));
+    h.wait(40.0);
     assert_eq!(*seen.borrow(), [1, 2, 3, 4]);
 }
 

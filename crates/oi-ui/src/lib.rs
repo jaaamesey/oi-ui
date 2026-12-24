@@ -151,7 +151,7 @@ pub mod storage {
     use crate::native as host;
     #[cfg(target_family = "wasm")]
     use crate::web as host;
-    use crate::{Signal, Str, reactive::{effect, on_cleanup}};
+    use crate::{Signal, Str, reactive::{Scope, effect, on_cleanup}};
     use alloc::rc::Rc;
     use core::cell::Cell;
 
@@ -165,9 +165,10 @@ pub mod storage {
         // What was written last, and under which key: that of when it was written, which may have changed since.
         let (last, unsaved) = (Signal::new(None::<(Str, Str)>), Rc::new(Cell::new(false)));
         let put = { let unsaved = unsaved.clone(); move || if unsaved.take() && let Some((k, v)) = &*last.peek() { if *v == *default.peek() { forget(k) } else { save(k, v) } } };
-        { let put = put.clone(); effect(move || { last.it(); put() }) }
-        // Its effects don't run any more when it goes.
-        on_cleanup(put.clone());
+        // It's kept even while effects in here wait, as they do in an arm that `keep` has put away, and as it all goes.
+        let saver = Scope::outermost().map_or_else(Scope::new, |s| s.run(Scope::new));
+        { let put = put.clone(); saver.run(|| effect(move || { last.it(); put() })) }
+        { let put = put.clone(); on_cleanup(move || { put(); saver.dispose() }) }
         let value = Signal::derive(move || match &*last.it() {
             Some((k, v)) if *k == *key.it() => v.clone(),
             _ => load(&*key.it()).unwrap_or_else(|| (*default.peek()).clone()),

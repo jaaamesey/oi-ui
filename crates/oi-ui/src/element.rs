@@ -511,14 +511,15 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     { let hold = hold.clone(); on_cleanup(move || hold(false)) }
     push(Child::Slot(Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
         let k = key();
+        release();
         let keeps = || at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get())));
         let ahead = next.take().and_then(|a| { if a.key == k { return Some(a) } hold(false); if keeps() { put(&a.kids, true); kept.borrow_mut().push(a) } else { a.scope.dispose() } None });
         if shown.get().is_some_and(|s| s.0 == k) { return None }
         let again = ahead.or_else(|| { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) }.inspect(|a| put(&a.kids, false)));
         let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new);
-            // One that's kept goes on, though it isn't shown.
-            let (key, of) = (key.clone(), at.parent.clone());
-            scope.stays(Rc::new(move || key() == k || of.upgrade().is_some_and(|p| p.style.keep().is_some_and(Val::get))));
+            // One that's kept waits until it's shown again, as what the condition promises doesn't hold in there until then.
+            let key = key.clone();
+            scope.stays(Rc::new(move || key() == k));
             Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
         if shown.get().is_some() && at.parent.upgrade().is_some_and(|p| p.style.keep_old().is_some_and(Val::get)) {
             let mut failed = Vec::new();
@@ -534,7 +535,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             } else { old.dispose() }
         }
         shown.set(Some((k, scope)));
-        release();
         Some(kids)
     })))
 }
