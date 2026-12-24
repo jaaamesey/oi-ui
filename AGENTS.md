@@ -15,3 +15,4 @@
 - Components go in `crates/oi-ui-kit`, which may only use what `COMPONENTS.md` promises everyone. Their looks come from tokens, never from numbers that an app can't change.
 - `tools/compat` is what others wrote for older versions. Never edit it: if it breaks, fix the library.
 - The formatting is deliberate and dense; `cargo fmt` is off.
+- Answer questions as they come up, before going on with the work, even in the middle of it. Run anything long in the background, so that there's always room to answer.
