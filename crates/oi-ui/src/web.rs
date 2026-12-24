@@ -649,7 +649,7 @@ impl Host {
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
     fn sync(&mut self, t: f64) {
         let written = writes();
-        if written == self.synced.1 { return }
+        if written == self.synced.1 || self.stage.keeps() { return }
         self.synced = (t, written, self.stage.focused().map(|f| f.id));
         self.sync_mirror();
         self.sync_focus();

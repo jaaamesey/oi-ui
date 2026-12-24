@@ -283,7 +283,7 @@ props! { {
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
     edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
     // Whether it's measured a bit at a time, and whether what's there stays until what takes its place is ready.
-    gradual: bool, keep_old: bool,
+    gradual: bool, keep_old: bool, deadline: Num,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
@@ -353,7 +353,7 @@ pub struct El {
     /// The same for `failed`.
     broken: OnceCell<Rc<El>>,
     /// How far measuring it is, if that may take more than one frame, and why it's `busy`.
-    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way. */ pub(crate) turn: Cell<u32>,
+    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way, and how far. */ pub(crate) turn: Cell<u32>,
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
@@ -426,7 +426,7 @@ impl El {
     pub(crate) fn is_hidden(self: &Rc<Self>) -> bool { self.is_covered() && self.is_ready() }
     /// The fallback, while it's what shows, or what says that something failed.
     pub(crate) fn cover(self: &Rc<Self>) -> Option<Rc<El>> {
-        if !self.is_covered() { return None }
+        if !self.is_covered() || self.keeps() { return None }
         let (of, build): (_, Box<dyn FnOnce()>) = if self.suspended() > 1.0 { (&self.broken, { let (el, f) = (Rc::downgrade(self), self.style.failed()?); Box::new(move || f.place(el)) }) }
             else { (&self.cover, { let f = self.style.fallback()?; Box::new(move || f.place()) }) };
         Some(of.get_or_init(|| {
@@ -510,6 +510,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             holds(false)
         }
         if let Some((of, old)) = shown.take() {
+            if let Some(p) = at.parent.upgrade() && let Some(s) = &p.slow && !p.style.keep_old().is_some_and(|k| untrack(|| k.get())) { s.swapped.set(true) }
             if let Some(was) = was && at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get()))) {
                 put(was, true);
                 kept.borrow_mut().push(Arm { key: of, scope: old, kids: was.clone() })

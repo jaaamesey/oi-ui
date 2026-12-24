@@ -5,17 +5,32 @@
 //! layout of its own: the graph remembers every size that has been solved, so solving them one by one ahead of the
 //! frame leaves it with little to do. What changes later only has what depends on it solved again, in the same way.
 //!
-//! Something that changes in every frame, like a width that's animated, could undo all of that before it's ever done. So
-//! when most of what a frame did had been done before, the next one has twice as long. It gets there in the end, if need
-//! be all in one go as without this, and stays that way until nothing changes for a frame.
+//! What changes all the time mustn't keep it from ever being done, which four things see to:
 //!
+//! - It's measured for the room there was at the start, however that changes meanwhile. Once done it shows, a little out
+//!   of date if need be, and then goes again for what room there is now. So a window that's being resized, or a width
+//!   that's animated, never has it start over.
+//! - The one that has waited longest goes first, and gets a slice of the frame whatever else that was spent on.
+//! - Anything else it reads can still undo what was done. Once it has waited for its `deadline`, and half of all that time or
+//!   more was spent in vain, the rest is done in one go. If less than half always is in vain it gets there by itself.
+//!   Either way it takes no more than twice the time it needs, or its `deadline`, before that.
+//! - More rows can come in than fit in a slice, which is all new work. So past the `deadline` its slices grow.
+//!
+//! What was there stays in the meantime. The `fallback` is for the first time, and for when an `if` or `match` right
+//! inside shows something else, which the old picture would be wrong about rather than late.
 //! Until then the container is as large as it last was, or as its `fallback`.
-use crate::{element::{Child, Content, El}, layout::Slot, morph::Picture, reactive::Signal, scroll};
+use crate::{element::{Child, Content, El}, layout::Slot, morph::Picture, reactive::{Signal, untrack}, scroll};
 use alloc::{rc::{Rc, Weak}, vec::Vec};
 use core::cell::{Cell, RefCell};
 
 /// Milliseconds of a frame this may take.
 const SLICE: f64 = 8.0;
+/// Milliseconds after which something that keeps changing is done in one go, unless `deadline` says otherwise.
+const PATIENCE: f64 = 500.0;
+/// How much longer its slices get for every millisecond past that, if it changed at all: more may come in than fits in one.
+const MORE: f64 = 1.0 / 32.0;
+/// Milliseconds before `busy` says that what still shows is out of date. A spinner for less than that only flickers.
+const QUIET: f64 = 200.0;
 
 /// How far along it is: nothing is known for sure, how wide everything wants to be is, or all of it.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -27,18 +42,38 @@ pub(crate) struct Slow {
     pub known: Cell<Option<(f32, f32)>>,
     /// What it last looked like.
     pub old: RefCell<Option<Picture>>,
+    /// The width inside and the one it offers, as they were when this began.
+    pub room: Signal<Option<(f32, f32)>>,
+    /// Whether that's settled for this time.
+    fixed: Cell<bool>,
+    /// Whether something else is inside now, so that the old picture is wrong. And whether that has to go.
+    pub swapped: Cell<bool>, pub wrong: Signal<bool>,
     listed: Cell<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
-    done: Cell<f64>,
-    /// How long it has in a frame, and the one it was last seen to in. What that did, and how much of it over again.
-    slice: Cell<f64>, frame: Cell<f64>, did: Cell<(u32, u32)>,
-    /// Which wait this is, or 0 while there's nothing to do.
-    turn: Cell<u32>,
+    done: Cell<u32>,
+    /// Which wait this is, or 0 while there's nothing to do, and when it began.
+    turn: Cell<u32>, since: Cell<f64>,
+    /// What it has spent, and how much of that was for nothing. What each element took, to know that when it's gone.
+    spent: Cell<f64>, vain: Cell<f64>, took: RefCell<Vec<(Weak<El>, f64)>>,
+    warned: Cell<bool>,
 }
-impl Slow { pub fn new() -> Self { Slow { phase: Signal::new(Phase::Unknown), known: Cell::new(None), old: RefCell::default(), listed: Cell::new(false), done: Cell::new(0.0), slice: Cell::new(SLICE), frame: Cell::new(0.0), did: Cell::new((0, 0)), turn: Cell::new(0) } } }
+impl Slow {
+    pub fn new() -> Self {
+        Slow {
+            phase: Signal::new(Phase::Unknown), known: Cell::new(None), old: RefCell::default(), room: Signal::new(None), fixed: Cell::new(false), swapped: Cell::new(false), wrong: Signal::new(false),
+            listed: Cell::new(false), done: Cell::new(0), turn: Cell::new(0), since: Cell::new(0.0), spent: Cell::new(0.0), vain: Cell::new(0.0), took: RefCell::default(), warned: Cell::new(false),
+        }
+    }
+    /// Whether it has been at this for too long, mostly for nothing.
+    fn is_stuck(&self, waited: f64) -> bool {
+        if waited < 0.0 { return false }
+        self.took.borrow_mut().retain(|(e, ms)| { let there = e.upgrade().is_some_and(|e| e.scope.is_live()); if !there { self.vain.set(self.vain.get() + ms) } there });
+        self.vain.get() * 2.0 >= self.spent.get() && self.vain.get() > 0.0
+    }
+}
 
 #[derive(Default)]
-struct All { list: Vec<Weak<El>>, /** Whether one was added since they were last gone through. */ fresh: bool, /** When this frame started, and when there's no more time in it. */ began: f64, until: f64, /** How many waits there have been. */ turns: u32, /** Without a clock, every element takes as long. */ steps: Option<f64> }
+struct All { list: Vec<Weak<El>>, /** Whether one was added since they were last gone through. */ fresh: bool, /** When this frame is, which one, and when there's no more time in it, from when it first gets here. */ now: f64, frame: u32, until: Option<f64>, /** Whether this is for something that happened between frames. */ between: bool, /** How many waits there have been. */ turns: u32, /** Without a clock, every element takes as long. */ steps: Option<f64> }
 crate::local!(static ALL: RefCell<All> = RefCell::new(All::default()));
 fn all<R>(f: impl FnOnce(&mut All) -> R) -> R { ALL.with(|a| f(&mut a.borrow_mut())) }
 
@@ -56,12 +91,15 @@ pub(crate) fn count() { all(|a| a.steps = Some(0.0)) }
 pub(crate) fn forget() { drop(all(|a| core::mem::take(&mut a.list))) }
 
 /// A new frame has time for more.
-pub(crate) fn begin() { let now = clock(); all(|a| (a.began, a.until) = (now, now + SLICE)) }
-fn spent() -> bool { let now = clock(); all(|a| now >= a.until) }
-/// One more is done. Whether there's time for another.
-fn step() -> bool { all(|a| if let Some(s) = &mut a.steps { *s += SLICE / 160.0 }); !spent() }
+pub(crate) fn begin(now: f64) { all(|a| (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false)) }
+/// Something happened between frames, and what it changes a little has to be there for the next: a press lands on what's
+/// under it. What isn't done waits for the frame, or each of a hundred moves of a mouse would take a slice.
+pub(crate) fn between(now: f64) { begin(now); all(|a| a.between = true) }
+fn spent() -> bool { let now = clock(); all(|a| a.until.is_some_and(|u| now >= u)) }
 
 impl El {
+    /// Whether its last picture shows, while it's being measured again.
+    pub(crate) fn keeps(self: &Rc<Self>) -> bool { !self.is_ready() && self.slow.as_ref().is_some_and(|s| !*s.wrong.it() && s.old.borrow().is_some()) }
     /// Whether everything in here has its size, or gets that as usual. One that doesn't is seen to from the next frame on.
     pub(crate) fn is_ready(self: &Rc<Self>) -> bool {
         let Some(s) = &self.slow else { return true };
@@ -70,26 +108,54 @@ impl El {
     }
 }
 
+/// Those that matter to what's in `root`, the one that has waited longest first.
+fn seen_to(root: &Rc<El>) -> Vec<Rc<El>> {
+    // Asked from the outside in, as whatever it's in may be what has changed.
+    let mut list: Vec<_> = all(|a| a.list.clone()).iter().filter_map(Weak::upgrade).filter(|e| e.is_kept_up() && scroll::is_in(e, root)).collect();
+    list.sort_by(|a, b| { let since = |e: &Rc<El>| { let s = e.slow.as_ref().unwrap(); if s.turn.get() == 0 { f64::INFINITY } else { s.since.get() } }; since(a).total_cmp(&since(b)) });
+    list
+}
+/// Whether it's laid out for other room than there is.
+fn is_behind(el: &Rc<El>, s: &Slow) -> bool { untrack(|| *s.room.peek() != Some(el.free_room())) }
+
 /// Goes on with all that aren't done, and with those where something has changed.
 pub(crate) fn run(root: &Rc<El>) {
-    let list = all(|a| { a.fresh = false; a.list.retain(|e| e.upgrade().is_some_and(|e| e.scope.is_live())); a.list.clone() });
-    for el in list.iter().filter_map(Weak::upgrade) {
-        // Asked from the outside in, as whatever it's in may be what has changed.
-        if !el.is_kept_up() || !scroll::is_in(&el, root) { continue }
+    all(|a| { a.fresh = false; a.list.retain(|e| e.upgrade().is_some_and(|e| e.scope.is_live())) });
+    for el in seen_to(root) {
         let s = el.slow.as_ref().unwrap();
-        let (was, frame) = (*s.phase.peek(), all(|a| a.began));
-        if was == Phase::Done {
-            if s.done.get() == frame { continue }
-            if !stale(&el, Slot::solved) && !stale(&el, Slot::measured) { s.slice.set(SLICE); s.turn.set(0); continue }
+        let (was, (now, frame, between)) = (*s.phase.peek(), all(|a| (a.now, a.frame, a.between)));
+        if between && was != Phase::Done { continue }
+        if was == Phase::Done && (s.done.get() == frame || !is_behind(&el, s) && !stale(&el, Slot::solved) && !stale(&el, Slot::measured)) { continue }
+        if s.turn.get() == 0 {
+            s.turn.set(all(|a| { a.turns += 1; a.turns }));
+            s.since.set(now);
+            s.fixed.set(false);
         }
-        if s.turn.get() == 0 { s.turn.set(all(|a| { a.turns += 1; a.turns })); s.did.set((0, 0)) }
-        if s.frame.replace(frame) != frame { let (all, over) = s.did.replace((0, 0)); if over * 2 > all { s.slice.set(s.slice.get() * 2.0) } }
-        all(|a| a.until = frame + s.slice.get());
-        if solve(&el, Slot::measured, s) {
+        let waited = now - s.since.get() - el.style.deadline().map_or(PATIENCE, |d| untrack(|| d.get()).0 as f64);
+        let slice = clock() + SLICE + if s.vain.get() > 0.0 { waited.max(0.0) * MORE } else { 0.0 };
+        all(|a| { a.until.get_or_insert(slice); });
+        let stuck = s.is_stuck(waited);
+        // The others get what's left of it.
+        let until = stuck.then(|| all(|a| a.until.replace(f64::INFINITY)));
+        if stuck && !s.warned.replace(true) {
+            crate::reactive::warn(alloc::format!("`gradual` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.", el.id))
+        }
+        let done = solve(&el, Slot::measured, s) && {
             if was == Phase::Unknown { s.phase.sync(Phase::Widths) }
-            if solve(&el, Slot::solved, s) { s.phase.sync(Phase::Done); s.done.set(frame); continue }
-        }
-        if was == Phase::Done { s.phase.sync(Phase::Unknown) }
+            if !s.fixed.replace(true) { s.room.sync(untrack(|| Some(el.free_room()))) }
+            solve(&el, Slot::solved, s)
+        };
+        if let Some(u) = until { all(|a| a.until = u) }
+        if done {
+            s.phase.sync(Phase::Done);
+            s.done.set(frame);
+            s.turn.set(0);
+            s.spent.set(0.0);
+            s.vain.set(0.0);
+            s.took.take();
+            s.swapped.set(false);
+        } else if was == Phase::Done { s.phase.sync(Phase::Unknown) }
+        s.wrong.sync(s.swapped.get());
     }
 }
 fn stale(el: &El, slot: Slot) -> bool { el.slots.get(slot).is_none_or(|id| Signal::<f32>::from_id(id).is_stale()) }
@@ -97,25 +163,37 @@ fn stale(el: &El, slot: Slot) -> bool { el.slots.get(slot).is_none_or(|id| Signa
 fn solve(el: &Rc<El>, slot: Slot, s: &Slow) -> bool {
     if !stale(el, slot) { return true }
     if spent() { return false }
+    let from = clock();
+    let kids = el.children();
+    // Building them is part of it, but what they take themselves isn't.
+    let mut took = clock() - from;
     // One of its own sees to itself.
-    for k in el.children().0.iter().filter(|k| k.slow.is_none()) { if !solve(k, slot, s) { return false } }
+    for k in kids.0.iter().filter(|k| k.slow.is_none()) { if !solve(k, slot, s) { s.spent.set(s.spent.get() + took); return false } }
+    let from = clock();
     let last = matches!(slot, Slot::solved);
     if last { el.solved() } else { el.measured() };
-    let (turn, (all, over)) = (s.turn.get() * 2 + last as u32, s.did.get());
-    s.did.set((all + 1, over + (el.turn.get() >= turn) as u32));
-    el.turn.set(turn);
-    step()
+    all(|a| if let Some(n) = &mut a.steps { *n += SLICE / 160.0 });
+    took += clock() - from;
+    s.spent.set(s.spent.get() + took);
+    // Whether it was done before, this time round.
+    let (turn, bit) = (s.turn.get() << 2, 1 + last as u32);
+    let was = el.turn.get();
+    if was & !3 == turn && was & bit != 0 { s.vain.set(s.vain.get() + took) } else { s.took.borrow_mut().push((Rc::downgrade(el), took)) }
+    el.turn.set(if was & !3 == turn { was | bit } else { turn | bit });
+    !spent() || !stale(el, slot)
 }
 /// Whether some of them aren't done, and so another frame is needed.
-pub(crate) fn waits() -> bool { let list = all(|a| a.list.clone()); list.iter().filter_map(Weak::upgrade).any(|e| e.is_kept_up() && *e.slow.as_ref().unwrap().phase.peek() != Phase::Done) }
+pub(crate) fn waits(root: &Rc<El>) -> bool { seen_to(root).iter().any(|e| { let s = e.slow.as_ref().unwrap(); *s.phase.peek() != Phase::Done || is_behind(e, s) }) }
+/// Whether the last picture of any still shows. What a screen reader was told stays with it, or it'd lose its place.
+pub(crate) fn keeps(root: &Rc<El>) -> bool { untrack(|| seen_to(root).iter().any(|e| e.keeps())) }
 /// Whether there's one that hasn't had a go in this frame, and time for it.
 pub(crate) fn again() -> bool { all(|a| a.fresh) && !spent() }
 
 // What `busy` is told, once it's safe to write.
 crate::local!(static TOLD: RefCell<Vec<Weak<El>>> = RefCell::default());
-/// Why a container waits: it shows something else instead, or what it shows is out of date.
+/// Why a container waits: it shows something else instead, what it shows is out of date, or it's being measured.
 #[derive(Clone, Copy)]
-pub(crate) enum Why { Hidden = 1, Old = 2 }
+pub(crate) enum Why { Hidden = 1, Old = 2, Slow = 4 }
 impl El {
     pub(crate) fn waits_for(self: &Rc<Self>, why: Why, on: bool) {
         if self.style.busy().is_none() { return }
@@ -125,7 +203,15 @@ impl El {
     }
 }
 pub(crate) fn tell() {
-    for e in TOLD.with(|t| t.take()).iter().filter_map(Weak::upgrade) { if e.scope.is_live() && let Some(b) = e.style.busy() { b.sync(e.why.get() != 0) } }
+    let now = all(|a| a.now);
+    for e in TOLD.with(|t| t.take()).iter().filter_map(Weak::upgrade) {
+        if !e.scope.is_live() { continue }
+        let Some(b) = e.style.busy() else { continue };
+        let why = e.why.get();
+        // There's another frame soon, as it isn't done.
+        let early = why == Why::Slow as u8 && e.slow.as_ref().is_some_and(|s| now - s.since.get() < QUIET);
+        if early { TOLD.with(|t| t.borrow_mut().push(Rc::downgrade(&e))) } else { b.sync(why != 0) }
+    }
 }
 
 // What isn't there yet, for `suspended` in `layout.rs`.

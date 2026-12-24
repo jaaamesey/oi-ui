@@ -243,8 +243,9 @@ impl El {
     pub(crate) fn size(self: &Rc<Self>, a: Axis) -> f32 { if a == X { self.w() } else { self.h() } }
 
     /// Whether anything in here can't be shown yet. Asks only what text says, never how big anything is.
-    fn waits(self: &Rc<Self>) -> bool {
-        if !self.is_ready() { return true }
+    /// `gradual` says whether one that isn't measured counts. It doesn't for what's still to go in: only what's in is measured.
+    fn waits(self: &Rc<Self>, gradual: bool) -> bool {
+        if !self.is_ready() { return gradual }
         val(self.style.waiting(), false) | match self.kind {
             Kind::Input if self.style.value().is_none_or(|v| v.it().is_empty()) => shape(&val(self.style.placeholder(), "".into()), self.text_style()).pending,
             Kind::Text | Kind::Input => self.shaped().pending,
@@ -255,17 +256,17 @@ impl El {
                 fn late(c: &Child) -> bool { match c { Child::Late => true, Child::Slot(s) => s.it().iter().any(late), Child::Rows(r) => r.built().iter().any(late), Child::El(_) | Child::Fails(..) => false } }
                 let kids = self.children();
                 let ask = kids.0.iter().filter(|k| k.kind != Kind::Img || k.style.fallback().is_none());
-                let any = ask.fold(false, |any, k| k.holds_up() | any);
+                let any = ask.fold(false, |any, k| k.holds_up(gradual) | any);
                 any || matches!(self.content(), Content::Live(c) if c.iter().any(late))
             }
         }
     }
     /// Whether what's around it has to wait for this, rather than this showing something else meanwhile.
-    fn holds_up(self: &Rc<Self>) -> bool { self.waits() && self.style.fallback().is_none() && !self.has_failed() }
+    fn holds_up(self: &Rc<Self>, gradual: bool) -> bool { self.waits(gradual) && self.style.fallback().is_none() && !self.has_failed() }
     /// Whether something that's about to go in here still waits. How long measuring it takes is only known once it's in.
     pub(crate) fn any_waits(kids: &[Child]) -> bool {
         kids.iter().fold(false, |any, c| match c {
-            Child::Late => true, Child::El(e) => e.slow.is_none() && (e.kind != Kind::Img || e.style.fallback().is_none()) && e.holds_up(),
+            Child::Late => true, Child::El(e) => (e.kind != Kind::Img || e.style.fallback().is_none()) && e.holds_up(false),
             Child::Slot(s) => Self::any_waits(&s.it()), Child::Rows(r) => r.built().iter().any(|c| Self::any_waits(core::slice::from_ref(c))), Child::Fails(..) => false,
         } | any)
     }
@@ -273,9 +274,12 @@ impl El {
     /// when it's another page that shows: see `late`.
     /// A picture's own fallback is only about that picture, so it comes back for the next one.
     fn compute_suspended(self: &Rc<Self>) -> f32 {
-        let now = if self.kind == Kind::Img { self.waits() as u8 as f32 } else if !self.is_ready() { 1.0 } else if self.has_failed() { 2.0 } else if self.style.fallback().is_none() { 0.0 }
-            else if self.settled.get() { self.has_late() as u8 as f32 } else { let waits = self.waits(); self.settled.set(!waits); waits as u8 as f32 };
-        self.waits_for(Why::Hidden, now > 0.0);
+        let now = if self.kind == Kind::Img { self.waits(true) as u8 as f32 } else if !self.is_ready() { 1.0 } else if self.has_failed() { 2.0 } else if self.style.fallback().is_none() { 0.0 }
+            else if self.settled.get() { self.has_late() as u8 as f32 } else { let waits = self.waits(true); self.settled.set(!waits); waits as u8 as f32 };
+        // What it was still shows while it's only being measured, unless there's something else in it now.
+        let late = self.keeps();
+        self.waits_for(Why::Slow, late);
+        self.waits_for(Why::Hidden, now > 0.0 && !late);
         now
     }
 
@@ -405,7 +409,11 @@ impl El {
             Len::Fit => !main && self.stretches(a, &p) && p.definite(a),
         }
     }
-    fn compute_offer_w(self: &Rc<Self>) -> f32 {
+    /// The width inside, and what it offers. One that's `gradual` has those stay as they are until it's done: see `slow.rs`.
+    pub(crate) fn free_room(self: &Rc<Self>) -> (f32, f32) { ((self.w() - self.pad_x()).max(0.0), self.free_w()) }
+    fn held(&self) -> Option<(f32, f32)> { *self.slow.as_ref()?.room.it() }
+    fn compute_offer_w(self: &Rc<Self>) -> f32 { self.held().map_or_else(|| self.free_w(), |r| r.1) }
+    fn free_w(self: &Rc<Self>) -> f32 {
         let outer = match self.parent.upgrade() {
             Some(_) if let Some(w) = self.styled(X) => w,
             Some(_) if self.layer => self.limit(X, Live::w() - if self.style.at().is_some() { 2.0 * self.margin(X) } else { 0.0 }),
@@ -483,7 +491,7 @@ impl El {
     fn fits(&self) -> Fit { val(self.style.fit(), Fit::Cover) }
     pub(crate) fn icon_size(&self) -> f32 { val(self.style.size(), Num(5.0)).0 * Window::unit() }
 
-    pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { (self.w() - self.pad_x()).max(0.0) }
+    pub(crate) fn inner_w(self: &Rc<Self>) -> f32 { self.held().map_or_else(|| (self.w() - self.pad_x()).max(0.0), |r| r.0) }
     fn inner_h(self: &Rc<Self>) -> f32 { (self.h() - self.pad_y()).max(0.0) }
 
     fn compute_w(self: &Rc<Self>) -> f32 {

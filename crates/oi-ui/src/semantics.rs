@@ -93,7 +93,7 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: View, out: &mut Vec<N
         say(role);
         if role.is_whole() { return }
     }
-    if let Some(c) = el.cover() { return visit(stage, &c, at, view, out) }
+    if el.is_covered() { return if let Some(c) = el.cover() { visit(stage, &c, at, view, out) } }
     // Where this element's own corner would be if what's in it hadn't moved.
     let (left, top) = (at.0 - offset(el, X), at.1 - offset(el, Y));
     let (kids, placed) = (el.children().0, el.positions());

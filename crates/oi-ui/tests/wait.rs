@@ -1,6 +1,6 @@
 //! What shows while something isn't there yet, whether that's data, an answer that never comes, or its size.
 #![cfg(feature = "headless")]
-use oi_ui::{font, headless::Harness, prelude::*, task, window::Window};
+use oi_ui::{font, headless::Harness, prelude::*, stage::Event, task, window::Window};
 use std::{cell::RefCell, rc::Rc};
 
 fn show(app: impl FnOnce() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, font::ENGLISH, |_| app()) }
@@ -189,10 +189,11 @@ fn little_shows_at_once() {
 
 #[test]
 fn much_takes_a_few_frames_and_is_as_it_would_have_been() {
-    let (of, tail, busy) = state(400);
-    let mut h = report(of, tail, busy, false);
-    // It was given some while the fonts came.
-    of.set(900);
+    let (of, tail, busy) = state(900);
+    let on = oi_ui::reactive::root(|| Signal::new(false));
+    ui! { Later(on: bool, of: usize, tail: Str, busy: bool) = <v>if on { <Below of tail busy keep=false /> }</> }
+    let mut h = full(move || oi_ui::element::component(Later::props().on(on).of(of).tail(tail).busy(busy)));
+    on.set(true);
     h.wait(16.0);
     assert_eq!((has(&h, &["line 1", "One moment", "after"]), *busy.peek()), (vec![false, true, true], true));
     let took = frames(&mut h, "line 1");
@@ -221,8 +222,10 @@ fn what_it_was_can_stay_meanwhile() {
     frames(&mut h, "line 1");
     let before = h.pixels().2;
     h.resize(390.0, 300.0);
-    of.set(901);
+    of.set(6000);
     h.wait(16.0);
+    assert!(!*busy.peek(), "nothing flickers for what's done soon");
+    h.wait(300.0);
     assert!(*busy.peek());
     let (w, _, now) = h.pixels();
     let line = |p: &[u8], w: usize| p[w * 4 * 5..w * 4 * 6 - 200].to_vec();
@@ -243,24 +246,110 @@ fn without_a_fallback_the_one_around_it_waits() {
     assert_eq!(has(&h, &["Outer", "line 1"]), [false, true]);
 }
 
-/// What changes all the time gets there too, and doesn't come and go.
+/// The room it's in changing all the time doesn't have it start over. Every one it finishes shows.
 #[test]
-fn it_shows_even_if_it_never_stops_changing() {
-    ui! {
-        Moving(w: f32, busy: bool) = <v w={w}><v gradual busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></>
-        // One that's different while it waits, and so has to be measured again whenever it's done.
-        Odd(tail: Str, busy: bool) = <v gradual busy={busy} w={if busy { 50.0f32 } else { 60.0 }} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
-    }
+fn it_keeps_up_with_a_width_that_never_stops_changing() {
+    ui! { Moving(w: f32, busy: bool) = <v w={w}><v gradual busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></> }
     let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
     let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy)));
-    let seen: Vec<bool> = (0..60).map(|i| { w.set(60.0 + (i % 20) as f32); h.wait(16.0); h.find("line 1").is_some() }).collect();
-    let first = seen.iter().position(|s| !s).and_then(|gone| Some(gone + seen[gone..].iter().position(|s| *s)?)).expect("it's gone for a while, and comes back");
-    assert!(first < 20 && seen[first + 1..].iter().all(|s| *s), "{seen:?}");
-    let (tail, busy) = oi_ui::reactive::root(|| (Signal::new(Str::from("")), Signal::new(false)));
-    let mut h = full(move || oi_ui::element::component(Odd::props().tail(tail).busy(busy)));
-    h.wait(500.0);
-    tail.set("!".into());
+    frames(&mut h, "line 1");
+    let mut seen = Vec::new();
+    for i in 0..60 { w.set(60.0 + (i % 20) as f32); h.wait(16.0); assert!(h.find("One moment").is_none()); if h.find("line 1").is_some() { seen.push(h.get("line 1").rect.w) } }
+    assert!(seen.len() >= 5, "{seen:?}");
+    assert!(!oi_ui::reactive::warnings().iter().any(|w| w.contains("gradual")));
+    // And it ends up as wide as there's room for.
     h.wait(1000.0);
-    let seen: Vec<bool> = (0..30).map(|_| { h.wait(16.0); h.find("line 1").is_some() }).collect();
-    assert!(seen.iter().all(|s| *s), "{seen:?}");
+    assert!(!*busy.peek() && !h.stage.is_dirty());
+    assert_eq!(h.get("line 1").rect.w, h.get("line 2").rect.w);
+}
+
+ui! {
+    Words(tail: Str, deadline: f32 = 500) = <v gradual deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
+    // None of it's what it was before.
+    Others(of: Vec<usize>) = <v gradual fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
+}
+/// What it says changing in every frame does, so at some point that's done in one go.
+#[test]
+fn what_undoes_it_in_every_frame_meets_a_deadline() {
+    let after = |deadline: f32| {
+        let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
+        let mut h = full(move || oi_ui::element::component(Words::props().tail(tail).deadline(deadline)));
+        (0..60).position(|i| { tail.set(i.to_string().into()); h.wait(16.0); h.find("One moment").is_none() && h.find(&format!("line 1{i} has some words in it that may wrap")).is_some() })
+    };
+    let (soon, usual) = (after(100.0).unwrap(), after(500.0).unwrap());
+    assert!((5..12).contains(&soon) && (28..40).contains(&usual), "{soon} {usual}");
+    assert_eq!(after(f32::INFINITY), None);
+    assert!(oi_ui::reactive::warnings().iter().any(|w| w.contains("`gradual`")));
+}
+
+/// So does its rows being other ones each time, which nothing remembers having measured.
+#[test]
+fn what_is_made_anew_in_every_frame_meets_it_too() {
+    let of = oi_ui::reactive::root(|| Signal::new(Vec::new()));
+    let mut h = full(move || oi_ui::element::component(Others::props().of(of)));
+    assert!((1..80).any(|i| { of.set((i * 1000..i * 1000 + 900).collect()); h.wait(16.0); h.find(&format!("line {} has some words", i * 1000 + 1)).is_some() }));
+}
+
+/// Two at once both get there, even if the first is never done for long.
+#[test]
+fn one_does_not_keep_another_from_its_turn() {
+    ui! { Both(tail: Str) = <v><Words tail /><v gradual fallback={<text>"Second"</>}>for i in 0..400 eager { <text>"other {i}"</> }</></> }
+    let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
+    let mut h = full(move || oi_ui::element::component(Both::props().tail(tail)));
+    assert!((0..120).any(|i| { tail.set(i.to_string().into()); h.wait(16.0); h.find("other 1").is_some() }));
+}
+
+/// Something else inside, which the last picture would be wrong about.
+#[test]
+fn another_thing_inside_brings_the_fallback_back() {
+    ui! { Tabs(at: i32, keep: bool, busy: bool) = <v gradual keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>match at { 0 => <text>"Home"</>, _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    for keep in [false, true] {
+        let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
+        let mut h = full(move || oi_ui::element::component(Tabs::props().at(at).keep(keep).busy(busy)));
+        h.get("Home");
+        at.set(1);
+        h.wait(16.0);
+        // Straight away if it's gone, but only once that takes a while if the old one's there.
+        assert_eq!((h.find("One moment").is_some(), *busy.peek()), (!keep, !keep));
+        frames(&mut h, "line 1");
+        assert!(!*busy.peek());
+    }
+}
+
+/// More rows than fit in a frame, in every frame.
+#[test]
+fn what_grows_faster_than_it_is_measured_shows_too() {
+    let of = oi_ui::reactive::root(|| Signal::new(vec![0]));
+    let mut h = full(move || oi_ui::element::component(Others::props().of(of)));
+    assert!((1..200).any(|i| { of.set((0..i * 100).collect()); h.wait(16.0); i > 20 && h.find("line 1 has some words").is_some() }));
+}
+
+/// The old page doesn't wait for the size of the next one, as nothing's measured before it's in.
+#[test]
+fn a_page_with_something_gradual_in_it_takes_over() {
+    ui! { Go(at: i32) = <v keepOld>match at { 0 => <text>"Home"</>, _ => <v><v gradual>for i in 0..900 eager { <text>"line {i}"</> }</></> }</> }
+    let at = oi_ui::reactive::root(|| Signal::new(0));
+    let mut h = full(move || oi_ui::element::component(Go::props().at(at)));
+    at.set(1);
+    h.wait(16.0);
+    frames(&mut h, "line 1");
+    h.wait(16.0);
+    assert!(h.find("Home").is_none() && !h.stage.is_dirty());
+}
+
+/// Presses that come between two frames all count, even if each changes what's inside.
+#[test]
+fn presses_between_frames_land() {
+    ui! { Count(n: i32) = <v gradual fallback={<text>"One moment"</>}><v role=button label="More" w=20 h=10 onClick={|| n += 1} /><text>"{n} so far"</></> }
+    let n = oi_ui::reactive::root(|| Signal::new(0));
+    let mut h = full(move || oi_ui::element::component(Count::props().n(n)));
+    // A frame that takes all the time there is.
+    h.wait(1000.0);
+    let r = h.get("More").rect;
+    let (x, y) = (r.x + 5.0, r.y + 5.0);
+    for _ in 0..3 {
+        h.send(Event::Down { id: 1, x, y, touch: false, shift: false });
+        h.send(Event::Up { id: 1, x, y, touch: false });
+    }
+    assert_eq!(*n.peek(), 3);
 }

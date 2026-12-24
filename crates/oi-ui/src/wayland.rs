@@ -304,7 +304,7 @@ impl Shown {
     /// Brings the desktop in line with the interface.
     fn tell(&mut self, stage: &Stage) {
         let written = writes();
-        if written == self.told { return }
+        if written == self.told || stage.keeps() { return }
         self.told = written;
         let cursor = stage.cursor();
         if cursor != self.cursor {

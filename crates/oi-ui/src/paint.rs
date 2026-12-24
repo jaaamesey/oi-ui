@@ -438,7 +438,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert { w.out.hits.push(Hit { el: el.clone(), rect, clip: w.clip.rect }) }
     if el.is_covered() {
-        if let Some(s) = &el.slow && !el.is_ready() && val(el.style.keep_old(), false) && let Some(p) = &*s.old.borrow() { return morph::redraw(p, w, rect) }
+        if el.keeps() && let Some(s) = &el.slow && let Some(p) = &*s.old.borrow() { return morph::redraw(p, w, rect) }
         if let Some(c) = el.cover() { visit(&c, w) }
         return
     }
@@ -464,7 +464,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect) {
     if el.has_acts() && s.on().is_none() { let at = (w.x - dx, w.y - dy); morph::leaving(el, Walk { clip, ..w.also() }, at) }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() { push(&mut w, el.id | 1 << 31, Rc::new(bars)) }
-    if let Some(s) = &el.slow && val(el.style.keep_old(), false) { *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect)) }
+    if let Some(s) = &el.slow { *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect)) }
 }
 
 /// The children of a column or row that reach into the part between two corners, with some slack for shadows.

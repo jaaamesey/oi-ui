@@ -122,7 +122,7 @@ impl Stage {
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || crate::slow::waits() || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.frame.is_stale() || crate::task::woken() || clocks().now.has_subscribers() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.shown, &self.frame.peek()) }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
@@ -131,6 +131,8 @@ impl Stage {
         blink.into_iter().chain(alarm).chain(hold).chain(self.rolled.as_ref().map(|r| r.1 + ROLLED)).reduce(f64::min)
     }
 
+    /// Whether something still shows as it was, as it's being measured again.
+    pub(crate) fn keeps(&self) -> bool { crate::slow::keeps(&self.root) }
     /// Whether a finger is scrolling something, or it's still gliding.
     #[cfg(any(target_family = "wasm", feature = "headless"))]
     pub fn is_scrolling(&self) -> bool { self.fling.is_some() }
@@ -152,10 +154,10 @@ impl Stage {
 
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
-        crate::slow::begin();
-        self.scope.run(|| {
+                self.scope.run(|| {
             let now = self.now.max(now);
             self.now = now;
+            crate::slow::begin(now);
             let clock = clocks();
             if !catch_up(now) { clock.now.set(now) }
             let due: Vec<_> = clock.alarms.borrow_mut().extract_if(.., |a| a.0 <= now || !a.1.is_live()).collect();
@@ -359,6 +361,7 @@ impl Stage {
         self.now = self.now.max(now);
         // What this sets moving starts now, not at the last frame, which may be long ago.
         catch_up(self.now);
+        crate::slow::between(self.now);
         self.settle(false);
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
