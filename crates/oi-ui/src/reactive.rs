@@ -500,7 +500,6 @@ pub(crate) fn release() { rt(|r| { for id in core::mem::take(&mut r.held) { r.qu
 
 fn flush() {
     if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) { return }
-    release();
     let (mut ran, mut runs) = (0, alloc::collections::BTreeMap::new());
     while let Some((_, e)) = rt(|r| r.effects.pop_front()) {
         ran += 1;
@@ -594,6 +593,8 @@ impl Scope {
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) { rt(|r| r.node(self.0).rare().stays = Some(f)) }
     pub(crate) fn touched(self) -> bool { rt(|r| r.try_node(self.0).is_some_and(|n| n.touched)) }
     pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.0).is_some()) }
+    /// The one around everything, where nothing's ever held up. What's made there has to be disposed.
+    pub(crate) fn outermost() -> Option<Self> { rt(|r| { let mut at = r.owner?; while let Some(o) = r.node(at).owner() { at = o } Some(Scope(at)) }) }
     pub(crate) fn current() -> Option<Self> { rt(|r| r.owner).map(Scope) }
 }
 
@@ -747,6 +748,13 @@ impl<T: 'static> Signal<T> {
     pub(crate) fn is_stale(self) -> bool { rt(|r| r.node(self.id).state != State::Clean) }
     /// Runs `f` as part of whatever this belongs to.
     pub(crate) fn at_home<R>(self, f: impl FnOnce() -> R) -> R { match rt(|r| r.node(self.id).owner()) { Some(o) => Scope(o).run(f), None => f() } }
+    /// Whether anything reads this and has kept up with it. What's out of sight stays subscribed, but isn't worked out again.
+    pub(crate) fn is_followed(self) -> bool {
+        rt(|r| {
+            let Some(node) = r.nodes.get(self.id.ix) else { return false };
+            node.subs.0.iter().any(|s| r.nodes.get(s.ix).is_some_and(|n| n.is(*s) && n.state == State::Clean))
+        })
+    }
     pub(crate) fn has_subscribers(self) -> bool { rt(|r| !r.node(self.id).subs.is_empty()) }
 }
 

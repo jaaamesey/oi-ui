@@ -123,7 +123,7 @@ impl Stage {
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
 
     /// Whether anything on screen could differ from the last frame.
-    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.has_subscribers() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
+    pub fn is_dirty(&self) -> bool { self.fling.as_ref().is_some_and(|f| !f.held) || self.looks.is_stale() || crate::task::woken() || effects_waiting() || clocks().now.is_followed() || crate::slow::waits(&self.root) || !Rc::ptr_eq(&self.styled, &self.looks.peek()) }
     /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks().blink.has_subscribers().then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
