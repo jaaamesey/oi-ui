@@ -28,7 +28,7 @@ ui! {
 | `crates/oi-ui-kit` | components: buttons, switches, sliders, fields, menus, dialogs and more |
 | `examples/components` | all of them, with their tokens to play with |
 | `examples/todomvc` | TodoMVC, its tests, and the `agent` and `bench` binaries |
-| `examples/gameboy` | TodoMVC on a Game Boy Advance, drawn by its processor |
+| `examples/gameboy` | TodoMVC on a Game Boy Advance, drawn by its processor. [Try it in an emulator](https://jaaamesey.github.io/oi-ui/gameboy/) |
 | `examples/gallery` | image loading |
 | `examples/virtualisation` | a feed of 100,000 posts and a spreadsheet, scrolled hard |
 | `examples/repl` | the [browser REPL](examples/repl/README.md) |

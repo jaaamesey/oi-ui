@@ -63,10 +63,29 @@ jobs:
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with: { path: "~/.cargo/registry\ntarget", key: "repl-${{ hashFiles('Cargo.lock', 'tools/repl-kit/build.py') }}" }
 
+  # The ROM, and an emulator for the page it's on.
+  gameboy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rust-src
+      - uses: actions/cache/restore@v4
+        id: cache
+        with: { path: "~/.cargo/registry\ntarget", key: "gameboy-${{ hashFiles('Cargo.lock', 'examples/gameboy/web/*') }}", restore-keys: gameboy- }
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi mesa-vulkan-drivers
+      - run: git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk && ~/emsdk/emsdk install 7.0.5 && ~/emsdk/emsdk activate 7.0.5
+      - run: . ~/emsdk/emsdk_env.sh && examples/gameboy/web/build.sh
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with: { name: gameboy, path: dist/gameboy, if-no-files-found: error }
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with: { path: "~/.cargo/registry\ntarget", key: "gameboy-${{ hashFiles('Cargo.lock', 'examples/gameboy/web/*') }}" }
+
   # Apart from the deploy, because GitHub can take a moment to list what was just uploaded. Named after the attempt,
   # because the deploy refuses two of the same name, which running this again would make.
   site:
-    needs: [check, web, repl]
+    needs: [check, web, repl, gameboy]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs: { name: "site-${{ github.run_attempt }}" }
@@ -75,6 +94,8 @@ jobs:
         with: { name: github-pages }
       - uses: actions/download-artifact@v5
         with: { name: repl, path: site/repl }
+      - uses: actions/download-artifact@v5
+        with: { name: gameboy, path: site/gameboy }
       - run: tar -xf artifact.tar -C site
       - uses: actions/upload-pages-artifact@v4
         with: { name: "site-${{ github.run_attempt }}", path: site }

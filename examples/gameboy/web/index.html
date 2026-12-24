@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>TodoMVC on a Game Boy Advance · oi-ui</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg: #e9e8f0; --ink: #35324a; --key: #cbc8da; --down: #a9a5c0 }
+  @media (prefers-color-scheme: dark) { :root { --bg: #15141c; --ink: #c9c6da; --key: #2d2a3c; --down: #48445e } }
+  * { box-sizing: border-box }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; -webkit-text-size-adjust: none }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 16px; min-height: 100dvh;
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) }
+  canvas { image-rendering: pixelated; background: #000; border-radius: 4px; outline: none }
+  #keys { display: grid; width: min(100%, 420px); gap: 6px; grid-template-columns: repeat(6, 1fr); grid-auto-rows: 52px;
+    grid-template-areas: "l l . . r r" ". up . . . ." "left . right b . a" ". down . . . ." ". . sta sta . ." }
+  #keys button { border: 0; border-radius: 10px; background: var(--key); color: inherit; font: 600 14px system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent }
+  #keys button.down { background: var(--down) }
+  p { margin: 0; max-width: 60ch; text-align: center }
+  kbd { font: inherit; font-weight: 600; background: var(--key); border-radius: 4px; padding: 1px 6px }
+  a { color: inherit }
+  @media (hover: hover) and (pointer: fine) { #keys, #touch { display: none } }
+  @media not ((hover: hover) and (pointer: fine)) { #how { display: none } }
+</style>
+<canvas width="240" height="160" tabindex="0" role="img" aria-label="The screen of a Game Boy Advance showing a list of todos"></canvas>
+<div id="keys">
+  <button data-bit="9" style="grid-area: l">L</button><button data-bit="8" style="grid-area: r">R</button>
+  <button data-bit="6" style="grid-area: up" aria-label="Up">▲</button><button data-bit="5" style="grid-area: left" aria-label="Left">◀</button>
+  <button data-bit="4" style="grid-area: right" aria-label="Right">▶</button><button data-bit="7" style="grid-area: down" aria-label="Down">▼</button>
+  <button data-bit="1" style="grid-area: b">B</button><button data-bit="0" style="grid-area: a">A</button>
+  <button data-bit="3" style="grid-area: sta">Start</button>
+</div>
+<p id="how"><kbd>← ↑ ↓ →</kbd> pick a letter, <kbd>X</kbd> A: type or press, <kbd>Z</kbd> B: erase, <kbd>Enter</kbd> Start: add, <kbd>A</kbd> <kbd>S</kbd> L and R: go between things</p>
+<p id="touch">Pick a letter with the arrows and press A. Start adds the todo, B erases, L and R go between things.</p>
+<p id="note">The same TodoMVC as in the browser, in <a href="https://mgba.io">mGBA</a> (<a href="mgba-LICENSE.txt">MPL 2.0</a>, <a href="https://github.com/mgba-emu/mgba/tree/0.10.5">source</a>).</p>
+<p><a href="gameboy.gba" download>Download the ROM</a>. It hasn't been tried on a real console yet.</p>
+<script type="module">
+  import load from "./player.js";
+  const canvas = document.querySelector("canvas"), to = canvas.getContext("2d", { alpha: false }), SAVED = "oi-gameboy";
+  const [emulator, rom] = await Promise.all([load(), fetch("./gameboy.gba").then(r => { if (!r.ok) throw new Error(`gameboy.gba: ${r.status}`); return r.arrayBuffer() })]);
+  // Memory may move as it grows, so it's asked for each time.
+  const kept = () => emulator.HEAPU8.subarray(emulator._save(), emulator._save() + emulator._save_size());
+  try { kept().set(Uint8Array.from(atob(localStorage.getItem(SAVED) ?? ""), c => c.charCodeAt(0))) } catch { /* It starts empty. */ }
+  const at = emulator._malloc(rom.byteLength);
+  emulator.HEAPU8.set(new Uint8Array(rom), at);
+  if (!emulator._start(at, rom.byteLength)) throw new Error("the ROM doesn't start");
+  const save = () => { try { localStorage.setItem(SAVED, btoa(Array.from(kept(), c => String.fromCharCode(c)).join(""))) } catch { /* It just won't be there next time. */ } };
+  addEventListener("pagehide", save);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save() });
+
+  // Whole pixels of the screen for each of its own, as large as fits.
+  const fit = () => {
+    // With buttons on the screen, the words can go below the edge.
+    const keys = document.getElementById("keys").offsetHeight, all = [...document.body.children].filter(e => e !== canvas && e.offsetHeight).reduce((h, e) => h + e.offsetHeight + 16, 24);
+    const rest = keys ? keys + 40 : all;
+    const dots = devicePixelRatio, k = Math.max(1, Math.floor(Math.min((innerWidth - 24) * dots / 240, (innerHeight - rest) * dots / 160)));
+    canvas.style.width = `${240 * k / dots}px`; canvas.style.height = `${160 * k / dots}px`;
+  };
+  addEventListener("resize", fit); fit();
+
+  let held = 0;
+  // However short a press is, the console gets to see it.
+  let pressed = 0;
+  const press = (bit, down) => { if (down) { held |= 1 << bit; pressed |= 1 << bit } else held &= ~(1 << bit) };
+  const KEYS = { KeyX: 0, KeyZ: 1, Enter: 3, ArrowRight: 4, ArrowLeft: 5, ArrowUp: 6, ArrowDown: 7, KeyS: 8, KeyA: 9 };
+  for (const type of ["keydown", "keyup"]) addEventListener(type, e => {
+    if (!(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("a")) return;
+    e.preventDefault();
+    if (!e.repeat) press(KEYS[e.code], type === "keydown");
+  });
+  addEventListener("blur", () => held = 0);
+  for (const b of document.querySelectorAll("#keys button")) {
+    const set = down => { press(b.dataset.bit, down); b.classList.toggle("down", down) };
+    b.addEventListener("pointerdown", e => { e.preventDefault(); b.setPointerCapture(e.pointerId); set(true) });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(type, () => set(false));
+  }
+
+  // As fast as the console, whatever the screen's own rate. After a while away it goes on from where it was.
+  const FRAME = 1000 / 59.7275;
+  let last = performance.now(), due = 0;
+  const go = now => {
+    due = Math.min(due + now - last, FRAME * 4); last = now;
+    let at = 0;
+    while (due >= FRAME) { at = emulator._frame(held | pressed); pressed = 0; due -= FRAME }
+    if (at) to.putImageData(new ImageData(new Uint8ClampedArray(emulator.HEAPU8.buffer, at, 240 * 160 * 4).slice(), 240), 0, 0);
+    requestAnimationFrame(go)
+  };
+  requestAnimationFrame(go);
+</script>
+</html>
