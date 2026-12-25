@@ -2069,31 +2069,47 @@ pub struct Moved {
     pub y: f32,
 }
 impl Moved {
-    /// What scrolled furthest over the most of the screen, if anything did. What a transition moves can go by part of a pixel, and has to be drawn.
-    fn find(old: &[Cmd], new: &[Cmd], pixel: f64) -> Option<(Self, Clip)> {
+    /// What scrolled over the most of the screen, if anything did, what cuts it off, and around all that went along. What a transition moves
+    /// can go by part of a pixel, and has to be drawn.
+    fn find(old: &[Cmd], new: &[Cmd], pixel: f64) -> Option<(Self, Clip, Rect)> {
         let whole = |by: f32| {
             let n = by as f64 / pixel;
             (n - libm::round(n)).abs() < 1.0 / 512.0
         };
-        let before: BTreeMap<u32, &Cmd> = old.iter().map(|c| (c.id, c)).collect();
-        new.iter()
+        // Mostly the same things follow each other. Only what doesn't is looked up.
+        let (mut next, mut before) = (0, None);
+        let mut was = |id: u32| {
+            if old.get(next).is_none_or(|o| o.id != id) {
+                let before = before.get_or_insert_with(|| {
+                    old.iter()
+                        .enumerate()
+                        .map(|(i, c)| (c.id, i))
+                        .collect::<BTreeMap<_, _>>()
+                });
+                next = *before.get(&id)?
+            }
+            next += 1;
+            old.get(next - 1)
+        };
+        let went: SmallVec<[_; 32]> = new
+            .iter()
             .filter_map(|c| {
-                let o = before.get(&c.id)?;
+                let o = was(c.id)?;
                 let (x, y) = (c.x - o.x, c.y - o.y);
-                let scrolled =
-                    (x, y) != (0.0, 0.0) && whole(x) && whole(y) && Rc::ptr_eq(&c.items, &o.items) && c.clip == o.clip;
-                scrolled.then_some((
-                    c.bounds.area(),
-                    Moved {
-                        area: c.clip.rect,
-                        x,
-                        y,
-                    },
-                    c.clip,
-                ))
+                let same = Rc::ptr_eq(&c.items, &o.items) && c.clip == o.clip;
+                ((x, y) != (0.0, 0.0) && same && whole(x) && whole(y)).then_some((x, y, c))
             })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|m| (m.1, m.2))
+            .collect();
+        let (x, y, most) = *went
+            .iter()
+            .max_by(|a, b| a.2.bounds.area().total_cmp(&b.2.bounds.area()))?;
+        let all = went
+            .iter()
+            .filter(|w| (w.0, w.1) == (x, y) && w.2.clip == most.clip)
+            .map(|w| w.2.bounds)
+            .reduce(Rect::union)?;
+        let area = most.clip.rect;
+        Some((Moved { area, x, y }, most.clip, all))
     }
     /// Where nothing that was there before goes: what comes into view.
     fn uncovers(&self) -> impl Iterator<Item = Rect> + use<> {
@@ -2165,8 +2181,11 @@ impl Moved {
                 }
                 let mut clip = c.clip;
                 if clip.rect != area {
-                    clip.rect = clip.rect.at(x, y).settled().intersect(area).settled();
-                    clip.shape = clip.shape.at(x, y).settled()
+                    // What came into view of it goes as far as it does. That's drawn anyway.
+                    let all = clip.shape.intersect(area).settled() == clip.rect;
+                    clip.shape = clip.shape.at(x, y).settled();
+                    let from = if all { clip.shape } else { clip.rect.at(x, y).settled() };
+                    clip.rect = from.intersect(area).settled()
                 }
                 let (x, y) = (along(c.x, x), along(c.y, y));
                 let bounds = extent(&c.items, x, y, 0.0, clip.rect).map_or(Rect::new(x, y, 0.0, 0.0), |e| e.0);
@@ -2217,6 +2236,10 @@ impl Cmd {
     fn is_even(&self, moved: &Clip, pixel: f64) -> bool {
         let edge = |v: f32| libm::floor(v as f64 / pixel + 0.501);
         let edges = |r: Rect| [edge(r.x), edge(r.y), -edge(r.right()), -edge(r.bottom())];
+        // Few come near, and telling pixels apart takes longer.
+        if !self.bounds.grow(pixel as f32 * 2.0).holds(moved.rect) {
+            return false;
+        }
         let holds = |rect: Rect, r: f32| {
             let covers = |a: Rect, b: Rect| edges(a).iter().zip(edges(b)).all(|(a, b)| *a <= b);
             covers(rect.grow(-r * ROUND), moved.rect)
@@ -2234,17 +2257,26 @@ impl Cmd {
 }
 /// What differs between two frames, but for what only has to be moved, if there's any that's worth it.
 pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect, pixel: f64) -> (Option<Moved>, Vec<Rect>) {
-    let plain = damage(old, new, screen);
+    let Some((m, clip, all)) = Moved::find(old, new, pixel) else {
+        return (None, damage(old, new, screen));
+    };
+    let (put, wrong) = m.put(clip, old, screen, pixel);
+    let mut dirty = Dirty::new(screen);
+    dirty.extend(wrong.into_iter().chain(damage(&put, new, screen)));
+    let left = dirty.with(|| put.iter().chain(new).filter_map(|c| c.whole));
+    // With so much over it that most of it is drawn anyway, moving the rest is only more to do. All that went along would be drawn without,
+    // so that's mostly enough to tell by.
     let area = |all: &[Rect]| all.iter().map(|r| r.area()).sum::<f32>();
-    let some = Moved::find(old, new, pixel).and_then(|(m, clip)| {
-        let (old, wrong) = m.put(clip, old, screen, pixel);
-        let mut dirty = Dirty::new(screen);
-        dirty.extend(wrong.into_iter().chain(damage(&old, new, screen)));
-        let damage = dirty.with(|| old.iter().chain(new).filter_map(|c| c.whole));
-        // With so much over it that most of it is drawn anyway, moving the rest is only more to do.
-        (area(&damage) < area(&plain) * 0.75).then_some((Some(m), damage))
-    });
-    some.unwrap_or((None, plain))
+    let much = area(&left);
+    if much < all.intersect(screen).area() * 0.75 {
+        return (Some(m), left);
+    }
+    let plain = damage(old, new, screen);
+    if much < area(&plain) * 0.75 {
+        (Some(m), left)
+    } else {
+        (None, plain)
+    }
 }
 
 /// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
