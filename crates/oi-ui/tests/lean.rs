@@ -227,3 +227,18 @@ fn a_callback_goes_when_what_made_it_runs_again() {
     last.call();
     assert_eq!(called.get(), 99)
 }
+
+ui! {
+    Picks(x: bool, out: i32) = <v><Pressed on_press={|| if x { out = 1 } else { out = 2 }} /></>
+}
+/// The callback stays the same one, and goes by what's true when it's called.
+#[test]
+fn a_callback_goes_by_what_is_true_now() {
+    let (x, out) = root(|| (Signal::new(true), Signal::new(0)));
+    let mut h = Harness::new(w(100.0), move |_| oi_ui::__component(Picks::props().x(x).out(out)));
+    h.click_at(5.0, 5.0);
+    assert_eq!(out.get(), 1);
+    x.set(false);
+    h.click_at(5.0, 5.0);
+    assert_eq!(out.get(), 2)
+}

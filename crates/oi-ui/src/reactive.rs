@@ -1252,6 +1252,32 @@ impl<T> core::ops::Deref for Seen<T> {
     }
 }
 
+/// What can be worked out from signals: anything that's `PartialEq`. It's here so that the compiler can say what to do about the rest.
+///
+/// ```compile_fail,E0277
+/// # use oi_ui::prelude::*;
+/// ui! { Pick(x: bool, a: On, b: On) = <v onClick={if x { a } else { b }} /> }
+/// ```
+/// ```
+/// # use oi_ui::prelude::*;
+/// ui! { Pick(x: bool, a: On, b: On) = <v onClick={|| if x { a() } else { b() }} /> }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be worked out from signals, as there's no telling whether it changed",
+    label = "this reads a signal",
+    note = "to choose between callbacks, do it when they're called: `|| if x {{ a() }} else {{ b() }}`",
+    note = "a type of your own needs `#[derive(PartialEq)]`"
+)]
+pub trait Compared {
+    fn same(&self, other: &Self) -> bool;
+}
+#[diagnostic::do_not_recommend]
+impl<T: PartialEq> Compared for T {
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl<T: 'static> Signal<T> {
     pub(crate) fn from_id(id: Id) -> Self {
         Signal { id, t: PhantomData }
@@ -1266,9 +1292,12 @@ impl<T: 'static> Signal<T> {
     /// Lazy and memoized: dependents only wake when the result differs.
     pub fn derive(f: impl Fn() -> T + 'static) -> Self
     where
-        T: PartialEq,
+        T: Compared,
     {
-        Self::named("derived", f)
+        Self::memo("derived", move |prev| {
+            let new = f();
+            prev.is_none_or(|p| !p.same(&new)).then_some(new)
+        })
     }
 
     pub(crate) fn named(name: &'static str, f: impl Fn() -> T + 'static) -> Self
