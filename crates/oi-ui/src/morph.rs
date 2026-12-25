@@ -186,7 +186,7 @@ impl Form {
         }
     }
     /// The same, for what's a bit further along to begin with and is to end up as much further.
-    fn along(self, dx: f32, dy: f32) -> Self {
+    pub(crate) fn along(self, dx: f32, dy: f32) -> Self {
         let f = self;
         let from = [f.m[0] * dx + f.m[1] * dy, f.m[2] * dx + f.m[3] * dy];
         let k = 1.0 - (f.far[0] * dx + f.far[1] * dy);
@@ -1025,31 +1025,6 @@ pub(crate) fn walked(only_to_check: bool) {
     if !only_to_check {
         tags.busy.set(busy)
     }
-}
-/// The same thing somewhere else, `deep` in others that are drawn apart, and cut off by what's around it there.
-pub(crate) fn along(c: &Cmd, deep: usize, was: &Clip, now: &Clip, (dx, dy): (f32, f32)) -> Cmd {
-    let mut c = c.clone();
-    (c.x, c.y) = (c.x + dx, c.y + dy);
-    if deep == 0 && (c.clip.r == 0.0 || (c.clip.shape, c.clip.r) == (was.shape, was.r)) {
-        (c.clip.shape, c.clip.r, c.clip.smooth) = (now.shape, now.r, now.smooth)
-    } else {
-        c.clip.shape = c.clip.shape.at(dx, dy)
-    }
-    let whole = deep == 0 && c.clip.rect == was.rect;
-    c.clip.rect = if whole { now.rect } else { c.clip.rect.at(dx, dy) };
-    c.bounds = c.bounds.at(dx, dy);
-    if deep == 0 {
-        c.clip.rect = c.clip.rect.intersect(now.rect);
-        if c.layer.is_none() {
-            c.bounds = crate::paint::extent(&c.items, c.x, c.y, 0.0, c.clip.rect)
-                .map_or(Rect::new(c.x, c.y, 0.0, 0.0), |e| e.0)
-        }
-    }
-    c.whole = c.whole.map(|r| r.at(dx, dy));
-    if let Some(Layer::Pose(f, _)) = c.layer.as_deref_mut() {
-        *f = f.along(dx, dy)
-    }
-    c
 }
 /// Draws a picture again, moved.
 fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {

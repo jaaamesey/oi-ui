@@ -322,15 +322,24 @@ fn spare(view: f64, both: bool) -> (f64, f64) {
         let ahead = Live::ahead() as f64;
         (ahead, ahead * 2.0)
     };
-    ((view * build).max(4.0), (view * keep).max(4.0))
+    ((view * build).max(REACH), (view * keep).max(REACH))
+}
+/// How far a shadow reaches.
+const REACH: f64 = 4.0;
+/// The same for a scroller where it took hold: how much to build back and on from there. That goes by the stretch it's in and not by where in
+/// that it is, so which rows are built, and how large others are thought to be, doesn't depend on when anyone looked.
+fn around(scroller: &Rc<El>, a: Axis, view: f64) -> ([f64; 2], f64) {
+    let ((build, keep), (back, on)) = (spare(view, scroller.scrolls(a.other())), scroll::slack(scroller, a));
+    let past = (build - back - on).max(REACH);
+    ([back + past, on + past], keep.max(back + on + past))
 }
 
 /// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
 /// ways that's hardly at all going back, where it's half a screen instead.
 pub(crate) fn built(scroller: &Rc<El>, a: Axis) -> (f64, f64) {
     let view = scroller.view(a) as f64;
-    let more = spare(view, scroller.scrolls(a.other())).0;
-    (more.max(view / 2.0), view + more)
+    let ([back, on], _) = around(scroller, a, view);
+    (back.max(view / 2.0), view + on)
 }
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
@@ -1044,7 +1053,8 @@ impl Own {
         let mut down = was
             .filter(|w| !stale && same(w))
             .map_or_else(|| self.place_down(&across), |w| w.2);
-        let (more, keep) = spare(view, scroller.scrolls(Axis::X));
+        let (more, keep) = around(scroller, Axis::Y, view);
+        let more = more[0].max(more[1]);
         let near = |d: &Down, i: usize, by: f64| {
             let (c, top) = (d.cells[i], d.cells[at].at as f64 + past);
             (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by
@@ -1108,7 +1118,7 @@ impl Own {
 
     /// Builds what's missing around `view`, which starts at `top`, for as long as this frame has time. It goes outwards from what's
     /// ready in view, so that nothing there moves: first the way it's scrolling, then the other, then the same past the view.
-    fn go_on(&mut self, top: f64, view: f64, more: f64, gap: f64) -> (usize, usize) {
+    fn go_on(&mut self, top: f64, view: f64, [back, on]: [f64; 2], gap: f64) -> (usize, usize) {
         let list = self.list.clone();
         let (first, last) = (list.find(top, self.n), list.find(top + view, self.n));
         let mut ready = self.kept.range(first..=last).map(|k| *k.0);
@@ -1121,11 +1131,12 @@ impl Own {
         let near = near.unwrap_or(end);
         let (mut from, mut to) = (near, near);
         let (mut up, mut down) = (list.before(near) - top, list.before(near) - top);
+        let more = |forward: bool| (if forward { on } else { back }, forward);
         for (by, forward) in [
             (0.0, self.ahead),
             (0.0, !self.ahead),
-            (more, self.ahead),
-            (more, !self.ahead),
+            more(self.ahead),
+            more(!self.ahead),
         ] {
             while if forward {
                 to < self.n && (down < view + by || to == near)
@@ -1271,7 +1282,7 @@ impl Own {
             });
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
-            let (more, keep) = spare(view, scroller.scrolls(a.other()));
+            let (more, keep) = around(&scroller, a, view);
             // What's far off goes first, so that there are never the old rows and the new ones at once.
             let far = |list: &Rows, i: usize| {
                 let zero = list.before(at) + past;
@@ -1292,12 +1303,12 @@ impl Own {
             if was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred() {
                 (from, to) = self.go_on(top, view, more, gap)
             } else {
-                while to < n && (y < view + more || to == at) {
+                while to < n && (y < view + more[1] || to == at) {
                     y += self.size(to, gap);
                     to += 1
                 }
                 y = -past;
-                while from > 0 && y > -more {
+                while from > 0 && y > -more[0] {
                     from -= 1;
                     y -= self.size(from, gap)
                 }

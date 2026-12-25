@@ -916,6 +916,13 @@ pub struct Clip {
     pub smooth: f32,
 }
 impl Clip {
+    /// Cuts nothing off.
+    const NONE: Clip = Clip {
+        rect: EVERYWHERE,
+        shape: EVERYWHERE,
+        r: 0.0,
+        smooth: 0.0,
+    };
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
         let rect = rect.on_grid();
@@ -1132,41 +1139,77 @@ impl Cmd {
     }
 }
 
-/// Something that scrolls, and where it was taken to be when what's in it was gone through. Scrolling from there changes where all of that
-/// is drawn and pressed, and nothing else, so it doesn't take another walk.
+const EVERYWHERE: Rect = Rect::new(-65536.0, -65536.0, 131072.0, 131072.0);
+
+/// Something that scrolls. What's in it was found as if it never had, and nothing cut it off, so it's the same wherever it's scrolled to.
 pub(crate) struct Ride {
     el: Rc<El>,
+    /** Where it was found from. That's the start, but for what's so far from there that an `f32` couldn't say where it is. */
     from: (f64, f64),
-    /** What cuts it off, and what did for that walk: everywhere it can be until there's another. */
+    /** What it's seen through. */
     view: Clip,
-    wide: Clip,
+    /** Its commands. The one after those is its scroll bars. */
     at: Range<usize>,
 }
 impl Ride {
-    /// How far everything in it is from where that walk found it.
+    /// How far apart the places are that things are found from.
+    const FAR: f64 = 1024.0;
+    /// How far everything in it is from where it was found.
     pub(crate) fn by(&self) -> (f64, f64) {
         let by = |a, from: f64| grid(from - scroll::offset(&self.el, a));
         (by(X, self.from.0), by(Y, self.from.1))
     }
-    fn travel(&self) -> (f64, f64) {
+    fn step(&self) -> Step {
         let on = |a| grid(scroll::travel(&self.el, a));
-        (on(X), on(Y))
+        let at = (scroll::offset(&self.el, X), scroll::offset(&self.el, Y));
+        Step {
+            by: self.by(),
+            travel: (on(X), on(Y)),
+            bars: Rc::new(scroll::bars(&self.el, at)),
+        }
     }
     /// Where a clip in it is on screen.
     pub(crate) fn clip(&self, c: &Clip, by: (f64, f64)) -> Clip {
-        let nothing = Cmd { clip: *c, ..blank() };
-        self.put(&nothing, 0, (by.0 as f32, by.1 as f32)).clip
+        self.cut(c.at(by.0 as f32, by.1 as f32))
     }
-    fn put(&self, c: &Cmd, deep: usize, by: (f32, f32)) -> Cmd {
-        morph::along(c, deep, &self.wide, &self.view, by)
+    fn cut(&self, c: Clip) -> Clip {
+        let rect = c.rect.intersect(self.view.rect);
+        if c.r == 0.0 {
+            Clip { rect, ..self.view }
+        } else {
+            Clip { rect, ..c }
+        }
+    }
+    /// Something in it where it is on screen. What's `within` something drawn apart isn't cut off by itself.
+    fn put(&self, c: &Cmd, within: bool, (x, y): (f32, f32)) -> Cmd {
+        let mut c = c.clone();
+        (c.x, c.y) = (c.x + x, c.y + y);
+        (c.bounds, c.clip) = (c.bounds.at(x, y), c.clip.at(x, y));
+        c.whole = c.whole.map(|r| r.at(x, y));
+        if let Some(Layer::Pose(f, _)) = c.layer.as_deref_mut() {
+            *f = f.along(x, y)
+        }
+        if !within {
+            c.clip = self.cut(c.clip);
+            if c.layer.is_none() {
+                c.bounds = c.bounds.intersect(c.clip.rect)
+            }
+        }
+        c
     }
 }
-/// The same, and where it's scrolled to on screen.
+/// How far something has scrolled, which is all that a step changes.
+#[derive(Clone)]
+pub(crate) struct Step {
+    by: (f64, f64),
+    /** How much of that is from being scrolled, which is what whatever draws may round. */
+    travel: (f64, f64),
+    bars: Rc<Vec<Item>>,
+}
 #[derive(Clone)]
 struct Ridden {
     ride: Rc<Ride>,
     by: (f64, f64),
-    /** How much of that is from being scrolled, which is what whatever draws may round. */
     travel: (f64, f64),
     /** Whether anything in it is drawn apart, so that how deep each is in those matters. */
     apart: bool,
@@ -1174,9 +1217,27 @@ struct Ridden {
 impl Ridden {
     /// How far everything in it is drawn from where it was found, if it can only have scrolled by what `whole` makes of that.
     fn drawn(&self, whole: impl Fn(f64) -> f64) -> (f32, f32) {
-        let ((x, y), (tx, ty)) = (self.by, self.travel);
-        ((x + tx - whole(tx)) as f32, (y + ty - whole(ty)) as f32)
+        let ((x, y), (tx, ty)) = (self.start(), self.travel);
+        ((x - whole(tx)) as f32, (y - whole(ty)) as f32)
     }
+    /// Where it would be if it had never been scrolled.
+    fn start(&self) -> (f64, f64) {
+        start(self.by, self.travel)
+    }
+}
+/// Something in a frame that has scrolled, for whatever draws it. What's in it stays as it was `found`, and only `travel` is different after
+/// each step. So whatever is made of those can be kept, and put where it goes.
+pub struct Scrolled<'a> {
+    /** Which of `found` are in it. */
+    pub at: Range<usize>,
+    /** What those are seen through, on screen. */
+    pub view: &'a Clip,
+    /** How far they are from where they were found, but for having been scrolled. */
+    pub start: (f64, f64),
+    /** How far back from there they are. */
+    pub travel: (f64, f64),
+    /** Whether any of them are drawn apart. */
+    pub apart: bool,
 }
 
 #[derive(Clone)]
@@ -1188,6 +1249,15 @@ pub struct Hit {
     ride: Option<Rc<Ride>>,
     /** Whether it has to be asked how far it has moved, which `rect` leaves out. */
     loose: bool,
+}
+impl Clip {
+    fn at(self, x: f32, y: f32) -> Self {
+        Clip {
+            rect: self.rect.at(x, y),
+            shape: self.shape.at(x, y),
+            ..self
+        }
+    }
 }
 impl Hit {
     pub fn rect(&self) -> Rect {
@@ -1219,25 +1289,19 @@ struct Late {
     cmd: usize,
     el: Rc<El>,
     from: Option<(f64, f64)>,
-    /** Whether it's the scroll bars rather than the element itself. */
-    bars: bool,
 }
-#[derive(Clone, PartialEq)]
 pub(crate) struct Look {
     items: Rc<Vec<Item>>,
     by: (f64, f64),
-    travel: (f64, f64),
+}
+/// All that can be different in a frame while everything is where it was. Those that scroll are apart from the rest, as a step changes only those.
+#[derive(Default)]
+pub(crate) struct Looks {
+    late: Rc<Vec<Look>>,
+    steps: Vec<Step>,
 }
 impl Late {
     fn look(&self) -> Look {
-        if self.bars {
-            let at = (scroll::offset(&self.el, X), scroll::offset(&self.el, Y));
-            return Look {
-                items: Rc::new(scroll::bars(&self.el, at)),
-                by: (0.0, 0.0),
-                travel: (0.0, 0.0),
-            };
-        }
         Look {
             items: self.el.painted(),
             by: if self.from.is_some() {
@@ -1245,7 +1309,6 @@ impl Late {
             } else {
                 (0.0, 0.0)
             },
-            travel: (0.0, 0.0),
         }
     }
 }
@@ -1302,6 +1365,8 @@ pub struct Frame {
     /** Where the walk found each, which isn't where it is in something that has scrolled since: see `cmds`. */
     found: Vec<Cmd>,
     rides: Vec<Ridden>,
+    /** What those that can look different were last given. */
+    late: Option<Rc<Vec<Look>>>,
     pub laid: Rc<Laid>,
 }
 impl Default for Frame {
@@ -1342,15 +1407,19 @@ impl Laid {
     pub(crate) fn first(self: &Rc<Self>) -> Frame {
         let cmds = self.cmds.take();
         let rides = self.rides.borrow();
-        let rides = rides.iter().filter(|r| r.at.end <= cmds.len()).map(|r| Ridden {
-            by: untrack(|| r.by()),
-            travel: untrack(|| r.travel()),
-            apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
-            ride: r.clone(),
+        let rides = rides.iter().filter(|r| r.at.end < cmds.len()).map(|r| {
+            let Step { by, travel, .. } = untrack(|| r.step());
+            Ridden {
+                by,
+                travel,
+                apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
+                ride: r.clone(),
+            }
         });
         Frame {
             rides: rides.collect(),
             found: cmds,
+            late: None,
             laid: self.clone(),
         }
     }
@@ -1408,7 +1477,7 @@ impl Frame {
             }
             deep -= ends(c) as usize
         }
-        Cow::Owned(r.ride.put(c, deep, r.drawn(whole)))
+        Cow::Owned(r.ride.put(c, deep > 0, r.drawn(whole)))
     }
     /// One of what `cmds_by` gives.
     pub fn cmd_by(&self, i: usize, whole: impl Fn(f64) -> f64) -> Cow<'_, Cmd> {
@@ -1419,11 +1488,19 @@ impl Frame {
     pub fn cmds_by(&self, whole: impl Fn(f64) -> f64 + Copy) -> impl Iterator<Item = Cow<'_, Cmd>> {
         (0..self.found.len()).map(move |i| self.placed(i, whole))
     }
-    /// Something in there as it was found, and how far it has scrolled from that, by what `whole` makes of it. While both are the same in the
-    /// same `laid`, so is all of what `cmds_by` gives, and that takes a lot longer to work out.
-    pub fn found(&self, i: usize, whole: impl Fn(f64) -> f64) -> (&Cmd, (f32, f32)) {
-        let on = self.rides.iter().find(|r| r.ride.at.contains(&i));
-        (&self.found[i], on.map_or((0.0, 0.0), |r| r.drawn(whole)))
+    /// All there is to draw, each where it was found. That's where it is, but for what's in something that has `scrolled`.
+    pub fn found(&self) -> &[Cmd] {
+        &self.found
+    }
+    /// What scrolls in there, in the order it's drawn in.
+    pub fn scrolled(&self) -> impl Iterator<Item = Scrolled<'_>> {
+        self.rides.iter().map(|r| Scrolled {
+            at: r.ride.at.clone(),
+            view: &r.ride.view,
+            start: r.start(),
+            travel: r.travel,
+            apart: r.apart,
+        })
     }
     /// All there is to see in there, wherever that is.
     pub(crate) fn items(&self) -> impl Iterator<Item = &Item> {
@@ -1588,56 +1665,68 @@ impl Frame {
             .or_else(|| first("mark", marks(self), marks(o)))
     }
     /// Gives what looks different now its new look, and says what to draw again.
-    pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> (Option<Moved>, Vec<Rect>) {
+    pub(crate) fn restyle(self: &mut Rc<Self>, looks: &Looks, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
         let mut dirty = Dirty::new(screen);
         let mut moved = None;
-        let laid = self.laid.clone();
-        let late = laid.late.borrow();
-        for (i, look) in looks[late.len().min(looks.len())..].iter().enumerate() {
+        for (i, new) in looks.steps.iter().enumerate() {
             let Some(r) = self.rides.get(i) else { break };
-            if (r.by, r.travel) == (look.by, look.travel) {
-                continue;
+            let (bars, el) = (r.ride.at.end, r.ride.el.clone());
+            if (r.by, r.travel) != (new.by, new.travel) {
+                // Only one can be moved, and mostly only one is.
+                let goes = moved.is_none() && r.start() == start(new.by, new.travel);
+                let to = Rc::make_mut(self);
+                if goes {
+                    moved = to.scroll(i, new.travel, &mut dirty)
+                } else {
+                    dirty.extend([to.rides[i].ride.view.rect])
+                }
+                (to.rides[i].by, to.rides[i].travel) = (new.by, new.travel)
             }
-            // Only one can be, and mostly only one is.
-            let goes = moved.is_none() && start(r.by, r.travel) == start(look.by, look.travel);
-            let to = Rc::make_mut(self);
-            if goes {
-                moved = to.scroll(i, look.travel, &mut dirty)
-            } else {
-                dirty.extend([to.rides[i].ride.view.rect])
+            let c = &self.found[bars];
+            if c.id == el.id | BARS {
+                let at = (c.x, c.y);
+                self.relook(bars, &new.bars, at, &mut dirty)
             }
-            (to.rides[i].by, to.rides[i].travel) = (look.by, look.travel)
         }
-        for (l, Look { items, by, .. }) in late.iter().zip(looks) {
-            let c = &self.found[l.cmd];
-            let (x, y) = l
-                .from
-                .map_or((c.x, c.y), |at| (grid(at.0 + by.0) as f32, grid(at.1 + by.1) as f32));
-            if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) {
-                continue;
+        // A step changes none of these.
+        if !self.late.as_ref().is_some_and(|l| Rc::ptr_eq(l, &looks.late)) {
+            let laid = self.laid.clone();
+            for (l, Look { items, by }) in laid.late.borrow().iter().zip(&*looks.late) {
+                let c = &self.found[l.cmd];
+                let at = l
+                    .from
+                    .map_or((c.x, c.y), |at| (grid(at.0 + by.0) as f32, grid(at.1 + by.1) as f32));
+                self.relook(l.cmd, items, at, &mut dirty)
             }
-            let (bounds, whole) = extent(items, x, y, 0.0, c.clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
-            let new = Cmd {
-                items: items.clone(),
-                x,
-                y,
-                bounds,
-                whole,
-                ..c.clone()
-            };
-            let was = self.at(l.cmd).into_owned();
-            Rc::make_mut(self).found[l.cmd] = new;
-            let new = self.at(l.cmd);
-            was.changed(&new, false, &mut dirty);
-            dirty.extend(
-                was.whole
-                    .into_iter()
-                    .chain(new.whole)
-                    .filter(|_| was.whole != new.whole),
-            )
+            Rc::make_mut(self).late = Some(looks.late.clone())
         }
         dirty.slack = self.scrolls();
         (moved, dirty.with(|| self.wholes()))
+    }
+    fn relook(self: &mut Rc<Self>, i: usize, items: &Rc<Vec<Item>>, (x, y): (f32, f32), dirty: &mut Dirty) {
+        let c = &self.found[i];
+        if (c.x, c.y) == (x, y) && (Rc::ptr_eq(&c.items, items) || c.items == *items) {
+            return;
+        }
+        let (bounds, whole) = extent(items, x, y, 0.0, c.clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
+        let new = Cmd {
+            items: items.clone(),
+            x,
+            y,
+            bounds,
+            whole,
+            ..c.clone()
+        };
+        let was = self.at(i).into_owned();
+        Rc::make_mut(self).found[i] = new;
+        let new = self.at(i);
+        was.changed(&new, false, dirty);
+        dirty.extend(
+            was.whole
+                .into_iter()
+                .chain(new.whole)
+                .filter(|_| was.whole != new.whole),
+        )
     }
     /// What there is to do to go from this to another, which takes some of it along.
     pub(crate) fn go_on(self: &mut Rc<Self>, new: &Frame, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
@@ -1696,6 +1785,8 @@ pub(crate) struct Walk<'a> {
     pub x: f64,
     pub y: f64,
     pub clip: &'a Clip,
+    /** What's outside of this can't be seen, so it isn't gone through. In something that scrolls, that's not what cuts it off. */
+    pub seen: Rect,
     pub opacity: f32,
     /** How far what's drawn spreads, by what's around it being blurred. */
     pub spread: f32,
@@ -1752,6 +1843,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
             x: 0.0,
             y: 0.0,
             clip: &clip,
+            seen: rect,
             opacity: 1.0,
             spread: 0.0,
             inert: false,
@@ -1777,6 +1869,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
                 x,
                 y,
                 clip: &clip,
+                seen: rect,
                 opacity: 1.0,
                 spread: 0.0,
                 inert: false,
@@ -1798,6 +1891,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
         x: 0.0,
         y: 0.0,
         clip: &clip,
+        seen: rect,
         opacity: 1.0,
         spread: 0.0,
         inert: true,
@@ -1814,7 +1908,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
     // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
     let Draft { late, cmds, .. } = &mut out;
     late.retain_mut(|l| {
-        let id = if l.bars { l.el.id | 1 << 31 } else { l.el.id };
+        let id = l.el.id;
         if cmds.get(l.cmd).is_none_or(|c| c.id != id) {
             match cmds.iter().position(|c| c.id == id) {
                 Some(at) => l.cmd = at,
@@ -1840,8 +1934,8 @@ fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     if w.scrolls
         && w.late
         && w.opacity == 1.0
-        && size.0 <= w.clip.rect.w
-        && size.1 <= w.clip.rect.h
+        && size.0 <= w.seen.w
+        && size.1 <= w.seen.h
         && matches!(el.kind, Kind::V | Kind::H | Kind::Grid)
         && !el.children().0.is_empty()
         && !w.out.all
@@ -1889,7 +1983,7 @@ pub(crate) fn shown(el: &Rc<El>, w: Walk, size: (f32, f32)) {
 #[inline(never)]
 fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask: Option<Rc<El>>) {
     let reach = blur.most() * REACH;
-    let (from, wide) = (w.out.cmds.len(), w.clip.rect.grow(reach));
+    let (from, wide) = (w.out.cmds.len(), w.clip.rect.intersect(w.seen).grow(reach));
     // What's just outside the clip still shows once it has spread.
     let clip = Clip {
         rect: wide,
@@ -1915,6 +2009,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         el,
         Walk {
             clip: &clip,
+            seen: wide,
             opacity: 1.0,
             spread,
             late: false,
@@ -1927,7 +2022,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         w.out.cmds.truncate(from);
         return;
     };
-    if all.intersect(w.clip.rect).area() <= 0.0 {
+    if all.intersect(w.clip.rect).intersect(w.seen).area() <= 0.0 {
         w.out.cmds.truncate(from);
         return;
     }
@@ -1938,6 +2033,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
             &m,
             Walk {
                 clip: &clip,
+                seen: wide,
                 opacity: 1.0,
                 spread,
                 inert: true,
@@ -1952,28 +2048,13 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
     }
     w.out.cmds.push(edge(&w, el.id | 3 << 30, Layer::Close(blur), all));
 }
-fn blank() -> Cmd {
-    Cmd {
-        id: 0,
-        items: nothing(),
-        x: 0.0,
-        y: 0.0,
-        clip: Clip {
-            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-            shape: Rect::new(0.0, 0.0, 0.0, 0.0),
-            r: 0.0,
-            smooth: 0.0,
-        },
-        opacity: 1.0,
-        bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
-        layer: None,
-        whole: None,
-    }
-}
 pub(crate) fn nothing() -> Rc<Vec<Item>> {
     NOTHING.with(|n| n.clone())
 }
 crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
+
+/// What says that a command is the scroll bars of an element, rather than itself.
+const BARS: u32 = 1 << 31;
 
 /// What an element draws itself, and where it's pressed. Apart from `inside`, so that nothing this needs stays on the stack
 /// while that goes on to what's in it.
@@ -1996,7 +2077,6 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
                 cmd,
                 el: el.clone(),
                 from,
-                bars: false,
             })
         } else {
             put(w)
@@ -2068,21 +2148,18 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     // In one that scrolls already, or where something is on its way somewhere, all of it is gone through for each step.
     let rides = el.scroll.is_some() && w.ride.is_none() && w.late && w.opacity == 1.0 && !w.out.busy;
+    let mut seen = clip.rect.intersect(w.seen);
     let ride = rides.then(|| {
         let (x, y) = (scroll::stretch(el, X), scroll::stretch(el, Y));
-        let r = clip.rect;
-        let rect = Rect::new(r.x, r.y, r.w + (x.1 - x.0) as f32, r.h + (y.1 - y.0) as f32);
-        let wide = Clip {
-            rect,
-            shape: rect,
-            r: 0.0,
-            smooth: 0.0,
-        };
+        let from = |at: f64| libm::floor(at / Ride::FAR) * Ride::FAR;
+        let from = (from(x.0), from(y.0));
+        // All that can be seen until it's in another stretch, as if it had never been scrolled.
+        seen = seen.at((x.0 - from.0) as f32, (y.0 - from.1) as f32);
+        (seen.w, seen.h) = (seen.w + (x.1 - x.0) as f32, seen.h + (y.1 - y.0) as f32);
         Rc::new(Ride {
             el: el.clone(),
-            from: (x.0, y.0),
-            view: core::mem::replace(&mut clip, wide),
-            wide,
+            from,
+            view: core::mem::replace(&mut clip, Clip::NONE),
             at: 0..0,
         })
     });
@@ -2093,7 +2170,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     let begun = w.out.cmds.len();
     let placed = el.positions();
-    let c = clip.rect;
+    let (c, inner) = (seen, seen);
     let seen = c.grow(w.spread + 0.25);
     let part = (
         (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
@@ -2115,6 +2192,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             x: w.x + x - dx,
             y: w.y + y - dy,
             clip: &clip,
+            seen: inner,
             scrolls: w.scrolls || el.scroll.is_some(),
             ride: ride.as_ref().or(w.ride),
             ..w.also()
@@ -2133,6 +2211,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             el,
             Walk {
                 clip: &clip,
+                seen: inner,
                 ride: ride.as_ref().or(w.ride),
                 ..w.also()
             },
@@ -2145,19 +2224,12 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             at: begun..w.out.cmds.len(),
             ..*r
         }));
-        let late = Late {
-            cmd: w.out.cmds.len(),
-            el: el.clone(),
-            from: None,
-            bars: true,
-        };
-        // There's a place for them even if none show now.
-        let items = untrack(|| late.look()).items;
+        // There's a place for its scroll bars even if none show now.
+        let items = untrack(|| r.step()).bars;
         let (bounds, _) =
             extent(&items, rect.x, rect.y, 0.0, w.clip.rect).unwrap_or((Rect::new(rect.x, rect.y, 0.0, 0.0), None));
-        w.out.late.push(late);
         w.out.cmds.push(Cmd {
-            id: el.id | 1 << 31,
+            id: el.id | BARS,
             items,
             x: rect.x,
             y: rect.y,
@@ -2171,7 +2243,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() {
-        push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars))
+        push(&mut w, (rect.x, rect.y), el.id | BARS, Rc::new(bars))
     }
     // Not when it's only to check, or that would put right what it's looking for.
     if let Some(s) = &el.slow
@@ -2251,16 +2323,7 @@ impl Parts {
             .all(|(k, at)| crate::deep(|| self.find(found, k, (x + at.0, y + at.1), clip, inert, opacity)))
     }
     fn clip(&self, i: u16) -> Clip {
-        const ALL: Rect = Rect::new(-65536.0, -65536.0, 131072.0, 131072.0);
-        i.checked_sub(1).map_or(
-            Clip {
-                rect: ALL,
-                shape: ALL,
-                r: 0.0,
-                smooth: 0.0,
-            },
-            |i| self.clips[i as usize],
-        )
+        i.checked_sub(1).map_or(Clip::NONE, |i| self.clips[i as usize])
     }
     /// Draws them where a walk is.
     fn put(&self, mut w: Walk) {
@@ -2379,7 +2442,8 @@ pub(crate) fn near(
 }
 
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
-    let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else {
+    let found = extent(&items, x, y, w.spread, w.clip.rect);
+    let Some((bounds, whole)) = found.filter(|f| f.0.meets(w.seen)) else {
         return;
     };
     w.out.cmds.push(Cmd {
@@ -2422,7 +2486,7 @@ fn between(old: &Frame, new: &Frame, dirty: Dirty) -> Vec<Rect> {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 let (a, b) = (&old.rides[a], &new.rides[b]);
-                (a.by, a.ride.view, a.ride.wide) == (b.by, b.ride.view, b.ride.wide)
+                (a.by, a.ride.view) == (b.by, b.ride.view)
             }
             _ => false,
         };
@@ -2597,17 +2661,19 @@ pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> {
     })
     .steady()
 }
-/// How each of what's `late` in there looks now.
-pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> {
+/// How each of what's `late` in there looks now, and how far what scrolls has.
+pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Looks> {
+    let late = Signal::memo("late", move |_| {
+        Some(Rc::new(frame.it().late.borrow().iter().map(Late::look).collect::<Vec<_>>()))
+    })
+    .steady();
     Signal::memo("looks", move |_| {
         let laid = frame.it();
-        let mut all: Vec<Look> = laid.late.borrow().iter().map(Late::look).collect();
-        all.extend(laid.rides.borrow().iter().map(|r| Look {
-            items: nothing(),
-            by: r.by(),
-            travel: r.travel(),
-        }));
-        Some(all)
+        let steps = laid.rides.borrow().iter().map(|r| r.step()).collect();
+        Some(Looks {
+            late: (*late.it()).clone(),
+            steps,
+        })
     })
     .steady()
 }

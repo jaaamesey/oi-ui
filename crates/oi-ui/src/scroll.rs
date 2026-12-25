@@ -8,7 +8,7 @@ use crate::{
     element::*,
     layout::Axis::{self, *},
     paint::{Item, Rect},
-    reactive::{Signal, untrack},
+    reactive::{Signal, batch, untrack},
     rows::Rows,
     theme::Color,
     window::Live,
@@ -24,6 +24,7 @@ const BOTH: [Axis; 2] = [X, Y];
 /// Where a scroller is, each way.
 pub struct Scroller {
     spots: [Signal<Spot>; 2],
+    holds: [Signal<Hold>; 2],
     /** The loops in it that go the way it does. */
     lists: RefCell<Vec<Weak<Rows>>>,
     /** Which rows it ended with when `onNearEnd` last ran, or how far it went without any. */
@@ -34,18 +35,23 @@ pub struct Scroller {
     moved: Cell<u32>,
     /** Whether it was last moved by hand, rather than to show something. Then rows may come later than their place. */
     by_hand: Cell<bool>,
-    /** See `stretch`. Made once something asks. */
+    /** What follows from how things are laid out, and not from each step. Made once something asks: see `held`, `max` and `stretch`. */
+    held: [OnceCell<Signal<Option<f64>>>; 2],
+    max: [OnceCell<Signal<f64>>; 2],
     stretches: [OnceCell<Signal<(f64, f64)>>; 2],
 }
 impl Default for Scroller {
     fn default() -> Self {
         Scroller {
             spots: [Signal::new(Spot::default()), Signal::new(Spot::default())],
+            holds: [Signal::new(Hold::default()), Signal::new(Hold::default())],
             lists: RefCell::default(),
             told: Cell::new(None),
             rest: Cell::new(None),
             moved: Cell::new(0),
             by_hand: Cell::new(false),
+            held: [const { OnceCell::new() }; 2],
+            max: [const { OnceCell::new() }; 2],
             stretches: [const { OnceCell::new() }; 2],
         }
     }
@@ -60,20 +66,48 @@ impl Scroller {
     }
 }
 
-/// Every loop that starts above the view has a pin: its last row that does. The lowest of those, which is the
-/// last pin, says where the view is. The others say which of their rows are near.
-#[derive(Clone, Default)]
+/// How far it has been scrolled. That's all that's different after a step, so nothing else may be in here.
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Spot {
     at: f64,
+    /** How much of that is since it took hold. */
+    by: f64,
     /** How far it has been scrolled in all. What changes above moves the numbers, but not this, as nothing on screen goes anywhere. */
     travel: f64,
-    pins: Rc<Vec<Pin>>,
+}
+/// What it holds on to, for as long as it's in the same stretch. Which rows there are and what's gone through for a frame hang on this, so
+/// steps within a stretch don't touch them.
+///
+/// Every loop that starts above the view has a pin: its last row that does. The lowest of those, which is the
+/// last pin, says where the view is. The others say which of their rows are near.
+#[derive(Default)]
+struct Hold {
+    at: f64,
+    pins: Vec<Pin>,
     /** Something in that row, or the next, that starts in view, and how far into the row it was. If that moves, what grew was above it. */
     inner: Option<(Weak<El>, f64)>,
+    /** How far it can go back and on until it takes hold again. */
+    room: Option<(f64, f64)>,
 }
-impl PartialEq for Spot {
+impl PartialEq for Hold {
     fn eq(&self, o: &Self) -> bool {
-        (self.at, self.travel) == (o.at, o.travel) && Rc::ptr_eq(&self.pins, &o.pins)
+        self.pins.is_empty() && o.pins.is_empty() && (self.at, self.room) == (o.at, o.room)
+    }
+}
+impl Hold {
+    /// Whether it's the same rows, wherever in those the view is.
+    fn is_like(&self, o: &Hold) -> bool {
+        let inner = |h: &Hold| h.inner.as_ref().map(|i| i.0.as_ptr());
+        self.pins.len() == o.pins.len()
+            && inner(self) == inner(o)
+            && self
+                .pins
+                .iter()
+                .zip(&o.pins)
+                .all(|(a, b)| a.row == b.row && Weak::ptr_eq(&a.list, &b.list))
+    }
+    fn reaches(&self, by: f64) -> bool {
+        self.room.is_some_and(|(back, on)| by >= -back && by < on)
     }
 }
 struct Pin {
@@ -94,17 +128,26 @@ pub(crate) fn enlist(el: &Rc<El>, list: &Rc<Rows>) {
     all.retain(|l| l.strong_count() > 0);
     all.push(Rc::downgrade(list))
 }
-/// The row a list should build around, and how far past its start the view is.
+/// The row a list should build around, and how far past its start the view was when it took hold.
 pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f64)> {
-    let spot = el.scroll.as_ref()?.spots[a as usize].it();
-    spot.pins
+    let hold = el.scroll.as_ref()?.holds[a as usize].it();
+    hold.pins
         .iter()
         .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)))
         .map(|p| (p.row.get(), p.past.get()))
 }
-/// Where a scroller is, as far as it knows without asking what's in it.
+/// Where a scroller took hold, as far as it knows without asking what's in it.
 pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
-    el.scroll.as_ref().map_or(0.0, |s| s.spots[a as usize].it().at)
+    el.scroll.as_ref().map_or(0.0, |s| s.holds[a as usize].it().at)
+}
+/// How far it can go back and on from there before rows are asked for again. There have to be enough for all of that.
+pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
+    let hold = el.scroll.as_ref().map(|s| s.holds[a as usize].it());
+    hold.and_then(|h| h.room).unwrap_or_else(|| (0.0, wide(el.view(a))))
+}
+/// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often.
+fn wide(view: f32) -> f64 {
+    libm::ceil((view as f64 / 4.0).max(1.0))
 }
 fn by_hand(el: &El, on: bool) {
     if let Some(s) = &el.scroll {
@@ -117,8 +160,8 @@ pub(crate) fn can_be_late(el: &El) -> bool {
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
-    for s in &el.scroll.as_ref().unwrap().spots {
-        for p in s
+    for h in &el.scroll.as_ref().unwrap().holds {
+        for p in h
             .peek()
             .pins
             .iter()
@@ -163,6 +206,39 @@ pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> {
 fn field(el: &El, a: Axis) -> Option<&crate::input::Edit> {
     el.edit.as_deref().filter(|_| a == X)
 }
+/// Something that only follows from how things are laid out, which it keeps.
+fn kept<T: PartialEq + 'static>(
+    slot: &OnceCell<Signal<T>>,
+    el: &Rc<El>,
+    name: &'static str,
+    f: impl Fn(&Rc<El>) -> T + 'static,
+) -> Rc<T> {
+    let make = || {
+        let of = Rc::downgrade(el);
+        let memo = move |last: Option<&T>| {
+            let new = f(&of.upgrade()?);
+            (last != Some(&new)).then_some(new)
+        };
+        el.scope.run(|| Signal::memo(name, memo).steady())
+    };
+    slot.get_or_init(make).it()
+}
+/// Where what it holds on to puts it, before it went on from there.
+fn held(el: &Rc<El>, s: &Scroller, a: Axis) -> Option<f64> {
+    *kept(&s.held[a as usize], el, "held", move |el| {
+        let hold = el.scroll.as_ref()?.holds[a as usize].it();
+        // Not the last if the row it was in has gone.
+        let (i, pin, top) = hold.pins.iter().enumerate().rev().find_map(|(i, p)| {
+            let list = p.list.upgrade().filter(|l| l.is_in(el))?;
+            // Which row that is can change with what's in the list.
+            list.built();
+            Some((i, p, list.top(p.row.get(), el)?))
+        })?;
+        let inner = hold.inner.as_ref().filter(|_| i + 1 == hold.pins.len());
+        let moved = inner.and_then(|(e, was)| Some(place_in(&e.upgrade()?, el, a)? - top - was));
+        Some(top + pin.past.get() + moved.unwrap_or(0.0))
+    })
+}
 /// How far the content has moved, wherever that is.
 fn raw(el: &Rc<El>, a: Axis) -> f64 {
     if let Some(e) = field(el, a) {
@@ -170,24 +246,7 @@ fn raw(el: &Rc<El>, a: Axis) -> f64 {
     }
     let Some(s) = &el.scroll else { return 0.0 };
     let spot = s.spots[a as usize].it();
-    let from_row = || {
-        // Not the last if the row it was in has gone.
-        let (i, pin, top) = spot.pins.iter().enumerate().rev().find_map(|(i, p)| {
-            let list = p.list.upgrade().filter(|l| l.is_in(el))?;
-            // Which row that is can change with what's in the list.
-            list.built();
-            Some((i, p, list.top(p.row.get(), el)?))
-        })?;
-        if i + 1 < spot.pins.len() {
-            return Some(top + pin.past.get());
-        }
-        let moved = spot
-            .inner
-            .as_ref()
-            .and_then(|(e, was)| Some(place_in(&e.upgrade()?, el, a)? - top - was));
-        Some(top + pin.past.get() + moved.unwrap_or(0.0))
-    };
-    from_row().unwrap_or(spot.at)
+    held(el, s, a).map_or(spot.at, |at| at + spot.by)
 }
 /// Whether a finger or a bounce is moving it.
 fn is_moved(el: &El) -> bool {
@@ -213,29 +272,21 @@ pub(crate) fn travel(el: &El, a: Axis) -> f64 {
     let s = el.scroll.as_ref().filter(|_| el.scrolls(a));
     s.map_or(0.0, |s| s.spots[a as usize].it().travel)
 }
-/// Between which two places the content is now. That stays the same until it leaves them, so whatever only has to know what could be in
-/// view asks for this, and has nothing to do while it scrolls from one to the other.
+/// Between which two places the content is until it takes hold again. Whatever only has to know what could be in view asks for this, and
+/// has nothing to do while it scrolls from one to the other.
 pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
     let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
         return (0.0, 0.0);
     };
-    let at = s.stretches[a as usize].get_or_init(|| {
-        let of = Rc::downgrade(el);
-        el.scope.run(|| {
-            Signal::memo("stretch", move |last| {
-                let el = of.upgrade()?;
-                let wide = libm::ceil((el.size(a) as f64 / STRETCHES).max(1.0));
-                let new = (libm::floor(offset(&el, a) / wide) * wide, wide);
-                (last != Some(&new)).then_some(new)
-            })
-            .steady()
-        })
-    });
-    let (from, wide) = *at.it();
-    (from, from + wide)
+    *kept(&s.stretches[a as usize], el, "stretch", move |el| {
+        let s = el.scroll.as_ref().unwrap();
+        let hold = s.holds[a as usize].it();
+        let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el.size(a))));
+        let at = held(el, s, a).unwrap_or(hold.at);
+        // Sums can differ in their last bits.
+        (libm::floor(at - back + 1e-6), libm::ceil(at + on - 1e-6))
+    })
 }
-/// How many of those there are to a view. With more, less is gone through that doesn't show. With fewer, that happens less often.
-const STRETCHES: f64 = 4.0;
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
     // On one line it shows its start until it has focus.
     if field(el, a).is_some() {
@@ -245,24 +296,26 @@ pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
             0.0
         };
     }
-    // Less than an eighth of a unit is rounding, not something to scroll to.
-    if el.scrolls(a) {
+    let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
+        return 0.0;
+    };
+    *kept(&s.max[a as usize], el, "max", move |el| {
+        // Less than an eighth of a unit is rounding, not something to scroll to.
         Some(el.reach(a) - el.size(a) as f64)
             .filter(|m| *m >= 0.125)
             .unwrap_or(0.0)
-    } else {
-        0.0
-    }
+    })
 }
 
 /// Moves the content, and picks what to hold on to there.
 fn go(el: &Rc<El>, a: Axis, to: f64) {
     let mut both = [None; 2];
     both[a as usize] = Some(to);
-    go_both(el, both)
+    go_both(el, both, false)
 }
-/// Both ways in one go, so no rows are built for a place that's only passed through.
-fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
+/// Both ways in one go, so no rows are built for a place that's only passed through. One of many steps goes on with what it has hold of
+/// for as long as that will do.
+fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
     if let Some(e) = field(el, X) {
         if let Some(to) = to[0] {
             e.shift.set(to as f32)
@@ -270,48 +323,62 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2]) {
         return;
     }
     let Some(s) = &el.scroll else { return };
-    let spots = BOTH.map(|a| to[a as usize].map(|to| spot(el, s, a, to)));
-    for (s, spot) in s.spots.iter().zip(spots) {
-        if let Some(spot) = spot {
-            s.set(spot)
+    let new = BOTH.map(|a| to[a as usize].map(|to| untrack(|| spot(el, s, a, to, step))));
+    batch(|| {
+        for (i, new) in new.into_iter().enumerate() {
+            let Some((spot, hold)) = new else { continue };
+            s.spots[i].set(spot);
+            if let Some(hold) = hold {
+                s.holds[i].set(hold)
+            }
         }
-    }
+    })
 }
-fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
-    let mut spot = Spot {
-        at: to,
-        ..Default::default()
-    };
+/// Where that puts it, and what to hold on to from then on if that's something else.
+fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Option<Hold>) {
     // At the very start it's right there, whatever has changed since.
-    if to != 0.0 {
-        spot.travel = untrack(|| travel(el, a) + to - offset(el, a))
+    let travel = if to == 0.0 { 0.0 } else { travel(el, a) + to - offset(el, a) };
+    let now = s.holds[a as usize].peek();
+    let by = to - held(el, s, a).unwrap_or(now.at);
+    let on = Spot { at: to, by, travel };
+    let stays = to != 0.0 && now.reaches(by);
+    if step && stays {
+        return (on, None);
     }
-    if to > 0.0 {
-        let mut pins: Vec<(f64, Pin)> = Vec::new();
-        for l in s.along(el, a) {
-            let Some((row, top)) = l.at(to, el) else { continue };
-            pins.insert(
-                pins.partition_point(|p| p.0 <= top),
-                (
-                    top,
-                    Pin {
-                        list: Rc::downgrade(&l),
-                        row: Cell::new(row),
-                        past: Cell::new(to - top),
-                    },
-                ),
-            );
-        }
-        if let Some((top, pin)) = pins.last() {
-            let row = pin.row.get();
-            spot.inner = pin
-                .list
-                .upgrade()
-                .and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)))
-        }
-        spot.pins = Rc::new(pins.into_iter().map(|p| p.1).collect());
+    let hold = hold(el, s, a, to);
+    if stays && hold.is_like(&now) {
+        return (on, None);
     }
-    spot
+    (Spot { by: 0.0, ..on }, Some(hold))
+}
+fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
+    let wide = wide(el.size(a));
+    let from = libm::floor(to / wide) * wide;
+    let mut hold = Hold {
+        at: to,
+        room: Some((to - from, from + wide - to)),
+        ..Hold::default()
+    };
+    if to <= 0.0 {
+        return hold;
+    }
+    let mut pins: Vec<(f64, Pin)> = Vec::new();
+    for l in s.along(el, a) {
+        let Some((row, top)) = l.at(to, el) else { continue };
+        let pin = Pin {
+            list: Rc::downgrade(&l),
+            row: Cell::new(row),
+            past: Cell::new(to - top),
+        };
+        pins.insert(pins.partition_point(|p| p.0 <= top), (top, pin))
+    }
+    if let Some((top, pin)) = pins.last() {
+        let row = pin.row.get();
+        let list = pin.list.upgrade();
+        hold.inner = list.and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)))
+    }
+    hold.pins = pins.into_iter().map(|p| p.1).collect();
+    hold
 }
 /// The first thing in a row that starts in view, going down through whatever reaches into it from above. None if all that
 /// shows is the space at the row's end: then it's the next one that shouldn't move.
@@ -352,7 +419,11 @@ fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
     let mut left = to;
     for _ in 0..8 {
         let end = BOTH.map(|a| max(el, a));
-        go_both(el, core::array::from_fn(|i| left[i].map(|to| to.clamp(0.0, end[i]))));
+        go_both(
+            el,
+            core::array::from_fn(|i| left[i].map(|to| to.clamp(0.0, end[i]))),
+            false,
+        );
         for (i, a) in BOTH.into_iter().enumerate() {
             if left[i].is_some_and(|to| to < end[i] || (max(el, a) - end[i]).abs() < 0.0025) {
                 left[i] = None
@@ -395,7 +466,7 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
                 l.built();
                 // The first rows to be ready in view are what it holds on to from then on.
                 if l.late.get()
-                    && s.spots[a as usize]
+                    && s.holds[a as usize]
                         .peek()
                         .inner
                         .as_ref()
@@ -407,6 +478,7 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
                 let Some((row, past)) = pinned(el, a, &l) else {
                     return l.at(to, el).is_some();
                 };
+                let past = past + s.spots[a as usize].peek().by;
                 let Some(top) = l.top(row, el) else { return true };
                 // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
                 top > to + 0.0025 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.0025, el)
@@ -1212,7 +1284,9 @@ impl Fling {
             self.ways().any(|w| w.course.is_some())
         });
         if !moving {
-            self.moves(false)
+            self.moves(false);
+            // From here on, whatever's in view is to stay where it is.
+            untrack(|| self.ways().for_each(|w| go(&w.el, w.a, raw(&w.el, w.a))))
         }
         moving
     }
@@ -1265,7 +1339,7 @@ impl Fling {
             }
             if to != [None; 2] {
                 by_hand(&el, true);
-                go_both(&el, to);
+                go_both(&el, to, true);
                 moved = true
             }
         }

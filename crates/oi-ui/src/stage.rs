@@ -161,13 +161,13 @@ pub struct Stage {
     pub window: Signal<Window>,
     root: Rc<El>,
     frame: Signal<Rc<paint::Laid>>,
-    looks: Signal<Vec<paint::Look>>,
+    looks: Signal<paint::Looks>,
     /// What the host last put on screen, and what it has of `looks`.
     shown: Rc<paint::Frame>,
-    styled: Rc<Vec<paint::Look>>,
+    styled: Rc<paint::Looks>,
     /// What has come of it since, if anything has, as there can be several changes to a frame. And what `looks` were after the last.
     next: Option<Rc<paint::Frame>>,
-    looked: Rc<Vec<paint::Look>>,
+    looked: Rc<paint::Looks>,
     /// How many real pixels go in a unit.
     scale: f32,
     last_size: Option<(f32, f32, f32)>,

@@ -3,9 +3,9 @@
 //! Everything is worked out in whole numbers a row at a time, so all it needs is memory for one row, and what's on screen
 //! never shows half drawn. Boxes, shadows, gradients, text and icons look as they do on a graphics card. Blurs, masks and
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
-use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, rc::Rc, vec::Vec};
 use oi_ui::{
-    paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect},
+    paint::{Clip, Cmd, Cut, Frame, Item, Layer, Rect, Scrolled},
     raster::{Mask, Path},
     stage::Drawn,
     text::{self, Make, Part, Placed},
@@ -272,7 +272,13 @@ fn both(a: Small, b: Small) -> Small {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 fn at(a: Small, x: i16, y: i16) -> Small {
-    [a[0] + x, a[1] + y, a[2] + x, a[3] + y]
+    // What's all around the screen stays that.
+    [
+        a[0].saturating_add(x),
+        a[1].saturating_add(y),
+        a[2].saturating_add(x),
+        a[3].saturating_add(y),
+    ]
 }
 fn none(a: Small) -> bool {
     a[2] <= a[0] || a[3] <= a[1]
@@ -297,8 +303,8 @@ struct Ramp {
 struct Made {
     id: u32,
     items: Rc<Vec<Item>>,
-    /** Where it was found, and how far it had scrolled from there. */
-    found: [f32; 4],
+    /** Which of `scrolls` it goes along with, or `STILL`. */
+    along: u8,
     /** Everything else in it, and where what it's in goes. */
     at: [u32; 26],
     /** All that the clip in `at` matters for. */
@@ -315,12 +321,22 @@ struct Made {
     shapes: Vec<Shape>,
     ramps: Vec<Ramp>,
 }
+const STILL: u8 = u8::MAX;
+/// Something that scrolls. What's in it is made as if it never had, and only where that goes on the screen is different after each step.
+#[derive(Clone, Copy)]
+struct Scrolls {
+    by: [i16; 2],
+    /** What it's seen through. */
+    view: Small,
+}
 /// Part of an op that's to be drawn: whose it is, which, and whether nothing's left there of its corners, or of those that cut it off.
 #[derive(Clone, Copy)]
 struct Piece {
     of: u16,
     op: u16,
     area: Small,
+    /** How far that is from where it was made. */
+    by: [i16; 2],
     plain: bool,
     whole: bool,
 }
@@ -358,8 +374,7 @@ pub struct Soft {
     icons: Vec<(u64, Option<Rc<Stamp>>)>,
     /** In the order they're drawn in. */
     made: Vec<Box<Made>>,
-    /** The frame those are from. */
-    laid: Option<Rc<Laid>>,
+    scrolls: Vec<Scrolls>,
     /** What a pixel was when those were made. */
     scale: f32,
     /** How many bytes of masks there are, and how many there may be. */
@@ -547,7 +562,7 @@ impl Soft {
             self.forget()
         }
         if self.scale != scale {
-            (self.laid, self.scale) = (None, scale);
+            self.scale = scale;
             self.made.clear()
         }
         self.make(&d.frame, screen, scale);
@@ -576,7 +591,7 @@ impl Soft {
 
     fn forget(&mut self) {
         // It's all made again, which is also what shows which letters are still in use.
-        (self.made, self.laid) = (Vec::new(), None);
+        self.made = Vec::new();
         self.corners.clear();
         self.icons.clear();
         self.letters.retain_mut(|l| core::mem::take(&mut l.seen));
@@ -592,9 +607,15 @@ impl Soft {
     }
 
     /// Finds what there is in an area, from the top down to whatever covers all of it.
-    fn find(&mut self, all: Small) {
+    fn find(&mut self, screen: Small) {
         self.there.clear();
+        let all = screen;
         for (of, m) in self.made.iter().enumerate().rev() {
+            // Where all of that is for whatever this goes along with.
+            let (by, all) = match self.scrolls.get(m.along as usize) {
+                Some(s) => (s.by, at(both(s.view, all), -s.by[0], -s.by[1])),
+                None => ([0; 2], all),
+            };
             let seen = both(m.inside, all);
             if none(both(m.area, all)) {
                 continue;
@@ -617,11 +638,12 @@ impl Soft {
                 self.there.push(Piece {
                     of: of as u16,
                     op: i as u16,
-                    area,
+                    area: at(area, by[0], by[1]),
+                    by,
                     plain,
                     whole,
                 });
-                if plain && whole && o.much >= 32 && area == all {
+                if plain && whole && o.much >= 32 && self.there.last().unwrap().area == screen {
                     return;
                 }
             }
@@ -661,8 +683,9 @@ impl Soft {
                     until = until.min(end);
                     let (m, (x, r)) = (&made[t.of as usize], (t.area[0] as i32, t.area[2] as i32));
                     let op = &m.ops[t.op as usize];
+                    let [dx, dy] = t.by.map(|v| v as i32);
                     let mut turns = |s: &Shape| {
-                        let (from, to) = (s.area.y + s.k.h, s.area.b - s.k.h);
+                        let (from, to) = (s.area.y + s.k.h + dy, s.area.b - s.k.h + dy);
                         let next = if y < from {
                             from
                         } else if y < to {
@@ -696,7 +719,7 @@ impl Soft {
                         && let Some(s) = if t.plain {
                             Some((x, r))
                         } else {
-                            op.solid(middle, (x, r), &m.shapes)
+                            op.solid(middle, (x - dx, r - dx), &m.shapes).map(|s| (s.0 + dx, s.1 + dx))
                         }
                     {
                         // Together if they touch, or else the wider.
@@ -716,7 +739,8 @@ impl Soft {
                     if t.plain && t.whole {
                         (loops.fill)(row, op.ink, op.much as u32)
                     } else {
-                        op.row((x, y), row, &mut self.some, loops, t.whole, (&m.shapes, &m.ramps))
+                        let [dx, dy] = t.by.map(|v| v as i32);
+                        op.row((x - dx, y - dy), row, &mut self.some, loops, t.whole, (&m.shapes, &m.ramps))
                     }
                 }
             }
@@ -729,39 +753,34 @@ impl Soft {
         // Everything drawn apart, with where it goes and how much of it shows. `None` leaves it out.
         let mut open: Vec<Option<Place>> = Vec::new();
         let all = Rect::new(-1e6, -1e6, 2e6, 2e6);
-        // If everything is where it was, all that can differ is what's in a command, and how far that has moved by itself.
-        let still = self.laid.as_ref().is_some_and(|l| Rc::ptr_eq(l, &frame.laid));
-        if !still {
-            self.laid = Some(frame.laid.clone())
-        }
+        let everywhere = Clip {
+            rect: all,
+            shape: all,
+            r: 0.0,
+            smooth: 0.0,
+        };
         let (mut n, mut along) = (0, Along::new(screen, scale));
-        for i in 0..frame.cmds().len() {
-            let (c, (x, y)) = frame.found(i, whole(scale));
-            let found = [c.x, c.y, x, y];
-            // Mostly nothing about it is any different, and then it needn't be worked out where that is.
-            if still
-                && open.is_empty()
-                && c.layer.is_none()
-                && let Some(m) = self.made.get(n)
-                && m.id == c.id
-                && m.found == found
-                && Rc::ptr_eq(&m.items, &c.items)
-            {
+        self.scrolls.clear();
+        let mut scrolled = frame.scrolled().peekable();
+        for (i, c) in frame.found().iter().enumerate() {
+            while scrolled.next_if(|s| s.at.end <= i).is_some() {}
+            let on = scrolled.peek().filter(|s| s.at.contains(&i));
+            // Round corners stay while what's in them scrolls, so then where that is matters.
+            if let Some(s) = on.filter(|s| s.view.r == 0.0 && !s.apart) {
+                if s.at.start == i {
+                    self.scrolls.push(Scrolls::new(s, screen, scale))
+                }
+                let place = (part(s.start.0, scale).1, part(s.start.1, scale).1, 1.0, everywhere);
+                self.put(n, c, &place, self.scrolls.len() as u8 - 1, FAR, scale, &mut along);
                 n += 1;
                 continue;
             }
-            let c = &*frame.cmd_by(i, whole(scale));
-            let on = open.last().copied().unwrap_or(Some((
-                0.0,
-                0.0,
-                1.0,
-                Clip {
-                    rect: all,
-                    shape: all,
-                    r: 0.0,
-                    smooth: 0.0,
-                },
-            )));
+            let c = &*if on.is_some() {
+                frame.cmd_by(i, whole(scale))
+            } else {
+                Cow::Borrowed(c)
+            };
+            let on = open.last().copied().unwrap_or(Some((0.0, 0.0, 1.0, everywhere)));
             match c.layer.as_deref().copied() {
                 Some(Layer::Open) => {
                     let end = ending(frame, i);
@@ -786,43 +805,36 @@ impl Soft {
                 }
                 None => {
                     if let Some(place) = on {
-                        // If it's there still, all that can be different is what's in it, and how far along it is.
-                        if still
-                            && let Some(m) = self.made.get_mut(n)
-                            && (m.at[..2] == [c.x.to_bits(), c.y.to_bits()]
-                                && m.id == c.id
-                                && Rc::ptr_eq(&m.items, &c.items)
-                                || m.scroll(c, &place, true, &mut along))
-                        {
-                            m.found = found;
-                            n += 1;
-                            continue;
-                        }
-                        let at = whereabouts(c, &place);
-                        let same = |m: &Made| {
-                            m.id == c.id
-                                && Rc::ptr_eq(&m.items, &c.items)
-                                && (m.at == at
-                                    || (&m.at[..6], &m.at[16..]) == (&at[..6], &at[16..])
-                                        && m.cut.is_some()
-                                        && m.cut == c.cut())
-                        };
-                        if !self.made.get(n).is_some_and(|m| same(m)) {
-                            // Mostly it's there still, and what was before it has gone.
-                            let mut old = (n..self.made.len())
-                                .find(|j| self.made[*j].id == c.id)
-                                .map(|j| self.made.remove(j));
-                            let still = old.take_if(|m| same(m) || m.scroll(c, &place, false, &mut along));
-                            let new = still.unwrap_or_else(|| Box::new(self.cmd(c, place, at, old, screen, scale)));
-                            self.made.insert(n, new)
-                        }
-                        self.made[n].found = found;
+                        self.put(n, c, &place, STILL, screen, scale, &mut along);
                         n += 1
                     }
                 }
             }
         }
         self.made.truncate(n)
+    }
+    /// Has what a command comes to be the one at `n`, which mostly it is already.
+    #[expect(clippy::too_many_arguments, reason = "it's the body of a loop")]
+    fn put(&mut self, n: usize, c: &Cmd, place: &Place, on: u8, screen: Area, scale: f32, along: &mut Along) {
+        let at = whereabouts(c, place);
+        let same = |m: &Made| {
+            m.along == on
+                && m.id == c.id
+                && Rc::ptr_eq(&m.items, &c.items)
+                && (m.at == at
+                    || (&m.at[..6], &m.at[16..]) == (&at[..6], &at[16..]) && m.cut.is_some() && m.cut == c.cut())
+        };
+        if self.made.get(n).is_some_and(|m| same(m)) {
+            return;
+        }
+        // Mostly it's there still, and what was before it has gone.
+        let mut old = (n..self.made.len())
+            .find(|j| self.made[*j].id == c.id)
+            .map(|j| self.made.remove(j));
+        let still = old.take_if(|m| same(m) || m.along == on && m.scroll(c, place, &at, along));
+        let mut new = still.unwrap_or_else(|| Box::new(self.cmd(c, *place, at, old, screen, scale)));
+        new.along = on;
+        self.made.insert(n, new)
     }
 
     /// What a command comes to. Items that are what they were in `old` are taken from there.
@@ -838,7 +850,7 @@ impl Soft {
         let mut m = Made {
             id: c.id,
             items: c.items.clone(),
-            found: [f32::NAN; 4],
+            along: STILL,
             at,
             cut: c.cut(),
             free: is_free(c),
@@ -1112,6 +1124,20 @@ impl Soft {
 fn whole(scale: f32) -> impl Fn(f64) -> f64 + Copy {
     move |v| libm::round(v * scale as f64) / scale as f64
 }
+/// The whole pixels in a length, and what's left of it.
+fn part(v: f64, scale: f32) -> (i32, f32) {
+    let whole = libm::round(v * scale as f64);
+    (whole as i32, (v - whole / scale as f64) as f32)
+}
+impl Scrolls {
+    fn new(s: &Scrolled, screen: Area, scale: f32) -> Self {
+        let by = |start: f64, travel: f64| (part(start, scale).0 - part(travel, scale).0) as i16;
+        Scrolls {
+            by: [by(s.start.0, s.travel.0), by(s.start.1, s.travel.1)],
+            view: small(near(s.view.rect, scale).cut(screen)),
+        }
+    }
+}
 /// What ends the picture that's opened there.
 fn ending(frame: &Frame, at: usize) -> Option<Layer> {
     let mut deep = 0;
@@ -1207,14 +1233,12 @@ impl Along {
     }
 }
 impl Made {
-    /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different. `still` says that all that
-    /// can be is how far along it is.
-    fn scroll(&mut self, c: &Cmd, place: &Place, still: bool, along: &mut Along) -> bool {
+    /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different.
+    fn scroll(&mut self, c: &Cmd, place: &Place, new: &[u32; 26], along: &mut Along) -> bool {
         if self.id != c.id || !Rc::ptr_eq(&self.items, &c.items) {
             return false;
         }
-        let new = if still { None } else { Some(whereabouts(c, place)) };
-        if new.is_some_and(|n| (&self.at[2..6], &self.at[12..]) != (&n[2..6], &n[12..])) {
+        if (&self.at[2..6], &self.at[12..]) != (&new[2..6], &new[12..]) {
             return false;
         }
         let was = |i: usize| f32::from_bits(self.at[i]);
