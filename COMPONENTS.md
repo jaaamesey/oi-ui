@@ -30,12 +30,12 @@ pub mod kit { pub use super::*; }
 
 To use several libraries, write their components in full (`<Pill />`, `<their::Pill />`), or make a `kit` module of your own that picks from each.
 
-## What stays the same
+## What's there for you
 
-Rust has no stable ABI, so everything is compiled together, and compatibility is about source: a library written for one oi-ui should compile and behave the same with later ones, as old React components do. Within a major version, that goes for:
+Rust has no stable ABI, so everything is compiled together. Nothing here is promised to stay as it is: a new version may change any of it, and then your library changes with it. What's meant for libraries is:
 
 - `ui!`: the syntax, the built-in tags and their props.
-- Components: `Name::props()`, a method per prop, `children`. A prop with a default can be added without breaking anyone.
+- Components: `Name::props()`, a method per prop, `children`.
 - State: `Signal`, `:=`, `effect`, `ctx`, `<provide>`, `use_` hooks.
 - Tokens: the names in `Palette`, `Radii`, `Type` and `Motions`. More may be added, so start from `..Palette::light()`.
 - Motion: `ease`, `ease_from`, `between`, `.ease`, `Motion::new`, `spring`, `turning`, `after`.
@@ -45,8 +45,6 @@ Rust has no stable ABI, so everything is compiled together, and compatibility is
 - Looks: `glass`, `fuse`, `blur`, `backdropBlur`, `fade`, `squircle`, `<mask>`, gradients.
 - `pin`, for what lies over something without taking up room.
 
-What's `#[doc(hidden)]`, or only written by `ui!`, may change at any time.
-
-[`tools/compat`](tools/compat) keeps a library written for each version, which CI compiles and runs against the current one. They're never edited to make them pass.
+What's `#[doc(hidden)]`, or only written by `ui!`, isn't.
 
 Two versions of oi-ui in one app don't share state, so depend on a range (`oi-ui = "0.1"`) rather than one release, as with a peer dependency.
