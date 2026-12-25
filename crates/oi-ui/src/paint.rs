@@ -1155,10 +1155,10 @@ impl Ride {
     /// Where a clip in it is on screen.
     pub(crate) fn clip(&self, c: &Clip, by: (f64, f64)) -> Clip {
         let nothing = Cmd { clip: *c, ..blank() };
-        self.put(&nothing, 0, by).clip
+        self.put(&nothing, 0, (by.0 as f32, by.1 as f32)).clip
     }
-    fn put(&self, c: &Cmd, deep: usize, (x, y): (f64, f64)) -> Cmd {
-        morph::along(c, deep, &self.wide, &self.view, (x as f32, y as f32))
+    fn put(&self, c: &Cmd, deep: usize, by: (f32, f32)) -> Cmd {
+        morph::along(c, deep, &self.wide, &self.view, by)
     }
 }
 /// The same, and where it's scrolled to on screen.
@@ -1170,6 +1170,13 @@ struct Ridden {
     travel: (f64, f64),
     /** Whether anything in it is drawn apart, so that how deep each is in those matters. */
     apart: bool,
+}
+impl Ridden {
+    /// How far everything in it is drawn from where it was found, if it can only have scrolled by what `whole` makes of that.
+    fn drawn(&self, whole: impl Fn(f64) -> f64) -> (f32, f32) {
+        let ((x, y), (tx, ty)) = (self.by, self.travel);
+        ((x + tx - whole(tx)) as f32, (y + ty - whole(ty)) as f32)
+    }
 }
 
 #[derive(Clone)]
@@ -1353,9 +1360,8 @@ trait Shown {
     fn len(&self) -> usize;
     fn id(&self, i: usize) -> u32;
     fn at(&self, i: usize) -> Cow<'_, Cmd>;
-    fn all(&self) -> impl DoubleEndedIterator<Item = Cow<'_, Cmd>> + Clone {
-        (0..self.len()).map(|i| self.at(i))
-    }
+    /// Around each of what's drawn again as a whole.
+    fn wholes(&self) -> impl Iterator<Item = Rect>;
 }
 impl Shown for [Cmd] {
     fn len(&self) -> usize {
@@ -1367,6 +1373,9 @@ impl Shown for [Cmd] {
     fn at(&self, i: usize) -> Cow<'_, Cmd> {
         Cow::Borrowed(&self[i])
     }
+    fn wholes(&self) -> impl Iterator<Item = Rect> {
+        self.iter().filter_map(|c| c.whole)
+    }
 }
 impl Shown for Frame {
     fn len(&self) -> usize {
@@ -1377,6 +1386,10 @@ impl Shown for Frame {
     }
     fn at(&self, i: usize) -> Cow<'_, Cmd> {
         self.placed(i, |v| v)
+    }
+    fn wholes(&self) -> impl Iterator<Item = Rect> {
+        let some = |i: &usize| self.found[*i].whole.is_some();
+        (0..self.found.len()).filter(some).filter_map(|i| self.at(i).whole)
     }
 }
 impl Frame {
@@ -1395,13 +1408,26 @@ impl Frame {
             }
             deep -= ends(c) as usize
         }
-        let ((x, y), (tx, ty)) = (r.by, r.travel);
-        Cow::Owned(r.ride.put(c, deep, (x + tx - whole(tx), y + ty - whole(ty))))
+        Cow::Owned(r.ride.put(c, deep, r.drawn(whole)))
+    }
+    /// One of what `cmds_by` gives.
+    pub fn cmd_by(&self, i: usize, whole: impl Fn(f64) -> f64) -> Cow<'_, Cmd> {
+        self.placed(i, whole)
     }
     /// The same as `cmds`, for whatever draws them to say how far something can scroll in one go. It gets how far that is, and gives what
     /// it makes of it, so that everything in there keeps to the same pixels.
     pub fn cmds_by(&self, whole: impl Fn(f64) -> f64 + Copy) -> impl Iterator<Item = Cow<'_, Cmd>> {
         (0..self.found.len()).map(move |i| self.placed(i, whole))
+    }
+    /// Something in there as it was found, and how far it has scrolled from that, by what `whole` makes of it. While both are the same in the
+    /// same `laid`, so is all of what `cmds_by` gives, and that takes a lot longer to work out.
+    pub fn found(&self, i: usize, whole: impl Fn(f64) -> f64) -> (&Cmd, (f32, f32)) {
+        let on = self.rides.iter().find(|r| r.ride.at.contains(&i));
+        (&self.found[i], on.map_or((0.0, 0.0), |r| r.drawn(whole)))
+    }
+    /// All there is to see in there, wherever that is.
+    pub(crate) fn items(&self) -> impl Iterator<Item = &Item> {
+        self.found.iter().flat_map(|c| c.items.iter())
     }
     /// Whether anything in it scrolls, and may be drawn part of a pixel from where it is.
     pub fn scrolls(&self) -> bool {
@@ -1611,7 +1637,7 @@ impl Frame {
             )
         }
         dirty.slack = self.scrolls();
-        (moved, dirty.with(|| self.cmds().filter_map(|c| c.whole)))
+        (moved, dirty.with(|| self.wholes()))
     }
     /// What there is to do to go from this to another, which takes some of it along.
     pub(crate) fn go_on(self: &mut Rc<Self>, new: &Frame, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
@@ -2420,7 +2446,7 @@ fn differ<S: Shown + ?Sized>(old: &S, new: &S, mut dirty: Dirty, still: impl Fn(
         .count();
     (0..start).for_each(|i| both(i, i, &mut dirty));
     (1..=end).rev().for_each(|i| both(many - i, now - i, &mut dirty));
-    let whole = || old.all().chain(new.all()).filter_map(|c| c.whole);
+    let whole = || old.wholes().chain(new.wholes());
     let before: BTreeMap<u32, usize> = (start..many - end).map(|i| (old.id(i), i)).collect();
     let mut seen = 0;
     let mut last = 0;

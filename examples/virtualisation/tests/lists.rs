@@ -100,9 +100,9 @@ fn feed_looks_the_same(rows: Option<usize>) {
     let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
     let feed = |list, eager: bool| {
         Harness::new(window(105.0, 150.0), move |_| {
-            // The one to compare with goes wherever the other is, between two pixels too.
             component(Feed::props().posts(list).eager(eager))
         })
+        .exact()
     };
     let (mut late, mut all) = (feed(mine, false), feed(theirs, true));
     if let Some(n) = rows {

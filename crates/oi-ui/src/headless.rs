@@ -20,6 +20,8 @@ pub struct Harness {
     pub stage: Stage,
     pub now: f64,
     gpu: Option<Gpu>,
+    /** See `exact`. */
+    exact: bool,
     pub last: Option<Drawn>,
     /** Holds back whatever is fetched, as a slow network would. */
     pub slow: bool,
@@ -58,6 +60,7 @@ impl Harness {
             stage: Stage::new(window, app),
             now: 1000.0,
             gpu: None,
+            exact: false,
             last: None,
             slow: true,
             clipboard: None,
@@ -66,6 +69,12 @@ impl Harness {
         h
     }
     /// On a screen with so many of its own pixels to a unit, rather than 4.
+    /// Has pictures show things right where they are, between two pixels too, rather than scrolled by whole ones. Two that got to the same
+    /// place in different ways only look the same like that.
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
+        self
+    }
     pub fn real_pixels(mut self, per_unit: f32) -> Self {
         self.stage.set_real_pixels(per_unit);
         self.frame();
@@ -347,8 +356,9 @@ impl Harness {
 
     /// The current frame as RGBA. The first call starts the GPU, so tests that never look don't pay for it.
     pub fn pixels(&mut self) -> (u32, u32, Vec<u8>) {
-        if self.gpu.is_none() {
-            let mut g = gpu();
+        if self.gpu.is_none() || self.exact {
+            let mut g = self.gpu.take().unwrap_or_else(gpu);
+            g.exact = self.exact;
             let last = self.last.as_ref().expect("nothing drawn yet");
             let all = alloc::vec![crate::paint::Rect::new(0.0, 0.0, last.window.w, last.window.h)];
             g.draw(&Drawn {

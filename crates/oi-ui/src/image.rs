@@ -7,7 +7,7 @@ use crate::{
     Str,
     animate::clocks,
     element::Num,
-    paint::{Cmd, Item, Rect},
+    paint::{Item, Rect},
 };
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::cell::RefCell;
@@ -247,15 +247,15 @@ pub(crate) fn room(rect: &Rect, crop: &Rect, scale: f32) -> (f32, f32) {
 }
 
 /// Goes through the pictures in a frame, asking for any that aren't here at the size they show at.
-pub(crate) fn seen<'a>(cmds: impl Iterator<Item = alloc::borrow::Cow<'a, Cmd>>) {
+pub(crate) fn seen<'a>(items: impl Iterator<Item = &'a Item>) {
     library(|l| {
         if l.all.is_empty() {
             return;
         }
         l.frame += 1;
         let mut shown = Vec::new();
-        for item in cmds.flat_map(|c| (0..c.items.len()).map(move |i| c.items[i].clone())) {
-            let Item::Image { ix, rect, crop, .. } = &item else {
+        for item in items {
+            let Item::Image { ix, rect, crop, .. } = item else {
                 continue;
             };
             let (e, room) = (&mut l.all[*ix], room(rect, crop, l.scale));

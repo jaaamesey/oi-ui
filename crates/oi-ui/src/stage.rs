@@ -605,7 +605,7 @@ impl Stage {
         if Some(size) != self.last_size {
             (moved, damage) = (None, alloc::vec![screen])
         }
-        crate::image::seen(self.shown.cmds());
+        crate::image::seen(self.shown.items());
         (self.last_size, self.styled) = (Some(size), looks);
         (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved))
     }

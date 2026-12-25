@@ -334,6 +334,9 @@ pub struct Gpu {
     now: u32,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
+    /// Whether what scrolls goes by parts of a pixel too, to compare what has scrolled there some other way.
+    #[cfg(feature = "headless")]
+    pub(crate) exact: bool,
 }
 
 impl Gpu {
@@ -434,6 +437,8 @@ impl Gpu {
             pictures: BTreeMap::new(),
             now: 0,
             stats: (0, 0),
+            #[cfg(feature = "headless")]
+            exact: false,
         }
     }
     pub fn device(&self) -> &wgpu::Device {
@@ -1658,6 +1663,11 @@ impl Gpu {
     ) -> bool {
         let scale = frame.real_pixels_because("this makes what shaders draw");
         // Device pixels, no further than the edges.
+        #[cfg(feature = "headless")]
+        let exact = self.exact;
+        #[cfg(not(feature = "headless"))]
+        let exact = false;
+        let whole = |v| if exact { v } else { whole(scale)(v) };
         let more = if frame.frame.scrolls() { 1.0 / scale } else { 0.0 };
         let pixels = |d: Rect| {
             let d = d.grow(more);
@@ -1697,7 +1707,7 @@ impl Gpu {
         let mut open: Vec<Option<Opened>> = Vec::new();
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
-        for (n, c) in frame.frame.cmds_by(whole(scale)).enumerate() {
+        for (n, c) in frame.frame.cmds_by(whole).enumerate() {
             let c = &*c;
             let inside = c
                 .whole

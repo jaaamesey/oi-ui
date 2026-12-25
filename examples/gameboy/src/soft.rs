@@ -297,6 +297,8 @@ struct Ramp {
 struct Made {
     id: u32,
     items: Rc<Vec<Item>>,
+    /** Where it was found, and how far it had scrolled from there. */
+    found: [f32; 4],
     /** Everything else in it, and where what it's in goes. */
     at: [u32; 26],
     /** All that the clip in `at` matters for. */
@@ -733,8 +735,22 @@ impl Soft {
             self.laid = Some(frame.laid.clone())
         }
         let (mut n, mut along) = (0, Along::new(screen, scale));
-        for (i, c) in frame.cmds_by(whole(scale)).enumerate() {
-            let c = &*c;
+        for i in 0..frame.cmds().len() {
+            let (c, (x, y)) = frame.found(i, whole(scale));
+            let found = [c.x, c.y, x, y];
+            // Mostly nothing about it is any different, and then it needn't be worked out where that is.
+            if still
+                && open.is_empty()
+                && c.layer.is_none()
+                && let Some(m) = self.made.get(n)
+                && m.id == c.id
+                && m.found == found
+                && Rc::ptr_eq(&m.items, &c.items)
+            {
+                n += 1;
+                continue;
+            }
+            let c = &*frame.cmd_by(i, whole(scale));
             let on = open.last().copied().unwrap_or(Some((
                 0.0,
                 0.0,
@@ -778,6 +794,7 @@ impl Soft {
                                 && Rc::ptr_eq(&m.items, &c.items)
                                 || m.scroll(c, &place, true, &mut along))
                         {
+                            m.found = found;
                             n += 1;
                             continue;
                         }
@@ -799,6 +816,7 @@ impl Soft {
                             let new = still.unwrap_or_else(|| Box::new(self.cmd(c, place, at, old, screen, scale)));
                             self.made.insert(n, new)
                         }
+                        self.made[n].found = found;
                         n += 1
                     }
                 }
@@ -820,6 +838,7 @@ impl Soft {
         let mut m = Made {
             id: c.id,
             items: c.items.clone(),
+            found: [f32::NAN; 4],
             at,
             cut: c.cut(),
             free: is_free(c),
