@@ -10,7 +10,7 @@ use crate::{
     rows::Rows,
     scroll::{self, Fling},
     theme::{Motions, Palette, Radii, Type},
-    window::Window,
+    window::{Live, Window},
 };
 use alloc::{
     boxed::Box,
@@ -159,13 +159,17 @@ pub struct Stage {
     root: Rc<El>,
     frame: Signal<Rc<paint::Laid>>,
     looks: Signal<Vec<paint::Look>>,
-    /// What the host last put on screen.
+    /// What the host last put on screen, and what it has of `looks`.
     shown: Rc<paint::Frame>,
-    /** What it has of `looks`. */
     styled: Rc<Vec<paint::Look>>,
+    /// What has come of it since, if anything has, as there can be several changes to a frame. And what `looks` were after the last.
+    next: Option<Rc<paint::Frame>>,
+    looked: Rc<Vec<paint::Look>>,
     /// How many real pixels go in a unit.
     scale: f32,
     last_size: Option<(f32, f32, f32)>,
+    /// The window's size when what has focus was last kept in view.
+    fits: (f32, f32),
     now: f64,
     focus: Option<Rc<El>>,
     /// What had it last, from where Tab goes on. And the field and caret that were last scrolled to.
@@ -181,8 +185,9 @@ pub struct Stage {
     mouse: (f32, f32),
     /// Layers that want to be dealt with first, and what had focus before each.
     traps: Vec<(Rc<El>, Option<Rc<El>>)>,
-    /// Whether the keyboard was used last.
+    /// Whether the keyboard was used last, and whether it's what is being dealt with.
     keyed: bool,
+    keying: bool,
     /// When, on what, and where.
     clicked: Option<(f64, u32, f32, f32)>,
     /// The host puts real text fields under the finger, and they place the caret.
@@ -280,9 +285,12 @@ impl Stage {
                 frame,
                 looks: paint::looks_node(frame),
                 styled: Rc::default(),
+                looked: Rc::default(),
                 root,
                 shown: Rc::default(),
+                next: None,
                 last_size: None,
+                fits: (0.0, 0.0),
                 scale: SCALE,
                 now: 0.0,
                 focus: None,
@@ -296,6 +304,7 @@ impl Stage {
                 mouse: (0.0, 0.0),
                 traps: Vec::new(),
                 keyed: false,
+                keying: false,
                 clicked: None,
                 native_fields: false,
                 blink_from: 0.0,
@@ -348,14 +357,19 @@ impl Stage {
             || effects_waiting()
             || clocks().now.is_followed()
             || crate::slow::waits(&self.root)
+            || self.next.is_some()
             || !Rc::ptr_eq(&self.styled, &self.looks.peek())
     }
-    /// When to draw next if nothing else happens: the caret's blink, or what was left for later.
+    /// When to draw next if nothing else happens: the caret's blink, or whatever is due.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks()
             .blink
             .has_subscribers()
-            .then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / 530.0) + 1.0) * 530.0);
+            .then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / BLINK) + 1.0) * BLINK);
+        blink.into_iter().chain(self.due()).reduce(f64::min)
+    }
+    /// When something happens by itself next, as was left for later or as scrolling goes on in another way.
+    fn due(&self) -> Option<f64> {
         let alarm = clocks()
             .alarms
             .borrow()
@@ -363,13 +377,103 @@ impl Stage {
             .filter(|a| a.1.is_live())
             .map(|a| a.0)
             .reduce(f64::min);
-        let hold = self.press.as_ref().filter(|p| p.waits()).map(|p| p.since + HOLD);
-        blink
+        let press = self.press.as_ref();
+        let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));
+        alarm
             .into_iter()
-            .chain(alarm)
-            .chain(hold)
+            .chain(press.filter(|p| p.waits()).map(|p| p.since + HOLD))
+            .chain(bar.map(|b| b.since + BAR_HOLD))
             .chain(self.rolled.as_ref().map(|r| r.1 + ROLLED))
+            .chain(self.fling.as_ref().filter(|f| !f.held).map(|f| f.next))
             .reduce(f64::min)
+    }
+
+    /// The only way time goes by, whoever asks. What's due on the way happens at the time it's due, one thing after the other, and all
+    /// that comes of it is settled before the next. So whatever begins does so when what caused it happened, and what there is at any
+    /// time is the same however many frames there were.
+    fn pass(&mut self, to: f64) {
+        let to = self.now.max(to);
+        while let Some(at) = self.due().filter(|at| *at <= to) {
+            // A computer that was asleep isn't made to do everything it missed.
+            self.reach(at.max(to - LONG))
+        }
+        self.reach(to)
+    }
+    fn reach(&mut self, now: f64) {
+        self.leave_as_it_looks();
+        self.now = self.now.max(now);
+        self.scope.run(|| self.happen());
+        self.come_to_rest(false, false)
+    }
+    /// Sets the clock, and does what's due by then.
+    fn happen(&mut self) {
+        let (now, clock) = (self.now, clocks());
+        if clock.now.has_subscribers() {
+            clock.now.set(now)
+        } else {
+            // By itself this changes nothing.
+            quietly(|| clock.now.set(now))
+        }
+        let lit = ((now - self.blink_from) / BLINK) as u64 % 2 == 0;
+        if *clock.blink.peek() != lit {
+            quietly(|| clock.blink.set(lit))
+        }
+        if let Some(f) = &mut self.fling
+            && !f.go_on(now)
+        {
+            self.fling = None
+        }
+        let mut due: Vec<_> = clock
+            .alarms
+            .borrow_mut()
+            .extract_if(.., |a| a.0 <= now || !a.1.is_live())
+            .collect();
+        due.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, scope, f) in due {
+            if scope.is_live() {
+                batch(|| scope.run(f))
+            }
+        }
+        if let Some(p) = &mut self.press
+            && !p.scrolling
+            && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= now)
+        {
+            b.held = true;
+            p.target = None;
+            for e in &p.path {
+                write(e.style.press(), false)
+            }
+            self.fling = Some(Fling::grab(b.el.clone()));
+            scroll::grab_bar(&b.el, b.axis, true);
+        }
+        if self.press.as_ref().is_some_and(|p| p.waits() && p.since + HOLD <= now) {
+            self.hold()
+        }
+        if let Some((el, _)) = self.rolled.take_if(|r| r.1 + ROLLED <= now)
+            && self.fling.is_none()
+            && el.scope.is_live()
+        {
+            self.fling = Fling::rest(el, now)
+        }
+    }
+    /// Has all that follows from a change follow, before time goes on.
+    fn come_to_rest(&mut self, typed: bool, acting: bool) {
+        self.settle(acting);
+        self.follow(typed, acting);
+        self.tidy();
+        let size = {
+            let w = self.window.peek();
+            (w.w, w.h)
+        };
+        if core::mem::replace(&mut self.fits, size) != size
+            && let Some(f) = self.focus.clone()
+        {
+            // A keyboard may have opened over it.
+            self.show(&f, false);
+            self.settle(false);
+        }
+        self.turn();
+        self.looked = self.looks.peek()
     }
 
     /// Whether something still shows as it was, as it's being measured again.
@@ -421,89 +525,26 @@ impl Stage {
 
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
-        self.scope.run(|| {
-            let now = self.now.max(now);
-            self.now = now;
-            crate::slow::begin(now);
-            let clock = clocks();
-            if !catch_up(now) {
-                clock.now.set(now)
-            }
-            let mut due: Vec<_> = clock
-                .alarms
-                .borrow_mut()
-                .extract_if(.., |a| a.0 <= now || !a.1.is_live())
-                .collect();
-            due.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, scope, f) in due {
-                if scope.is_live() {
-                    batch(|| scope.run(f))
-                }
-            }
-            let lit = ((now - self.blink_from) / 530.0) as u64 % 2 == 0;
-            if *clock.blink.peek() != lit {
-                quietly(|| clock.blink.set(lit))
-            }
-            if let Some(p) = &mut self.press
-                && !p.scrolling
-                && let Some(b) = p.bar.as_mut().filter(|b| !b.held && now - b.since >= 120.0)
-            {
-                b.held = true;
-                p.target = None;
-                for e in &p.path {
-                    write(e.style.press(), false)
-                }
-                self.fling = Some(Fling::grab(b.el.clone()));
-                scroll::grab_bar(&b.el, b.axis, true);
-            }
-            if self.press.as_ref().is_some_and(|p| p.waits() && now - p.since >= HOLD) {
-                self.hold()
-            }
-            if let Some((el, _)) = self.rolled.take_if(|r| now - r.1 >= ROLLED)
-                && self.fling.is_none()
-                && el.scope.is_live()
-            {
-                self.fling = Fling::rest(el, now)
-            }
-            if let Some(f) = &mut self.fling
-                && !f.step(now)
-            {
-                self.fling = None
-            }
-        });
-        self.settle(false);
-        self.follow(false, false);
-        self.tidy();
-        self.turn();
-        let size = {
-            let w = self.window.peek();
-            (w.w, w.h, self.scale)
-        };
-        if Some(size) != self.last_size
-            && let Some(f) = &self.focus
-        {
-            // A keyboard may have opened over it.
-            scroll::reveal(f);
-            self.settle(false);
-        }
+        crate::slow::begin(self.now.max(now));
+        self.pass(now);
         collect_garbage();
-        let (laid, looks) = (self.frame.peek(), self.looks.peek());
+        let looks = self.looks.peek();
         let window = (*self.window.peek()).clone();
+        let size = (window.w, window.h, self.scale);
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
-        if Some(size) == self.last_size && Rc::ptr_eq(&self.styled, &looks) {
+        if Some(size) == self.last_size && self.next.is_none() && Rc::ptr_eq(&self.styled, &looks) {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
         let mut damage = Vec::new();
-        if Rc::ptr_eq(&self.shown.laid, &laid) {
-            damage = self.shown.restyle(&looks, screen)
-        } else {
-            let mut new = Rc::new(laid.first());
+        if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
                 damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
             }
             self.shown = new
+        } else {
+            damage = self.shown.restyle(&looks, screen)
         }
         if Some(size) != self.last_size {
             damage = alloc::vec![screen]
@@ -549,9 +590,13 @@ impl Stage {
         Ok(())
     }
 
+    /// The latest there is, shown or not.
+    fn latest(&self) -> &Rc<paint::Frame> {
+        self.next.as_ref().unwrap_or(&self.shown)
+    }
     /// What scrollers need once everything in them has its place.
     fn tidy(&mut self) {
-        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.shown.laid, &self.frame.peek()) {
+        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.latest().laid, &self.frame.peek()) {
             return;
         }
         // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
@@ -589,15 +634,26 @@ impl Stage {
         }
     }
 
-    /// Sets transitions going for what has changed since the last frame, which is then drawn as it is when they've only begun.
+    /// Sets transitions going for what has just changed.
     fn turn(&mut self) {
         let frame = self.frame.peek();
-        if Rc::ptr_eq(&self.shown.laid, &frame) {
+        if Rc::ptr_eq(&self.latest().laid, &frame) {
             return;
         }
-        if untrack(|| crate::morph::compare(&self.shown, &frame)) {
+        if untrack(|| crate::morph::compare(self.latest(), &frame)) {
             quietly(|| clocks().turns.set(*clocks().turns.peek() + 1));
             self.settle(false)
+        }
+        self.next = Some(Rc::new(self.frame.peek().first()))
+    }
+    /// Something is about to change, and what goes with that is a picture from then on: the one it was until now, not that of the last frame.
+    fn leave_as_it_looks(&mut self) {
+        let has = if self.next.is_some() { None } else { Some(&self.styled) };
+        if !self.latest().laid.marks.is_empty() && has.is_none_or(|s| !Rc::ptr_eq(s, &self.looked)) {
+            let screen = Rect::new(0.0, 0.0, self.fits.0, self.fits.1);
+            self.next
+                .get_or_insert_with(|| self.shown.clone())
+                .restyle(&self.looked, screen);
         }
     }
 
@@ -762,11 +818,26 @@ impl Stage {
             return;
         };
         let to = Some((f.id, f.edit.as_ref().unwrap().at.peek().1));
-        if core::mem::replace(&mut self.followed, to) == to && !always {
+        let was = core::mem::replace(&mut self.followed, to);
+        if was == to && !always {
             return;
         }
-        scroll::reveal(&f);
+        self.show(&f, was.is_none_or(|w| w.0 != f.id));
         self.settle(acting)
+    }
+    /// Scrolls to where something shows, or a field's caret. The keyboard takes focus there smoothly when it `moves` it.
+    fn show(&mut self, el: &Rc<El>, moves: bool) {
+        // It's going there already, wherever that turns out to be.
+        if self.fling.as_ref().is_some_and(|f| f.shows(el)) {
+            return;
+        }
+        if moves && self.keying && !Live::reduced_motion() && !self.fling.as_ref().is_some_and(|f| f.held) {
+            if let Some(f) = Fling::show(el, self.now, self.fling.as_mut()) {
+                self.fling = Some(f)
+            }
+        } else {
+            scroll::reveal(el)
+        }
     }
 
     /// Elements that left the interface lose focus, hover and press.
@@ -800,7 +871,7 @@ impl Stage {
                 self.press = None
             }
         }
-        if self.fling.as_ref().is_some_and(|f| !f.all().iter().all(alive)) {
+        if self.fling.as_ref().is_some_and(|f| !f.all().all(alive)) {
             self.fling = None
         }
     }
@@ -842,7 +913,7 @@ impl Stage {
         match &el {
             Some(el) => {
                 if el.edit.is_none() {
-                    scroll::reveal(el)
+                    self.show(el, true)
                 }
             }
             None => self.left = old_id,
@@ -871,16 +942,15 @@ impl Stage {
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
-        self.now = self.now.max(now);
-        // What this sets moving starts now, not at the last frame, which may be long ago.
-        catch_up(self.now);
-        crate::slow::between(self.now);
-        self.settle(false);
+        crate::slow::between(self.now.max(now));
+        self.pass(now);
+        self.leave_as_it_looks();
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
+        self.keying = matches!(e, Event::Key { .. });
         batch(|| scope.run(|| self.handle(e)));
-        self.settle(true);
-        self.follow(typed, true)
+        self.come_to_rest(typed, true);
+        self.keying = false
     }
 
     fn handle(&mut self, e: Event) {
@@ -1734,6 +1804,12 @@ const SCALE: f32 = 4.0;
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
+/// How long a finger rests on a scroll bar to take hold of it.
+const BAR_HOLD: f64 = 120.0;
+/// How long a caret is there, and then isn't.
+const BLINK: f64 = 530.0;
+/// The most time that is gone through as if someone had been watching.
+const LONG: f64 = 1000.0;
 impl Press {
     /// Whether staying put could still mean something.
     fn waits(&self) -> bool {
@@ -1787,14 +1863,4 @@ fn inside(el: &Rc<El>) -> Vec<Rc<El>> {
     let mut out = Vec::new();
     go(el, &mut out);
     out
-}
-
-/// Sets the clock while nothing moves with it, which by itself changes nothing. `false` if something does move.
-fn catch_up(now: f64) -> bool {
-    let clock = clocks().now;
-    if clock.has_subscribers() {
-        return false;
-    }
-    quietly(|| clock.set(now));
-    true
 }
