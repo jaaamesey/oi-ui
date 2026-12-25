@@ -1322,6 +1322,8 @@ pub(crate) struct Draft {
     past: usize,
     /** How many more it may look through for ones that aren't there, so that a lot of new ones don't each go through all of it. */
     patience: usize,
+    /** Whether anything in it is blurred. */
+    spreads: bool,
     pub hits: Vec<Rc<Hit>>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
@@ -1337,23 +1339,15 @@ pub(crate) struct Draft {
     all: bool,
 }
 impl Draft {
-    /// Puts a command after those there are: the one from the last walk, if it's the same.
-    fn find(&mut self, new: Cmd) {
+    /// The command the last walk found for the same, if it did. They mostly come in the same order.
+    fn again(&mut self, id: u32) -> Option<Rc<Cmd>> {
         let left = &self.last[self.past..];
-        let was = left.iter().take(self.patience + 1).position(|c| c.id == new.id);
-        if was.is_none() {
-            self.patience -= self.patience.min(left.len())
-        }
-        let same = was.and_then(|i| {
-            self.past += i + 1;
-            let c = &self.last[self.past - 1];
-            (Rc::ptr_eq(&c.items, &new.items)
-                && c.layer.is_none()
-                && (c.x, c.y, c.opacity, c.clip) == (new.x, new.y, new.opacity, new.clip)
-                && (c.bounds, c.whole) == (new.bounds, new.whole))
-                .then(|| c.clone())
-        });
-        self.cmds.push(same.unwrap_or_else(|| Rc::new(new)))
+        let Some(i) = left.iter().take(self.patience + 1).position(|c| c.id == id) else {
+            self.patience -= self.patience.min(left.len());
+            return None;
+        };
+        self.past += i + 1;
+        Some(left[i].clone())
     }
     #[cfg(all(feature = "headless", debug_assertions))]
     pub fn of_all(as_in: &Laid) -> Self {
@@ -1378,6 +1372,7 @@ pub struct Laid {
     busy: bool,
     pub layers: Vec<Rc<El>>,
     pub(crate) marks: Vec<Rc<Mark>>,
+    spreads: bool,
     /** All that was found, for the first frame that shows it and for the next walk. */
     cmds: RefCell<Vec<Rc<Cmd>>>,
 }
@@ -1406,6 +1401,7 @@ impl Laid {
             late: d.late.into(),
             rides: d.rides.into(),
             busy: d.busy,
+            spreads: d.spreads,
             cmds: RefCell::new(d.cmds),
         })
     }
@@ -1423,7 +1419,7 @@ impl Laid {
         Draft {
             cmds: Vec::with_capacity(last.len() + 8),
             patience: last.len() * 4,
-            last,
+            last: if self.spreads { Vec::new() } else { last },
             hits: Vec::with_capacity(hits + 4),
             late: Vec::with_capacity(late + 8),
             ..Draft::default()
@@ -2032,6 +2028,12 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
+    // How far each thing in there reaches hangs on this too, and a command doesn't say what it was.
+    w.out.spreads |= reach > 0.0;
+    if w.out.spreads {
+        w.out.last = Vec::new();
+        w.out.past = 0
+    }
     inside(
         el,
         Walk {
@@ -2352,11 +2354,30 @@ impl Parts {
     fn clip(&self, i: u16) -> Clip {
         i.checked_sub(1).map_or(Clip::NONE, |i| self.clips[i as usize])
     }
+    /// Around what one of them draws.
+    fn reach(&self, p: &Part) -> Rect {
+        let Some(el) = p.el.upgrade().filter(|e| e.draws()) else {
+            return p.rect;
+        };
+        let (dx, dy) = if el.is_loose() { el.moved() } else { (0.0, 0.0) };
+        let items = el.painted();
+        let drawn = items.iter().map(Item::bounds).reduce(Rect::union);
+        let all = drawn.map_or(p.rect, |d| {
+            d.at(p.rect.x + dx as f32, p.rect.y + dy as f32).union(p.rect)
+        });
+        if p.clip == 0 {
+            all
+        } else {
+            all.intersect(self.clip(p.clip).rect)
+        }
+    }
     /// Draws them where a walk is.
     fn put(&self, mut w: Walk) {
         let (x, y) = (w.x as f32, w.y as f32);
         for p in &self.all {
             let Some(el) = p.el.upgrade() else { continue };
+            // None of these make an entrance.
+            el.quiet.take();
             let mut clip = *w.clip;
             if p.clip > 0 {
                 let own = self.clip(p.clip);
@@ -2387,10 +2408,6 @@ impl El {
         let (mut found, mut parts) = (SmallVec::new(), Parts::default());
         parts.find(&mut found, self, (0.0, 0.0), 0, false, 1.0).then(|| {
             parts.all = found.into_vec();
-            // None of these make an entrance. Not before it's known that they're all there is: a walk has to find it out by itself.
-            for el in parts.all.iter().filter_map(|p| p.el.upgrade()) {
-                el.quiet.take();
-            }
             parts.all.shrink_to_fit();
             parts
         })
@@ -2423,6 +2440,14 @@ impl El {
             return None;
         }
         let s = &self.style;
+        if matches!(self.kind, Kind::V | Kind::H | Kind::Grid) && !self.children().0.is_empty() {
+            // Once it comes into view that's what's asked for, so it's only gone through once.
+            let parts = self.parts();
+            let parts = (*parts).as_ref()?;
+            let (x, y) = self.moved();
+            let own = Rect::new(x as f32, y as f32, self.w(), self.h());
+            return Some(parts.all.iter().fold(own, |all, p| all.union(parts.reach(p))));
+        }
         let rect = Rect::new(0.0, 0.0, self.w(), self.h());
         let own = if self.draws() {
             self.painted().iter().map(Item::bounds).fold(rect, Rect::union)
@@ -2469,22 +2494,31 @@ pub(crate) fn near(
 }
 
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
-    let found = extent(&items, x, y, w.spread, w.clip.rect);
-    let Some((bounds, whole)) = found.filter(|f| f.0.meets(w.seen)) else {
+    if items.is_empty() {
         return;
-    };
-    let cmd = Cmd {
-        id,
-        items,
-        x,
-        y,
-        clip: *w.clip,
-        opacity: w.opacity,
-        bounds,
-        layer: None,
-        whole,
-    };
-    w.out.find(cmd)
+    }
+    // Mostly nothing about it changed, and then there's nothing to work out.
+    let last = w.out.again(id).filter(|c| {
+        Rc::ptr_eq(&c.items, &items)
+            && c.layer.is_none()
+            && (c.x, c.y, c.opacity) == (x, y, w.opacity)
+            && c.clip == *w.clip
+    });
+    let cmd = last.or_else(|| {
+        let (bounds, whole) = extent(&items, x, y, w.spread, w.clip.rect)?;
+        Some(Rc::new(Cmd {
+            id,
+            items,
+            x,
+            y,
+            clip: *w.clip,
+            opacity: w.opacity,
+            bounds,
+            layer: None,
+            whole,
+        }))
+    });
+    w.out.cmds.extend(cmd.filter(|c| c.bounds.meets(w.seen)))
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
