@@ -99,16 +99,25 @@ impl Subs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Any,
+    Effect,
+    /** Owns what's in one row of a `for`. */
+    Row,
+}
+
 struct Node {
     generation: Half,
-    effect: bool,
+    what: What,
     /// Depends on what a unit is worth, which isn't tracked.
     scaled: bool,
     /// Being evaluated right now.
     running: bool,
-    /// Owns what's in one row of a `for`, and whether the app has written to any of that since. On an effect, whether it ever ran.
-    row: bool,
+    /// On a row, whether the app has written to anything in it since. On an effect, whether it ever ran.
     touched: bool,
+    /// Whether any `Kept` was made in it.
+    keeps: bool,
     /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
     /// differs from last time. Layout and the frame are, and it hardly ever does.
     steady: bool,
@@ -150,6 +159,9 @@ impl Node {
     }
     fn is_live(&self) -> bool {
         self.state != State::Gone
+    }
+    fn is_effect(&self) -> bool {
+        self.what == What::Effect
     }
     fn owner(&self) -> Option<Id> {
         Some(self.owner).filter(|o| *o != Id::NONE)
@@ -212,6 +224,9 @@ struct Runtime {
     /// How many effects had been made before each. Few nodes are one, so it isn't kept in those.
     ages: BTreeMap<Id, u32>,
     made: u32,
+    /// Every `Kept`, by what it was made in and how many there had been.
+    kept: BTreeMap<(Id, u32), Shared>,
+    nth: u32,
     /// Effects in something that may be about to go, until layout has seen to that.
     held: Vec<Id>,
     flushing: bool,
@@ -260,11 +275,11 @@ impl Runtime {
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
             generation,
-            effect: false,
+            what: What::Any,
             scaled: matches!(compute, Compute::Of(..)),
             running: false,
-            row: false,
             touched: false,
+            keeps: false,
             steady: matches!(compute, Compute::Of(..)),
             kept: false,
             state,
@@ -339,7 +354,7 @@ impl Runtime {
             n.state = state;
             if was_clean {
                 n.subs.mark(State::Check, todo);
-                if n.effect {
+                if n.is_effect() {
                     self.queue(id)
                 }
             }
@@ -354,7 +369,7 @@ impl Runtime {
     fn touch(&mut self, id: Id) {
         let mut at = Some(id);
         while let Some(n) = at.and_then(|id| self.try_node(id)) {
-            n.touched |= n.row;
+            n.touched |= n.what == What::Row;
             at = Some(n.owner)
         }
     }
@@ -365,7 +380,7 @@ impl Runtime {
         while let Some(o) = at
             && let Some(n) = self.try_node(o)
         {
-            if n.row && matches!(&n.value, Some(Value::Shared(v)) if v.downcast_ref() == Some(&id)) {
+            if n.what == What::Row && matches!(&n.value, Some(Value::Shared(v)) if v.downcast_ref() == Some(&id)) {
                 return o;
             }
             at = n.owner()
@@ -516,7 +531,7 @@ fn refresh(id: Id) {
                 n.running = false;
                 if n.state == State::Check && !late {
                     n.state = State::Clean
-                } else if n.state == State::Check && n.effect {
+                } else if n.state == State::Check && n.is_effect() {
                     r.queue(id)
                 }
             }
@@ -559,7 +574,7 @@ fn run(id: Id) {
             }
         }
         let n = r.node(id);
-        let first = n.effect && !core::mem::replace(&mut n.touched, true);
+        let first = n.is_effect() && !core::mem::replace(&mut n.touched, true);
         r.starting += first as u32;
         let n = r.node(id);
         n.running = true;
@@ -639,7 +654,7 @@ fn clear(id: Id) {
     // Most own nothing.
     if rt(|r| {
         let n = r.node(id);
-        n.newest == Half::MAX && n.rare.as_ref().is_none_or(|r| r.cleanups.is_empty())
+        n.newest == Half::MAX && !n.keeps && n.rare.as_ref().is_none_or(|r| r.cleanups.is_empty())
     }) {
         return;
     }
@@ -654,6 +669,15 @@ fn empty(id: Id) {
         r.at(ix)
     }) {
         remove(last)
+    }
+    if rt(|r| r.try_node(id).is_some_and(|n| core::mem::take(&mut n.keeps))) {
+        // Letting go of one runs whatever code it needs for that, which may ask for something here.
+        while let Some(k) = rt(|r| {
+            let last = *r.kept.range((id, 0)..=(id, u32::MAX)).next_back()?.0;
+            r.kept.remove(&last)
+        }) {
+            drop(k)
+        }
     }
 }
 
@@ -672,7 +696,7 @@ fn remove(id: Id) {
     rt(|r| {
         r.unsubscribe(id);
         r.disown(id);
-        if r.node(id).effect {
+        if r.node(id).is_effect() {
             r.ages.remove(&id);
         }
     });
@@ -855,7 +879,7 @@ fn may_run(e: Id) -> bool {
             && let Some(n) = r.try_node(id)
         {
             let stays = n.rare.as_ref().and_then(|r| r.stays.clone());
-            if stays.is_some() || n.effect && n.state != State::Clean {
+            if stays.is_some() || n.is_effect() && n.state != State::Clean {
                 around.push((id, stays))
             }
             at = n.owner();
@@ -974,7 +998,7 @@ pub fn effect(f: impl Fn() + 'static) {
                 None
             })),
         );
-        r.node(id).effect = true;
+        r.node(id).what = What::Effect;
         r.ages.insert(id, r.made);
         r.made = r.made.wrapping_add(1);
         r.queue(id)
@@ -1016,7 +1040,7 @@ impl Scope {
     /// One for a row of a `for`, which notices whether the app writes to anything in it.
     pub(crate) fn row() -> Self {
         let s = Self::new();
-        rt(|r| r.node(s.0).row = true);
+        rt(|r| r.node(s.0).what = What::Row);
         s
     }
     /// Effects inside only run while `f` says it's going to stay.
@@ -1045,6 +1069,47 @@ impl Scope {
     }
     pub(crate) fn current() -> Option<Self> {
         rt(|r| r.owner).map(Scope)
+    }
+}
+
+/// Lasts as long as what it's made in and can be copied around, like a signal. But it never changes, so nothing has to wait for
+/// it, and it isn't part of the graph.
+pub(crate) struct Kept<T: 'static> {
+    home: Scope,
+    nth: u32,
+    t: PhantomData<fn() -> T>,
+}
+impl<T> Clone for Kept<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Kept<T> {}
+impl<T> Kept<T> {
+    pub fn new(v: T) -> Self {
+        let home = Scope::current().filter(|s| s.is_live()).unwrap_or_else(Scope::new);
+        let v: Shared = Rc::new(v);
+        let nth = rt(|r| {
+            r.nth = r.nth.wrapping_add(1);
+            r.node(home.0).keeps = true;
+            r.kept.insert((home.0, r.nth), v);
+            r.nth
+        });
+        Kept {
+            home,
+            nth,
+            t: PhantomData,
+        }
+    }
+    #[track_caller]
+    pub fn get(self) -> Rc<T> {
+        let v = rt(|r| r.kept.get(&(self.home.0, self.nth)).cloned());
+        let v = v.expect("oi-ui: used a callback after the component that owns it was removed");
+        v.downcast().unwrap()
+    }
+    /// Runs `f` as part of whatever this was made in.
+    pub fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
+        self.home.run(f)
     }
 }
 
@@ -1373,13 +1438,6 @@ impl<T: 'static> Signal<T> {
     }
     pub(crate) fn is_stale(self) -> bool {
         rt(|r| r.node(self.id).state != State::Clean)
-    }
-    /// Runs `f` as part of whatever this belongs to.
-    pub(crate) fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
-        match rt(|r| r.node(self.id).owner()) {
-            Some(o) => Scope(o).run(f),
-            None => f(),
-        }
     }
     /// Whether anything reads this and has kept up with it. What's out of sight stays subscribed, but isn't worked out again.
     pub(crate) fn is_followed(self) -> bool {

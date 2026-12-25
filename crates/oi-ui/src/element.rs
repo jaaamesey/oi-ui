@@ -384,7 +384,7 @@ pub mod kw {
 }
 
 /// A callback prop. Copy, like everything else a component touches.
-pub struct On<T: 'static = ()>(Signal<Rc<dyn Fn(T)>>);
+pub struct On<T: 'static = ()>(Kept<Rc<dyn Fn(T)>>);
 impl<T> Clone for On<T> {
     fn clone(&self) -> Self {
         *self
@@ -393,10 +393,10 @@ impl<T> Clone for On<T> {
 impl<T> Copy for On<T> {}
 impl<T> On<T> {
     pub fn with(f: impl Fn(T) + 'static) -> Self {
-        On(Signal::new(Rc::new(f)))
+        On(Kept::new(Rc::new(f)))
     }
     pub fn call_with(self, v: impl Into<T>) {
-        let (f, v) = (self.0.peek(), v.into());
+        let (f, v) = (self.0.get(), v.into());
         self.0.at_home(|| batch(|| untrack(|| f(v))))
     }
 }
@@ -411,20 +411,20 @@ impl On {
 
 /// A piece of interface that hasn't been placed yet: children, slots, hook results.
 #[derive(Clone, Copy)]
-pub struct Ui(Signal<Rc<dyn Fn()>>);
+pub struct Ui(Kept<Rc<dyn Fn()>>);
 impl Ui {
     pub fn new(f: impl Fn() + 'static) -> Self {
-        Ui(Signal::new(Rc::new(f)))
+        Ui(Kept::new(Rc::new(f)))
     }
 }
 
 /// What shows where something failed. It's told why, and how to try again.
 #[derive(Clone, Copy)]
-pub struct Failed(Signal<Rc<Broken>>);
+pub struct Failed(Kept<Rc<Broken>>);
 type Broken = dyn Fn(Signal<Str>, On);
 impl Failed {
     pub fn new(f: impl Fn(Signal<Str>, On) + 'static) -> Self {
-        Failed(Signal::new(Rc::new(f)))
+        Failed(Kept::new(Rc::new(f)))
     }
     fn place(self, of: Weak<El>) {
         let all = move || {
@@ -436,7 +436,7 @@ impl Failed {
         };
         let first = all.clone();
         let why = bind(move || first().first().and_then(|f| f.0.get()));
-        (self.0.peek())(why, On::new(move || untrack(&all).into_iter().for_each(|f| f.1.call())))
+        (self.0.get())(why, On::new(move || untrack(&all).into_iter().for_each(|f| f.1.call())))
     }
 }
 
@@ -943,7 +943,7 @@ pub trait IntoChild {
 }
 impl IntoChild for Ui {
     fn place(self) {
-        (self.0.peek())()
+        (self.0.get())()
     }
 }
 impl IntoChild for Option<Ui> {

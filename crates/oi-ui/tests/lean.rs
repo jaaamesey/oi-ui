@@ -1,6 +1,11 @@
 //! Nothing is kept for what isn't there.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, prelude::*, reactive::census};
+use oi_ui::{
+    headless::Harness,
+    prelude::*,
+    reactive::{census, root},
+};
+use std::rc::Rc;
 
 fn w(w: f32) -> Window {
     Window {
@@ -156,4 +161,34 @@ fn a_row_that_writes_to_its_item_can_go() {
         "{} are still there of {ticked} written to",
         parts()
     )
+}
+
+ui! {
+    Pressed(on_press: On) = <v w=10 h=10 onClick={|| on_press()} />
+    Unpressed() = <v w=10 h=10 />
+    Presses(called: i32, some: bool) = <v>if some { <Pressed on_press={|| called += 1} /> } else { <Unpressed /> }</>
+}
+/// A callback can't change, so nothing waits for it, and it isn't part of the graph. It's still gone when what made it is.
+#[test]
+fn callbacks_take_no_nodes() {
+    let ((called, some), held) = root(|| ((Signal::new(0), Signal::new(false)), Rc::new(())));
+    let mut h = Harness::new(w(100.0), move |_| {
+        oi_ui::__component(Presses::props().called(called).some(some))
+    });
+    let signals = || census().iter().find(|c| c.0 == "signal").map_or(0, |c| c.1);
+    let without = signals();
+    some.set(true);
+    h.wait(0.0);
+    assert_eq!(signals(), without);
+    h.click_at(5.0, 5.0);
+    assert_eq!(called.get(), 1);
+
+    let scope = oi_ui::reactive::Scope::new();
+    let mine = held.clone();
+    let on = scope.run(|| On::new(move || drop(mine.clone())));
+    on.call();
+    assert_eq!(Rc::strong_count(&held), 2);
+    scope.dispose();
+    assert_eq!(Rc::strong_count(&held), 1);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on.call())).is_err())
 }
