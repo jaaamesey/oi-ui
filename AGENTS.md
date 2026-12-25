@@ -13,6 +13,19 @@
 
 If something seems to need an exception, stop and ask the owner.
 
+## Local coordinates
+
+**Where something is, is said from the corner of what it's in, and never from the corner of the screen.** What scrolls says how far in one number of its own, and what's in it doesn't know.
+
+- **Why:** moving something changes one number, not one for everything in it. So whatever was worked out for what's inside still holds, and there's nothing to go through, compare or draw again. Numbers also stay small, so they stay exact in a list of a million rows, and nothing kept from an earlier frame can be in the wrong place because something around it moved.
+- **Only these may use the screen's**, and they work it out when it's asked for, instead of keeping it:
+  - **Drawing**: the last step, where what's to be drawn goes on the screen.
+  - **Input**: finding what's under a pointer or a finger.
+  - **The platform**: telling screen readers, keyboards and other windows or pages where something is.
+  - **Layers**: placing a menu, a dialog or a tooltip next to something it isn't in.
+  - **Transitions**: something on its way from one place to another that isn't in the same thing, for as long as it takes.
+- Anything else that needs the screen's is an exception to ask the owner about first. If they agree, it's added here by name.
+
 ## The rest
 
 - Never tell the owner that something is done, fixed or measured on your own word alone. When an ask is done, have another agent check what you're about to claim against the code and the tests, and say what it found.
