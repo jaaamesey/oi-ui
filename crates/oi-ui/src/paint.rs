@@ -216,11 +216,9 @@ impl Item {
     }
     pub(crate) fn bounds(&self) -> Rect {
         match self {
-            Item::Clip(rect)
-            | Item::Image { rect, .. }
-            | Item::Gradient { rect, .. }
-            | Item::Arc { rect, .. }
-            | Item::Backdrop { rect, .. } => *rect,
+            Item::Clip(rect) | Item::Image { rect, .. } | Item::Arc { rect, .. } | Item::Backdrop { rect, .. } => *rect,
+            // One thinner than a pixel can be drawn on the pixel before where it is.
+            Item::Gradient { rect, .. } => rect.grow(0.25),
             Item::Fused { shapes, shadow, .. } => {
                 let all = shapes
                     .iter()
@@ -2069,9 +2067,9 @@ pub struct Moved {
     pub y: f32,
 }
 impl Moved {
-    /// What scrolled over the most of the screen, if anything did, what cuts it off, and around all that went along. What a transition moves
-    /// can go by part of a pixel, and has to be drawn.
-    fn find(old: &[Cmd], new: &[Cmd], pixel: f64) -> Option<(Self, Clip, Rect)> {
+    /// What scrolled over the most of the screen, if anything did, what cuts it off, around all that went along, and what that was, in
+    /// order. What a transition moves can go by part of a pixel, and has to be drawn.
+    fn find(old: &[Cmd], new: &[Cmd], pixel: f64) -> Option<(Self, Clip, Rect, Vec<u32>)> {
         let whole = |by: f32| {
             let n = by as f64 / pixel;
             (n - libm::round(n)).abs() < 1.0 / 512.0
@@ -2103,13 +2101,15 @@ impl Moved {
         let (x, y, most) = *went
             .iter()
             .max_by(|a, b| a.2.bounds.area().total_cmp(&b.2.bounds.area()))?;
-        let all = went
-            .iter()
-            .filter(|w| (w.0, w.1) == (x, y) && w.2.clip == most.clip)
-            .map(|w| w.2.bounds)
+        let along = || went.iter().filter(|w| (w.0, w.1) == (x, y)).map(|w| w.2);
+        let all = along()
+            .filter(|c| c.clip == most.clip)
+            .map(|c| c.bounds)
             .reduce(Rect::union)?;
+        let mut ids: Vec<u32> = along().map(|c| c.id).collect();
+        ids.sort_unstable();
         let area = most.clip.rect;
-        Some((Moved { area, x, y }, most.clip, all))
+        Some((Moved { area, x, y }, most.clip, all, ids))
     }
     /// Where nothing that was there before goes: what comes into view.
     fn uncovers(&self) -> impl Iterator<Item = Rect> + use<> {
@@ -2126,7 +2126,7 @@ impl Moved {
     }
     /// What a frame would be with everything in the area moved, and what of it would be wrong: the area's round corners, and what's only
     /// partly in there or depends on what's around it, such as glass over a list. Those stay, and are drawn again.
-    fn put(&self, clip: Clip, old: &[Cmd], screen: Rect, pixel: f64) -> (Vec<Cmd>, Vec<Rect>) {
+    fn put(&self, clip: Clip, went: &[u32], old: &[Cmd], screen: Rect, pixel: f64) -> (Vec<Cmd>, Vec<Rect>) {
         let Moved { area, x, y } = *self;
         let mut wrong: Vec<Rect> = self.uncovers().collect();
         // It's wrong where it was, and wherever that has been moved to.
@@ -2164,7 +2164,9 @@ impl Moved {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                if i < under {
+                // It can stay where it is as far as anyone sees, unless it's somewhere else now.
+                let stayed = || went.binary_search(&c.id).is_err();
+                if i < under && stayed() {
                     return c.clone();
                 }
                 if let Some(l) = c.layer.as_deref() {
@@ -2172,7 +2174,10 @@ impl Moved {
                     stays(c.reach());
                     return c.clone();
                 }
-                if deep > 0 || c.bounds.intersect(area).area() <= 0.0 && c.whole.is_none() || c.is_even(&clip, pixel) {
+                if deep > 0
+                    || c.bounds.intersect(area).area() <= 0.0 && c.whole.is_none()
+                    || c.is_even(&clip, pixel) && stayed()
+                {
                     return c.clone();
                 }
                 if c.whole.is_some() || !area.holds(c.bounds) {
@@ -2257,10 +2262,10 @@ impl Cmd {
 }
 /// What differs between two frames, but for what only has to be moved, if there's any that's worth it.
 pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect, pixel: f64) -> (Option<Moved>, Vec<Rect>) {
-    let Some((m, clip, all)) = Moved::find(old, new, pixel) else {
+    let Some((m, clip, all, went)) = Moved::find(old, new, pixel) else {
         return (None, damage(old, new, screen));
     };
-    let (put, wrong) = m.put(clip, old, screen, pixel);
+    let (put, wrong) = m.put(clip, &went, old, screen, pixel);
     let mut dirty = Dirty::new(screen);
     dirty.extend(wrong.into_iter().chain(damage(&put, new, screen)));
     let left = dirty.with(|| put.iter().chain(new).filter_map(|c| c.whole));

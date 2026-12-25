@@ -266,7 +266,10 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
         && let Some(step) = *clocks().steps.peek()
     {
         let was = untrack(|| drawn(el, a));
-        spot.off = was + libm::round((to - was) / step) * step - to
+        // Halfway between two it stays, or going to the same place again would have it go back and forth.
+        let by = (to - was) / step;
+        let by = if by.abs() < 0.5 + 1e-6 { 0.0 } else { libm::round(by) };
+        spot.off = was + by * step - to
     }
     if to > 0.0 {
         let mut pins: Vec<(f64, Pin)> = Vec::new();

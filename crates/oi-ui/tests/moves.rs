@@ -154,3 +154,84 @@ fn what_is_moved_is_as_if_drawn_from_scratch() {
         "frames that moved something: {moved:?}"
     )
 }
+
+ui! {
+    /// Something plain that's taller than the view, in a list with a line thinner than a pixel right after it.
+    Plain() =
+        <v w=fill h=fill bg="#ffffff">
+            <v h=30 scroll>
+                <v bg="#ddeeff" h=130.125>
+                    for i in 0..13 { <v h=10><text>"Row {i}"</></> }
+                </>
+            </>
+            <v h=0.01 bg={linear(90, ["#ff0000", "#0000ff"])} />
+        </>
+}
+fn plain(scale: f32) -> Harness {
+    let window = Window {
+        w: 40.0,
+        h: 40.0,
+        ..Default::default()
+    };
+    Harness::new(window, |_| oi_ui::__component(Plain::props())).real_pixels(scale)
+}
+
+#[test]
+fn a_thin_line_next_to_a_list_leaves_nothing_in_it() {
+    for scale in [4.0f32, 5.0, 8.0] {
+        let mut h = plain(scale);
+        h.pixels();
+        let mut moved = 0;
+        for dy in [3.0, 1.25, 7.0, -2.0, 5.5, -4.0] {
+            let e = Event::Wheel {
+                x: 5.0,
+                y: 10.0,
+                dx: 0.0,
+                dy,
+            };
+            h.stage.event(e, h.now);
+            h.wait(16.0);
+            moved += h.last.as_ref().unwrap().moved.is_some() as i32;
+            let is = h.pixels().2;
+            h.stage.redraw();
+            h.wait(1e-6);
+            let should = h.pixels().2;
+            let off = is.iter().zip(&should).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+            assert_eq!(off, 0, "scale {scale}, by {dy}")
+        }
+        assert!(moved >= 5, "something plain is moved as well: {moved} at scale {scale}")
+    }
+}
+
+/// The end is halfway between two pixels here.
+#[test]
+fn holding_the_bar_at_the_end_moves_nothing() {
+    let mut h = plain(4.0);
+    let to = |h: &mut Harness, y: f32| {
+        let e = Event::Move {
+            id: 0,
+            x: 39.0,
+            y,
+            touch: false,
+        };
+        h.stage.event(e, h.now);
+        h.wait(16.0)
+    };
+    to(&mut h, 3.0);
+    let e = Event::Down {
+        id: 0,
+        x: 39.0,
+        y: 3.0,
+        touch: false,
+        shift: false,
+    };
+    h.stage.event(e, h.now);
+    to(&mut h, 38.0);
+    // It's only there at the end.
+    let last = |h: &Harness| h.get("Row 12").rect.y;
+    let end = last(&h);
+    for i in 0..6 {
+        to(&mut h, 38.0 + (i % 2) as f32);
+        assert_eq!(last(&h), end)
+    }
+}
