@@ -926,7 +926,6 @@ impl Clip {
     };
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
-        let rect = rect.on_grid();
         let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect));
         if r == 0.0 {
             Clip { rect: cut, ..self }
@@ -1157,15 +1156,16 @@ impl Ride {
     const FAR: f64 = 1024.0;
     /// How far everything in it is from where it was found.
     pub(crate) fn by(&self) -> (f64, f64) {
-        let by = |a, from: f64| grid(from - scroll::offset(&self.el, a));
+        let by = |a, from: f64| from - scroll::offset(&self.el, a);
         (by(X, self.from.0), by(Y, self.from.1))
     }
     fn step(&self) -> Step {
-        let on = |a| grid(scroll::travel(&self.el, a));
+        let on = |a| scroll::travel(&self.el, a);
         let at = (scroll::offset(&self.el, X), scroll::offset(&self.el, Y));
+        let (by, travel) = (self.by(), (on(X), on(Y)));
         Step {
-            by: self.by(),
-            travel: (on(X), on(Y)),
+            start: (by.0 + travel.0, by.1 + travel.1),
+            travel,
             bars: Rc::new(scroll::bars(&self.el, at)),
         }
     }
@@ -1202,15 +1202,16 @@ impl Ride {
 /// How far something has scrolled, which is all that a step changes.
 #[derive(Clone)]
 pub(crate) struct Step {
-    by: (f64, f64),
-    /** How much of that is from being scrolled, which is what whatever draws may round. */
+    /** How far everything in it would be from where it was found if it had never been scrolled. */
+    start: (f64, f64),
+    /** How far back from there it is, which is what whatever draws may round. */
     travel: (f64, f64),
     bars: Rc<Vec<Item>>,
 }
 #[derive(Clone)]
 struct Ridden {
     ride: Rc<Ride>,
-    by: (f64, f64),
+    start: (f64, f64),
     travel: (f64, f64),
     /** Whether anything in it is drawn apart, so that how deep each is in those matters. */
     apart: bool,
@@ -1218,12 +1219,12 @@ struct Ridden {
 impl Ridden {
     /// How far everything in it is drawn from where it was found, if it can only have scrolled by what `whole` makes of that.
     fn drawn(&self, whole: impl Fn(f64) -> f64) -> (f32, f32) {
-        let ((x, y), (tx, ty)) = (self.start(), self.travel);
+        let ((x, y), (tx, ty)) = (self.start, self.travel);
         ((x - whole(tx)) as f32, (y - whole(ty)) as f32)
     }
-    /// Where it would be if it had never been scrolled.
-    fn start(&self) -> (f64, f64) {
-        start(self.by, self.travel)
+    /// How far everything in it is from where it was found.
+    fn by(&self) -> (f64, f64) {
+        (self.start.0 - self.travel.0, self.start.1 - self.travel.1)
     }
 }
 /// Something in a frame that has scrolled, for whatever draws it. What's in it stays as it was `found`, and only `travel` is different after
@@ -1430,9 +1431,9 @@ impl Laid {
         let cmds = self.cmds.borrow().clone();
         let rides = self.rides.borrow();
         let rides = rides.iter().filter(|r| r.at.end < cmds.len()).map(|r| {
-            let Step { by, travel, .. } = untrack(|| r.step());
+            let Step { start, travel, .. } = untrack(|| r.step());
             Ridden {
-                by,
+                start,
                 travel,
                 apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
                 ride: r.clone(),
@@ -1519,7 +1520,7 @@ impl Frame {
         self.rides.iter().map(|r| Scrolled {
             at: r.ride.at.clone(),
             view: &r.ride.view,
-            start: r.start(),
+            start: r.start,
             travel: r.travel,
             apart: r.apart,
         })
@@ -1611,7 +1612,6 @@ impl Frame {
             .map(|r| r.intersect(area)),
         );
         let r = &mut self.rides[i];
-        (r.by.0, r.by.1) = (r.by.0 + x as f64, r.by.1 + y as f64);
         r.travel = to;
         // With most of it drawn anyway, moving the rest is only more to do.
         let mut all = Dirty::new(area);
@@ -1633,7 +1633,7 @@ impl Frame {
     /// How far what scrolls along with that is from where it was found, as shown.
     pub(crate) fn by(&self, ride: &Ride) -> (f64, f64) {
         let on = self.rides.iter().find(|r| Rc::ptr_eq(&r.ride.el, &ride.el));
-        on.map_or((0.0, 0.0), |r| r.by)
+        on.map_or((0.0, 0.0), |r| r.by())
     }
     /// What in here isn't exactly what's in another, but for what doesn't show.
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -1693,16 +1693,20 @@ impl Frame {
         for (i, new) in looks.steps.iter().enumerate() {
             let Some(r) = self.rides.get(i) else { break };
             let (bars, el) = (r.ride.at.end, r.ride.el.clone());
-            if (r.by, r.travel) != (new.by, new.travel) {
+            let same = is_there(r.start, new.start);
+            if !same || r.travel != new.travel {
                 // Only one can be moved, and mostly only one is.
-                let goes = moved.is_none() && r.start() == start(new.by, new.travel);
+                let goes = moved.is_none() && same;
                 let to = Rc::make_mut(self);
                 if goes {
                     moved = to.scroll(i, new.travel, &mut dirty)
                 } else {
                     dirty.extend([to.rides[i].ride.view.rect])
                 }
-                (to.rides[i].by, to.rides[i].travel) = (new.by, new.travel)
+                to.rides[i].travel = new.travel;
+                if !same {
+                    to.rides[i].start = new.start
+                }
             }
             let c = &self.found[bars];
             if c.id == el.id | BARS {
@@ -1717,7 +1721,7 @@ impl Frame {
                 let c = &self.found[l.cmd];
                 let at = l
                     .from
-                    .map_or((c.x, c.y), |at| (grid(at.0 + by.0) as f32, grid(at.1 + by.1) as f32));
+                    .map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
                 self.relook(l.cmd, items, at, &mut dirty)
             }
             Rc::make_mut(self).late = Some(looks.late.clone())
@@ -1775,27 +1779,17 @@ impl Frame {
         (moved, between(self, new, dirty))
     }
 }
-/// Where something would be if it had never been scrolled.
-fn start(by: (f64, f64), travel: (f64, f64)) -> (f64, f64) {
-    (grid(by.0 + travel.0), grid(by.1 + travel.1))
+/// Whether two sums of the same lengths, added up in another order, say the same place.
+fn is_there(a: (f64, f64), b: (f64, f64)) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    near(a.0, b.0) && near(a.1, b.1)
 }
 
-/// Every element's corner goes on a grid of 1024ths of a unit, where sums are exact. So something that has moved is where it was and
-/// that, to the last bit, and it makes no difference whether it's gone through again or only offset.
-fn grid(v: f64) -> f64 {
-    // Numbers this size have ten binary places. What's halfway goes up, wherever it is.
-    const BIG: f64 = (3u64 << 41) as f64;
-    v + 2.5e-8 + BIG - BIG
-}
 impl Rect {
     /// For platforms, which measure in something else.
     #[cfg(target_family = "wasm")]
     pub(crate) fn times(self, by: f32) -> Self {
         Rect::new(self.x * by, self.y * by, self.w * by, self.h * by)
-    }
-    fn on_grid(self) -> Self {
-        let g = |v: f32| grid(v as f64) as f32;
-        Rect::new(g(self.x), g(self.y), g(self.w), g(self.h))
     }
 }
 
@@ -1847,7 +1841,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
         out.busy = morph::is_busy()
     }
     let mut layers = Vec::new();
-    let rect = Rect::new(0.0, 0.0, Live::w(), Live::h()).on_grid();
+    let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     let clip = Clip {
         rect,
         shape: rect,
@@ -1950,7 +1944,6 @@ fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) {
     crate::deep(|| visiting(el, w, size))
 }
 fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
-    (w.x, w.y) = (grid(w.x), grid(w.y));
     // Scrolling moves all of these, and what's in them stays as it was. One that's larger than the view is gone through instead,
     // as most of it doesn't show.
     if w.scrolls
@@ -1969,7 +1962,7 @@ fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     let loose = w.late && el.is_loose();
     if !loose {
         let (dx, dy) = el.moved();
-        (w.x, w.y) = (grid(w.x + dx), grid(w.y + dy))
+        (w.x, w.y) = (w.x + dx, w.y + dy)
     }
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 {
@@ -2096,7 +2089,7 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
         let (cmd, from) = (w.out.cmds.len(), loose.then_some((w.x, w.y)));
         let put = |w: &mut Walk| {
             let (dx, dy) = if loose { el.moved() } else { (0.0, 0.0) };
-            push(w, (grid(w.x + dx) as f32, grid(w.y + dy) as f32), el.id, el.painted())
+            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, el.painted())
         };
         if w.late {
             untrack(|| put(w))
@@ -2294,7 +2287,9 @@ pub(crate) struct Parts {
 struct Part {
     /** Its own element is among them, which couldn't go if this kept it. */
     el: Weak<El>,
-    rect: Rect,
+    /** Where its corner is, as a walk would add it up, and its size. */
+    at: (f64, f64),
+    size: (f32, f32),
     /** Which clip, or 0 for none. */
     clip: u16,
     inert: bool,
@@ -2303,7 +2298,12 @@ struct Part {
 impl PartialEq for Part {
     fn eq(&self, o: &Self) -> bool {
         Weak::ptr_eq(&self.el, &o.el)
-            && (self.rect, self.clip, self.inert, self.opacity) == (o.rect, o.clip, o.inert, o.opacity)
+            && (self.at, self.size, self.clip, self.inert, self.opacity) == (o.at, o.size, o.clip, o.inert, o.opacity)
+    }
+}
+impl Part {
+    fn rect(&self) -> Rect {
+        Rect::new(self.at.0 as f32, self.at.1 as f32, self.size.0, self.size.1)
     }
 }
 impl Parts {
@@ -2321,10 +2321,9 @@ impl Parts {
             return false;
         }
         let s = &el.style;
-        (x, y) = (grid(x), grid(y));
         if !el.is_loose() {
             let (dx, dy) = el.moved();
-            (x, y) = (grid(x + dx), grid(y + dy))
+            (x, y) = (x + dx, y + dy)
         }
         opacity *= val(s.opacity(), Num(1.0)).0;
         if opacity <= 0.0 {
@@ -2334,7 +2333,8 @@ impl Parts {
         let rect = Rect::new(x as f32, y as f32, el.w(), el.h());
         found.push(Part {
             el: Rc::downgrade(el),
-            rect,
+            at: (x, y),
+            size: (rect.w, rect.h),
             clip,
             inert,
             opacity,
@@ -2357,15 +2357,14 @@ impl Parts {
     }
     /// Around what one of them draws.
     fn reach(&self, p: &Part) -> Rect {
+        let rect = p.rect();
         let Some(el) = p.el.upgrade().filter(|e| e.draws()) else {
-            return p.rect;
+            return rect;
         };
         let (dx, dy) = if el.is_loose() { el.moved() } else { (0.0, 0.0) };
         let items = el.painted();
         let drawn = items.iter().map(Item::bounds).reduce(Rect::union);
-        let all = drawn.map_or(p.rect, |d| {
-            d.at(p.rect.x + dx as f32, p.rect.y + dy as f32).union(p.rect)
-        });
+        let all = drawn.map_or(rect, |d| d.at(rect.x + dx as f32, rect.y + dy as f32).union(rect));
         if p.clip == 0 {
             all
         } else {
@@ -2387,7 +2386,7 @@ impl Parts {
                     (clip.shape, clip.r, clip.smooth) = (own.shape.at(x, y), own.r, own.smooth)
                 }
             }
-            let at = (grid(w.x + p.rect.x as f64), grid(w.y + p.rect.y as f64));
+            let at = (w.x + p.at.0, w.y + p.at.1);
             alone(
                 &el,
                 &mut Walk {
@@ -2398,7 +2397,7 @@ impl Parts {
                     y: at.1,
                     ..w.also()
                 },
-                Rect::new(at.0 as f32, at.1 as f32, p.rect.w, p.rect.h),
+                Rect::new(at.0 as f32, at.1 as f32, p.size.0, p.size.1),
             )
         }
     }
@@ -2549,7 +2548,7 @@ fn between(old: &Frame, new: &Frame, dirty: Dirty) -> Vec<Rect> {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 let (a, b) = (&old.rides[a], &new.rides[b]);
-                (a.by, a.ride.view) == (b.by, b.ride.view)
+                is_there(a.start, b.start) && (a.travel, a.ride.view) == (b.travel, b.ride.view)
             }
             _ => false,
         };
