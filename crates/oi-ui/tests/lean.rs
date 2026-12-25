@@ -192,3 +192,38 @@ fn callbacks_take_no_nodes() {
     assert_eq!(Rc::strong_count(&held), 1);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on.call())).is_err())
 }
+
+/// Whoever still has a callback from the last time something ran is told so, and never gets the one made since instead.
+#[test]
+fn a_callback_goes_when_what_made_it_runs_again() {
+    let (turn, held) = (root(|| Signal::new(0)), Rc::new(()));
+    let (all, called) = (
+        Rc::new(std::cell::RefCell::new(Vec::new())),
+        Rc::new(std::cell::Cell::new(-1)),
+    );
+    let (keep, call, mine) = (all.clone(), called.clone(), held.clone());
+    root(|| {
+        oi_ui::reactive::effect(move || {
+            let (n, call, mine) = (turn.get(), call.clone(), mine.clone());
+            keep.borrow_mut().push(On::new(move || {
+                let _ = &mine;
+                call.set(n)
+            }))
+        })
+    });
+    let before = Rc::strong_count(&held);
+    for n in 1..100 {
+        turn.set(n)
+    }
+    assert_eq!(Rc::strong_count(&held), before);
+    let (first, last) = (all.borrow()[0], *all.borrow().last().unwrap());
+    let used = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.call())).unwrap_err();
+    assert!(
+        used.downcast_ref::<String>()
+            .map_or(*used.downcast_ref::<&str>().unwrap_or(&""), |s| s)
+            .contains("callback after")
+    );
+    assert_eq!(called.get(), -1);
+    last.call();
+    assert_eq!(called.get(), 99)
+}
