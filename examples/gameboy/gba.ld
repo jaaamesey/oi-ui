@@ -8,12 +8,14 @@ MEMORY {
   ewram (rwx) : ORIGIN = 0x02000000, LENGTH = 256K
 }
 SECTIONS {
-  .stack (NOLOAD) : { . = . + 18K; } > iwram
+  .stack (NOLOAD) : { . = . + 17K; } > iwram
   .text : { KEEP(*(.start)) } > rom
   .iwram : ALIGN(4) {
     *(.iwram .iwram.*)
     *libgcc.a:*(.text .text.*)
     *(.text.*compiler_builtins*mem*)
+    *(.text.*gameboy4soft*4Soft4find*)
+    *(.text.*gameboy4soft*4Soft4rows*)
     . = ALIGN(4);
   } > iwram AT > rom
   .rest : ALIGN(4) { *(.text .text.*) *(.rodata .rodata.*) . = ALIGN(4); } > rom
@@ -22,7 +24,7 @@ SECTIONS {
   __iwram = ADDR(.iwram); __iwram_end = ADDR(.iwram) + SIZEOF(.iwram); __iwram_from = LOADADDR(.iwram);
   __data = ADDR(.data); __data_end = ADDR(.data) + SIZEOF(.data); __data_from = LOADADDR(.data);
   __bss = ADDR(.bss); __bss_end = ADDR(.bss) + SIZEOF(.bss);
-  __stack = ORIGIN(iwram) + 18K; __deep = ORIGIN(ewram) + LENGTH(ewram); __bottom = __deep - 10K;
+  __stack = ORIGIN(iwram) + 17K; __deep = ORIGIN(ewram) + LENGTH(ewram); __bottom = __deep - 10K;
   __spare = __bss_end; __spare_end = ORIGIN(iwram) + 0x7f00;
   __heap = ORIGIN(ewram); __heap_end = __bottom;
   /DISCARD/ : { *(.ARM.exidx* .ARM.extab* .comment .ARM.attributes) }

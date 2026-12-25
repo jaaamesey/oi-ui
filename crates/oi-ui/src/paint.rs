@@ -2446,6 +2446,11 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     let Some((bounds, whole)) = found.filter(|f| f.0.meets(w.seen)) else {
         return;
     };
+    // A few more than there were, rather than twice as many.
+    if w.out.cmds.len() == w.out.cmds.capacity() {
+        let more = w.out.cmds.len() / 8 + 8;
+        w.out.cmds.reserve_exact(more)
+    }
     w.out.cmds.push(Cmd {
         id,
         items,

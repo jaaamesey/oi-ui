@@ -5,7 +5,7 @@
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
 use alloc::{borrow::Cow, boxed::Box, rc::Rc, vec::Vec};
 use oi_ui::{
-    paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect, Scrolled},
+    paint::{Clip, Cmd, Frame, Item, Laid, Layer, Rect, Scrolled},
     raster::{Mask, Path},
     stage::Drawn,
     text::{self, Make, Part, Placed},
@@ -305,10 +305,8 @@ struct Made {
     items: Rc<Vec<Item>>,
     /** Which of `scrolls` it goes along with, or `STILL`. */
     along: u8,
-    /** Everything else in it, and where what it's in goes. */
-    at: [u32; 26],
-    /** All that the clip in `at` matters for. */
-    cut: Option<Cut>,
+    /** Everything else in it, and where what it's in goes. The first `OPEN` of these are all there is if nothing cuts it off. */
+    at: Box<[u32]>,
     /** Whether nothing cuts it off, across and down, and whether what does makes no difference to `ops`. */
     free: [bool; 2],
     loose: bool,
@@ -571,7 +569,10 @@ impl Soft {
         if let Some(m) = &d.moved {
             let (x, y) = m.by(whole(scale));
             let by = [x, y].map(|v| libm::roundf(v * scale) as i32);
-            to.shift(near(m.area, scale).cut(screen), by.into())
+            // Less than a pixel is nothing yet.
+            if by != [0, 0] {
+                to.shift(near(m.area, scale).cut(screen), by.into())
+            }
         }
         // What scrolls can be drawn part of a pixel from where it is.
         let more = if d.frame.scrolls() { 1.0 / scale } else { 0.0 };
@@ -608,7 +609,9 @@ impl Soft {
         self.most = self.held * 3 / 2
     }
 
-    /// Finds what there is in an area, from the top down to whatever covers all of it.
+    /// Finds what there is in an area, from the top down to whatever covers all of it. This and `rows` are what takes longest, so a machine
+    /// may keep them somewhere faster, for which they have to stay whole.
+    #[inline(never)]
     fn find(&mut self, screen: Small) {
         self.there.clear();
         let all = screen;
@@ -652,6 +655,7 @@ impl Soft {
         }
     }
 
+    #[inline(never)]
     fn rows(&mut self, area: Area, to: &mut impl Screen) {
         self.find(small(area));
         let (there, made, parts, loops) = (&self.there, &self.made, &mut self.parts, self.loops);
@@ -831,13 +835,14 @@ impl Soft {
     /// Has what a command comes to be the one at `n`, which mostly it is already.
     #[expect(clippy::too_many_arguments, reason = "it's the body of a loop")]
     fn put(&mut self, n: usize, c: &Cmd, place: &Place, on: u8, screen: Area, scale: f32, along: &mut Along) {
-        let at = whereabouts(c, place);
+        let all = whereabouts(c, place);
+        let open = [&c.clip, &place.3].iter().all(|c| c.r == 0.0 && c.rect.w > FAR.r as f32);
+        let at = if open { &all[..OPEN] } else { &all };
         let same = |m: &Made| {
             m.along == on
                 && m.id == c.id
                 && Rc::ptr_eq(&m.items, &c.items)
-                && (m.at == at
-                    || (&m.at[..6], &m.at[16..]) == (&at[..6], &at[16..]) && m.cut.is_some() && m.cut == c.cut())
+                && *m.at == *at
         };
         if self.made.get(n).is_some_and(|m| same(m)) {
             return;
@@ -846,7 +851,7 @@ impl Soft {
         let mut old = (n..self.made.len())
             .find(|j| self.made[*j].id == c.id)
             .map(|j| self.made.remove(j));
-        let still = old.take_if(|m| same(m) || m.along == on && m.scroll(c, place, &at, along));
+        let still = old.take_if(|m| same(m) || m.along == on && m.scroll(c, place, at, along));
         let mut new = still.unwrap_or_else(|| Box::new(self.cmd(c, *place, at, old, screen, scale)));
         new.along = on;
         self.made.insert(n, new)
@@ -857,7 +862,7 @@ impl Soft {
         &mut self,
         c: &Cmd,
         (dx, dy, much, within): Place,
-        at: [u32; 26],
+        at: &[u32],
         old: Option<Box<Made>>,
         screen: Area,
         scale: f32,
@@ -866,8 +871,7 @@ impl Soft {
             id: c.id,
             items: c.items.clone(),
             along: STILL,
-            at,
-            cut: c.cut(),
+            at: at.into(),
             free: is_free(c),
             loose: true,
             inside: [0; 4],
@@ -877,7 +881,7 @@ impl Soft {
             shapes: Vec::new(),
             ramps: Vec::new(),
         };
-        let mut old = old.filter(|o| o.at == at);
+        let mut old = old.filter(|o| *o.at == *at);
         let snap = |v: f32| snap(v, scale);
         let whole = |r: Rect| near(r, scale);
         let (cx, cy) = (c.x + dx, c.y + dy);
@@ -1168,6 +1172,8 @@ fn ending(frame: &Frame, at: usize) -> Option<Layer> {
     }
     None
 }
+/// How much of what's next is there for something that nothing cuts off.
+const OPEN: usize = 6;
 /// All that a command comes to depends on, but for its items, in bits: comparing those takes no arithmetic.
 fn whereabouts(c: &Cmd, (dx, dy, much, within): &Place) -> [u32; 26] {
     let mut out = [0; 26];
@@ -1254,40 +1260,42 @@ impl Made {
         self.id == c.id && Rc::ptr_eq(&self.items, &c.items) && self.at[..5] == at
     }
     /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different.
-    fn scroll(&mut self, c: &Cmd, place: &Place, new: &[u32; 26], along: &mut Along) -> bool {
+    fn scroll(&mut self, c: &Cmd, place: &Place, new: &[u32], along: &mut Along) -> bool {
         if self.id != c.id || !Rc::ptr_eq(&self.items, &c.items) {
             return false;
         }
-        if (&self.at[2..6], &self.at[12..]) != (&new[2..6], &new[12..]) {
+        let open = new.len() == OPEN;
+        if self.at.len() != new.len() || self.at[2..6] != new[2..6] || !open && self.at[12..] != new[12..] {
             return false;
         }
         let was = |i: usize| f32::from_bits(self.at[i]);
         let Some(whole) = along.whole([c.x - was(0), c.y - was(1)]) else {
             return false;
         };
-        let Clip { rect, shape, r, .. } = c.clip;
-        // Round corners go along, or it's another shape that's left.
-        // Sums can differ in their last bits, which is nowhere near a pixel.
-        let near = |a: f32, b: f32| ((a - b) * along.scale).abs() < 0.01;
-        if r > 0.0 && !(near(along.by[0], shape.x - was(10)) && near(along.by[1], shape.y - was(11))) {
-            return false;
-        }
-        let clip = [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits);
-        if !self.loose {
-            let free = is_free(c);
-            let same = |i: usize| (clip[i], clip[i + 2]) == (self.at[6 + i], self.at[8 + i]);
-            if (0..2).any(|i| !(self.free[i] && free[i] || whole[i] == 0 && same(i))) {
+        if !open {
+            let Clip { rect, shape, r, .. } = c.clip;
+            // Round corners go along, or it's another shape that's left.
+            // Sums can differ in their last bits, which is nowhere near a pixel.
+            let near = |a: f32, b: f32| ((a - b) * along.scale).abs() < 0.01;
+            if r > 0.0 && !(near(along.by[0], shape.x - was(10)) && near(along.by[1], shape.y - was(11))) {
                 return false;
             }
-            self.free = free
+            let clip = [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits);
+            if !self.loose {
+                let free = is_free(c);
+                let same = |i: usize| (clip[i], clip[i + 2]) == (self.at[6 + i], self.at[8 + i]);
+                if (0..2).any(|i| !(self.free[i] && free[i] || whole[i] == 0 && same(i))) {
+                    return false;
+                }
+                self.free = free
+            }
+            if clip != self.at[6..10] {
+                self.inside = along.inside(clip, c, place);
+                self.at[6..10].copy_from_slice(&clip)
+            }
+            (self.at[10], self.at[11]) = (shape.x.to_bits(), shape.y.to_bits())
         }
-        if clip != self.at[6..10] {
-            self.inside = along.inside(clip, c, place);
-            self.at[6..10].copy_from_slice(&clip)
-        }
-        for (i, v) in [(0, c.x), (1, c.y), (10, shape.x), (11, shape.y)] {
-            self.at[i] = v.to_bits()
-        }
+        (self.at[0], self.at[1]) = (new[0], new[1]);
         let [x, y] = whole;
         for o in &mut self.ops {
             o.area = at(o.area, x, y);
@@ -1298,7 +1306,6 @@ impl Made {
         for s in &mut self.shapes {
             s.area = s.area.at((x as i32, y as i32))
         }
-        self.cut = None;
         self.find_area();
         true
     }

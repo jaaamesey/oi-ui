@@ -147,7 +147,7 @@ pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
 }
 /// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often.
 fn wide(view: f32) -> f64 {
-    libm::ceil((view as f64 / 4.0).max(1.0))
+    libm::ceil((view as f64 / 8.0).max(1.0))
 }
 fn by_hand(el: &El, on: bool) {
     if let Some(s) = &el.scroll {

@@ -75,6 +75,7 @@ impl Reg {
 const DISPCNT: usize = 0x0400_0000;
 const VCOUNT: usize = 0x0400_0006;
 const TIMERS: usize = 0x0400_0100;
+const COPIER: usize = 0x0400_00d4;
 const KEYS: usize = 0x0400_0130;
 const VRAM: usize = 0x0600_0000;
 
@@ -510,6 +511,16 @@ fn mask(under: &mut [Pixel], mask: &[u8], ink: Ink, much: u32) {
         )
     }
 }
+/// Has the machine copy pixels by itself, two at a time, forwards or backwards from there. Nothing else goes on until it's done.
+fn copy(from: usize, to: usize, pixels: usize, back: bool) {
+    let last = if back { pixels * 2 - 4 } else { 0 };
+    let how = 0x8400 | if back { 0x00a0 } else { 0 };
+    unsafe {
+        ptr::write_volatile(COPIER as *mut usize, from + last);
+        ptr::write_volatile((COPIER + 4) as *mut usize, to + last);
+        ptr::write_volatile((COPIER + 8) as *mut u32, (pixels / 2) as u32 | how << 16)
+    }
+}
 /// The memory the screen is always being read from.
 struct Lcd;
 impl Screen for Lcd {
@@ -522,6 +533,11 @@ impl Screen for Lcd {
             return;
         }
         let wide = (to.r - to.x) as usize;
+        let place = |x: i32, y: i32| VRAM + (y as usize * W + x as usize) * 2;
+        if by.0 == 0 && wide == W {
+            let many = wide * (to.b - to.y) as usize;
+            return copy(place(0, to.y - by.1), place(0, to.y), many, by.1 > 0);
+        }
         let one = |y: i32| {
             let from = (VRAM + ((y - by.1) as usize * W + (to.x - by.0) as usize) * 2) as *const u16;
             if by.0 == 0 {

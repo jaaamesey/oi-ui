@@ -328,10 +328,11 @@ fn spare(view: f64, both: bool) -> (f64, f64) {
 const REACH: f64 = 4.0;
 /// The same for a scroller where it took hold: how much to build back and on from there. That goes by the stretch it's in and not by where in
 /// that it is, so which rows are built, and how large others are thought to be, doesn't depend on when anyone looked.
-fn around(scroller: &Rc<El>, a: Axis, view: f64) -> ([f64; 2], f64) {
+fn around(scroller: &Rc<El>, a: Axis, view: f64) -> ([f64; 2], [f64; 2]) {
     let ((build, keep), (back, on)) = (spare(view, scroller.scrolls(a.other())), scroll::slack(scroller, a));
     let past = (build - back - on).max(REACH);
-    ([back + past, on + past], keep.max(back + on + past))
+    let more = [back + past, on + past];
+    (more, more.map(|m| m.max(keep)))
 }
 
 /// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
@@ -1054,7 +1055,7 @@ impl Own {
             .filter(|w| !stale && same(w))
             .map_or_else(|| self.place_down(&across), |w| w.2);
         let (more, keep) = around(scroller, Axis::Y, view);
-        let more = more[0].max(more[1]);
+        let [more, keep] = [more, keep].map(|m| m[0].max(m[1]));
         let near = |d: &Down, i: usize, by: f64| {
             let (c, top) = (d.cells[i], d.cells[at].at as f64 + past);
             (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by
@@ -1286,7 +1287,7 @@ impl Own {
             // What's far off goes first, so that there are never the old rows and the new ones at once.
             let far = |list: &Rows, i: usize| {
                 let zero = list.before(at) + past;
-                list.before(i + 1) - zero < -keep || list.before(i) - zero > view + keep
+                list.before(i + 1) - zero < -keep[0] || list.before(i) - zero > view + keep[1]
             };
             let mut held = None;
             for i in self.kept.keys().copied().collect::<Vec<_>>() {
