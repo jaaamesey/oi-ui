@@ -532,7 +532,8 @@ fn a_double_tap_edits_and_a_keyboard_opening_does_not_cover_it() {
     assert!(edit.focused);
     h.resize(97.5, 100.0);
     let r = h.get("Edit todo").rect;
-    assert!(r.y >= 0.0 && r.bottom() <= 100.0, "{r:?}");
+    // It scrolls by whole pixels, so to the nearest one.
+    assert!(r.y >= 0.0 && r.bottom() <= 100.125, "{r:?}");
     h.text("!");
     h.key("Enter");
     assert!(rows(&h).contains(&"todo 8!".to_string()));

@@ -65,10 +65,13 @@ struct Spot {
     pins: Rc<Vec<Pin>>,
     /** Something in that row, or the next, that starts in view, and how far into the row it was. If that moves, what grew was above it. */
     inner: Option<(Weak<El>, f64)>,
+    /** How far from there it's drawn, so that it went by whole pixels. It keeps to that when what's above changes, or what's in view would
+    move by part of a pixel. */
+    off: f64,
 }
 impl PartialEq for Spot {
     fn eq(&self, o: &Self) -> bool {
-        self.at == o.at && Rc::ptr_eq(&self.pins, &o.pins)
+        (self.at, self.off) == (o.at, o.off) && Rc::ptr_eq(&self.pins, &o.pins)
     }
 }
 struct Pin {
@@ -206,7 +209,11 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
 /// How far it's drawn to have moved, which is by whole pixels where those on screen are moved along.
 pub(crate) fn drawn(el: &Rc<El>, a: Axis) -> f64 {
     let at = offset(el, a);
-    clocks().steps.it().map_or(at, |s| libm::round(at / s) * s)
+    let Some(step) = *clocks().steps.it() else { return at };
+    match &el.scroll {
+        Some(s) if at != 0.0 && field(el, a).is_none() => at + s.spots[a as usize].it().off,
+        _ => libm::round(at / step) * step,
+    }
 }
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
     // On one line it shows its start until it has focus.
@@ -254,6 +261,13 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
         at: to,
         ..Default::default()
     };
+    // At the very start it's right there, whatever it was between.
+    if to != 0.0
+        && let Some(step) = *clocks().steps.peek()
+    {
+        let was = untrack(|| drawn(el, a));
+        spot.off = was + libm::round((to - was) / step) * step - to
+    }
     if to > 0.0 {
         let mut pins: Vec<(f64, Pin)> = Vec::new();
         for l in s.along(el, a) {

@@ -1192,7 +1192,6 @@ pub(crate) struct Draft {
     pub over: Vec<Cmd>,
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
-    /// Which commands are inside of what scrolls, by that.
     /// Whether what's out of view is gone through too, to check that it makes no difference.
     all: bool,
 }
@@ -2070,14 +2069,19 @@ pub struct Moved {
     pub y: f32,
 }
 impl Moved {
-    /// What scrolled furthest over the most of the screen, if anything did.
-    fn find(old: &[Cmd], new: &[Cmd]) -> Option<(Self, Clip)> {
+    /// What scrolled furthest over the most of the screen, if anything did. What a transition moves can go by part of a pixel, and has to be drawn.
+    fn find(old: &[Cmd], new: &[Cmd], pixel: f64) -> Option<(Self, Clip)> {
+        let whole = |by: f32| {
+            let n = by as f64 / pixel;
+            (n - libm::round(n)).abs() < 1.0 / 512.0
+        };
         let before: BTreeMap<u32, &Cmd> = old.iter().map(|c| (c.id, c)).collect();
         new.iter()
             .filter_map(|c| {
                 let o = before.get(&c.id)?;
                 let (x, y) = (c.x - o.x, c.y - o.y);
-                let scrolled = (x, y) != (0.0, 0.0) && Rc::ptr_eq(&c.items, &o.items) && c.clip == o.clip;
+                let scrolled =
+                    (x, y) != (0.0, 0.0) && whole(x) && whole(y) && Rc::ptr_eq(&c.items, &o.items) && c.clip == o.clip;
                 scrolled.then_some((
                     c.bounds.area(),
                     Moved {
@@ -2230,17 +2234,17 @@ impl Cmd {
 }
 /// What differs between two frames, but for what only has to be moved, if there's any that's worth it.
 pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect, pixel: f64) -> (Option<Moved>, Vec<Rect>) {
-    let some = Moved::find(old, new).and_then(|(m, clip)| {
+    let plain = damage(old, new, screen);
+    let area = |all: &[Rect]| all.iter().map(|r| r.area()).sum::<f32>();
+    let some = Moved::find(old, new, pixel).and_then(|(m, clip)| {
         let (old, wrong) = m.put(clip, old, screen, pixel);
         let mut dirty = Dirty::new(screen);
         dirty.extend(wrong.into_iter().chain(damage(&old, new, screen)));
-        let whole = || old.iter().chain(new).filter_map(|c| c.whole);
-        let damage = dirty.with(whole);
+        let damage = dirty.with(|| old.iter().chain(new).filter_map(|c| c.whole));
         // With so much over it that most of it is drawn anyway, moving the rest is only more to do.
-        let much: f32 = damage.iter().map(|r| r.area()).sum();
-        (much < m.area.intersect(screen).area() * 0.75).then_some((Some(m), damage))
+        (area(&damage) < area(&plain) * 0.75).then_some((Some(m), damage))
     });
-    some.unwrap_or_else(|| (None, damage(old, new, screen)))
+    some.unwrap_or((None, plain))
 }
 
 /// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
