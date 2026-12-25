@@ -978,13 +978,6 @@ impl Cmd {
             && self.whole == o.whole
             && self.cut_as(o)
     }
-    /// Whether it's another one moved by that much.
-    pub(crate) fn is(&self, o: &Cmd, by: (f32, f32)) -> bool {
-        self.id == o.id
-            && Rc::ptr_eq(&self.items, &o.items)
-            && (self.x, self.y, self.opacity) == (o.x - by.0, o.y - by.1, o.opacity)
-            && self.layer == o.layer
-    }
     /// Whether what's around it cuts it off in the same way, however large that is elsewhere.
     fn cut_as(&self, o: &Cmd) -> bool {
         self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c))
@@ -1200,7 +1193,6 @@ pub(crate) struct Draft {
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
     /// Which commands are inside of what scrolls, by that.
-    scrolled: Vec<(u32, Range<usize>)>,
     /// Whether what's out of view is gone through too, to check that it makes no difference.
     all: bool,
 }
@@ -1221,8 +1213,6 @@ pub struct Laid {
     late: RefCell<Vec<Late>>,
     pub layers: Vec<Rc<El>>,
     pub(crate) marks: Vec<Rc<Mark>>,
-    /// Only right without any marks, as what's on its way somewhere finds its place among the others later.
-    pub(crate) scrolled: Vec<(u32, Range<usize>)>,
     /// These go to the first frame that shows it, and how many there were.
     cmds: RefCell<Vec<Cmd>>,
     many: usize,
@@ -1244,7 +1234,6 @@ impl Laid {
             hits: d.hits.into(),
             layers: d.layers,
             marks: d.marks,
-            scrolled: d.scrolled,
             late: d.late.into(),
             many: d.cmds.len(),
             cmds: RefCell::new(d.cmds),
@@ -1747,7 +1736,6 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
         (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
     );
-    let first = w.out.cmds.len();
     for i in near(el, kids, &placed.at, part) {
         let (x, y) = placed.at[i];
         if kids[i].mask {
@@ -1783,12 +1771,9 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             at,
         )
     }
-    if el.scroll.is_some() {
-        w.out.scrolled.push((el.id, first..w.out.cmds.len()))
-    }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() {
-        push(&mut w, (rect.x, rect.y), bars_of(el), Rc::new(bars))
+        push(&mut w, (rect.x, rect.y), el.id | 1 << 31, Rc::new(bars))
     }
     // Not when it's only to check, or that would put right what it's looking for.
     if let Some(s) = &el.slow
@@ -1996,10 +1981,6 @@ pub(crate) fn near(
     far(true).chain(near).chain(far(false))
 }
 
-/// What an element's scroll bars are drawn as.
-pub(crate) fn bars_of(el: &El) -> u32 {
-    el.id | 1 << 31
-}
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     let Some((bounds, whole)) = extent(&items, x, y, w.spread, w.clip.rect) else {
         return;
@@ -2017,7 +1998,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
-pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
+fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
     let bounds = items
         .iter()
         .map(Item::bounds)
@@ -2079,8 +2060,8 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     }
     dirty.with(whole)
 }
-/// Part of the screen where most things go somewhere else, by whole real pixels. Where [`Stage::move_pixels`](crate::stage::Stage::move_pixels)
-/// is on, what's there is moved instead of drawn, before what's in `damage` is drawn.
+/// Part of the screen where most things go somewhere else, by whole real pixels. With
+/// [`move_pixels`](crate::move_pixels), what's there is moved instead of drawn, before what's in `damage` is drawn.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Moved {
     /// Every pixel whose middle is in here gets what was this much before it, if that was in here too.
@@ -2111,7 +2092,7 @@ impl Moved {
             .map(|m| (m.1, m.2))
     }
     /// Where nothing that was there before goes: what comes into view.
-    pub(crate) fn uncovers(&self) -> impl Iterator<Item = Rect> + use<> {
+    fn uncovers(&self) -> impl Iterator<Item = Rect> + use<> {
         let Moved { area, x, y } = *self;
         let left = if x > 0.0 { area.x } else { area.right() + x };
         let top = if y > 0.0 { area.y } else { area.bottom() + y };

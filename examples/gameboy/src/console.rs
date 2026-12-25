@@ -33,8 +33,6 @@ impl Console {
         };
         let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));
         stage.set_real_pixels(SCALE);
-        stage.move_pixels(true);
-        stage.slide_to_focus(true);
         Console { stage, soft }
     }
 
@@ -133,59 +131,23 @@ mod tests {
     }
 
     /// Every frame, what's on screen after moving what was there and drawing only what changed is what drawing all of it would give.
-    /// On the way to what has focus, that's what there was before, and all there is to see in the end, that much further along.
     #[test]
     fn what_changed_is_all_that_changed() {
         let (mut c, mut on, mut now) = (Console::new(Soft::default()), Shot::default(), 0.0);
-        let (mut frames, mut slides) = (0, 0);
+        let (mut frames, mut moved) = (0, 0);
         for b in " A>AvASA>SRA^RARRAvvvLLA<<ABvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
             c.press(b, now);
-            // Before it set off, how far it has gone in each frame since and what that looked like, and all there is to see there.
-            let (mut before, mut way, mut there) = (Shot::default(), Vec::new(), None);
             for _ in 0..60 {
                 now += 16.0;
                 let Some(d) = c.stage.draw(now) else { continue };
-                if d.damage.is_empty() {
-                    before.0.clone_from(&on.0)
-                }
-                let slides = d.damage.is_empty() || !way.is_empty() && d.moved.is_some();
                 c.soft.draw(&d, &mut on);
-                frames += 1;
-                if slides {
-                    let by = d.moved.map_or(0, |m| (m.y * SCALE).round() as i32);
-                    way.push((by, on.0.clone()));
-                    there = Some(whole(&d))
-                } else {
-                    way.clear();
-                    same(&on, &whole(&d), &format!("after {b:?}, at {now}"))
-                }
+                (frames, moved) = (frames + 1, moved + d.moved.is_some() as i32);
+                same(&on, &whole(&d), &format!("after {b:?}, at {now}"))
             }
-            let Some(there) = there.filter(|_| !way.is_empty()) else {
-                continue;
-            };
-            same(&on, &there, &format!("there, after {b:?}"));
-            let (mut gone, all) = (0, way.iter().map(|w| w.0).sum::<i32>());
-            assert!(
-                all != 0 && way.iter().all(|w| w.0 * all >= 0),
-                "back and forth, after {b:?}"
-            );
-            for (by, on) in &way {
-                gone += by;
-                for (i, p) in on.iter().enumerate().filter(|(i, _)| i % W < W - 8) {
-                    let from = |shot: &Shot, by: i32| {
-                        let y = (i / W) as i32 - by;
-                        (0..H as i32).contains(&y).then(|| shot.0[y as usize * W + i % W])
-                    };
-                    let is = [from(&there, gone - all), from(&before, gone)];
-                    assert!(
-                        is.contains(&Some(*p)),
-                        "after {b:?}, {gone} of {all} along, at {:?}",
-                        (i % W, i / W)
-                    )
-                }
-            }
-            slides += 1
         }
-        assert!(frames > 100 && slides > 3, "only {frames} frames, and {slides} slides")
+        assert!(
+            frames > 100 && moved > 50,
+            "only {frames} frames, and {moved} that moved something"
+        )
     }
 }

@@ -1,4 +1,4 @@
-//! Moving what's on screen instead of drawing it, which only happens where a host asks for it.
+//! Moving what's on screen instead of drawing it, unless an app would rather not.
 use oi_ui::{
     prelude::*,
     stage::{Event, Stage},
@@ -24,9 +24,11 @@ fn go(moves: bool) -> (Vec<f32>, f32) {
         h: 30.0,
         ..Window::default()
     };
-    let mut stage = Stage::new(window, |_| oi_ui::__component(Rows::props()));
+    let mut stage = Stage::new(window, move |_| {
+        oi_ui::move_pixels(moves);
+        oi_ui::__component(Rows::props())
+    });
     stage.set_real_pixels(1.0 / PIXEL);
-    stage.move_pixels(moves);
     let (mut now, mut moved, mut tall) = (0.0, Vec::new(), 0.0f32);
     for i in 0..12 {
         let key = Event::Key {
@@ -48,7 +50,7 @@ fn go(moves: bool) -> (Vec<f32>, f32) {
 }
 
 #[test]
-fn what_scrolls_is_moved_only_where_a_host_asks_for_it() {
+fn what_scrolls_is_moved_unless_an_app_says_not_to() {
     let (moved, tall) = go(false);
     assert!(moved.is_empty() && tall > 20.0, "{tall}, {moved:?}");
     let (moved, tall) = go(true);

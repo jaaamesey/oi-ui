@@ -9,7 +9,6 @@ use crate::{
     reactive::*,
     rows::Rows,
     scroll::{self, Fling},
-    slide::Slide,
     theme::{Motions, Palette, Radii, Type},
     window::{Live, Window},
 };
@@ -173,10 +172,6 @@ pub struct Stage {
     scale: f32,
     /// Whether those on screen are moved when something scrolls.
     moves: bool,
-    /// Whether focus slides into view. Then where it goes waits in `heading` until what else is new has been drawn.
-    slides: bool,
-    heading: Option<Rc<El>>,
-    slide: Option<Slide>,
     last_size: Option<(f32, f32, f32)>,
     /// The window's size when what has focus was last kept in view.
     fits: (f32, f32),
@@ -268,7 +263,7 @@ impl Stage {
                 held: RefCell::default(),
                 fonts: Signal::new(0),
                 images: Signal::new(0),
-                moves: Cell::new(false),
+                moves: Cell::new(true),
                 steps: Signal::new(None),
             });
             crate::image::forget();
@@ -311,9 +306,6 @@ impl Stage {
                 fits: (0.0, 0.0),
                 scale: SCALE,
                 moves: false,
-                slides: false,
-                heading: None,
-                slide: None,
                 now: 0.0,
                 focus: None,
                 left: None,
@@ -339,17 +331,6 @@ impl Stage {
         self.scale = per_unit;
         crate::image::rescale(per_unit);
         self.step()
-    }
-    /// What [`move_pixels`](crate::move_pixels) does, for hosts. [`Drawn::moved`] says what to move.
-    pub fn move_pixels(&mut self, on: bool) {
-        clocks().moves.set(on);
-        self.step()
-    }
-    /// Whether focus moved with the keyboard slides into view as one picture, where pixels are moved. For machines so slow that going through
-    /// everything takes many times as long as a frame of an animation can: it's done once, for where it's going, before anything moves.
-    /// Off unless asked for, as others would only wait for that.
-    pub fn slide_to_focus(&mut self, on: bool) {
-        self.slides = on
     }
     fn step(&mut self) {
         self.moves = clocks().moves.get();
@@ -394,14 +375,6 @@ impl Stage {
 
     /// Whether anything on screen could differ from the last frame.
     pub fn is_dirty(&self) -> bool {
-        self.slide.is_some()
-            || self.heading.is_some()
-            || self.is_changed()
-            || clocks().slices.is_followed()
-            || crate::slow::waits(&self.root)
-    }
-    /// The same, but for what only goes on.
-    fn is_changed(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
             || self.last_size.is_none_or(|s| s.2 != self.scale)
@@ -411,6 +384,8 @@ impl Stage {
             || clocks().now.is_followed()
             || self.next.is_some()
             || !Rc::ptr_eq(&self.styled, &self.looks.peek())
+            || clocks().slices.is_followed()
+            || crate::slow::waits(&self.root)
     }
     /// When to draw next if nothing else happens: the caret's blink, or whatever is due.
     pub fn next_wake(&self) -> Option<f64> {
@@ -612,65 +587,10 @@ impl Stage {
         if self.moves != clocks().moves.get() {
             self.step()
         }
-        if self.slide.is_some() && !self.is_changed() && self.due().is_none_or(|at| at > now) {
-            return self.slide_on(now);
-        }
         crate::slow::begin(now);
         self.pass(now);
         collect_garbage();
-        if let Some(mut d) = self.compare() {
-            // What's on screen isn't what the last frame was.
-            if let Some(s) = self.slide.take() {
-                (d.moved, _) = (None, d.damage.push(s.area))
-            }
-            return Some(d);
-        }
-        if self.slide.is_some() {
-            return self.slide_on(now);
-        }
-        let el = self.heading.take().filter(|e| e.is_here())?;
-        self.set_off(&el)
-    }
-    /// Begins to slide to where something shows. If anything else comes of going there, or is going on, it scrolls there instead.
-    fn set_off(&mut self, goal: &Rc<El>) -> Option<Drawn> {
-        let to = Fling::show(goal, self.now, self.fling.as_mut())?;
-        let step = *clocks().steps.peek();
-        let (Some((el, axis)), Some(step), None) = (to.only(), step, &self.fling) else {
-            self.fling = Some(to);
-            return None;
-        };
-        if clocks().now.is_followed() {
-            self.fling = Some(to);
-            return None;
-        }
-        let at = || untrack(|| scroll::drawn(&el, axis));
-        let was = at();
-        drop(to);
-        self.scope.run(|| scroll::reveal(goal));
-        self.come_to_rest(false, false);
-        let mut new = self.next.take()?;
-        let looks = self.looks.peek();
-        new.restyle(&looks, self.screen());
-        self.slide = Slide::new(&self.shown, &new, &el, axis, at() - was, step);
-        let Some(s) = &self.slide else {
-            self.next = Some(new);
-            return self.compare();
-        };
-        // Nothing has moved yet. This is for the host to get ready.
-        let d = self.drawn(s.frame(), Vec::new(), None);
-        (self.shown, self.styled) = (new, looks);
-        Some(d)
-    }
-    fn slide_on(&mut self, now: f64) -> Option<Drawn> {
-        self.now = now;
-        let s = self.slide.as_mut()?;
-        let moved = s.go_on(&self.shown, now);
-        let frame = s.frame();
-        if s.is_over() {
-            self.slide = None
-        }
-        let (moved, damage) = moved?;
-        Some(self.drawn(frame, damage, Some(moved)))
+        self.compare()
     }
     fn screen(&self) -> Rect {
         let w = self.window.peek();
@@ -988,10 +908,6 @@ impl Stage {
             return;
         }
         if moves && self.keying && !Live::reduced_motion() && !self.fling.as_ref().is_some_and(|f| f.held) {
-            if self.moves && self.slides {
-                self.heading = Some(el.clone());
-                return;
-            }
             if let Some(f) = Fling::show(el, self.now, self.fling.as_mut()) {
                 self.fling = Some(f)
             }

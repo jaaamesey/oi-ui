@@ -71,7 +71,6 @@ pub mod reactive;
 pub mod rows;
 mod scroll;
 pub mod semantics;
-mod slide;
 mod slow;
 pub mod stage;
 mod str;
@@ -165,8 +164,8 @@ fn log(message: &str) {
 }
 
 /// Whether scrolling moves what's on screen already, and draws no more than what comes into view and whatever is over it, such as a bar
-/// or a dialog. It's off unless asked for. It takes less out of the graphics card and the battery, above all in large windows, but
-/// scrolling then goes by the screen's whole pixels, which can look less smooth where those are large.
+/// or a dialog. It does unless told otherwise, as that takes much less out of the graphics card and the battery. It goes by the screen's
+/// whole pixels, so on a screen where those are large, scrolling that has to be as smooth as can be may want it off.
 pub fn move_pixels(on: bool) {
     animate::clocks().moves.set(on)
 }
