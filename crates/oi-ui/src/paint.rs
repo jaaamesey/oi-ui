@@ -1998,7 +1998,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     })
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
-fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
+pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
     let bounds = items
         .iter()
         .map(Item::bounds)
