@@ -117,7 +117,7 @@ fn window(w: f32, h: f32) -> Window {
 fn feed(list: List<Item>, eager: bool) -> (Harness, Signal<Option<usize>>) {
     let to = Signal::new(None);
     (
-        Harness::new(window(300.0, 400.0), move |_| {
+        Harness::new(window(75.0, 100.0), move |_| {
             component(Feed::props().items(list).to(to).eager(eager))
         }),
         to,
@@ -125,8 +125,8 @@ fn feed(list: List<Item>, eager: bool) -> (Harness, Signal<Option<usize>>) {
 }
 fn wheel(h: &mut Harness, dx: f32, dy: f32) {
     h.send(Event::Wheel {
-        x: 100.0,
-        y: 60.0,
+        x: 25.0,
+        y: 15.0,
         dx,
         dy,
     })
@@ -161,11 +161,11 @@ fn same(late: &Harness, all: &Harness, what: &str) {
     let near = |a: &Rect, b: &Rect| {
         [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
             .iter()
-            .all(|d| d.abs() < 0.1)
+            .all(|d| d.abs() < 0.025)
     };
     let names = |s: &[(String, Rect)]| {
         s.iter()
-            .map(|(n, r)| format!("{:.12} {:.1},{:.1} {:.1}x{:.1}\n", n, r.x, r.y, r.w, r.h))
+            .map(|(n, r)| format!("{:.12} {:.2},{:.2} {:.2}x{:.2}\n", n, r.x, r.y, r.w, r.h))
             .collect::<String>()
     };
     assert!(
@@ -204,11 +204,11 @@ fn building_late_looks_the_same() {
                     let before = seen(&late)
                         .into_iter()
                         .find(|(l, b)| b.y >= 0.0 && l.parse::<usize>().is_ok());
-                    let top = row(&late, "0").is_none_or(|r| r.rect.y < -100.0);
+                    let top = row(&late, "0").is_none_or(|r| r.rect.y < -25.0);
                     let mut held = false;
                     let what = match r.below(10) {
                         0..=2 => {
-                            let by = r.below(1600) as f32 - 800.0;
+                            let by = r.below(1600) as f32 * 0.25 - 200.0;
                             wheel(&mut late, 0.0, by);
                             format!("wheel {by}")
                         }
@@ -217,23 +217,23 @@ fn building_late_looks_the_same() {
                             to.set(Some(k));
                             late.wait(16.0);
                             assert!(
-                                row(&late, &k.to_string()).is_some_and(|n| n.rect.y > -n.rect.h && n.rect.y < 400.0),
+                                row(&late, &k.to_string()).is_some_and(|n| n.rect.y > -n.rect.h && n.rect.y < 100.0),
                                 "{k} should show"
                             );
                             format!("reveal {k}")
                         }
                         4 => {
-                            let y = if r.below(2) == 0 { 300.0 } else { -300.0 };
-                            late.swipe(100.0, if y > 0.0 { 50.0 } else { 350.0 }, 0.0, y);
+                            let y = if r.below(2) == 0 { 75.0 } else { -75.0 };
+                            late.swipe(25.0, if y > 0.0 { 12.5 } else { 87.5 }, 0.0, y);
                             late.wait(r.below(2000) as f64);
-                            late.click_at(-5.0, -5.0);
+                            late.click_at(-1.25, -1.25);
                             late.wait(700.0);
                             format!("fling {y}")
                         }
                         5 => {
-                            let w = 200.0 + 50.0 * r.below(5) as f32;
+                            let w = 50.0 + 12.5 * r.below(5) as f32;
                             for h in [&mut late, &mut all] {
-                                h.resize(w, 400.0)
+                                h.resize(w, 100.0)
                             }
                             late.wait(16.0);
                             format!("resize {w}")
@@ -277,10 +277,10 @@ fn building_late_looks_the_same() {
                             align(&late, &mut all);
                             if let Some((_, b)) = seen(&late)
                                 .into_iter()
-                                .find(|(l, b)| l.parse::<usize>().is_ok() && b.y >= 0.0 && b.y + 8.0 < 400.0)
+                                .find(|(l, b)| l.parse::<usize>().is_ok() && b.y >= 0.0 && b.y + 2.0 < 100.0)
                             {
                                 for h in [&mut late, &mut all] {
-                                    h.click_at(100.0, b.y + 5.0)
+                                    h.click_at(25.0, b.y + 1.25)
                                 }
                             }
                             "open".into()
@@ -296,7 +296,7 @@ fn building_late_looks_the_same() {
                         && let Some(now) = row(&late, &name)
                     {
                         assert!(
-                            (now.rect.y - was.y).abs() < 0.1,
+                            (now.rect.y - was.y).abs() < 0.025,
                             "{what}: {name} moved from {} to {}",
                             was.y,
                             now.rect.y
@@ -329,25 +329,25 @@ fn only_what_is_near_gets_built_and_what_nobody_touched_goes() {
     let few = rows(&h).len();
     assert!(few < 40, "{few} rows");
     for _ in 0..40 {
-        wheel(&mut h, 0.0, 900.0)
+        wheel(&mut h, 0.0, 225.0)
     }
     assert!(rows(&h).len() < 100);
     assert!(row(&h, "0").is_none() && h.command("tree").contains("more rows"));
-    wheel(&mut h, 0.0, -1e9);
+    wheel(&mut h, 0.0, -2.5e8);
     assert_eq!(
         (built(0), row(&h, "0").unwrap().rect.y.round()),
         (2, seen(&h)[1].1.y.round())
     );
     // A pointer passing over isn't a reason to keep one.
     h.hover("ListItem:1");
-    wheel(&mut h, 0.0, 1e5);
+    wheel(&mut h, 0.0, 2.5e4);
     h.send(Event::Move {
         id: 0,
-        x: 299.0,
-        y: 399.0,
+        x: 74.75,
+        y: 99.75,
         touch: false,
     });
-    wheel(&mut h, 0.0, 1e5);
+    wheel(&mut h, 0.0, 2.5e4);
     assert!(row(&h, "1").is_none());
 }
 
@@ -355,21 +355,21 @@ fn only_what_is_near_gets_built_and_what_nobody_touched_goes() {
 fn a_row_with_something_changed_in_it_stays_unless_told_to_forget() {
     for forget in [false, true] {
         let list = List::from(items(0..5000));
-        let mut h = Harness::new(window(300.0, 400.0), move |_| {
+        let mut h = Harness::new(window(75.0, 100.0), move |_| {
             component(Feed::props().items(list).forget(forget))
         });
         let small = h.get("ListItem:1").rect.h;
         h.click("ListItem:1");
-        assert!(h.get("ListItem:1").rect.h > small + 50.0);
+        assert!(h.get("ListItem:1").rect.h > small + 12.5);
         let count = built(1);
         // The pointer and the focus have to be somewhere else, or it would be held.
-        wheel(&mut h, 0.0, 1e5);
-        h.click_at(100.0, 200.0);
-        wheel(&mut h, 0.0, 1e4);
+        wheel(&mut h, 0.0, 2.5e4);
+        h.click_at(25.0, 50.0);
+        wheel(&mut h, 0.0, 2.5e3);
         assert_eq!(row(&h, "1").is_none(), forget);
-        wheel(&mut h, 0.0, -1e9);
+        wheel(&mut h, 0.0, -2.5e8);
         assert_eq!(
-            (h.get("ListItem:1").rect.h > small + 50.0, built(1) - count),
+            (h.get("ListItem:1").rect.h > small + 12.5, built(1) - count),
             if forget { (false, 1) } else { (true, 0) }
         );
     }
@@ -377,9 +377,9 @@ fn a_row_with_something_changed_in_it_stays_unless_told_to_forget() {
 
 #[test]
 fn a_row_with_the_focus_stays() {
-    let mut h = Harness::new(window(300.0, 400.0), |_| component(Fields::props().n(3000)));
+    let mut h = Harness::new(window(75.0, 100.0), |_| component(Fields::props().n(3000)));
     h.click("Field 2");
-    wheel(&mut h, 0.0, 5e4);
+    wheel(&mut h, 0.0, 1.25e4);
     h.text("!");
     assert_eq!(h.stage.focused().map(|_| ()), Some(()));
     let field = semantics(&h.stage)
@@ -391,7 +391,7 @@ fn a_row_with_the_focus_stays() {
 
 #[test]
 fn the_keyboard_reaches_every_row() {
-    let mut h = Harness::new(window(300.0, 400.0), |_| component(Buttons::props().n(300)));
+    let mut h = Harness::new(window(75.0, 100.0), |_| component(Buttons::props().n(300)));
     let on = |h: &Harness| {
         semantics(&h.stage)
             .into_iter()
@@ -404,7 +404,7 @@ fn the_keyboard_reaches_every_row() {
         h.key("Tab");
         let (name, at) = on(&h).unwrap();
         assert_eq!(name, format!("Row {i}"));
-        assert!(at.y >= 0.0 && at.y + at.h <= 400.0, "{name} is at {}", at.y);
+        assert!(at.y >= 0.0 && at.y + at.h <= 100.0, "{name} is at {}", at.y);
     }
     h.key("Tab");
     assert_eq!(on(&h).unwrap().0, "Last");
@@ -418,7 +418,7 @@ fn the_keyboard_reaches_every_row() {
 fn the_end_asks_for_more_once() {
     let list = List::from(items(0..100));
     let asked = Signal::new(0);
-    let mut h = Harness::new(window(300.0, 400.0), move |_| {
+    let mut h = Harness::new(window(75.0, 100.0), move |_| {
         component(
             Feed::props()
                 .items(list)
@@ -426,10 +426,10 @@ fn the_end_asks_for_more_once() {
         )
     });
     assert_eq!(*asked.peek(), 0);
-    wheel(&mut h, 0.0, 1e9);
+    wheel(&mut h, 0.0, 2.5e8);
     for _ in 0..5 {
         h.wait(50.0);
-        wheel(&mut h, 0.0, -30.0);
+        wheel(&mut h, 0.0, -7.5);
     }
     assert_eq!(*asked.peek(), 1);
     list.extend(items(101..103));
@@ -438,7 +438,7 @@ fn the_end_asks_for_more_once() {
     list.extend(items(103..200));
     h.wait(50.0);
     assert_eq!(*asked.peek(), 2);
-    wheel(&mut h, 0.0, 1e9);
+    wheel(&mut h, 0.0, 2.5e8);
     assert_eq!(*asked.peek(), 3);
 }
 
@@ -454,7 +454,7 @@ fn a_dragged_scroll_bar_stays_with_the_pointer() {
             .iter()
             .flat_map(|c| c.items.iter().map(move |i| (c.y, i)))
             .filter_map(|(y, i)| match i {
-                Paint::Box { rect, .. } if rect.x > 280.0 && rect.w <= 8.0 => Some(y + rect.y),
+                Paint::Box { rect, .. } if rect.x > 70.0 && rect.w <= 2.0 => Some(y + rect.y),
                 _ => None,
             })
             .next_back()
@@ -463,38 +463,38 @@ fn a_dragged_scroll_bar_stays_with_the_pointer() {
     let start = thumb(&h);
     let at = |y: f32| Event::Move {
         id: 0,
-        x: 295.0,
+        x: 73.75,
         y,
         touch: false,
     };
-    h.send(at(10.0));
+    h.send(at(2.5));
     h.send(Event::Down {
         id: 0,
-        x: 295.0,
-        y: 10.0,
+        x: 73.75,
+        y: 2.5,
         touch: false,
         shift: false,
     });
     for i in 1..=80 {
-        let y = 10.0 + i as f32 * 4.0;
+        let y = 2.5 + i as f32;
         h.now += 16.0;
         h.send(at(y));
         assert!(
-            (thumb(&h) - start - i as f32 * 4.0).abs() < 1.0,
+            (thumb(&h) - start - i as f32).abs() < 0.25,
             "the pointer went {}, the bar {}",
-            i * 4,
+            i,
             thumb(&h) - start
         )
     }
-    h.send(at(500.0));
+    h.send(at(125.0));
     assert!(seen(&h).iter().any(|s| s.0 == "Below"));
 }
 
 #[test]
 fn loops_in_loops_are_both_built_late() {
-    let mut h = Harness::new(window(300.0, 400.0), |_| component(Sections::props().n(500)));
+    let mut h = Harness::new(window(75.0, 100.0), |_| component(Sections::props().n(500)));
     assert!(rows(&h).len() < 100, "{}", rows(&h).len());
-    for by in [350.0, 5000.0, 700.0, -300.0, 90_000.0, -2000.0] {
+    for by in [87.5, 1250.0, 175.0, -75.0, 22_500.0, -500.0] {
         wheel(&mut h, 0.0, by);
         assert!(rows(&h).len() < 300, "{}", rows(&h).len());
         // Whatever is in view follows on, with nothing missing.
@@ -512,34 +512,35 @@ fn loops_in_loops_are_both_built_late() {
 
 #[test]
 fn rows_go_sideways_too() {
-    let mut known = Harness::new(window(300.0, 200.0), |_| component(Strip::props().n(10_000)));
-    let mut loose = Harness::new(window(300.0, 200.0), |_| component(Loose::props().n(10_000)));
+    let mut known = Harness::new(window(75.0, 50.0), |_| component(Strip::props().n(10_000)));
+    let mut loose = Harness::new(window(75.0, 50.0), |_| component(Loose::props().n(10_000)));
     for h in [&mut known, &mut loose] {
-        for by in [250.0, 3000.0, -400.0, 8000.0] {
+        for by in [62.5, 750.0, -100.0, 2000.0] {
             wheel(h, by, 0.0);
             assert!(rows(h).len() < 60);
             let all: Vec<_> = seen(h).into_iter().filter(|s| !s.0.is_empty()).collect();
             assert!(
-                all.windows(2).all(|w| (w[0].1.x + w[0].1.w - w[1].1.x).abs() < 0.1)
+                all.windows(2).all(|w| (w[0].1.x + w[0].1.w - w[1].1.x).abs() < 0.025)
                     && all[0].1.x <= 0.0
-                    && all.last().unwrap().1.x + all.last().unwrap().1.w >= 300.0,
+                    && all.last().unwrap().1.x + all.last().unwrap().1.w >= 75.0,
                 "{all:?}"
             );
         }
     }
-    // With the sizes known, so is where everything is: three rows to every 180 pixels.
+    // With the sizes known, so is where everything is: three rows to every 45 units.
+    let gone = 2712.5f32;
     assert_eq!(
-        row(&known, &(10850 / 180 * 3).to_string()).unwrap().rect.x,
-        -(10850 % 180) as f32
+        row(&known, &((gone / 45.0) as usize * 3).to_string()).unwrap().rect.x,
+        -(gone % 45.0)
     );
-    wheel(&mut known, 1e9, 0.0);
+    wheel(&mut known, 2.5e8, 0.0);
     assert_eq!(seen(&known).last().unwrap().0, "9999");
 }
 
 #[test]
 fn every_row_is_built_when_something_needs_them_all() {
     let count = |h: Harness| rows(&h).len();
-    let w = || window(300.0, 200.0);
+    let w = || window(75.0, 50.0);
     assert_eq!(
         count(Harness::new(w(), |_| component(Everything::props().n(500)))),
         500,
@@ -559,18 +560,18 @@ fn every_row_is_built_when_something_needs_them_all() {
 
 #[test]
 fn a_menu_fits_its_rows_until_there_are_too_many() {
-    let menu = |n| Harness::new(window(300.0, 600.0), move |_| component(Menu::props().n(n)));
+    let menu = |n| Harness::new(window(75.0, 150.0), move |_| component(Menu::props().n(n)));
     let few = menu(3);
-    assert_eq!((rows(&few).len(), row(&few, "2").unwrap().rect.y), (3, 80.0));
+    assert_eq!((rows(&few).len(), row(&few, "2").unwrap().rect.y), (3, 20.0));
     let mut many = menu(2000);
-    assert_eq!(seen(&many).iter().filter(|s| s.1.y < 200.0).count(), 5);
-    wheel(&mut many, 0.0, 1e9);
-    assert_eq!(row(&many, "1999").unwrap().rect.y, 160.0);
+    assert_eq!(seen(&many).iter().filter(|s| s.1.y < 50.0).count(), 5);
+    wheel(&mut many, 0.0, 2.5e8);
+    assert_eq!(row(&many, "1999").unwrap().rect.y, 40.0);
 }
 
 #[test]
 fn rows_that_share_a_key_all_show() {
-    let h = Harness::new(window(300.0, 400.0), |_| component(Twice::props()));
+    let h = Harness::new(window(75.0, 100.0), |_| component(Twice::props()));
     assert_eq!(
         semantics(&h.stage).iter().filter(|n| &*n.label == "Number 2").count(),
         2

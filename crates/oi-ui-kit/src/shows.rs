@@ -70,7 +70,7 @@ ui! {
     /// A whole screen: scrolls, stays clear of notches, and holds a centred column no wider than `width`.
     /// With a `title` that stays on top, what goes under it blurs more the further up it is. `actions` go at the end of that.
     Page(width = 150, gap = 6, title: Str = "", actions: Ui = Ui::new(|| ()), on_near_end: On = || {}) =
-        safe := ctx(Window).insets()
+        safe := ctx(Window).safe
         made := ctx(Material)
         pal := ctx(Palette)
         bar := ctx(Sizes).control + 6.0

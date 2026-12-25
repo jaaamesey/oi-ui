@@ -23,8 +23,7 @@
 pub use crate::layout::Axis;
 use crate::{
     element::{El, Len, Num},
-    layout::{px, val},
-    window::Window,
+    layout::{units, val},
 };
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell as Flag, OnceCell};
@@ -112,7 +111,7 @@ impl<'a> Kid<'a> {
     }
     fn ask(&self, of: impl FnOnce(&Rc<El>) -> f32, far: impl FnOnce(f32, f32, &Flag<bool>) -> f32) -> f32 {
         match self.of {
-            Of::El(e) => of(e) / Window::unit(),
+            Of::El(e) => of(e),
             Of::Far { w, h, asked } => far(w, h, asked),
         }
     }
@@ -248,7 +247,7 @@ impl Grid {
         match (&self.cols, room) {
             (Tracks::Each(t), _) => t.len(),
             (Tracks::AtLeast(min), Room::Of(w)) => {
-                let min = px(*min) / Window::unit();
+                let min = units(*min);
                 (((w + gap + 1e-3) / (min + gap).max(0.1)) as usize).max(1)
             }
             (_, Room::Least) => 1,
@@ -354,7 +353,7 @@ impl Arrange for Grid {
         let mut shares = alloc::vec![0.0f32; count];
         for i in 0..count {
             match track(i) {
-                l @ (Len::U(_) | Len::Hairline) => sizes[i].0 = px(l) / Window::unit(),
+                l @ (Len::U(_) | Len::Hairline) => sizes[i].0 = units(l),
                 Len::Pct(f) if let Some(full) = full => sizes[i].0 = f * full,
                 Len::Fill(w) => shares[i] = w.max(0.0),
                 Len::Fit | Len::Pct(_) => {}

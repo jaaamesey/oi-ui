@@ -32,8 +32,8 @@ type Counts = BTreeMap<String, u64>;
 fn measure(n: usize, counts: &mut Counts) {
     let app = |w| oi_ui::element::component(todomvc::App::props().window(w));
     let window = || Window {
-        w: 1000.0,
-        h: 720.0,
+        w: 250.0,
+        h: 180.0,
         ..Default::default()
     };
     println!(
@@ -70,7 +70,7 @@ fn measure(n: usize, counts: &mut Counts) {
     let mut h = h.unwrap();
     let bytes = (memory().0 - base) as u64;
     let r = h.get("Checkbox:Todo number 1").rect;
-    let (x, y) = (r.x + 5.0, r.y + 5.0);
+    let (x, y) = (r.x + 1.25, r.y + 1.25);
     time("type a letter", 20, &mut || h.text("a"));
     h.key("Ctrl+a");
     h.key("Backspace");
@@ -78,7 +78,7 @@ fn measure(n: usize, counts: &mut Counts) {
         h.send(Event::Move {
             id: 0,
             x,
-            y: 400.0,
+            y: 100.0,
             touch: false,
         })
     });
@@ -87,12 +87,7 @@ fn measure(n: usize, counts: &mut Counts) {
         h.wait(300.0)
     });
     time("scroll one frame", 30, &mut || {
-        h.send(Event::Wheel {
-            x,
-            y,
-            dx: 0.0,
-            dy: 20.0,
-        });
+        h.send(Event::Wheel { x, y, dx: 0.0, dy: 5.0 });
         h.wait(16.0)
     });
     h.send(Event::Wheel {
@@ -102,12 +97,12 @@ fn measure(n: usize, counts: &mut Counts) {
         dy: -1e6,
     });
     time("resize", 6, &mut || {
-        let w = if h.stage.window.peek().w > 500.0 { 480.0 } else { 1000.0 };
-        h.resize(w, 720.0)
+        let w = if h.stage.window.peek().w > 125.0 { 120.0 } else { 250.0 };
+        h.resize(w, 180.0)
     });
     let r = h.get("Mark all as complete").rect;
     time("toggle all", 4, &mut || {
-        h.click_at(r.x + 5.0, r.y + 5.0);
+        h.click_at(r.x + 1.25, r.y + 1.25);
         h.wait(300.0)
     });
     time("filter", 4, &mut || {

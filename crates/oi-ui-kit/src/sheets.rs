@@ -92,7 +92,7 @@ ui! {
         motion := ctx(Motions)
         there := false
         pal := ctx(Palette)
-        wide := ctx(Window).w >= 600.0
+        wide := ctx(Window).w >= 150.0
         // How far in it is.
         t: f32 := 0.0
         if open || there {
@@ -151,7 +151,7 @@ ui! {
         motion := ctx(Motions)
         made := ctx(Material)
         pal := ctx(Palette)
-        safe := ctx(Window).insets()
+        safe := ctx(Window).safe
         most := stops.iter().copied().fold(0.1, f32::max)
         tall := space.h.0 * most
         // How far below its highest it is at each stop, lowest first, and out of sight.

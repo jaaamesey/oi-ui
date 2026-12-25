@@ -167,10 +167,14 @@ macro_rules! property {
     };
 }
 
-pub fn px(l: Len) -> f32 {
+/// A hairline is as thin as can be. Whatever draws it makes any line at least as thick as the screen can show, so how thick that is
+/// never matters here. It takes no room to speak of.
+const HAIR: f32 = 1.0 / 1024.0;
+/// How long that is, if it says so itself.
+pub fn units(l: Len) -> f32 {
     match l {
-        Len::U(u) => u * Window::unit(),
-        Len::Hairline => 1.0 / Live::scale(),
+        Len::U(u) => u,
+        Len::Hairline => HAIR,
         _ => 0.0,
     }
 }
@@ -384,14 +388,14 @@ impl El {
     }
     fn margin(&self, a: Axis) -> f32 {
         let s = Window::signal().peek().safe;
-        2.0 * Window::unit() + if a == X { s[0].max(s[2]) } else { s[1].max(s[3]) }
+        2.0 + if a == X { s[0].max(s[2]) } else { s[1].max(s[3]) }
     }
     /// Where a layer goes, next to `by`. Only what's drawn asks, so nothing's size can depend on it.
     pub(crate) fn beside(self: &Rc<Self>, by: Rect) -> (f64, f64) {
         let Some(side) = self.style.at().map(Val::get) else {
             return (0.0, 0.0);
         };
-        let away = px(val(self.style.away(), Len::U(1.0)));
+        let away = units(val(self.style.away(), Len::U(1.0)));
         let main = if matches!(side, Side::Before | Side::After) {
             X
         } else {
@@ -428,7 +432,7 @@ impl El {
     /// A size that style alone decides.
     fn styled(&self, a: Axis) -> Option<f32> {
         match self.len(a) {
-            l @ (Len::U(_) | Len::Hairline) => Some(self.limit(a, px(l))),
+            l @ (Len::U(_) | Len::Hairline) => Some(self.limit(a, units(l))),
             _ => None,
         }
     }
@@ -464,7 +468,7 @@ impl El {
 
     /// How far it's drawn from where it was laid out, along with all that's in it.
     pub(crate) fn moved(&self) -> (f64, f64) {
-        let by = |v: Option<&Val<Len>>| v.map_or(0.0, |v| px(v.get())) as f64;
+        let by = |v: Option<&Val<Len>>| v.map_or(0.0, |v| units(v.get())) as f64;
         (by(self.style.dx()), by(self.style.dy()))
     }
     /// Where this is in its parent.
@@ -569,7 +573,7 @@ impl El {
         let s = &self.style;
         let all = val(s.pad(), Len::U(0.0));
         let (x, y) = (val(s.px(), all), val(s.py(), all));
-        [val(s.pl(), x), val(s.pt(), y), val(s.pr(), x), val(s.pb(), y)].map(px)
+        [val(s.pl(), x), val(s.pt(), y), val(s.pr(), x), val(s.pb(), y)].map(units)
     }
     fn pad_x(&self) -> f32 {
         let p = self.pad();
@@ -580,7 +584,7 @@ impl El {
         p[1] + p[3]
     }
     pub(crate) fn gap(&self) -> f32 {
-        px(val(self.style.gap(), Len::U(0.0)))
+        units(val(self.style.gap(), Len::U(0.0)))
     }
     fn gaps(&self, n: usize) -> f32 {
         self.gap() * n.saturating_sub(1) as f32
@@ -589,6 +593,15 @@ impl El {
         // Unbounded room, passed on as a size, says nothing.
         match val(if a == X { self.style.w() } else { self.style.h() }, Len::Fit) {
             Len::U(u) if !u.is_finite() => Len::Fit,
+            // Pictures have no size of their own, so unless its height or its tiles say, it's as wide as there's room for.
+            Len::Fit
+                if self.kind == Kind::Img
+                    && a == X
+                    && !matches!(self.fits(), Fit::Tiled(_))
+                    && (self.fits() == Fit::TileY || self.styled(Y).is_none()) =>
+            {
+                Len::Fill(1.0)
+            }
             l => l,
         }
     }
@@ -599,8 +612,8 @@ impl El {
             (self.style.min_h(), self.style.max_h())
         };
         (
-            min.map(|v| px(v.get())).filter(|v| v.is_finite()).unwrap_or(0.0),
-            max.map_or(f32::INFINITY, |v| px(v.get())),
+            min.map(|v| units(v.get())).filter(|v| v.is_finite()).unwrap_or(0.0),
+            max.map_or(f32::INFINITY, |v| units(v.get())),
         )
     }
     fn limit(&self, a: Axis, v: f32) -> f32 {
@@ -785,7 +798,7 @@ impl El {
     }
 
     /// Whether this size comes from above rather than from content. Decided by style alone.
-    fn definite(&self, a: Axis) -> bool {
+    pub(crate) fn definite(&self, a: Axis) -> bool {
         let Some(p) = self.parent.upgrade() else { return true };
         if self.layer {
             return self.style.at().is_none() || self.styled(a).is_some();
@@ -926,17 +939,17 @@ impl El {
                         if narrow {
                             0.0
                         } else {
-                            48.0 * Window::unit()
+                            48.0
                         }
                     }
                     Kind::Icon => self.icon_size(),
                     // A picture gives way before anything spills over, and keeps its shape.
                     Kind::Img if narrow => 0.0,
-                    Kind::Img => self.natural_size().map_or(0.0, |(w, h)| {
-                        self.styled(Y)
-                            .filter(|_| !matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileY))
-                            .map_or(w, |to| (to - self.pad_y()).max(0.0) * w / h)
-                    }),
+                    Kind::Img => match (self.fits(), self.styled(Y)) {
+                        (Fit::Tiled(w), _) => w,
+                        (Fit::TileY, _) | (_, None) => 0.0,
+                        (_, Some(h)) => (h - self.pad_y()).max(0.0) * self.aspect().unwrap_or(0.0),
+                    },
                     Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
                 }
         })
@@ -944,24 +957,20 @@ impl El {
     /// The picture, asked for if this is the first anyone's heard of it.
     pub(crate) fn picture(&self) -> Option<image::Known> {
         // No size is known yet. What style says is a good guess, and it's never bigger than the window.
-        let room = |a| self.styled(a).map(|v| v * Live::scale());
-        let room = match (room(X), room(Y)) {
-            (None, None) => (Live::w() * Live::scale(), 0.0),
+        let room = match (self.styled(X), self.styled(Y)) {
+            (None, None) => (Live::w(), 0.0),
             (w, h) => (w.unwrap_or(0.0), h.unwrap_or(0.0)),
         };
         Some(image::get(&self.style.src()?.get(), room))
     }
-    fn natural_size(&self) -> Option<(f32, f32)> {
-        self.picture()?
-            .natural
-            .filter(|n| n.0 > 0.0 && n.1 > 0.0)
-            .map(|n| self.fits().own(n))
+    fn aspect(&self) -> Option<f32> {
+        self.picture()?.aspect
     }
     fn fits(&self) -> Fit {
         val(self.style.fit(), Fit::Cover)
     }
     pub(crate) fn icon_size(&self) -> f32 {
-        val(self.style.size(), Num(5.0)).0 * Window::unit()
+        val(self.style.size(), Num(5.0)).0
     }
 
     pub(crate) fn inner_w(self: &Rc<Self>) -> f32 {
@@ -1018,12 +1027,13 @@ impl El {
                     }
                     Kind::Text | Kind::Input => self.lines().height,
                     Kind::Icon => self.icon_size(),
-                    Kind::Img => self.natural_size().map_or(0.0, |(w, h)| {
-                        if matches!(self.fits(), Fit::Tile | Fit::Tiled(_) | Fit::TileX) {
-                            h
+                    Kind::Img => self.aspect().map_or(0.0, |a| {
+                        let w = if let Fit::Tiled(w) = self.fits() {
+                            w
                         } else {
-                            self.inner_w() * h / w
-                        }
+                            self.inner_w()
+                        };
+                        w / a
                     }),
                     Kind::Fill | Kind::Stroke | Kind::Layer | Kind::Mask | Kind::Part => 0.0,
                 }
@@ -1127,7 +1137,7 @@ impl El {
                     _ if let Some((_, (lo, _))) = share => lo,
                     _ => natural(k).min(full.max(k.min_w())),
                 };
-                if x > 0.0 && x + size > full + 0.01 {
+                if x > 0.0 && x + size > full + 0.0025 {
                     settle(&mut grow, x, &mut out.sizes);
                     x = 0.0;
                     line += 1
@@ -1200,22 +1210,17 @@ impl El {
             rows: val(self.style.rows(), Tracks::from(Len::Fit)),
         })
     }
-    /// A cell for each child, in pixels. Those out of the flow have an empty one.
+    /// A cell for each child. Those out of the flow have an empty one.
     fn arranged(self: &Rc<Self>, axis: Axis, room: Room, width: f32) -> Vec<Tile> {
-        let (all, unit) = (self.children().0, Window::unit());
+        let all = self.children().0;
         let kids: Vec<_> = all.iter().filter(|k| k.in_flow()).map(|k| Kid::new(k, axis)).collect();
-        let room = if let Room::Of(v) = room {
-            Room::Of(v / unit)
-        } else {
-            room
-        };
         let mut placed = self
             .arranger()
             .place(&Ask {
                 axis,
                 room,
-                width: width / unit,
-                gap: self.gap() / unit,
+                width,
+                gap: self.gap(),
                 kids: &kids,
             })
             .into_iter();
@@ -1223,9 +1228,8 @@ impl El {
             .map(|k| {
                 if k.in_flow() {
                     placed.next().map_or(Tile::default(), |c| Tile {
-                        at: c.at * unit,
-                        size: (c.size * unit).max(0.0),
-                        x: c.x.map(|x| x * unit),
+                        size: c.size.max(0.0),
+                        ..c
                     })
                 } else {
                     Tile::default()
@@ -1484,7 +1488,6 @@ impl El {
     fn track(&self) -> Track {
         Track::new(
             &val(self.style.path(), "".into()),
-            Window::unit(),
             val(self.style.from(), Num(0.0)).0,
             val(self.style.align(), Align::Start),
         )

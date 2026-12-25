@@ -62,8 +62,8 @@ fn rows_that_go_make_room_for_the_ones_that_come() {
     let out = Rc::new(Cell::new(None));
     let o = out.clone();
     let window = Window {
-        w: 300.0,
-        h: 600.0,
+        w: 75.0,
+        h: 150.0,
         ..Default::default()
     };
     let mut h = Harness::new(window, move |_| {
@@ -80,10 +80,10 @@ fn rows_that_go_make_room_for_the_ones_that_come() {
     let jump = |h: &mut Harness| {
         let p = peak(|| {
             h.send(Event::Wheel {
-                x: 100.0,
-                y: 60.0,
+                x: 25.0,
+                y: 15.0,
                 dx: 0.0,
-                dy: 3000.0,
+                dy: 750.0,
             });
             h.wait(20.0)
         });

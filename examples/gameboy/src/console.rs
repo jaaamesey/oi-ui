@@ -11,6 +11,9 @@ use oi_ui::{
 pub const W: usize = 240;
 pub const H: usize = 160;
 
+/// How many of its pixels go in a unit. There are so few that everything has to be small.
+const SCALE: f32 = 2.8;
+
 pub struct Console {
     stage: Stage,
     soft: Soft,
@@ -19,16 +22,14 @@ impl Console {
     pub fn new(soft: Soft) -> Self {
         oi_ui::font::install(oi_ui::font::ENGLISH);
         let window = Window {
-            w: W as f32,
-            h: H as f32,
-            ui_scale: 0.7,
+            w: W as f32 / SCALE,
+            h: H as f32 / SCALE,
             ahead: 0.0,
             ..Window::default()
         };
-        Console {
-            stage: Stage::new(window, |window| oi_ui::__component(App::props().window(window))),
-            soft,
-        }
+        let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));
+        stage.set_real_pixels(SCALE);
+        Console { stage, soft }
     }
 
     /// The buttons by their letters: `<` `>` `^` `v`, A, B, L, R, and S for start.
@@ -85,7 +86,7 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oi_ui::{paint::Rect, stage::Drawn};
+    use oi_ui::paint::Rect;
 
     /// Every frame, what's on screen after drawing only what changed is what drawing all of it anew would give.
     #[test]
@@ -95,17 +96,12 @@ mod tests {
             c.press(b, now);
             for _ in 0..40 {
                 now += 16.0;
-                let Some(d) = c.stage.draw(now) else { continue };
+                let Some(mut d) = c.stage.draw(now) else { continue };
                 c.soft
                     .draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
-                let (mut anew, all) = (
-                    vec![0; W * H],
-                    Drawn {
-                        damage: vec![Rect::new(0.0, 0.0, W as f32, H as f32)],
-                        ..d
-                    },
-                );
-                Soft::default().draw(&all, |x, y, row| anew[y * W + x..][..row.len()].copy_from_slice(row));
+                let mut anew = vec![0; W * H];
+                d.damage = vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)];
+                Soft::default().draw(&d, |x, y, row| anew[y * W + x..][..row.len()].copy_from_slice(row));
                 let off = px.iter().zip(&anew).position(|(a, b)| a != b);
                 assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}");
                 frames += 1

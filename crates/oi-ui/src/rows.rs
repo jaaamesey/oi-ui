@@ -29,11 +29,10 @@ use crate::{
     animate::clocks,
     element::*,
     grid::{Arrange, Ask as To, Cell as Tile, Kid, Room},
-    layout::{Axis, Skip, ends, px},
+    layout::{Axis, Skip, ends, units},
     list::{Each, Row},
     reactive::*,
     scroll,
-    window::Window,
 };
 use alloc::{
     boxed::Box,
@@ -167,7 +166,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         let known = Signal::named("set", move || {
             let (items, mut end) = (items.it(), 0.0);
             let ask = |r: &Row<T>| {
-                px(match r {
+                units(match r {
                     Row::Item(s) => size(&s.it()),
                     Row::Value(v) => size(v),
                 }) as f64
@@ -319,7 +318,7 @@ fn spare(view: f64, both: bool) -> (f64, f64) {
         let ahead = Live::ahead() as f64;
         (ahead, ahead * 2.0)
     };
-    ((view * build).max(16.0), (view * keep).max(16.0))
+    ((view * build).max(4.0), (view * keep).max(4.0))
 }
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
@@ -436,13 +435,11 @@ pub(crate) struct Down {
     pub end: f32,
 }
 fn sized(cells: Vec<Tile>, n: usize) -> Vec<Tile> {
-    let unit = Window::unit();
     let mut all: Vec<_> = cells
         .into_iter()
         .map(|c| Tile {
-            at: c.at * unit,
-            size: (c.size * unit).max(0.0),
-            x: c.x.map(|x| x * unit),
+            size: c.size.max(0.0),
+            ..c
         })
         .collect();
     all.resize(n, Tile::default());
@@ -547,8 +544,8 @@ impl Rows {
         if n == 0 || *t.whole.it() || self.window().is_none() || !home.is_only(self) {
             return None;
         }
-        let (by, unit, asked) = (home.arranger(), Window::unit(), Cell::new(false));
-        let (gap, w) = (home.gap() / unit, home.inner_w() / unit);
+        let (by, asked) = (home.arranger(), Cell::new(false));
+        let (gap, w) = (home.gap(), home.inner_w());
         let place = |axis, room| {
             by.place(&To {
                 axis,
@@ -943,15 +940,14 @@ impl Own {
             sizes.all[i]
         };
         sizes.set(i, h);
-        (h - was).abs() > 0.01
+        (h - was).abs() > 0.0025
     }
     /// Where all rows of a grid are, with those that aren't built as they were or probably are.
     fn place_down(&self, across: &Across) -> Rc<Down> {
         if let Some(d) = &across.ys {
             return d.clone();
         }
-        let (unit, asked, known, sizes) = (
-            Window::unit(),
+        let (asked, known, sizes) = (
             Cell::new(false),
             self.list.known.map(Signal::it),
             self.list.sizes.borrow(),
@@ -975,7 +971,7 @@ impl Own {
                     None if sizes.all[i].is_nan() => self.guess,
                     None => sizes.all[i],
                 };
-                Kid::far(Axis::Y, across.xs[i].size / unit, h / unit, &asked)
+                Kid::far(Axis::Y, across.xs[i].size, h, &asked)
             })
             .collect();
         Down::new(
@@ -1002,7 +998,7 @@ impl Own {
         }
         // Another width is another height.
         if was.as_ref().is_none_or(|w| w.0.w != across.w) || self.guess == 0.0 {
-            self.guess = self.list.sizes.borrow().usual().max(1.0) as f32
+            self.guess = self.list.sizes.borrow().usual().max(0.25) as f32
         }
         let mut stale = false;
         let had: Vec<usize> = self.kept.keys().copied().chain(also.start..also.end.min(n)).collect();

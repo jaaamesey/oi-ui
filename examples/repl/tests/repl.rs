@@ -39,14 +39,14 @@ fn links_carry_code_there_and_back() {
 #[test]
 fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
     let route = repl::share::write("hello".into());
-    let mut h = open(1200.0, 800.0, &route);
+    let mut h = open(300.0, 200.0, &route);
     assert_eq!(&*code(&h), "hello");
     assert_eq!(h.get("Radio:Shared").checked, Some(true));
     h.click("Code editor");
     h.key("Ctrl+End");
     h.text("!");
     assert_eq!(&*code(&h), "hello!");
-    let mut h = open(1200.0, 800.0, &route);
+    let mut h = open(300.0, 200.0, &route);
     assert_eq!(&*code(&h), "hello!", "opening the same link again is a reload");
     h.click("Todos");
     assert_eq!(&*code(&h), repl::EXAMPLES[1].1);
@@ -56,7 +56,7 @@ fn a_link_opens_in_its_own_tab_and_edits_to_it_stay() {
 
 #[test]
 fn edits_stay_with_their_tab_until_undone() {
-    let mut h = open(1200.0, 800.0, "");
+    let mut h = open(300.0, 200.0, "");
     h.click("Code editor");
     h.key("Ctrl+a");
     h.text("mine");
@@ -70,7 +70,7 @@ fn edits_stay_with_their_tab_until_undone() {
 
 #[test]
 fn sharing_copies_a_link_to_what_is_there() {
-    let mut h = open(1200.0, 800.0, "");
+    let mut h = open(300.0, 200.0, "");
     h.click("Copy link");
     let link = h.clipboard.clone().unwrap();
     assert_eq!(
@@ -83,7 +83,7 @@ fn sharing_copies_a_link_to_what_is_there() {
 
 #[test]
 fn problems_lead_to_where_they_are() {
-    let mut h = open(390.0, 780.0, "");
+    let mut h = open(97.5, 195.0, "");
     h.stage.window.update(|w| w.touch = true);
     h.tap("Code editor");
     h.key("Ctrl+a");
@@ -106,17 +106,17 @@ fn problems_lead_to_where_they_are() {
 
 #[test]
 fn a_phone_has_room_for_one_side_at_a_time() {
-    let mut h = open(390.0, 780.0, "");
+    let mut h = open(97.5, 195.0, "");
     assert!(h.find("Code editor").is_some() && h.stage.foreign().is_empty());
     h.tap("Radio:Preview");
     assert!(h.find("Code editor").is_none() && h.stage.foreign()[0].name == *"preview");
-    h.resize(1200.0, 780.0);
+    h.resize(300.0, 195.0);
     assert!(h.find("Code editor").is_some() && !h.stage.foreign().is_empty());
 }
 
 #[test]
 fn saving_tidies_and_runs() {
-    let mut h = open(390.0, 780.0, "");
+    let mut h = open(97.5, 195.0, "");
     h.click("Code editor");
     h.key("Ctrl+a");
     h.text("ui!{\nA()=\n<v   pad = 2>\n\"b\"\n</>\n}");
@@ -211,7 +211,7 @@ mod examples {
             std::fs::create_dir_all("../../shots").unwrap();
             assert_eq!([$($title),*].as_slice(), repl::EXAMPLES.map(|e| e.0));
             $(
-                let mut h = oi_ui::headless::Harness::new(oi_ui::prelude::Window { w: 500.0, h: 700.0, ..Default::default() }, |_| oi_ui::element::component($name::App::props()));
+                let mut h = oi_ui::headless::Harness::new(oi_ui::prelude::Window { w: 125.0, h: 175.0, ..Default::default() }, |_| oi_ui::element::component($name::App::props()));
                 assert!(h.find($shows).is_some(), "{}: {}", $title, h.command("see"));
                 h.shot(concat!("../../shots/example-", stringify!($name), ".png"));
                 assert!(oi_ui::reactive::warnings().is_empty(), "{:?}", oi_ui::reactive::warnings());
@@ -223,10 +223,10 @@ mod examples {
 
 #[test]
 fn the_middle_can_be_moved() {
-    let mut h = open(1200.0, 800.0, "");
+    let mut h = open(300.0, 200.0, "");
     let r = h.get("Resize the code").rect;
-    assert!((r.x + r.w / 2.0 - 600.0).abs() < 1.0);
-    let (x, y) = (r.x + r.w / 2.0, 400.0);
+    assert!((r.x + r.w / 2.0 - 150.0).abs() < 0.25);
+    let (x, y) = (r.x + r.w / 2.0, 100.0);
     let to = |h: &mut Harness, by: f32| {
         h.send(oi_ui::stage::Event::Down {
             id: 0,
@@ -252,10 +252,10 @@ fn the_middle_can_be_moved() {
         });
         h.wait(300.0);
     };
-    to(&mut h, 200.0);
+    to(&mut h, 50.0);
     let now = h.get("Resize the code").rect;
-    assert!((now.x - r.x - 200.0).abs() < 1.0, "{} from {}", now.x, r.x);
-    assert!(h.get("Code editor").rect.right() < now.x + 0.5);
-    let h = open(1200.0, 800.0, "");
-    assert!((h.get("Resize the code").rect.x - now.x).abs() < 1.0, "it's kept");
+    assert!((now.x - r.x - 50.0).abs() < 0.25, "{} from {}", now.x, r.x);
+    assert!(h.get("Code editor").rect.right() < now.x + 0.125);
+    let h = open(300.0, 200.0, "");
+    assert!((h.get("Resize the code").rect.x - now.x).abs() < 0.25, "it's kept");
 }

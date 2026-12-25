@@ -103,10 +103,8 @@ fn what_only_moved_is_what_it_would_be_anew() {
         let out = std::rc::Rc::new(std::cell::Cell::new(None));
         let to = out.clone();
         let window = Window {
-            w: 233.3,
-            h: 161.7,
-            scale: [1.0, 2.0, 1.5][case as usize % 3],
-            ui_scale: 0.7,
+            w: 83.32,
+            h: 57.75,
             ahead: (case % 2) as f32,
             ..Default::default()
         };
@@ -114,12 +112,16 @@ fn what_only_moved_is_what_it_would_be_anew() {
             let s = (Signal::new(0), Signal::new(false), Signal::new(false), Signal::new(14));
             to.set(Some(s));
             oi_ui::element::component(Zoo::props().n(s.0).tall(s.1).open(s.2).count(s.3))
-        });
+        })
+        .real_pixels([2.8, 5.6, 4.2][case as usize % 3]);
         let (n, tall, open, count) = out.get().unwrap();
         for step in 0..80 {
-            let far = [1.0, 2.0, 4.0, 7.0, 13.0, 32.0, 3.3, 0.37][next(&mut seed) as usize % 8];
+            let far = [0.357, 0.714, 1.43, 2.5, 4.64, 11.43, 1.18, 0.132][next(&mut seed) as usize % 8];
             let dy = if next(&mut seed) % 3 == 0 { -far } else { far };
-            let (x, y) = ((next(&mut seed) % 233) as f32, (30 + next(&mut seed) % 120) as f32);
+            let (x, y) = (
+                (next(&mut seed) % 233) as f32 * 0.357,
+                10.7 + (next(&mut seed) % 120) as f32 * 0.357,
+            );
             match next(&mut seed) % 24 {
                 0 => n.set(step),
                 1 => tall.set(!*tall.peek()),

@@ -10,7 +10,7 @@ use std::rc::Rc;
 fn w(w: f32) -> Window {
     Window {
         w,
-        h: 400.0,
+        h: 100.0,
         ..Default::default()
     }
 }
@@ -24,7 +24,7 @@ ui! {
 
 #[test]
 fn what_has_nothing_in_it_keeps_no_places_for_it() {
-    let _h = Harness::new(w(100.0), |_| oi_ui::__component(Leaves::props().n(20)));
+    let _h = Harness::new(w(25.0), |_| oi_ui::__component(Leaves::props().n(20)));
     let places = census().iter().find(|c| c.0 == "positions").map_or(0, |c| c.1);
     assert!((1..20).contains(&places), "{places} for 20 empty boxes");
 }
@@ -45,8 +45,8 @@ ui! {
 
 #[test]
 fn an_icon_and_a_fixed_box_need_no_nodes_to_know_their_size() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Icons::props()));
-    let (unit, wide) = (4.0, |h: &Harness, l: &str| h.get(l).rect.w);
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Icons::props()));
+    let wide = |h: &Harness, l: &str| h.get(l).rect.w;
     assert_eq!(
         [
             wide(&h, "stretched"),
@@ -54,7 +54,7 @@ fn an_icon_and_a_fixed_box_need_no_nodes_to_know_their_size() {
             wide(&h, "fixed"),
             wide(&h, "rest")
         ],
-        [20.0 * unit, 7.0 * unit, 3.0 * unit, 8.0 * unit]
+        [20.0, 7.0, 3.0, 8.0]
     );
     // They'd be asked how narrow and how wide they can be, if style didn't say.
     let nodes = |name| census().iter().find(|c| c.0 == name).map_or(0, |c| c.1);
@@ -87,7 +87,7 @@ fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
     let first = items.signals()[0];
     let name = move || first.at("name", |i| &i.name, |i| &mut i.name);
     let other = Signal::new(None);
-    let mut h = Harness::new(w(100.0), move |_| {
+    let mut h = Harness::new(w(25.0), move |_| {
         oi_ui::__component(Named::props().items(items));
         other.set(Some(name()))
     });
@@ -95,10 +95,10 @@ fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
     let most = parts();
     for _ in 0..60 {
         h.send(oi_ui::stage::Event::Wheel {
-            x: 50.0,
-            y: 50.0,
+            x: 12.5,
+            y: 12.5,
             dx: 0.0,
-            dy: 300.0,
+            dy: 75.0,
         });
         assert!(parts() <= most * 3, "{} of 500 names, and {most} at first", parts())
     }
@@ -108,10 +108,10 @@ fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
     assert_eq!((&*first.get().name, &*name().get()), ("new", "new"));
     for _ in 0..60 {
         h.send(oi_ui::stage::Event::Wheel {
-            x: 50.0,
-            y: 50.0,
+            x: 12.5,
+            y: 12.5,
             dx: 0.0,
-            dy: -300.0,
+            dy: -75.0,
         })
     }
     first.update(|i| i.name = "again".into());
@@ -143,15 +143,15 @@ fn a_row_that_writes_to_its_item_can_go() {
             })
             .collect::<Vec<_>>(),
     );
-    let mut h = Harness::new(w(100.0), move |_| oi_ui::__component(Ticked::props().items(items)));
+    let mut h = Harness::new(w(25.0), move |_| oi_ui::__component(Ticked::props().items(items)));
     let parts = || census().iter().find(|c| c.0 == "name").map_or(0, |c| c.1);
     for _ in 0..60 {
-        h.click_at(50.0, 25.0);
+        h.click_at(12.5, 6.25);
         h.send(oi_ui::stage::Event::Wheel {
-            x: 50.0,
-            y: 50.0,
+            x: 12.5,
+            y: 12.5,
             dx: 0.0,
-            dy: 50.0,
+            dy: 12.5,
         });
     }
     let ticked = items.signals().iter().filter(|i| &*i.get().name == "ticked").count();
@@ -172,7 +172,7 @@ ui! {
 #[test]
 fn callbacks_take_no_nodes() {
     let ((called, some), held) = root(|| ((Signal::new(0), Signal::new(false)), Rc::new(())));
-    let mut h = Harness::new(w(100.0), move |_| {
+    let mut h = Harness::new(w(25.0), move |_| {
         oi_ui::__component(Presses::props().called(called).some(some))
     });
     let signals = || census().iter().find(|c| c.0 == "signal").map_or(0, |c| c.1);
@@ -180,7 +180,7 @@ fn callbacks_take_no_nodes() {
     some.set(true);
     h.wait(0.0);
     assert_eq!(signals(), without);
-    h.click_at(5.0, 5.0);
+    h.click_at(1.25, 1.25);
     assert_eq!(called.get(), 1);
 
     let scope = oi_ui::reactive::Scope::new();
@@ -235,10 +235,10 @@ ui! {
 #[test]
 fn a_callback_goes_by_what_is_true_now() {
     let (x, out) = root(|| (Signal::new(true), Signal::new(0)));
-    let mut h = Harness::new(w(100.0), move |_| oi_ui::__component(Picks::props().x(x).out(out)));
-    h.click_at(5.0, 5.0);
+    let mut h = Harness::new(w(25.0), move |_| oi_ui::__component(Picks::props().x(x).out(out)));
+    h.click_at(1.25, 1.25);
     assert_eq!(out.get(), 1);
     x.set(false);
-    h.click_at(5.0, 5.0);
+    h.click_at(1.25, 1.25);
     assert_eq!(out.get(), 2)
 }

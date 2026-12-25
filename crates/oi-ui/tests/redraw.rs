@@ -178,8 +178,8 @@ ui! {
         </>
 }
 
-const W: f32 = 400.0;
-const H: f32 = 620.0;
+const W: f32 = 100.0;
+const H: f32 = 155.0;
 fn scene(texts: bool, scale: f32) -> (Harness, State) {
     let (to, from) = {
         let c = Rc::new(Cell::new(None));
@@ -189,7 +189,6 @@ fn scene(texts: bool, scale: f32) -> (Harness, State) {
         Window {
             w: W,
             h: H,
-            scale,
             ..Default::default()
         },
         move |_| {
@@ -210,7 +209,8 @@ fn scene(texts: bool, scale: f32) -> (Harness, State) {
                 oi_ui::__component(Boxes::props().a(s.a).b(s.b).c(s.c).n(s.n).k(s.k).on(s.on).t(s.t))
             }
         },
-    );
+    )
+    .real_pixels(scale);
     if texts {
         h.click("field")
     }
@@ -238,10 +238,10 @@ fn change(h: &mut Harness, s: &State, texts: bool, seed: &mut u32) -> String {
         8 => s.t.set(WORDS[r % 16].into()),
         _ if !texts => h.stage.event(
             Event::Wheel {
-                x: 260.0,
-                y: 500.0,
+                x: 65.0,
+                y: 125.0,
                 dx: 0.0,
-                dy: (r % 60) as f32 - 25.0,
+                dy: (r % 60) as f32 * 0.25 - 6.25,
             },
             h.now,
         ),
@@ -261,10 +261,10 @@ fn change(h: &mut Harness, s: &State, texts: bool, seed: &mut u32) -> String {
                 6 => key("ArrowRight", true, false),
                 7 => key("End", false, false),
                 _ => Event::Wheel {
-                    x: 60.0,
-                    y: 330.0,
+                    x: 15.0,
+                    y: 82.5,
                     dx: 0.0,
-                    dy: (r % 40) as f32 - 20.0,
+                    dy: (r % 40) as f32 * 0.25 - 5.0,
                 },
             };
             h.stage.event(e, h.now)
@@ -305,7 +305,7 @@ fn is_as_new(h: &mut Harness) -> Result<(), String> {
 }
 
 fn stays_right(texts: bool) {
-    for (scale, mut seed) in [(1.0f32, 7u32), (1.25, 5), (1.5, 99), (2.0, 3)] {
+    for (scale, mut seed) in [(4.0f32, 7u32), (5.0, 5), (6.0, 99), (8.0, 3)] {
         let (mut h, s) = scene(texts, scale);
         h.pixels();
         for step in 0..50 {
@@ -343,17 +343,17 @@ ui! {
 }
 #[test]
 fn odd_ones_too() {
-    for scale in [1.0, 1.25, 2.0] {
+    for scale in [4.0, 5.0, 8.0] {
         let which = Signal::new(-1);
         let mut h = Harness::new(
             Window {
                 w: W,
                 h: H,
-                scale,
                 ..Default::default()
             },
             move |_| oi_ui::__component(Odd::props().which(which)),
-        );
+        )
+        .real_pixels(scale);
         h.pixels();
         for turn in [0, -1, 1, -1, 2, -1, 3, -1] {
             which.set(turn);

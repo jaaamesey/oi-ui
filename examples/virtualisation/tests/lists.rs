@@ -32,8 +32,8 @@ fn window(w: f32, h: f32) -> Window {
 }
 fn wheel(h: &mut Harness, dx: f32, dy: f32) {
     h.send(Event::Wheel {
-        x: 150.0,
-        y: 250.0,
+        x: 37.5,
+        y: 62.5,
         dx,
         dy,
     })
@@ -54,11 +54,11 @@ fn seen(h: &Harness, from: f32) -> Vec<(String, Rect)> {
 }
 #[track_caller]
 fn same(late: &mut Harness, all: &mut Harness, pixels: bool, what: &str) {
-    let (a, b) = (seen(late, 60.0), seen(all, 60.0));
+    let (a, b) = (seen(late, 15.0), seen(all, 15.0));
     let near = |a: &Rect, b: &Rect| {
         [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
             .iter()
-            .all(|d| d.abs() < 0.1)
+            .all(|d| d.abs() < 0.025)
     };
     let names = |s: &[(String, Rect)]| {
         s.iter()
@@ -90,16 +90,16 @@ fn the_feed_looks_the_same_built_late() {
     let mut r = Random(77);
     let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
     let feed = |list, eager| {
-        Harness::new(window(420.0, 600.0), move |_| {
+        Harness::new(window(105.0, 150.0), move |_| {
             component(Feed::props().posts(list).eager(eager))
         })
     };
     let (mut late, mut all) = (feed(mine, false), feed(theirs, true));
-    let tag = |h: &Harness| seen(h, 60.0).into_iter().find(|s| s.0.starts_with('#'));
+    let tag = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#'));
     for step in 0..24 {
         let what = match r.below(6) {
             0 | 1 => {
-                let by = r.below(1000) as f32 - 400.0;
+                let by = r.below(1000) as f32 / 4.0 - 100.0;
                 wheel(&mut late, 0.0, by);
                 format!("wheel {by}")
             }
@@ -109,9 +109,9 @@ fn the_feed_looks_the_same_built_late() {
                 "jump".into()
             }
             3 => {
-                let w = 320.0 + 100.0 * r.below(3) as f32;
+                let w = 80.0 + 25.0 * r.below(3) as f32;
                 for h in [&mut late, &mut all] {
-                    h.resize(w, 600.0)
+                    h.resize(w, 150.0)
                 }
                 late.wait(16.0);
                 format!("resize {w}")
@@ -123,7 +123,7 @@ fn the_feed_looks_the_same_built_late() {
                 "new".into()
             }
             _ => {
-                late.swipe(150.0, 500.0, 0.0, -300.0);
+                late.swipe(37.5, 125.0, 0.0, -75.0);
                 late.wait(1500.0);
                 "fling".into()
             }
@@ -135,7 +135,7 @@ fn the_feed_looks_the_same_built_late() {
         }
         // A post can be taller than the view, so go down to where one starts.
         while tag(&late).is_none() {
-            wheel(&mut late, 0.0, 300.0)
+            wheel(&mut late, 0.0, 75.0)
         }
         for _ in 0..2 {
             let Some((name, at)) = tag(&late) else { break };
@@ -153,7 +153,7 @@ fn the_feed_looks_the_same_built_late() {
 fn the_sheet_looks_the_same_built_late() {
     let mut r = Random(5);
     let sheet = |eager| {
-        Harness::new(window(500.0, 400.0), move |_| {
+        Harness::new(window(125.0, 100.0), move |_| {
             component(Sheet::props().rows(60).columns(50).eager(eager))
         })
     };
@@ -161,16 +161,16 @@ fn the_sheet_looks_the_same_built_late() {
     for step in 0..30 {
         let what = match r.below(4) {
             0..=2 => {
-                let (dx, dy) = (r.below(1600) as f32 - 800.0, r.below(1200) as f32 - 600.0);
+                let (dx, dy) = (r.below(1600) as f32 / 4.0 - 200.0, r.below(1200) as f32 / 4.0 - 150.0);
                 for h in [&mut late, &mut all] {
                     wheel(h, dx, dy)
                 }
                 format!("wheel {dx} {dy}")
             }
             _ => {
-                let (dx, dy) = (r.below(400) as f32 - 200.0, r.below(300) as f32 - 150.0);
+                let (dx, dy) = (r.below(400) as f32 / 4.0 - 50.0, r.below(300) as f32 / 4.0 - 37.5);
                 for h in [&mut late, &mut all] {
-                    h.swipe(250.0, 200.0, dx, dy);
+                    h.swipe(62.5, 50.0, dx, dy);
                     h.wait(2500.0)
                 }
                 format!("fling {dx} {dy}")
@@ -182,7 +182,7 @@ fn the_sheet_looks_the_same_built_late() {
 
 #[test]
 fn a_huge_sheet_only_has_the_cells_in_view() {
-    let mut h = Harness::new(window(900.0, 700.0), |_| {
+    let mut h = Harness::new(window(225.0, 175.0), |_| {
         component(
             Sheet::props()
                 .rows(virtualisation::ROWS)
@@ -193,8 +193,8 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
     for _ in 0..25 {
         wheel(
             &mut h,
-            r.below(60_000) as f32 - 30_000.0,
-            r.below(3_000_000) as f32 - 1_500_000.0,
+            r.below(60_000) as f32 / 4.0 - 7_500.0,
+            r.below(3_000_000) as f32 / 4.0 - 375_000.0,
         );
         let cells = seen(&h, 0.0).len();
         assert!(
@@ -210,7 +210,7 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
     h.key("Ctrl+a");
     h.text("Mine");
     h.key("Enter");
-    wheel(&mut h, 40_000.0, 1e6);
+    wheel(&mut h, 10000.0, 1e6);
     wheel(&mut h, -1e9, -1e9);
     assert!(h.find("Text:Mine").is_some() && h.find("Text:A1").is_none_or(|n| &*n.label != "A1"));
 }
@@ -219,11 +219,11 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
 fn a_picture_that_comes_late_moves_nothing_in_view() {
     let list: Signal<List<_>> = Signal::new(List::from(posts(0, 3000)));
     let list = *list.peek();
-    let mut h = Harness::slow(window(420.0, 600.0), oi_ui::font::ENGLISH, move |_| {
+    let mut h = Harness::slow(window(105.0, 150.0), oi_ui::font::ENGLISH, move |_| {
         component(Feed::props().posts(list))
     });
-    wheel(&mut h, 0.0, 5000.0);
-    let first = |h: &Harness| seen(h, 60.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y > 60.0);
+    wheel(&mut h, 0.0, 1250.0);
+    let first = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y > 15.0);
     // Somewhere with a picture on its way, just out of sight above.
     let above = |h: &Harness| {
         semantics(&h.stage)
@@ -238,15 +238,15 @@ fn a_picture_that_comes_late_moves_nothing_in_view() {
             .any(|n| n.role == Role::Image && n.rect.y < 0.0)
     };
     while first(&h).is_none() || !waits(&h) {
-        wheel(&mut h, 0.0, 150.0)
+        wheel(&mut h, 0.0, 37.5)
     }
     let (was, tall) = (first(&h).unwrap(), above(&h));
     h.arrive();
     h.wait(50.0);
-    assert!(above(&h) > tall + 100.0, "no picture came");
+    assert!(above(&h) > tall + 25.0, "no picture came");
     let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
     assert!(
-        (now.1.y - was.1.y).abs() < 0.1,
+        (now.1.y - was.1.y).abs() < 0.025,
         "{} went from {} to {}",
         was.0,
         was.1.y,

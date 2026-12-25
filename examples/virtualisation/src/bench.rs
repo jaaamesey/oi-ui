@@ -27,8 +27,8 @@ fn memory() -> (usize, usize) {
 const LIMIT: f64 = 8.0;
 fn window() -> Window {
     Window {
-        w: 1000.0,
-        h: 720.0,
+        w: 250.0,
+        h: 180.0,
         ..Default::default()
     }
 }
@@ -70,8 +70,8 @@ fn flings(h: &mut Harness, dirs: &[(f32, f32)]) -> Vec<f64> {
     for (dx, dy) in dirs.iter().cycle().take(12) {
         h.send(Event::Down {
             id: 1,
-            x: 500.0,
-            y: 400.0,
+            x: 125.0,
+            y: 100.0,
             touch: true,
             shift: false,
         });
@@ -80,16 +80,16 @@ fn flings(h: &mut Harness, dirs: &[(f32, f32)]) -> Vec<f64> {
             all.push(ms(|| {
                 h.send(Event::Move {
                     id: 1,
-                    x: 500.0 + dx * i as f32 / 5.0,
-                    y: 400.0 + dy * i as f32 / 5.0,
+                    x: 125.0 + dx * i as f32 / 5.0,
+                    y: 100.0 + dy * i as f32 / 5.0,
                     touch: true,
                 })
             }));
         }
         h.send(Event::Up {
             id: 1,
-            x: 500.0 + dx,
-            y: 400.0 + dy,
+            x: 125.0 + dx,
+            y: 100.0 + dy,
             touch: true,
         });
         for _ in 0..90 {
@@ -107,12 +107,12 @@ fn jumps(h: &mut Harness, both: bool) -> Vec<f64> {
     };
     (0..200)
         .map(|_| {
-            let (dx, dy) = (if both { far(60e3) } else { 0.0 }, far(3e6));
+            let (dx, dy) = (if both { far(15e3) } else { 0.0 }, far(75e4));
             h.wait(16.0);
             ms(|| {
                 h.send(Event::Wheel {
-                    x: 500.0,
-                    y: 400.0,
+                    x: 125.0,
+                    y: 100.0,
                     dx,
                     dy,
                 })
@@ -134,7 +134,7 @@ fn main() {
         let built = mib() - base;
         ok &= say(
             "feed: fling",
-            flings(&mut h, &[(0.0, -380.0), (0.0, -380.0), (0.0, 380.0)]),
+            flings(&mut h, &[(0.0, -95.0), (0.0, -95.0), (0.0, 95.0)]),
         );
         ok &= say("feed: jump", jumps(&mut h, false));
         // Nothing was touched, so having been everywhere shouldn't cost more than having been nowhere. Every post's size stays known.
@@ -150,10 +150,7 @@ fn main() {
         let mut h = sheet();
         ok &= say(
             "sheet: fling",
-            flings(
-                &mut h,
-                &[(-300.0, -380.0), (-380.0, 0.0), (0.0, -380.0), (380.0, 380.0)],
-            ),
+            flings(&mut h, &[(-75.0, -95.0), (-95.0, 0.0), (0.0, -95.0), (95.0, 95.0)]),
         );
         ok &= say("sheet: jump", jumps(&mut h, true));
     }
@@ -161,8 +158,8 @@ fn main() {
         for n in [100, 100_000] {
             let mut h = feed(n);
             h.send(Event::Wheel {
-                x: 500.0,
-                y: 400.0,
+                x: 125.0,
+                y: 100.0,
                 dx: 0.0,
                 dy: 1e9,
             });
@@ -172,15 +169,15 @@ fn main() {
             for _ in 0..40 {
                 let was = count(&h);
                 h.send(Event::Wheel {
-                    x: 500.0,
-                    y: 400.0,
+                    x: 125.0,
+                    y: 100.0,
                     dx: 0.0,
-                    dy: -3000.0,
+                    dy: -750.0,
                 });
                 all.push(ms(|| {
                     h.send(Event::Wheel {
-                        x: 500.0,
-                        y: 400.0,
+                        x: 125.0,
+                        y: 100.0,
                         dx: 0.0,
                         dy: 1e9,
                     })

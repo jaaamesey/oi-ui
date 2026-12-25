@@ -9,7 +9,7 @@ use crate::{
     font::{self, Pick},
     raster::{Mask, Path},
     theme::TextStyle,
-    window::{Live, Window},
+    window::Live,
 };
 use alloc::{boxed::Box, collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{
@@ -95,7 +95,7 @@ struct Line {
 #[derive(Clone, Copy)]
 struct Run {
     from: u32,
-    px: f32,
+    size: f32,
     make: Make,
 }
 
@@ -159,7 +159,7 @@ pub struct Placed {
     pub font: u16,
     pub make: Make,
     pub id: u32,
-    pub px: f32,
+    pub size: f32,
     pub x: f32,
     pub y: f32,
     /** How far it's turned clockwise, in radians. */
@@ -185,7 +185,8 @@ impl Make {
             weight: libm::roundf(s.weight).clamp(1.0, 1000.0) as u16,
             width: tenths(s.width) as u16,
             slant: tenths(s.slant) as i16,
-            optical: tenths(s.optical) as u16,
+            // Fonts count it in quarters of a unit.
+            optical: tenths(s.optical * 4.0) as u16,
             features: s.features,
         }
     }
@@ -280,7 +281,7 @@ struct Context {
 local!(static CONTEXT: RefCell<Context> = RefCell::new(Context::default()));
 local!(static BY_SYSTEM: Cell<Option<System>> = Cell::new(None));
 
-pub fn use_system(s: System) {
+pub(crate) fn use_system(s: System) {
     BY_SYSTEM.with(|k| k.set(Some(s)))
 }
 /// Starts over, for a new list of fonts.
@@ -288,9 +289,13 @@ pub(crate) fn forget() {
     CONTEXT.with(|c| *c.borrow_mut() = Context::default())
 }
 
-/// Logical pixels in one unit of text size.
+/// How much larger than it says all text is.
 pub(crate) fn scale() -> f32 {
-    Window::unit() * Live::text_scale()
+    Live::text_scale()
+}
+/// Up to the next quarter of a unit, so that a box sized from its text never wraps that text.
+fn up(v: f32) -> f32 {
+    libm::ceilf(v * 4.0) / 4.0
 }
 
 fn tag(s: &str) -> Tag {
@@ -502,7 +507,7 @@ struct Setter<'a> {
     on: usize,
     font: &'static str,
     make: Make,
-    px: f32,
+    size: f32,
     gaps: f32,
     /** Font and glyph just before, to kern against. */
     last: Option<(u16, u16)>,
@@ -512,7 +517,7 @@ struct Style {
     end: usize,
     font: &'static str,
     make: Make,
-    px: f32,
+    size: f32,
     gaps: f32,
 }
 
@@ -523,15 +528,19 @@ impl Setter<'_> {
             self.on += 1
         }
         let s = &self.styles[self.on];
-        if self.line.runs.last().is_some_and(|r| (r.px, r.make) == (s.px, s.make))
+        if self
+            .line
+            .runs
+            .last()
+            .is_some_and(|r| (r.size, r.make) == (s.size, s.make))
             && (self.gaps, self.font) == (s.gaps, s.font)
         {
             return;
         }
-        (self.font, self.make, self.px, self.gaps, self.last) = (s.font, s.make, s.px, s.gaps, None);
+        (self.font, self.make, self.size, self.gaps, self.last) = (s.font, s.make, s.size, s.gaps, None);
         self.line.runs.push(Run {
             from: self.line.clusters.len() as u32,
-            px: s.px,
+            size: s.size,
             make: s.make,
         })
     }
@@ -558,10 +567,10 @@ impl Setter<'_> {
     fn lone(&mut self, at: usize, level: u8, picked: Option<Pick>) -> usize {
         let c = self.text[at..].chars().next().unwrap();
         self.style(at);
-        let (px, last) = (self.px, self.last.take());
+        let (size, last) = (self.size, self.last.take());
         let emoji = emoji(&self.text[at..]);
         if emoji > 0 {
-            self.push(at, SYSTEM, level, EMOJI * px);
+            self.push(at, SYSTEM, level, EMOJI * size);
             let id = self.drawn(&self.text[at..at + emoji]);
             self.line.glyphs.push(Glyph { id, x: 0.0, y: 0.0 });
             return emoji;
@@ -580,7 +589,7 @@ impl Setter<'_> {
             Pick::Font(f) => {
                 let cut = self.cx.cut(f, make, || font::data(f)).unwrap();
                 let (id, advance) = cut.glyph(shown).unwrap_or_default();
-                let em = px / cut.em;
+                let em = size / cut.em;
                 // Spaced-out letters don't join.
                 let joined = if self.gaps == 0.0 && !cut.liga.is_empty() {
                     cut.ligature(
@@ -618,12 +627,12 @@ impl Setter<'_> {
             }
             Pick::Soon => {
                 self.soon = true;
-                self.push(at, 0, level, if is_wide(c) { 1.0 } else { 0.55 } * px)
+                self.push(at, 0, level, if is_wide(c) { 1.0 } else { 0.55 } * size)
             }
             Pick::Nowhere => {
                 let unit = &self.text[at..at + unit(&self.text[at..])];
                 if let Some(w) = BY_SYSTEM.with(Cell::get).and_then(|s| (s.advance)(unit)) {
-                    self.push(at, SYSTEM, level, w * px);
+                    self.push(at, SYSTEM, level, w * size);
                     let id = self.drawn(unit);
                     self.line.glyphs.push(Glyph { id, x: 0.0, y: 0.0 });
                     return unit.len();
@@ -633,7 +642,7 @@ impl Setter<'_> {
                         .cx
                         .cut(0, make, || font::data(0))
                         .map(|k| k.face.glyph_hor_advance(GlyphId(0)).unwrap_or(0) as f32 / k.em);
-                    self.push(at, 0, level, width.unwrap_or(0.6) * px);
+                    self.push(at, 0, level, width.unwrap_or(0.6) * size);
                     if width.is_some() {
                         self.line.glyphs.push(Glyph { id: 0, x: 0.0, y: 0.0 })
                     }
@@ -711,7 +720,7 @@ impl Setter<'_> {
                 continue;
             }
             let (f, make) = (first.font as u16, self.make);
-            let em = self.px / self.cx.cut(f, make, || font::data(f)).map_or(1000.0, |k| k.em);
+            let em = self.size / self.cx.cut(f, make, || font::data(f)).map_or(1000.0, |k| k.em);
             let mut pen = 0;
             self.push(at, f, level, cluster.iter().map(|g| g.advance).sum::<i32>() as f32 * em);
             for g in cluster {
@@ -811,12 +820,11 @@ pub(crate) fn reshape(
         font::watch()
     }
     let most = |f: fn(&Line) -> f32| paras.iter().map(|p| f(&p.line)).fold(0.0, f32::max);
-    // Rounded up so a box sized from its text never wraps that text.
-    let max = libm::ceilf(most(|l| l.width).max(paras.last().map_or(0.0, |p| p.line.width + p.line.spaces)));
+    let max = up(most(|l| l.width).max(paras.last().map_or(0.0, |p| p.line.width + p.line.spaces)));
     let tails = text.contains(SOFT).then(|| tails(style));
     let mut s = Shaped {
         rows: SmallVec::new(),
-        min: libm::ceilf(most(|l| l.min)),
+        min: up(most(|l| l.min)),
         max,
         height: 0.0,
         paras,
@@ -856,7 +864,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
                 end,
                 font: s.font,
                 make,
-                px: s.size * scale,
+                size: s.size * scale,
                 gaps: s.tracking * scale,
             }
         };
@@ -869,7 +877,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
             styles.push(of(usize::MAX, &style))
         }
         let first = of(0, &style);
-        let (base, px) = (font::first(style.font), first.px);
+        let (base, size) = (font::first(style.font), first.size);
         let ((up, down), cap, under) =
             cx.cut(base, first.make, || font::data(base))
                 .map_or(((1.069, 0.293), 0.714, (0.1, 0.05)), |k| {
@@ -882,10 +890,10 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
                             .map_or((0.1, 0.05), |u| (-em(u.position), em(u.thickness))),
                     )
                 });
-        let baseline = (height - (up + down) * px) / 2.0 + up * px;
+        let baseline = (height - (up + down) * size) / 2.0 + up * size;
         let runs = smallvec::smallvec![Run {
             from: 0,
-            px: styles[0].px,
+            size: styles[0].size,
             make: styles[0].make
         }];
         let line = Line {
@@ -897,8 +905,8 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
             mixed: false,
             height,
             baseline,
-            cap: cap * px,
-            under: (under.0 * px, under.1 * px),
+            cap: cap * size,
+            under: (under.0 * size, under.1 * size),
             min: 0.0,
             width: 0.0,
             spaces: 0.0,
@@ -909,7 +917,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
                 cx.cut(f, s.make, || font::data(f)).is_some_and(|c| c.hard)
             }
         });
-        let (font, make, px, gaps) = (styles[0].font, styles[0].make, styles[0].px, styles[0].gaps);
+        let (font, make, size, gaps) = (styles[0].font, styles[0].make, styles[0].size, styles[0].gaps);
         let mut s = Setter {
             cx,
             text,
@@ -919,7 +927,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
             on: 0,
             font,
             make,
-            px,
+            size,
             gaps,
             last: None,
         };
@@ -951,7 +959,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
     for c in &line.clusters {
         // Room for the hyphen.
         if c.kind == Kind::Breaks && soft {
-            line.min = line.min.max(word + line.runs[0].px * 0.35)
+            line.min = line.min.max(word + line.runs[0].size * 0.35)
         }
         soft = c.kind == Kind::Soft;
         match c.kind {
@@ -1021,7 +1029,7 @@ impl Shaped {
                 }
                 let w = c.advance + if c.kind == Kind::Space { row.gap } else { 0.0 };
                 match out.last_mut() {
-                    Some(l) if l.2 == y && (l.0 + l.1 - x).abs() < 0.01 => l.1 += w,
+                    Some(l) if l.2 == y && (l.0 + l.1 - x).abs() < 0.0025 => l.1 += w,
                     _ => out.push((x, w, y)),
                 }
             })
@@ -1051,7 +1059,7 @@ impl Shaped {
                 tail: Tail::None,
             };
             let from = self.rows.len();
-            if l.width <= width + 0.01 || how.wrap == Wrap::Off {
+            if l.width <= width + 0.0025 || how.wrap == Wrap::Off {
                 self.rows.push(row)
             } else if how.wrap == Wrap::Pretty && !how.anywhere {
                 l.pretty(width, hyphen, row, &mut self.rows)
@@ -1062,7 +1070,7 @@ impl Shaped {
             if how.wrap == Wrap::Balance && (2..=12).contains(&lines) {
                 // The narrowest that takes no more lines.
                 let (mut lo, mut hi, mut rows) = (l.min.max(l.width / lines as f32).min(width), width, SmallVec::new());
-                while hi - lo > 1.0 {
+                while hi - lo > 0.25 {
                     let mid = (lo + hi) / 2.0;
                     rows.clear();
                     l.greedy(mid, hyphen, how.anywhere, row, &mut rows);
@@ -1078,7 +1086,7 @@ impl Shaped {
             let more = self.rows.len() > how.lines;
             self.rows.truncate(how.lines);
             if let Some(r) = self.rows.last_mut()
-                && (more || r.width > width + 0.01)
+                && (more || r.width > width + 0.0025)
             {
                 let l = &*self.paras[r.para as usize].line;
                 let (mut x, mut to, mut end) = (0.0, r.from, 0.0);
@@ -1142,19 +1150,19 @@ impl Shaped {
     }
     /// How far letters may stick out of their lines, which can be much closer together than the letters are tall.
     pub(crate) fn overhang(&self) -> f32 {
-        let (line, px) = (
+        let (line, size) = (
             self.line_height(),
             self.paras
                 .iter()
                 .flat_map(|p| &p.line.runs)
-                .map(|r| r.px)
+                .map(|r| r.size)
                 .fold(0.0, f32::max),
         );
-        4.0 + if self.curved() {
-            line.max(px)
+        1.0 + if self.curved() {
+            line.max(size)
         } else {
-            line.max(px) * 0.25
-        } + ((px * 1.2 - line) / 2.0).max(0.0)
+            line.max(size) * 0.25
+        } + ((size * 1.2 - line) / 2.0).max(0.0)
     }
     pub(crate) fn ascent(&self) -> f32 {
         self.first().baseline
@@ -1195,7 +1203,7 @@ impl Shaped {
         let same = |i: usize| {
             let (c, d) = (a.clusters[i], b.clusters[i]);
             (c.at, c.advance, c.font, c.kind == Kind::Space) == (d.at, d.advance, d.font, d.kind == Kind::Space)
-                && (a.run(i).px, a.run(i).make) == (b.run(i).px, b.run(i).make)
+                && (a.run(i).size, a.run(i).make) == (b.run(i).size, b.run(i).make)
                 && alike(c.at as usize)
                 && a.glyphs(i)
                     .iter()
@@ -1302,7 +1310,7 @@ impl Shaped {
                         font: c.font,
                         make: run.make,
                         id: g.id,
-                        px: run.px,
+                        size: run.size,
                         x: x + g.x * cos - g.y * sin,
                         y: y + g.x * sin + g.y * cos,
                         turn,
@@ -1680,7 +1688,7 @@ impl Line {
             }
             if i > row.from && (c.kind == Kind::Breaks || anywhere && !roomy) {
                 let soft = self.soft(i);
-                if !soft || chance.is_none() || x + hyphen <= width + 0.01 {
+                if !soft || chance.is_none() || x + hyphen <= width + 0.0025 {
                     chance = Some((
                         i,
                         x + if soft { hyphen } else { 0.0 },
@@ -1692,7 +1700,7 @@ impl Line {
             roomy |= c.kind == Kind::Breaks && i > row.from;
             x += spaces + c.advance;
             spaces = 0.0;
-            if x > width + 0.01
+            if x > width + 0.0025
                 && let Some((at, width, start, tail)) = chance.take()
             {
                 rows.push(Row {
@@ -1743,7 +1751,7 @@ impl Line {
         for j in 0..words.len() {
             for i in (0..=j).rev() {
                 let w = words[j].to - words[i].from + if words[j].soft { hyphen } else { 0.0 };
-                if w > width + 0.01 && i < j {
+                if w > width + 0.0025 && i < j {
                     break;
                 }
                 let slack = (1.0 - w / width).max(0.0);
@@ -1844,7 +1852,7 @@ pub fn circle(r: f32, gap: f32) -> Str {
 }
 /// A bow for text to run along, `w` wide and as high in the middle as `rise`, or sagging if that's below zero.
 pub fn bow(w: f32, rise: f32) -> Str {
-    let r = (w * w / 4.0 + rise * rise) / (2.0 * rise.abs().max(0.01));
+    let r = (w * w / 4.0 + rise * rise) / (2.0 * rise.abs().max(0.0025));
     format!(
         "M0 {} A{r} {r} 0 0 {} {w} {}",
         rise.max(0.0),
@@ -1867,10 +1875,13 @@ pub(crate) struct Track {
     pub h: f32,
 }
 impl Track {
-    /// `from` is how far along it starts, as a fraction. An SVG path, scaled.
-    pub fn new(d: &str, scale: f32, from: f32, align: Align) -> Track {
+    /// `from` is how far along it starts, as a fraction. An SVG path, in units.
+    pub fn new(d: &str, from: f32, align: Align) -> Track {
+        /// Its curves are made of lines, short enough for something this much larger.
+        const FINE: f32 = 4.0;
         let (mut points, mut long): (Vec<(f32, f32, f32)>, f32) = (Vec::new(), 0.0);
-        for (a, b) in Path::svg(d, scale).lines() {
+        for (a, b) in Path::svg(d, FINE).lines() {
+            let (a, b) = ((a.0 / FINE, a.1 / FINE), (b.0 / FINE, b.1 / FINE));
             if points.is_empty() {
                 points.push((a.0, a.1, 0.0))
             }
@@ -1882,7 +1893,7 @@ impl Track {
             && libm::hypotf(
                 points[0].0 - points[points.len() - 1].0,
                 points[0].1 - points[points.len() - 1].1,
-            ) < 0.5;
+            ) < 0.125;
         Track {
             w: most(|p| p.0),
             h: most(|p| p.1),
@@ -1926,7 +1937,7 @@ impl Track {
         }
         let (a, b, (x, y)) = (
             self.at(round(s)),
-            self.at(round(s + w.max(0.5))),
+            self.at(round(s + w.max(0.125))),
             self.at(round(s + w / 2.0)),
         );
         let turn = libm::atan2f(b.1 - a.1, b.0 - a.0);

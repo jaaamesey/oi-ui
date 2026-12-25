@@ -13,7 +13,6 @@ use crate::{
     slow::Slow,
     text::Wrap,
     theme::{Color, Paint, TextStyle},
-    window::Window,
 };
 use alloc::{
     boxed::Box,
@@ -348,7 +347,6 @@ pub mod kw {
     pub const pretty: Wrap = Wrap::Pretty;
     pub const cover: Fit = Fit::Cover;
     pub const contain: Fit = Fit::Contain;
-    pub const tile: Fit = Fit::Tile;
     pub const tile_x: Fit = Fit::TileX;
     pub const tile_y: Fit = Fit::TileY;
     pub const inside: Edge = Edge::Inside;
@@ -1132,7 +1130,7 @@ pub fn space() -> Space {
     let at = place().parent;
     let ask = |name, f: fn(&Rc<El>) -> f32| {
         let at = at.clone();
-        Signal::scaled(name, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))
+        Signal::scaled(name, move || at.upgrade().map_or(0.0, |p| f(&p)))
     };
     Space {
         w: ask("space.w", |p| p.offer_w()),

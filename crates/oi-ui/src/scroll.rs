@@ -196,10 +196,10 @@ pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
             0.0
         };
     }
-    // Less than half a pixel is rounding, not something to scroll to.
+    // Less than an eighth of a unit is rounding, not something to scroll to.
     if el.scrolls(a) {
         Some(el.reach(a) - el.size(a) as f64)
-            .filter(|m| *m >= 0.5)
+            .filter(|m| *m >= 0.125)
             .unwrap_or(0.0)
     } else {
         0.0
@@ -299,7 +299,7 @@ fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
         let end = BOTH.map(|a| max(el, a));
         go_both(el, core::array::from_fn(|i| left[i].map(|to| to.clamp(0.0, end[i]))));
         for (i, a) in BOTH.into_iter().enumerate() {
-            if left[i].is_some_and(|to| to < end[i] || (max(el, a) - end[i]).abs() < 0.01) {
+            if left[i].is_some_and(|to| to < end[i] || (max(el, a) - end[i]).abs() < 0.0025) {
                 left[i] = None
             }
         }
@@ -343,7 +343,7 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
                 };
                 let Some(top) = l.top(row, el) else { return true };
                 // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
-                top > to + 0.01 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.01, el)
+                top > to + 0.0025 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.0025, el)
             })
         };
         if at != to || lost() {
@@ -445,10 +445,10 @@ pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
 }
 
 const BAR_MS: f64 = 900.0;
-/// Start and length of a scroll bar's thumb, and how far the content moves for each pixel it does.
+/// Start and length of a scroll bar's thumb, and how far the content moves for each unit it does.
 fn thumb(el: &Rc<El>, a: Axis, at: f64) -> Option<(f32, f32, f64)> {
     let (view, max) = (el.size(a) as f64, max(el, a));
-    let size = (view * view / (view + max)).max(28.0);
+    let size = (view * view / (view + max)).max(7.0);
     (max > 0.0 && view > size).then(|| {
         (
             ((view - size) * (at / max).clamp(0.0, 1.0)) as f32,
@@ -505,12 +505,12 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
     if !(held || always) || t < 1.0 {
         clocks().now.it();
     }
-    let w = 4.0 + 4.0 * thick;
+    let w = 1.0 + thick;
     let color = Color::hex(0x80808aff).alpha((left / 250.0).min(1.0) as f32 * (0.7 + 0.2 * thick));
     let rect = if a == Y {
-        Rect::new(el.w() - 3.0 - w, from + 3.0, w, size - 6.0)
+        Rect::new(el.w() - 0.75 - w, from + 0.75, w, size - 1.5)
     } else {
-        Rect::new(from + 3.0, el.h() - 3.0 - w, size - 6.0, w)
+        Rect::new(from + 0.75, el.h() - 0.75 - w, size - 1.5, w)
     };
     Some(Item::Box {
         rect,
@@ -530,7 +530,7 @@ pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
     {
         return None;
     }
-    let (reach, slack) = if touch { (28.0, 12.0) } else { (12.0, 0.0) };
+    let (reach, slack) = if touch { (7.0, 3.0) } else { (3.0, 0.0) };
     [Y, X].into_iter().find(|a| {
         let (across, along) = if *a == Y { (x, y) } else { (y, x) };
         el.scrolls(*a)
@@ -566,7 +566,7 @@ pub(crate) struct Fling {
     shown: [f64; 2],
     velocity: [f64; 2],
     last: f64,
-    /// How far the content goes for each pixel of the finger, which is more than one by the scroll bar.
+    /// How far the content goes for each unit the finger does, which is more than one by the scroll bar.
     ratio: f64,
     /// Where the finger has been lately: when, and how far it had pulled.
     trail: Vec<(f64, [f64; 2])>,
@@ -578,16 +578,16 @@ pub(crate) struct Fling {
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
 const TRAIL_MS: f64 = 80.0;
-/// Nobody flicks faster than this, in pixels a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
-const FASTEST: f64 = 8.0;
+/// Nobody flicks faster than this, in units a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
+const FASTEST: f64 = 2.0;
 /// A finger turns round only once it has gone this far back. Less is it rolling off the glass.
-const TURN: f64 = 4.0;
+const TURN: f64 = 1.0;
 /// How stiff the spring is that pulls content back to its edge.
 const STIFF: f64 = 0.012;
-/// How far past the end content goes for each pixel it would by hand, when it's the scroll bar that's pulled past its own.
+/// How far past the end content goes for each unit it would by hand, when it's the scroll bar that's pulled past its own.
 /// And how fast it can be thrown there.
 const BAR_GIVE: f64 = 0.3;
-const BAR_FASTEST: f64 = 1.5;
+const BAR_FASTEST: f64 = 0.375;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
 fn band(over: f64, view: f64) -> f64 {
     (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view
@@ -756,7 +756,7 @@ impl Fling {
         }
         self.show(to);
     }
-    /// The same by the scroll bar: further for each pixel. The bar stays with the pointer, and the list goes to where that
+    /// The same by the scroll bar: further for each unit. The bar stays with the pointer, and the list goes to where that
     /// is in it. Past an edge it gives a little to a finger, and not at all to a mouse.
     pub fn drag_bar(&mut self, axis: Axis, by: f32, touch: bool, now: f64) {
         untrack(|| {
@@ -873,7 +873,7 @@ impl Fling {
             let (c, decay) = (*velocity + stiff * x, libm::exp(-stiff * dt));
             *velocity = (*velocity - stiff * c * dt) * decay;
             let next = (x + c * dt) * decay;
-            *raw = if next.abs() < 0.3 && velocity.abs() < 0.05 {
+            *raw = if next.abs() < 0.075 && velocity.abs() < 0.0125 {
                 to
             } else {
                 to + next
@@ -888,7 +888,7 @@ impl Fling {
             let c = *velocity + STIFF * x;
             *velocity = (*velocity - STIFF * c * dt) * decay;
             let next = (x + c * dt) * decay;
-            *raw = if next.abs() < 0.3 || next * x < 0.0 {
+            *raw = if next.abs() < 0.075 || next * x < 0.0 {
                 edge
             } else {
                 edge + next
@@ -900,7 +900,7 @@ impl Fling {
             let decay = libm::exp(SLOWING * dt);
             *raw += *velocity * (decay - 1.0) / SLOWING;
             *velocity *= decay;
-            *raw != raw.clamp(0.0, max) || velocity.abs() > 0.02
+            *raw != raw.clamp(0.0, max) || velocity.abs() > 0.005
         }
     }
     fn show(&mut self, to: [Option<f64>; 2]) {
@@ -999,7 +999,7 @@ pub(crate) fn reveal(el: &Rc<El>) {
         let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);
         let (x, shift) = (c.x - left + el.shift(), el.shift());
         // Just enough to keep the caret inside.
-        let to = shift.max(x + 2.0 - room).min(x).max(0.0).min(el.shift_max());
+        let to = shift.max(x + 0.5 - room).min(x).max(0.0).min(el.shift_max());
         if *edit.shift.peek() != to {
             edit.shift.set(to)
         }

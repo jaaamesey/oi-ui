@@ -4,7 +4,7 @@ use crate::{
     Str,
     element::*,
     image::Fit,
-    layout::{Axis::*, px, val},
+    layout::{Axis::*, units, val},
     morph::{self, Field, Form, Mark},
     reactive::{Signal, untrack},
     scroll,
@@ -84,7 +84,7 @@ pub type Inks = Rc<[(usize, Color)]>;
 /// Stretches of a text to underline.
 pub type Marks = Rc<[(Range<usize>, Color)]>;
 
-/// What the renderer draws. Coordinates are logical and local to the element.
+/// What the renderer draws. Coordinates are in units and local to the element.
 #[derive(Clone, PartialEq)]
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `smooth` is how gradually its corners start: 1 is as in Apple's.
@@ -164,7 +164,7 @@ pub enum Item {
     },
 }
 
-/// How far a blur spreads, in pixels, from one end of a box to the other.
+/// How far a blur spreads from one end of a box to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Haze {
     pub from: f32,
@@ -183,8 +183,8 @@ impl Haze {
         b.map_or(Haze::even(0.0), |b| {
             let b = b.get();
             Haze {
-                from: px(b.from).max(0.0),
-                to: px(b.to).max(0.0),
+                from: units(b.from).max(0.0),
+                to: units(b.to).max(0.0),
                 degrees: b.degrees,
             }
         })
@@ -230,16 +230,16 @@ impl Item {
                 shadow.map_or(all, |s| {
                     all.union(
                         shadows(s.0, false)
-                            .map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 1.0).at(0.0, dy))
+                            .map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 0.25).at(0.0, dy))
                             .reduce(Rect::union)
                             .unwrap(),
                     )
                 })
             }
-            Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 1.0),
+            Item::Box { rect, blur, .. } => rect.grow(blur * 1.5 + 0.25),
             // Glyphs may overhang their advance box.
             Item::Text { text, x, y, .. } => Rect::new(*x, *y, text.width(), text.height).grow(text.overhang()),
-            Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(1.0),
+            Item::Icon { x, y, size, .. } => Rect::new(*x, *y, *size, *size).grow(0.25),
         }
     }
     /// Around all that looks different if this turns into that: only the edge of a box that moved, or the letters that changed.
@@ -265,7 +265,7 @@ impl Item {
                 },
             ) if (r, color, stroke, blur, smooth) == (r2, c2, s2, b2, m2) && (a.x, a.y) == (b.x, b.y) => {
                 // As far in as the corners, the line and the blur reach.
-                let edge = r * ROUND + stroke + blur * 1.5 + 2.0;
+                let edge = r * ROUND + stroke + blur * 1.5 + 0.5;
                 let (w, h) = (a.w.min(b.w), a.h.min(b.h));
                 if w < edge * 2.0 || h < edge * 2.0 {
                     return all;
@@ -530,8 +530,8 @@ impl Item {
 /// There's a hint of where it touches, and a wide, soft one that's smaller, so that it only shows below. A glow has only that.
 pub(crate) fn shadows(depth: f32, glow: bool) -> impl Iterator<Item = (f32, f32, f32, f32)> {
     [
-        (depth * 0.5, depth * 1.5, 0.05, 0.0),
-        (depth * 4.0, depth * 12.0, if glow { 0.45 } else { 0.10 }, -depth * 1.5),
+        (depth * 0.125, depth * 0.375, 0.05, 0.0),
+        (depth, depth * 3.0, if glow { 0.45 } else { 0.10 }, -depth * 0.375),
     ]
     .into_iter()
     .skip(glow as usize)
@@ -583,7 +583,7 @@ impl El {
     }
     /// The same, for when its size is known already.
     fn round(&self, w: f32, h: f32) -> f32 {
-        px(val(self.style.r(), Len::U(0.0))).min(w.min(h) / 2.0)
+        units(val(self.style.r(), Len::U(0.0))).min(w.min(h) / 2.0)
     }
 
     /// How deep its shadow is and what colour, and whether that makes it a glow.
@@ -601,17 +601,17 @@ impl El {
         ))
     }
     fn fuses(&self) -> bool {
-        px(val(self.style.fuse(), Len::U(0.0))) > 0.0
+        units(val(self.style.fuse(), Len::U(0.0))) > 0.0
     }
     fn is_glass(&self) -> bool {
         self.kind != Kind::Text && !self.layer && self.style.glass().is_some()
     }
     /// All the glass right inside this, as one.
     fn fuse(self: &Rc<Self>) -> Option<Item> {
-        let (mut shapes, mut thick, mut wide, mut shadow) = (Vec::new(), 0.0f32, 0.25f32, None::<(f32, Color)>);
+        let (mut shapes, mut thick, mut wide, mut shadow) = (Vec::new(), 0.0f32, 0.0625f32, None::<(f32, Color)>);
         for k in self.shown().0.iter().filter(|k| k.is_glass()) {
             let (s, at) = (&k.style, k.offset());
-            let len = |v: Option<&Val<Len>>| px(val(v, Len::U(0.0)));
+            let len = |v: Option<&Val<Len>>| units(val(v, Len::U(0.0)));
             // Glass doesn't fade: it shrinks away.
             let small = (1.0 - val(s.opacity(), Num(1.0)).0.clamp(0.0, 1.0)) * k.w().min(k.h()) / 2.0;
             let rect = Rect::new(at.0 as f32 + len(s.dx()), at.1 as f32 + len(s.dy()), k.w(), k.h()).grow(-small);
@@ -631,7 +631,7 @@ impl El {
         }
         (!shapes.is_empty()).then(|| Item::Fused {
             shapes,
-            by: px(val(self.style.fuse(), Len::U(0.0))),
+            by: units(val(self.style.fuse(), Len::U(0.0))),
             blur: wide,
             glass: thick,
             shadow,
@@ -673,11 +673,11 @@ impl El {
                 })
             }
         }
-        let (mut blur, glass) = (Haze::of(s.backdrop_blur()), px(val(s.glass(), Len::U(0.0))).max(0.0));
+        let (mut blur, glass) = (Haze::of(s.backdrop_blur()), units(val(s.glass(), Len::U(0.0))).max(0.0));
         let blurs = blur.most() > 0.0;
         // Glass shows some of its own, however clear.
         if glass > 0.0 {
-            blur = Haze::even(blur.most().max(0.25))
+            blur = Haze::even(blur.most().max(0.0625))
         }
         if fused {
         } else if self.kind == Kind::Text && glass > 0.0 {
@@ -718,13 +718,19 @@ impl El {
         }
         if self.kind == Kind::Img
             && let Some(p) = self.picture()
-            && let Some((nw, nh)) = p.natural
+            && let Some(aspect) = p.aspect
         {
             let [left, top, right, bottom] = self.pad();
             let (w, h) = ((self.w() - left - right).max(0.0), (self.h() - top - bottom).max(0.0));
             let fit = val(s.fit(), Fit::Cover);
-            let (rect, crop) = fit.lay(fit.own((nw, nh)), w, h);
+            let (rect, crop) = fit.lay(fit.one(aspect), w, h);
             let rect = rect.at(left, top);
+            if w <= 0.0 && s.w().is_none() && self.parent.upgrade().is_some_and(|p| !p.definite(X)) {
+                crate::reactive::warn(alloc::format!(
+                    "image #{} can't be seen: pictures have no size of their own, and what it's in is only as wide as its content. Give either a width.",
+                    self.id
+                ))
+            }
             if rect.area() > 0.0 {
                 out.push(Item::Image {
                     ix: p.ix,
@@ -744,14 +750,14 @@ impl El {
                 rect: full(),
                 r: self.radius(),
                 color,
-                stroke: px(b.get()),
+                stroke: units(b.get()),
                 blur: 0.0,
                 smooth,
             });
         }
         if let Some(o) = s.outline() {
             // It's there while it's 0 thick too, so that showing it takes no other look at everything on screen.
-            let (line, color) = (px(o.get()).max(0.0), val(s.outline_color(), self.ink()));
+            let (line, color) = (units(o.get()).max(0.0), val(s.outline_color(), self.ink()));
             let r = self.radius();
             out.push(Item::Box {
                 rect: full().grow(line),
@@ -768,7 +774,7 @@ impl El {
         match self.kind {
             Kind::Text => {
                 let lines = self.lines();
-                let stroke = px(Len::U(val(s.stroke(), Num(0.0)).0));
+                let stroke = units(Len::U(val(s.stroke(), Num(0.0)).0));
                 let (paint, color) = (paint(), color());
                 // Letters of glass are only tinted if there's a colour.
                 if s.glass().is_none() || s.color().is_some() {
@@ -796,7 +802,7 @@ impl El {
                 };
                 let ((below, thick), middle) = (lines.under(), -lines.line_height() * 0.21);
                 let mut lined = |s: &Style, part: Range<usize>, color: Color| {
-                    for (share, y, thick) in [(s.underline(), below, thick.max(1.0)), (s.strike(), middle, 1.5)] {
+                    for (share, y, thick) in [(s.underline(), below, thick.max(0.25)), (s.strike(), middle, 0.375)] {
                         let share = val(share, Num(0.0)).0;
                         if share > 0.0 && !lines.curved() {
                             under(part.clone(), share, y, thick, color)
@@ -829,10 +835,10 @@ impl El {
                     );
                     for r in self.pieces() {
                         out.push(Item::Box {
-                            rect: r.at(-at.0 as f32, -at.1 as f32).grow(px(Len::U(0.5))),
-                            r: px(Len::U(1.0)),
+                            rect: r.at(-at.0 as f32, -at.1 as f32).grow(0.5),
+                            r: 1.0,
                             color: ink,
-                            stroke: px(Len::U(0.5)),
+                            stroke: 0.5,
                             blur: 0.0,
                             smooth: 0.0,
                         })
@@ -854,7 +860,7 @@ impl El {
                     let w = if self.kind == Kind::Fill {
                         0.0
                     } else {
-                        px(val(s.w(), Len::Hairline))
+                        units(val(s.w(), Len::Hairline))
                     };
                     let out_by = match val(s.edge(), Edge::Inside) {
                         Edge::Inside => 0.0,
@@ -984,7 +990,7 @@ impl Cmd {
             .map(Item::bounds)
             .reduce(Rect::union)?
             .at(self.x, self.y)
-            .grow(1.0);
+            .grow(0.25);
         let Clip {
             rect,
             shape: s,
@@ -1051,27 +1057,27 @@ impl Cmd {
                         part(both.x, all.y, both.right(), both.y),
                         part(both.x, both.bottom(), both.right(), all.bottom()),
                     ]
-                    // Up to a pixel is shared with what's on the other side of an edge.
+                    // Up to a pixel of the screen is shared with what's on the other side of an edge.
                     .into_iter()
                     .filter(|r| r.area() > 0.0)
-                    .map(|r| r.grow(1.0).intersect(all)),
+                    .map(|r| r.grow(0.25).intersect(all)),
                 )
             }
         }
         if (a.1, a.2) != (b.1, b.2) {
             for (at, round) in [(a.1, a.2), (b.1, b.2)] {
-                let far = round[0] * ROUND + 1.0;
+                let far = round[0] * ROUND + 0.25;
                 for (i, c) in at.iter().enumerate().filter(|(_, c)| c[0] < f32::MAX) {
                     let (x, y) = (
-                        if i % 2 == 0 { c[0] - 1.0 } else { c[0] - far },
-                        if i < 2 { c[1] - 1.0 } else { c[1] - far },
+                        if i % 2 == 0 { c[0] - 0.25 } else { c[0] - far },
+                        if i < 2 { c[1] - 0.25 } else { c[1] - far },
                     );
                     out.push(
                         Rect {
                             x,
                             y,
-                            w: far + 1.0,
-                            h: far + 1.0,
+                            w: far + 0.25,
+                            h: far + 0.25,
                         }
                         .intersect(all),
                     )
@@ -1337,14 +1343,19 @@ impl Frame {
     }
 }
 
-/// Every element's corner goes on a grid of 256ths of a pixel, where sums are exact. So something that has moved is where it was and
+/// Every element's corner goes on a grid of 1024ths of a unit, where sums are exact. So something that has moved is where it was and
 /// that, to the last bit, and it makes no difference whether it's gone through again or only offset.
 fn grid(v: f64) -> f64 {
-    // Numbers this size have eight binary places. What's halfway goes up, wherever it is.
-    const BIG: f64 = (3u64 << 43) as f64;
-    v + 1e-7 + BIG - BIG
+    // Numbers this size have ten binary places. What's halfway goes up, wherever it is.
+    const BIG: f64 = (3u64 << 41) as f64;
+    v + 2.5e-8 + BIG - BIG
 }
 impl Rect {
+    /// For platforms, which measure in something else.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn times(self, by: f32) -> Self {
+        Rect::new(self.x * by, self.y * by, self.w * by, self.h * by)
+    }
     fn on_grid(self) -> Self {
         let g = |v: f32| grid(v as f64) as f32;
         Rect::new(g(self.x), g(self.y), g(self.w), g(self.h))
@@ -1352,7 +1363,7 @@ impl Rect {
 }
 
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
-const SLACK: f64 = 64.0;
+const SLACK: f64 = 16.0;
 
 /// Where a walk is. There's one for each element it's in, so it's kept small.
 pub(crate) struct Walk<'a> {
@@ -1701,7 +1712,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     let placed = el.positions();
     let c = clip.rect;
-    let seen = c.grow(w.spread + 1.0);
+    let seen = c.grow(w.spread + 0.25);
     for i in near(el, kids, &placed.at, || {
         (
             (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
@@ -1962,7 +1973,7 @@ pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) ->
     let behind = items
         .iter()
         .find_map(Item::behind)
-        .map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 1.0));
+        .map(|(rect, blur)| rect.at(x, y).grow(blur.most() * REACH + 0.25));
     (bounds.area() > 0.0).then_some((bounds, behind))
 }
 
@@ -2038,7 +2049,7 @@ impl Dirty {
             // Joins what overlaps, and what takes about as long together.
             while let Some(i) = all
                 .iter()
-                .position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each)
+                .position(|m| m.grow(0.5).intersect(d).area() > 0.0 || more(*m, d) < each)
             {
                 d = d.union(all.swap_remove(i))
             }
@@ -2060,7 +2071,7 @@ impl Dirty {
         while let Some(w) = whole().map(|w| w.intersect(screen)).find(|w| {
             self.all
                 .iter()
-                .any(|m| m.intersect(*w).area() > 0.0 && !m.grow(0.1).holds(*w))
+                .any(|m| m.intersect(*w).area() > 0.0 && !m.grow(0.025).holds(*w))
         }) {
             self.add(w)
         }

@@ -6,8 +6,8 @@ use std::{cell::Cell, rc::Rc};
 fn show(app: impl FnOnce() + 'static) -> Harness {
     Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         |_| app(),
@@ -204,8 +204,8 @@ fn effects_after_a_cleanup_writes() {
 fn waits(app: fn()) {
     let mut h = Harness::slow(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         font::ENGLISH,
@@ -265,7 +265,7 @@ fn reveal_that_is_there_from_the_start() {
     let (items, to) = (root(|| List::from((0..500).collect::<Vec<i32>>())), sig(Some(300)));
     let mut h = show(move || oi_ui::element::component(Many::props().items(items).to(to)));
     h.wait(200.0);
-    assert!(h.find("row 300").is_some_and(|n| n.rect.y >= 0.0 && n.rect.y < 300.0));
+    assert!(h.find("row 300").is_some_and(|n| n.rect.y >= 0.0 && n.rect.y < 75.0));
 }
 #[test]
 fn focus_is_not_taken_back_by_what_returns() {

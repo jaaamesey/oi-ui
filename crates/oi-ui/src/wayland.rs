@@ -10,7 +10,7 @@ use crate::{
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
     text,
-    window::Window,
+    window::{FOREIGN, Window},
 };
 use accesskit::{
     Action, ActionData, ActionRequest, NodeId, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
@@ -230,16 +230,14 @@ impl ApplicationHandler<Note> for Host {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
         let Some(s) = &mut self.shown else { return };
         s.reader.process_event(&s.window, &e);
-        let scale = self.stage.window.peek().scale;
+        let scale = self.stage.real_pixels_because("winit says where things are in them");
         let (x, y) = s.mouse;
         match e {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                let (size, scale) = (s.window.inner_size(), s.window.scale_factor() as f32);
-                self.stage
-                    .window
-                    .update(|w| (w.w, w.h, w.scale) = (size.width as f32 / scale, size.height as f32 / scale, scale));
+                let window = s.window.clone();
+                measure(&window, &mut self.stage);
             }
             WindowEvent::ModifiersChanged(m) => s.keys = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(event),
@@ -317,14 +315,14 @@ impl ApplicationHandler<Note> for Host {
                 MouseScrollDelta::LineDelta(0.0, dy) if s.keys.shift_key() => self.send(Event::Wheel {
                     x,
                     y,
-                    dx: dy * -100.0,
+                    dx: dy * -25.0,
                     dy: 0.0,
                 }),
                 MouseScrollDelta::LineDelta(dx, dy) => self.send(Event::Wheel {
                     x,
                     y,
-                    dx: dx * -100.0,
-                    dy: dy * -100.0,
+                    dx: dx * -25.0,
+                    dy: dy * -25.0,
                 }),
                 MouseScrollDelta::PixelDelta(d) => {
                     let d = d.to_logical::<f32>(scale as f64);
@@ -420,8 +418,8 @@ impl Host {
             .with_title(self.name)
             .with_name(self.name, "")
             .with_visible(false)
-            .with_inner_size(LogicalSize::new(800.0, 700.0))
-            .with_min_inner_size(LogicalSize::new(200.0, 150.0));
+            .with_inner_size(LogicalSize::new(200.0 * FOREIGN, 175.0 * FOREIGN))
+            .with_min_inner_size(LogicalSize::new(50.0 * FOREIGN, 37.5 * FOREIGN));
         let window = Arc::new(events.create_window(look).map_err(|e| e.to_string())?);
         let RawDisplayHandle::Wayland(display) = window.display_handle().map_err(|e| e.to_string())?.as_raw() else {
             return Err("this needs a Wayland desktop".into());
@@ -432,10 +430,7 @@ impl Host {
         let reader = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
         let screen = Some(Screen::open(window.clone())?);
         window.set_visible(true);
-        let (size, scale) = (window.inner_size(), window.scale_factor() as f32);
-        self.stage
-            .window
-            .update(|w| (w.w, w.h, w.scale) = (size.width as f32 / scale, size.height as f32 / scale, scale));
+        measure(&window, &mut self.stage);
         window.request_redraw();
         let trail = alloc::vec![self.stage.window.peek().route.clone()];
         Ok(Shown {
@@ -629,8 +624,10 @@ impl Shown {
                 self.window.set_ime_allowed(caret.is_some())
             }
             if let Some([x, y, w, h]) = caret {
-                self.window
-                    .set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h))
+                self.window.set_ime_cursor_area(
+                    LogicalPosition::new(x * FOREIGN, y * FOREIGN),
+                    LogicalSize::new(w * FOREIGN, h * FOREIGN),
+                )
             }
             self.writing = caret;
         }
@@ -638,11 +635,20 @@ impl Shown {
         if self.trail.last() != Some(&route) {
             self.trail.push(route)
         }
-        let scale = stage.window.peek().scale;
+        let scale = stage.real_pixels_because("screen readers point at things in them");
         if !keeps {
             self.reader.update_if_active(|| describe(stage, scale))
         }
     }
+}
+
+/// How large the window is.
+fn measure(window: &winit::window::Window, stage: &mut Stage) {
+    let (size, scale) = (window.inner_size(), window.scale_factor() as f32 * FOREIGN);
+    stage.set_real_pixels(scale);
+    stage
+        .window
+        .update(|w| (w.w, w.h) = (size.width as f32 / scale, size.height as f32 / scale))
 }
 
 /// The interface as screen readers have it: everything in the order it reads, in one window.

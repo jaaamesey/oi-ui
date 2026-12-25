@@ -1,5 +1,5 @@
 // Glass. It has a pipeline of its own, only made once something is glass. All of shader.wgsl goes before this.
-// `extra.z` is the picture of what's behind, `uv` the part of it that's behind this, and `color` how many pixels go in one of layout's, and the opacity.
+// `extra.z` is the picture of what's behind, `uv` the part of it that's behind this, and `color` how many pixels go in a unit, and the opacity.
 // `more.w` says what it is: 0 is a box, above that is a letter, and below, shapes that run together, or their shadow.
 
 // One of the shapes that run together. `corner` is its radius, exponent, and how far in its middle is.
@@ -18,7 +18,7 @@ fn glass(o: Out, at: f32, out_: vec2f, deep: f32) -> vec3f {
     let thick = o.shape.y;
     let rim = min(thick * 0.315, deep * 0.36);
     // Past the rim it's flat, which is most of it.
-    if (at > max(1.7 * rim, max(1.5 * thick, 1.6 * o.color.x))) { return behind(o, o.p).rgb; }
+    if (at > max(1.7 * rim, max(1.5 * thick, 0.4 * o.color.x))) { return behind(o, o.p).rgb; }
     let far = bend(at, rim);
     // Blue bends more than red.
     var c: vec3f;
@@ -29,7 +29,7 @@ fn glass(o: Out, at: f32, out_: vec2f, deep: f32) -> vec3f {
     let px = o.color.x;
     let facing = dot(out_, vec2f(-0.5, -0.866));
     let lit = pow(abs(facing), 1.5) * select(0.9, 1.0, facing > 0.0);
-    let line = 1.0 - smoothstep(0.4 * px, 1.6 * px, at);
+    let line = 1.0 - smoothstep(0.1 * px, 0.4 * px, at);
     let sheen = exp(-at / (0.22 * thick)) * (0.25 + lit) * 0.26;
     c *= 1.0 - 0.10 * exp(-at / (0.35 * thick)) * (1.0 - lit);
     // It's mostly the light from behind that shines at the edge, so it keeps its colour.

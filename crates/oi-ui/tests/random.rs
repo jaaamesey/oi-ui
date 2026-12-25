@@ -211,7 +211,7 @@ fn one_tree_has_one_answer() {
             r.below(2);
         }
         let tree = node(&mut r, 4);
-        let (w, h) = (200.0 + 100.0 * r.below(4) as f32, 150.0 + 100.0 * r.below(4) as f32);
+        let (w, h) = (50.0 + 25.0 * r.below(4) as f32, 37.5 + 25.0 * r.below(4) as f32);
         println!("seed {seed}");
         if std::env::var("SHOW").is_ok() {
             show(&tree, 0)
@@ -262,8 +262,8 @@ fn one_tree_has_one_answer() {
         assert_eq!(rects(&s), expected, "asked in another order");
 
         // Arrive from other sizes.
-        let mut s = stage(&tree, 900.0, 900.0);
-        for (i, (w, h)) in [(900.0, 900.0), (150.0, 100.0), (420.0, 800.0), (w, h)]
+        let mut s = stage(&tree, 225.0, 225.0);
+        for (i, (w, h)) in [(225.0, 225.0), (37.5, 25.0), (105.0, 200.0), (w, h)]
             .into_iter()
             .enumerate()
         {
@@ -386,7 +386,7 @@ fn changing_comes_to_the_same_as_starting_over() {
             )
         };
         let drawn = |f: &oi_ui::paint::Frame| f.cmds.iter().map(|c| (c.bounds, c.clip, c.opacity)).collect::<Vec<_>>();
-        let (mut w, mut h) = (400.0, 300.0);
+        let (mut w, mut h) = (100.0, 75.0);
         let mut s = start(w, h);
         let mut shown = s.draw(0.0).unwrap().frame;
         // There's only ever one window, so the ones to compare with come once this one is through.
@@ -396,7 +396,7 @@ fn changing_comes_to_the_same_as_starting_over() {
                     k[r.below(k.len() as u64) as usize].set(r.below(64))
                 }
                 if r.one_in(4) {
-                    (w, h) = (150.0 + r.below(500) as f32, 100.0 + r.below(400) as f32);
+                    (w, h) = (37.5 + r.below(500) as f32 * 0.25, 25.0 + r.below(400) as f32 * 0.25);
                     s.window.update(|v| (v.w, v.h) = (w, h))
                 }
                 if let Some(d) = s.draw(step as f64 * 16.0) {

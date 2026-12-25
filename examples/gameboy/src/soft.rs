@@ -414,7 +414,7 @@ impl Look {
             font: self.font,
             make: self.make,
             id,
-            px: self.px,
+            size: self.px,
             x: 0.0,
             y: 0.0,
             turn: 0.0,
@@ -432,6 +432,16 @@ impl Look {
         )
         .filter(|p| !p.colored)
         .map(|p| Stamp::new(p.mask))
+    }
+}
+
+/// Lines thinner than a pixel still show: as the last one before what's after them, or the first of what they're in.
+fn thin(a: &mut Area, inside: Area) {
+    if a.x == a.r {
+        if a.x == inside.x { a.r += 1 } else { a.x -= 1 }
+    }
+    if a.y == a.b {
+        if a.y == inside.y { a.b += 1 } else { a.y -= 1 }
     }
 }
 
@@ -489,7 +499,7 @@ impl Soft {
 
     /// Draws what has changed, handing over each row of it: where it starts, and its pixels.
     pub fn draw(&mut self, d: &Drawn, mut put: impl FnMut(usize, usize, &[Pixel])) {
-        let scale = d.window.scale;
+        let scale = d.real_pixels_because("this draws the screen itself");
         let screen = Area {
             x: 0,
             y: 0,
@@ -823,8 +833,7 @@ impl Soft {
                         continue;
                     }
                     let mut a = whole(rect.at(cx, cy));
-                    // A hairline-thin box still shows.
-                    (a.r, a.b) = (a.r.max(a.x + 1), a.b.max(a.y + 1));
+                    thin(&mut a, inside);
                     let line = if *stroke > 0.0 { snap(*stroke).max(1) } else { 0 };
                     if *r <= 0.0 && line == 0 && *blur <= 0.0 {
                         (What::Plain, a, *color)
@@ -844,7 +853,10 @@ impl Soft {
                     stroke,
                     ..
                 } => {
-                    let a = whole(rect.at(cx, cy));
+                    let mut a = whole(rect.at(cx, cy));
+                    if rect.w > 0.0 && rect.h > 0.0 {
+                        thin(&mut a, inside)
+                    }
                     if a.cut(inside).empty() {
                         continue;
                     }
@@ -937,7 +949,7 @@ impl Soft {
                             .map_or(plain, |i| (Ink::new(inks[i].1), much_of(inks[i].1)));
                         // Letters stand on whole pixels, and halves of them across.
                         let (halves, y) = (libm::floorf((x + g.x) * scale * 2.0 + 0.5) as i32, snap(y + g.y));
-                        let Some(stamp) = self.letter(&g, g.px * scale, (halves & 1) as u8, stroke * scale) else {
+                        let Some(stamp) = self.letter(&g, g.size * scale, (halves & 1) as u8, stroke * scale) else {
                             return;
                         };
                         let (x, y) = ((halves >> 1) + stamp.left as i32, y + stamp.top as i32);

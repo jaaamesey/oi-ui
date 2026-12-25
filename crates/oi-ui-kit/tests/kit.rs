@@ -67,8 +67,8 @@ fn with<T: Clone + PartialEq + 'static>(first: T, app: impl FnOnce(Signal<T>) + 
     let give = out.clone();
     let h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -139,15 +139,15 @@ fn a_switch_taps_drags_and_flicks() {
     assert_eq!(state(&h), (true, 1, Some(true)));
     let r = h.get("Wi-Fi").rect;
     for touch in [true, false] {
-        drag(&mut h, (r.x + 36.0, r.y + 16.0), -30.0, touch);
+        drag(&mut h, (r.x + 9.0, r.y + 4.0), -7.5, touch);
         assert!(!state(&h).0, "dragged over, by finger {touch}");
-        drag(&mut h, (r.x + 16.0, r.y + 16.0), 30.0, touch);
+        drag(&mut h, (r.x + 4.0, r.y + 4.0), 7.5, touch);
         assert!(state(&h).0);
     }
     assert_eq!(state(&h).1, 5);
-    drag(&mut h, (r.x + 36.0, r.y + 16.0), -14.0, true);
+    drag(&mut h, (r.x + 9.0, r.y + 4.0), -3.5, true);
     assert_eq!((state(&h).0, state(&h).1), (true, 5), "not far enough, so it goes back");
-    h.swipe(r.x + 36.0, r.y + 16.0, -20.0, 0.0);
+    h.swipe(r.x + 9.0, r.y + 4.0, -5.0, 0.0);
     assert!(!state(&h).0, "but a flick will do");
     h.key("Tab");
     h.key(" ");
@@ -162,12 +162,12 @@ fn a_slider_goes_where_its_put() {
         Some((50.0, 0.0, 100.0))
     );
     let r = h.get("Volume").rect;
-    let at = |part: f32| r.x + 8.0 + (r.w - 16.0) * part;
-    h.click_at(at(0.21), r.y + 20.0);
+    let at = |part: f32| r.x + 2.0 + (r.w - 4.0) * part;
+    h.click_at(at(0.21), r.y + 5.0);
     assert_eq!(*v.peek(), 20.0, "in steps");
-    drag(&mut h, (at(0.2), r.y + 20.0), at(0.8) - at(0.2), true);
+    drag(&mut h, (at(0.2), r.y + 5.0), at(0.8) - at(0.2), true);
     assert_eq!(*v.peek(), 80.0);
-    h.swipe(at(0.5), r.y + 20.0, 4.0, -40.0);
+    h.swipe(at(0.5), r.y + 5.0, 1.0, -10.0);
     assert_eq!(*v.peek(), 80.0, "that was scrolling");
     h.key("Tab");
     for (k, to) in [
@@ -211,7 +211,7 @@ fn fields_and_selects() {
     h.click("Number");
     h.wait(300.0);
     let list = h.get("Menu:Number").rect;
-    assert_eq!(list.w, 400.0 - 32.0, "as wide as what it's for");
+    assert_eq!(list.w, 100.0 - 8.0, "as wide as what it's for");
     h.click("Two");
     h.wait(500.0);
     assert_eq!((&**v.peek(), h.find("Menu:Number")), ("Two", None));
@@ -233,7 +233,7 @@ fn a_dialog_closes_every_way() {
         match how {
             0 => h.click("Yes"),
             1 => h.key("Escape"),
-            _ => h.click_at(3.0, 3.0),
+            _ => h.click_at(0.75, 0.75),
         }
         assert!(!*open.peek());
         assert!(h.find("Delete").is_some(), "what's behind can be used while it goes");
@@ -271,7 +271,7 @@ fn a_tip_waits_for_a_moment() {
     let dark = |h: &mut Harness| {
         let r = h.get("Save").rect;
         let (w, _, px) = h.pixels();
-        let at = ((r.y as usize - 14) * w as usize + (r.x + r.w / 2.0) as usize) * 4;
+        let at = (((r.y - 3.5) * 4.0) as usize * w as usize + ((r.x + r.w / 2.0) * 4.0) as usize) * 4;
         px[at]
     };
     let before = dark(&mut h);
@@ -330,22 +330,22 @@ fn tokens_come_from_whatevers_around() {
     let (mut h, square) = app!(false, Themed.square);
     assert_eq!(
         (h.get("Plain").rect.h, h.get("iiiii").rect.h, h.get("Big").rect.w),
-        (36.0, 60.0, 64.0)
+        (9.0, 15.0, 16.0)
     );
     let texts = |h: &Harness| ["lili", "mwmw"].map(|t| h.get(t).rect.w);
     assert_eq!(texts(&h)[0], texts(&h)[1], "in the font whose letters are all as wide");
     let px = |h: &mut Harness, y: f32| {
         let (w, _, px) = h.pixels();
-        let at = (y as usize * w as usize + 1) * 4;
+        let at = ((y * 4.0) as usize * w as usize + 1) * 4;
         [px[at], px[at + 1], px[at + 2]]
     };
     let top = h.get("iiiii").rect.y;
-    let (corner, face) = (px(&mut h, top + 1.0), px(&mut h, top + 30.0));
+    let (corner, face) = (px(&mut h, top + 0.25), px(&mut h, top + 7.5));
     let green = |c: [u8; 3]| c[1] > c[0].saturating_add(30) && c[1] > c[2];
     assert!(!green(corner) && green(face), "round and green: {corner:?} {face:?}");
     square.set(true);
     h.wait(900.0);
-    let corner = px(&mut h, top + 1.0);
+    let corner = px(&mut h, top + 0.25);
     assert!(green(corner), "square: {corner:?}");
 }
 
@@ -424,26 +424,26 @@ fn a_sheet_goes_up_before_its_list_scrolls_and_down_once_that_is_at_its_top() {
     let top = |h: &Harness| h.get("Dialog:Places").rect.y;
     let row = |h: &Harness| h.get("Row 0").rect.y;
     let (low, first) = (top(&h), row(&h));
-    assert!((180.0..220.0).contains(&low), "half way up: {low}");
+    assert!((45.0..55.0).contains(&low), "half way up: {low}");
     // Up: the sheet moves, and the list in it stays where it is in there.
-    swipe(&mut h, 200.0, 330.0, -120.0, 300.0);
+    swipe(&mut h, 50.0, 82.5, -30.0, 300.0);
     let high = top(&h);
-    assert!(high < 40.0, "all the way up: {high}");
-    assert!(((row(&h) - high) - (first - low)).abs() < 8.0);
+    assert!(high < 10.0, "all the way up: {high}");
+    assert!(((row(&h) - high) - (first - low)).abs() < 2.0);
     // Again: now it's the list.
-    swipe(&mut h, 200.0, 330.0, -200.0, 200.0);
-    assert!((top(&h) - high).abs() < 1.0);
+    swipe(&mut h, 50.0, 82.5, -50.0, 200.0);
+    assert!((top(&h) - high).abs() < 0.25);
     assert!(h.find("Row 0").is_none_or(|r| r.rect.y < high), "the list scrolled");
     // A slow pull down gets the list back to its top, and then goes on to the sheet in the same motion.
     for _ in 0..6 {
-        swipe(&mut h, 200.0, 100.0, 250.0, 300.0);
-        if !*open.peek() || top(&h) > high + 50.0 {
+        swipe(&mut h, 50.0, 25.0, 62.5, 300.0);
+        if !*open.peek() || top(&h) > high + 12.5 {
             break;
         }
     }
-    assert!(!*open.peek() || top(&h) > high + 50.0, "the sheet came down");
+    assert!(!*open.peek() || top(&h) > high + 12.5, "the sheet came down");
     if *open.peek() {
-        swipe(&mut h, 200.0, 240.0, 150.0, 80.0)
+        swipe(&mut h, 50.0, 60.0, 37.5, 80.0)
     }
     assert!(!*open.peek(), "a flick closes it");
     assert!(h.find("Dialog:Places").is_none());
@@ -459,12 +459,12 @@ fn a_carousel_steps() {
     h.click("3 of 4");
     h.wait(900.0);
     assert_eq!(*at.peek(), 2);
-    assert!((h.get("Trip 2").rect.x - x).abs() < 1.5);
+    assert!((h.get("Trip 2").rect.x - x).abs() < 0.375);
     let y = h.get("Trip 2").rect.y;
     // However hard it's flicked, it goes one further.
     h.send(Event::Down {
         id: 1,
-        x: 250.0,
+        x: 62.5,
         y,
         touch: true,
         shift: false,
@@ -473,20 +473,20 @@ fn a_carousel_steps() {
         h.wait(12.0);
         h.send(Event::Move {
             id: 1,
-            x: 250.0 - 40.0 * i as f32,
+            x: 62.5 - 10.0 * i as f32,
             y,
             touch: true,
         })
     }
     h.send(Event::Up {
         id: 1,
-        x: 50.0,
+        x: 12.5,
         y,
         touch: true,
     });
     h.wait(1500.0);
     assert_eq!(*at.peek(), 3);
-    assert!((h.get("Trip 3").rect.x - x).abs() < 1.5);
+    assert!((h.get("Trip 3").rect.x - x).abs() < 0.375);
 }
 
 #[test]
@@ -545,8 +545,8 @@ fn a_context_menu_opens_by_mouse_finger_and_key() {
     let r = h.get("Target").rect;
     h.send(Event::Down {
         id: 1,
-        x: r.x + 10.0,
-        y: r.y + 10.0,
+        x: r.x + 2.5,
+        y: r.y + 2.5,
         touch: true,
         shift: false,
     });
@@ -556,15 +556,15 @@ fn a_context_menu_opens_by_mouse_finger_and_key() {
         h.wait(16.0);
         h.send(Event::Move {
             id: 1,
-            x: to.x + 10.0,
-            y: r.y + 10.0 + (to.y + 10.0 - r.y - 10.0) * (i + 1) as f32 / 5.0,
+            x: to.x + 2.5,
+            y: r.y + 2.5 + (to.y + 2.5 - r.y - 2.5) * (i + 1) as f32 / 5.0,
             touch: true,
         })
     }
     h.send(Event::Up {
         id: 1,
-        x: to.x + 10.0,
-        y: to.y + 10.0,
+        x: to.x + 2.5,
+        y: to.y + 2.5,
         touch: true,
     });
     h.wait(500.0);
@@ -687,14 +687,14 @@ fn a_page_is_swiped_back_or_left_where_it_is() {
     h.wait(900.0);
     assert!(h.find("Page 1").is_some());
     let mut swipe = |x: f32, dx: f32| {
-        drag(&mut h, (x, 200.0), dx, true);
+        drag(&mut h, (x, 50.0), dx, true);
         h.wait(900.0);
         let v = *at.peek();
         (v, h.find("Pressed 1").is_some())
     };
-    assert_eq!(swipe(150.0, 200.0), (1, false), "only from the edge");
-    assert_eq!(swipe(10.0, 60.0), (1, false), "not far enough");
-    assert_eq!(swipe(10.0, 300.0), (0, true), "and it's as it was left");
+    assert_eq!(swipe(37.5, 50.0), (1, false), "only from the edge");
+    assert_eq!(swipe(2.5, 15.0), (1, false), "not far enough");
+    assert_eq!(swipe(2.5, 75.0), (0, true), "and it's as it was left");
 }
 
 #[test]
@@ -703,8 +703,8 @@ fn segments_can_be_dragged_along() {
     let to = out.clone();
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -758,20 +758,20 @@ fn a_split_keeps_both_sides_whatever_it_is_given() {
     for (at, min) in [(2.0, 0.2), (f32::NAN, 0.2), (0.3, 0.6), (-1.0, f32::NAN)] {
         let mut h = Harness::new(
             Window {
-                w: 400.0,
-                h: 400.0,
+                w: 100.0,
+                h: 100.0,
                 ..Default::default()
             },
             move |_| oi_ui::element::component(Shares::props().at(Signal::new(at)).min(min)),
         );
         let r = h.get("Share").rect;
-        assert!(r.x >= 0.0 && r.x + r.w <= 400.5, "{at} {min}: {r:?}");
+        assert!(r.x >= 0.0 && r.x + r.w <= 100.125, "{at} {min}: {r:?}");
         h.click("Share");
         for k in ["ArrowLeft", "ArrowRight", "Home", "End"] {
             h.key(k);
         }
         let r = h.get("Share").rect;
-        assert!(r.x >= 0.0 && r.x + r.w <= 400.5, "{at} {min}: {r:?}");
+        assert!(r.x >= 0.0 && r.x + r.w <= 100.125, "{at} {min}: {r:?}");
     }
 }
 /// A call that comes in isn't a choice.
@@ -781,8 +781,8 @@ fn a_drag_that_is_taken_away_chooses_nothing() {
     let to = out.clone();
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -794,8 +794,8 @@ fn a_drag_that_is_taken_away_chooses_nothing() {
     let (a, b) = (h.get("Day").rect, h.get("Month").rect);
     h.send(Event::Down {
         id: 1,
-        x: a.x + 5.0,
-        y: a.y + 5.0,
+        x: a.x + 1.25,
+        y: a.y + 1.25,
         touch: true,
         shift: false,
     });
@@ -804,7 +804,7 @@ fn a_drag_that_is_taken_away_chooses_nothing() {
         h.send(Event::Move {
             id: 1,
             x: a.x + (b.x - a.x) * i as f32 / 10.0,
-            y: a.y + 5.0,
+            y: a.y + 1.25,
             touch: true,
         })
     }

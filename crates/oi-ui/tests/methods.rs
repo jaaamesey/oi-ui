@@ -29,8 +29,8 @@ ui! {
 fn any_method_works_on_a_signal() {
     let h = Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         |_| {

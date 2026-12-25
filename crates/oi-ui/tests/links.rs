@@ -16,8 +16,8 @@ fn terms(w: f32, role: Role) -> (Harness, Signal<i32>, Signal<bool>) {
     let to = out.clone();
     let h = Harness::new(
         Window {
-            w: 1000.0,
-            h: 400.0,
+            w: 250.0,
+            h: 100.0,
             ..Window::default()
         },
         move |_| {
@@ -56,7 +56,7 @@ fn they_press_and_the_rest_does_not() {
     h.click("Link:terms");
     assert_eq!((*n.peek(), *over.peek()), (11, true));
     let r = h.get("Text:Read our").rect;
-    h.click_at(r.x + 4.0, r.y + 4.0);
+    h.click_at(r.x + 1.0, r.y + 1.0);
     assert_eq!((*n.peek(), *over.peek()), (11, false));
 }
 
@@ -67,9 +67,9 @@ fn one_that_breaks_is_only_where_its_words_are() {
     let line = h.get("Link:rest").rect.h;
     assert!(r.h > line * 1.5, "it's on several lines");
     // Left of where it starts is the text before it, though that's within the box around both of its lines.
-    h.click_at(r.x + 4.0, r.y + line / 2.0);
+    h.click_at(r.x + 1.0, r.y + line / 2.0);
     assert_eq!(*n.peek(), 0);
-    h.click_at(r.x + 4.0, r.y + line * 1.5);
+    h.click_at(r.x + 1.0, r.y + line * 1.5);
     assert_eq!(*n.peek(), 1);
 }
 

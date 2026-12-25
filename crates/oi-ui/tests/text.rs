@@ -11,8 +11,8 @@ use oi_ui_shaper::Shaper;
 fn show(fonts: &[Font], ui: impl Fn() + 'static) -> Harness {
     Harness::slow(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         fonts,
@@ -77,11 +77,12 @@ fn both_shapers_agree() {
             let (mut pen, small) = (0, glyphs(&small));
             let full = full.shape(t, &fonts, &format!("wght={weight} |")).1;
             assert_eq!(small.len(), full.len());
-            // At 1000 pixels an em, a pixel is a font unit. Each rounds a little differently, so an error may not add up.
+            // At 250 units an em, a quarter of a unit is one of the font's own. Each rounds a little differently, so an error
+            // may not add up.
             for (i, (a, b)) in small.iter().zip(&full).enumerate() {
                 assert_eq!(a.id, b.id as u32, "glyph {i} of {t:?}");
                 assert!(
-                    (a.x - (pen + b.x) as f32).abs() <= 1.0 + i as f32 * 0.5,
+                    (a.x - (pen + b.x) as f32 * 0.25).abs() <= 0.25 + i as f32 * 0.125,
                     "{weight}: glyph {i} at {} not {pen}, in {:?}",
                     a.x,
                     t.chars().skip(i.saturating_sub(3)).take(5).collect::<String>()
@@ -94,17 +95,17 @@ fn both_shapers_agree() {
 
 #[test]
 fn lines_break_where_they_may() {
-    assert_eq!(lines("one two three", 1000.0), 1);
-    assert_eq!(lines("one two three", 1.0), 3);
-    assert_eq!(lines("trailing     ", 60.0), 1, "spaces hang");
-    assert_eq!(lines("a\nb\n", 1000.0), 3);
-    assert_eq!(lines("no\u{a0}break", 1.0), 1);
-    assert_eq!(lines("well-known and/or", 1.0), 4);
-    assert_eq!(lines("-5 1/2 2020-12-23", 1.0), 3, "not inside numbers");
-    assert_eq!(lines("日本語", 1.0), 3);
-    assert_eq!(lines("「日」。", 1.0), 1, "brackets and stops cling");
-    assert_eq!(lines("ちょっと", 1.0), 2, "small kana cling");
-    assert_eq!(lines("👨‍👩‍👧🇸🇪", 1.0), 2);
+    assert_eq!(lines("one two three", 250.0), 1);
+    assert_eq!(lines("one two three", 0.25), 3);
+    assert_eq!(lines("trailing     ", 15.0), 1, "spaces hang");
+    assert_eq!(lines("a\nb\n", 250.0), 3);
+    assert_eq!(lines("no\u{a0}break", 0.25), 1);
+    assert_eq!(lines("well-known and/or", 0.25), 4);
+    assert_eq!(lines("-5 1/2 2020-12-23", 0.25), 3, "not inside numbers");
+    assert_eq!(lines("日本語", 0.25), 3);
+    assert_eq!(lines("「日」。", 0.25), 1, "brackets and stops cling");
+    assert_eq!(lines("ちょっと", 0.25), 2, "small kana cling");
+    assert_eq!(lines("👨‍👩‍👧🇸🇪", 0.25), 2);
     assert_eq!(shaped("").lines().count(), 1);
     // `ffi` is one glyph, but still three letters.
     let s = shaped("ffi");
@@ -141,8 +142,8 @@ fn arabic_reads_from_the_right() {
     let beh = glyphs(&shaped("ببب"));
     assert!(beh.iter().any(|g| g.id != beh[0].id));
     // Lines hang from the right.
-    let (x, w, _) = s.broken(200.0).lines().next().unwrap();
-    assert_eq!(x + w, 200.0);
+    let (x, w, _) = s.broken(50.0).lines().next().unwrap();
+    assert_eq!(x + w, 50.0);
     // A number inside still reads left to right.
     let s = shaped("في 123 مساء");
     let at = |c| "في 123 مساء".find(c).unwrap();
@@ -302,7 +303,7 @@ fn a_fallback_waits_for_every_font_at_once() {
     let mut h = show(font::ENGLISH, || oi_ui::element::component(World::props()));
     let waiting = |h: &Harness| h.find("One moment").is_some() && h.find("English").is_none();
     assert!(waiting(&h));
-    let (fonts, pictures) = (font::wanted(), oi_ui::image::wanted());
+    let (fonts, pictures) = (font::wanted(), h.pictures());
     let from: Vec<_> = fonts.iter().map(|f| f.1.as_str()).collect();
     for part in ["greek", "cyrillic", "arabic", "japanese", "shaper"] {
         assert!(from.iter().any(|f| f.contains(part)), "{part} not in {from:?}")
@@ -314,7 +315,7 @@ fn a_fallback_waits_for_every_font_at_once() {
         h.wait(20.0)
     }
     assert!(waiting(&h), "the picture is still to come");
-    oi_ui::image::deliver(pictures[0].ix, None);
+    h.deliver(pictures[0].ix, None);
     h.wait(20.0);
     assert!(!waiting(&h) && h.find("日本").is_some());
 }
@@ -328,7 +329,7 @@ const PROSE: &str = "In the beginning there was only a small plumber, his taller
 fn balanced_lines_are_as_long_as_each_other() {
     let _h = show(font::ENGLISH, || ());
     let spread = |wrap| {
-        let w: Vec<f32> = laid(PROSE, 330.0, Set { wrap, ..Set::default() })
+        let w: Vec<f32> = laid(PROSE, 82.5, Set { wrap, ..Set::default() })
             .iter()
             .map(|l| l.1)
             .collect();
@@ -348,20 +349,22 @@ fn balanced_lines_are_as_long_as_each_other() {
 fn pretty_text_ends_in_more_than_a_word() {
     let _h = show(font::ENGLISH, || ());
     let mut short = 0;
-    for w in 200..400 {
+    // Every quarter of a unit from 50 to 100.
+    let widths = || (200..400).map(|w| w as f32 * 0.25);
+    for w in widths() {
         let lines = laid(
             PROSE,
-            w as f32,
+            w,
             Set {
                 wrap: Wrap::Pretty,
                 ..Set::default()
             },
         );
-        assert!(lines.iter().all(|l| l.1 <= w as f32 + 0.1), "{w}: {lines:?}");
-        short += (lines.last().unwrap().1 < w as f32 * 0.2) as usize;
+        assert!(lines.iter().all(|l| l.1 <= w + 0.025), "{w}: {lines:?}");
+        short += (lines.last().unwrap().1 < w * 0.2) as usize;
     }
-    let greedy = (200..400)
-        .filter(|w| laid(PROSE, *w as f32, Set::default()).last().unwrap().1 < *w as f32 * 0.2)
+    let greedy = widths()
+        .filter(|w| laid(PROSE, *w, Set::default()).last().unwrap().1 < *w * 0.2)
         .count();
     assert!(greedy > 20 && short == 0, "{greedy} {short}");
 }
@@ -370,7 +373,7 @@ fn pretty_text_ends_in_more_than_a_word() {
 fn justified_lines_reach_both_edges() {
     let _h = show(font::ENGLISH, || ());
     let s = shaped(PROSE).set(
-        300.0,
+        75.0,
         Set {
             align: Align::Stretch,
             ..Set::default()
@@ -383,7 +386,7 @@ fn justified_lines_reach_both_edges() {
         ends[r] = ends[r].max(g.x)
     });
     assert!(
-        ends[..ends.len() - 1].iter().all(|e| *e > 285.0) && ends[ends.len() - 1] < 285.0,
+        ends[..ends.len() - 1].iter().all(|e| *e > 71.25) && ends[ends.len() - 1] < 71.25,
         "{ends:?}"
     );
 }
@@ -393,22 +396,22 @@ fn lines_hang_where_they_are_aligned() {
     let _h = show(font::ENGLISH, || ());
     let l = laid(
         "one two\nthree",
-        200.0,
+        50.0,
         Set {
             align: Align::Center,
             ..Set::default()
         },
     );
-    assert!(l.iter().all(|l| (l.0 * 2.0 + l.1 - 200.0).abs() < 0.1), "{l:?}");
+    assert!(l.iter().all(|l| (l.0 * 2.0 + l.1 - 50.0).abs() < 0.025), "{l:?}");
     let l = laid(
         "one two\nthree",
-        200.0,
+        50.0,
         Set {
             align: Align::End,
             ..Set::default()
         },
     );
-    assert!(l.iter().all(|l| (l.0 + l.1 - 200.0).abs() < 0.1), "{l:?}");
+    assert!(l.iter().all(|l| (l.0 + l.1 - 50.0).abs() < 0.025), "{l:?}");
 }
 
 #[test]
@@ -418,7 +421,7 @@ fn soft_hyphens_show_only_where_a_line_breaks() {
         let s = shaped("extra\u{ad}ordinary").broken(w);
         (s.row_count(), glyphs(&s).len())
     };
-    assert_eq!((n(1000.0), n(90.0)), ((1, 13), (2, 14)));
+    assert_eq!((n(250.0), n(22.5)), ((1, 13), (2, 14)));
 }
 
 ui! {
@@ -440,9 +443,9 @@ ui! {
 fn text_past_its_last_line_is_dots() {
     let h = show(font::ENGLISH, || oi_ui::element::component(Short::props()));
     let r = h.get("Text:much").rect;
-    assert!(r.w <= 120.0 && r.h == 24.0, "{r:?}");
+    assert!(r.w <= 30.0 && r.h == 6.0, "{r:?}");
     let h = show(font::ENGLISH, || oi_ui::element::component(Two::props()));
-    assert_eq!(h.get("Text:much").rect.h, 48.0);
+    assert_eq!(h.get("Text:much").rect.h, 12.0);
 }
 
 #[test]
@@ -450,7 +453,7 @@ fn parts_of_a_text_read_as_one() {
     let h = show(font::ENGLISH, || oi_ui::element::component(Mixed::props()));
     let whole = h.get("Text:plain bold and big").rect;
     let plain = shaped("plain bold and big").max;
-    assert!(whole.w > plain + 10.0 && whole.h == 24.0, "{whole:?} {plain}");
+    assert!(whole.w > plain + 2.5 && whole.h == 6.0, "{whole:?} {plain}");
 }
 
 #[test]
@@ -461,7 +464,7 @@ fn a_path_turns_its_letters() {
     });
     let r = h.get("Text:round").rect;
     // The far side of the circle, and nothing beyond.
-    assert!((r.h - 180.0).abs() < 1.0, "{r:?}");
+    assert!((r.h - 45.0).abs() < 0.25, "{r:?}");
     let before = h.pixels().2;
     turn.set(0.25);
     h.wait(50.0);
@@ -472,7 +475,7 @@ fn a_path_turns_its_letters() {
 fn trimmed_text_is_as_tall_as_its_capitals() {
     let h = show(font::ENGLISH, || oi_ui::element::component(Cap::props()));
     let r = h.get("Text:Hxg").rect;
-    assert!((r.h - 16.0 * 0.714).abs() < 0.5, "{r:?}");
+    assert!((r.h - 4.0 * 0.714).abs() < 0.125, "{r:?}");
 }
 
 #[test]

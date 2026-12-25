@@ -33,8 +33,8 @@ fn code(text: &str) -> Opened {
     let (value, sel, ran) = (Signal::new(Str::from(text)), Signal::new((0, 0)), Signal::new(0));
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 200.0,
+            w: 100.0,
+            h: 50.0,
             ..Default::default()
         },
         move |_| {
@@ -128,7 +128,7 @@ fn pointers_pick_a_line() {
     let (mut h, _, sel, _) = code("one two\nthree four\nfive");
     let r = h.get("Code").rect;
     let line = r.h / 3.0;
-    h.click_at(r.x + 300.0, r.y + line * 1.5);
+    h.click_at(r.x + 75.0, r.y + line * 1.5);
     assert_eq!(*sel.peek(), (18, 18));
     h.send(Event::Down {
         id: 0,
@@ -139,21 +139,21 @@ fn pointers_pick_a_line() {
     });
     h.send(Event::Move {
         id: 0,
-        x: r.x + 300.0,
+        x: r.x + 75.0,
         y: r.y + line * 2.5,
         touch: false,
     });
     h.send(Event::Up {
         id: 0,
-        x: r.x + 300.0,
+        x: r.x + 75.0,
         y: r.y + line * 2.5,
         touch: false,
     });
     assert_eq!(*sel.peek(), (0, 23));
     assert_eq!(h.stage.selected().as_deref(), Some("one two\nthree four\nfive"));
     h.wait(500.0);
-    h.click_at(r.x + 12.0, r.y + line * 1.5);
-    h.click_at(r.x + 12.0, r.y + line * 1.5);
+    h.click_at(r.x + 3.0, r.y + line * 1.5);
+    h.click_at(r.x + 3.0, r.y + line * 1.5);
     assert_eq!(*sel.peek(), (8, 13));
 }
 
@@ -164,7 +164,7 @@ fn the_caret_stays_in_sight() {
     let seen = |h: &mut Harness| {
         h.wait(16.0);
         let c = h.stage.caret().unwrap();
-        c.x >= 0.0 && c.right() <= 400.0 && c.y >= 0.0 && c.bottom() <= 200.0
+        c.x >= 0.0 && c.right() <= 100.0 && c.y >= 0.0 && c.bottom() <= 50.0
     };
     assert!(seen(&mut h));
     h.key("Ctrl+End");
@@ -175,10 +175,10 @@ fn the_caret_stays_in_sight() {
     assert!(seen(&mut h), "wherever the app puts it");
     // Looking elsewhere is fine until something is typed.
     h.send(Event::Wheel {
-        x: 100.0,
-        y: 100.0,
+        x: 25.0,
+        y: 25.0,
         dx: 0.0,
-        dy: 900.0,
+        dy: 225.0,
     });
     assert!(!seen(&mut h));
     h.text("x");
@@ -187,33 +187,33 @@ fn the_caret_stays_in_sight() {
     let shift = |h: &Harness| h.get("Code").field.unwrap().shift;
     let was = shift(&h);
     h.send(Event::Wheel {
-        x: 100.0,
-        y: 100.0,
-        dx: 50.0,
+        x: 25.0,
+        y: 25.0,
+        dx: 12.5,
         dy: 0.0,
     });
-    assert_eq!(shift(&h), was + 50.0);
+    assert_eq!(shift(&h), was + 12.5);
     let before = *sel.peek();
     h.send(Event::Down {
         id: 1,
-        x: 200.0,
-        y: 100.0,
+        x: 50.0,
+        y: 25.0,
         touch: true,
         shift: false,
     });
     h.send(Event::Move {
         id: 1,
-        x: 150.0,
-        y: 100.0,
+        x: 37.5,
+        y: 25.0,
         touch: true,
     });
     h.send(Event::Up {
         id: 1,
-        x: 150.0,
-        y: 100.0,
+        x: 37.5,
+        y: 25.0,
         touch: true,
     });
-    assert_eq!((shift(&h), *sel.peek()), (was + 100.0, before));
+    assert_eq!((shift(&h), *sel.peek()), (was + 25.0, before));
     assert!(value.peek().contains('x'));
 }
 
@@ -256,15 +256,15 @@ fn prose_wraps() {
         oi_ui::element::component(Prose::props().value(value))
     });
     let tall = h.get("Prose").rect.h;
-    assert!(tall >= 48.0);
+    assert!(tall >= 12.0);
     h.key("Tab");
     h.key("Ctrl+a");
     h.text("averyveryverylongwordwithnowheretobreakatall");
-    assert!(h.get("Prose").rect.h >= 48.0, "breaks a word rather than running out");
+    assert!(h.get("Prose").rect.h >= 12.0, "breaks a word rather than running out");
     h.key("Ctrl+Home");
     h.key("End");
     h.key("ArrowDown");
-    assert!(h.stage.caret().unwrap().y > 20.0);
+    assert!(h.stage.caret().unwrap().y > 5.0);
 }
 
 #[test]
@@ -272,8 +272,8 @@ fn a_place_for_something_foreign() {
     let open = Signal::new(true);
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         move |_| oi_ui::element::component(Framed::props().open(open)),
@@ -281,15 +281,15 @@ fn a_place_for_something_foreign() {
     let at = h.stage.foreign();
     assert_eq!(
         (&*at[0].name, at[0].rect.y, at[0].clip.bottom()),
-        ("preview", 220.0, 300.0)
+        ("preview", 55.0, 75.0)
     );
     h.send(Event::Wheel {
-        x: 100.0,
-        y: 100.0,
+        x: 25.0,
+        y: 25.0,
         dx: 0.0,
-        dy: 50.0,
+        dy: 12.5,
     });
-    assert_eq!(h.stage.foreign()[0].rect.y, 170.0);
+    assert_eq!(h.stage.foreign()[0].rect.y, 42.5);
     open.set(false);
     h.wait(16.0);
     assert!(h.stage.foreign().is_empty());
@@ -312,8 +312,8 @@ ui! {
 fn whether_a_field_has_focus_is_known() {
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         |_| oi_ui::__component(Keyed::props()),
@@ -335,18 +335,18 @@ fn start(h: &Harness) -> f32 {
 #[test]
 fn text_goes_on_gliding_sideways_when_a_finger_lets_go() {
     let (mut h, ..) = code(&"a long line that does not fit ".repeat(40));
-    h.swipe(300.0, 20.0, -120.0, 5.0);
+    h.swipe(75.0, 5.0, -30.0, 1.25);
     let lifted = start(&h);
-    assert!((-150.0..-90.0).contains(&lifted), "{lifted}");
+    assert!((-37.5..-22.5).contains(&lifted), "{lifted}");
     h.wait(100.0);
     let on = start(&h);
-    assert!(on < lifted - 40.0, "{on} after {lifted}");
+    assert!(on < lifted - 10.0, "{on} after {lifted}");
     h.wait(3000.0);
     let rest = start(&h);
-    assert!(rest < on - 40.0);
+    assert!(rest < on - 10.0);
     // Past the edge it gives, and comes back.
     for _ in 0..8 {
-        h.swipe(100.0, 20.0, 250.0, 0.0)
+        h.swipe(25.0, 5.0, 62.5, 0.0)
     }
     assert!(start(&h) > 0.0);
     h.wait(3000.0);
@@ -358,22 +358,22 @@ fn code_goes_both_ways_at_once() {
     let (mut h, ..) = code(&line.repeat(60));
     let at = |h: &Harness| (start(h), h.get("Code").rect.y);
     let was = at(&h);
-    h.swipe(300.0, 150.0, -90.0, -110.0);
+    h.swipe(75.0, 37.5, -22.5, -27.5);
     let lifted = at(&h);
-    assert!(lifted.0 < was.0 - 70.0 && lifted.1 < was.1 - 90.0, "{lifted:?}");
+    assert!(lifted.0 < was.0 - 17.5 && lifted.1 < was.1 - 22.5, "{lifted:?}");
     h.wait(3000.0);
     let rest = at(&h);
     assert!(
-        rest.0 < lifted.0 - 40.0 && rest.1 < lifted.1 - 40.0,
+        rest.0 < lifted.0 - 10.0 && rest.1 < lifted.1 - 10.0,
         "{rest:?} after {lifted:?}"
     );
     // One that lands while it glides stops both.
-    h.swipe(300.0, 150.0, -90.0, -110.0);
+    h.swipe(75.0, 37.5, -22.5, -27.5);
     h.wait(32.0);
     h.send(Event::Down {
         id: 1,
-        x: 200.0,
-        y: 100.0,
+        x: 50.0,
+        y: 25.0,
         touch: true,
         shift: false,
     });
@@ -382,18 +382,18 @@ fn code_goes_both_ways_at_once() {
     assert_eq!(at(&h), held);
     h.send(Event::Up {
         id: 1,
-        x: 200.0,
-        y: 100.0,
+        x: 50.0,
+        y: 25.0,
         touch: true,
     });
     // And so does a wheel or a trackpad.
     h.send(Event::Wheel {
-        x: 200.0,
-        y: 100.0,
-        dx: 20.0,
-        dy: 30.0,
+        x: 50.0,
+        y: 25.0,
+        dx: 5.0,
+        dy: 7.5,
     });
-    assert_eq!(at(&h), (held.0 - 20.0, held.1 - 30.0));
+    assert_eq!(at(&h), (held.0 - 5.0, held.1 - 7.5));
 }
 /// A field that can't go further leaves the rest to what it's in.
 #[test]
@@ -409,8 +409,8 @@ fn past_the_end_of_a_field_what_it_is_in_scrolls() {
     for pad in [false, true] {
         let mut h = Harness::new(
             Window {
-                w: 400.0,
-                h: 300.0,
+                w: 100.0,
+                h: 75.0,
                 ..Default::default()
             },
             |_| oi_ui::element::component(In::props().text(Str::from("a line that doesn't fit in there at all"))),
@@ -419,17 +419,17 @@ fn past_the_end_of_a_field_what_it_is_in_scrolls() {
         for _ in 0..40 {
             h.send(if pad {
                 Event::Pad {
-                    x: 300.0,
-                    y: 50.0,
-                    dx: 30.0,
-                    dy: 4.0,
+                    x: 75.0,
+                    y: 12.5,
+                    dx: 7.5,
+                    dy: 1.0,
                 }
             } else {
                 Event::Wheel {
-                    x: 300.0,
-                    y: 50.0,
-                    dx: 30.0,
-                    dy: 4.0,
+                    x: 75.0,
+                    y: 12.5,
+                    dx: 7.5,
+                    dy: 1.0,
                 }
             });
             h.wait(17.0);
@@ -438,7 +438,7 @@ fn past_the_end_of_a_field_what_it_is_in_scrolls() {
             }
         }
         assert!(
-            h.get("Code").rect.x < was - 100.0,
+            h.get("Code").rect.x < was - 25.0,
             "pad {pad}: {} from {was}",
             h.get("Code").rect.x
         );
@@ -450,12 +450,12 @@ fn a_finger_that_goes_somewhere_is_not_after_the_field() {
     h.stage.window.update(|w| w.touch = true);
     // Mostly down, where there's nowhere to go, so it goes sideways as far as the finger did.
     let was = start(&h);
-    h.swipe(300.0, 20.0, -60.0, 90.0);
-    assert!(start(&h) < was - 40.0);
+    h.swipe(75.0, 5.0, -15.0, 22.5);
+    assert!(start(&h) < was - 10.0);
     let (mut h, ..) = code("short");
     h.key("Escape");
     let before = h.stage.focused().map(|f| f.id);
-    h.swipe(200.0, 20.0, 5.0, 90.0);
+    h.swipe(50.0, 5.0, 1.25, 22.5);
     assert_eq!(h.stage.focused().map(|f| f.id), before);
 }
 /// What's pulled sideways doesn't scroll as well, however quick it is.
@@ -479,8 +479,8 @@ fn a_pull_has_the_finger_to_itself() {
     let gone = oi_ui::reactive::root(|| Signal::new(0.0));
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         move |_| oi_ui::element::component(Page::props().gone(gone)),
@@ -488,16 +488,16 @@ fn a_pull_has_the_finger_to_itself() {
     let y = h.get("Row 1").rect.y;
     h.send(Event::Down {
         id: 1,
-        x: 50.0,
-        y: 200.0,
+        x: 12.5,
+        y: 50.0,
         touch: true,
         shift: false,
     });
     h.wait(16.0);
     h.send(Event::Move {
         id: 1,
-        x: 250.0,
-        y: 130.0,
+        x: 62.5,
+        y: 32.5,
         touch: true,
     });
     h.wait(16.0);

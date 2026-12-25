@@ -79,8 +79,8 @@ ui! {
 
 fn small() -> Window {
     Window {
-        w: 300.0,
-        h: 200.0,
+        w: 75.0,
+        h: 50.0,
         ..Default::default()
     }
 }
@@ -107,10 +107,10 @@ fn with<T: Clone + PartialEq + 'static>(first: T, app: impl FnOnce(Signal<T>) + 
 fn a_menu_opens_where_theres_room() {
     let (mut h, picked) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(s)));
     h.click("more");
-    let (menu, by) = (h.get("Menu:menu").rect, 200.0 - 8.0 - 32.0);
+    let (menu, by) = (h.get("Menu:menu").rect, 50.0 - 2.0 - 8.0);
     assert_eq!(
         (menu.x, menu.bottom(), menu.w),
-        (8.0, by - 4.0, 120.0),
+        (2.0, by - 1.0, 30.0),
         "above, as there's no room below"
     );
     assert!(h.find("under").is_none(), "nothing behind it can be reached");
@@ -119,7 +119,7 @@ fn a_menu_opens_where_theres_room() {
     assert!(h.find("menu").is_none());
 
     h.click("more");
-    h.click_at(250.0, 130.0);
+    h.click_at(62.5, 32.5);
     assert!(h.find("menu").is_none(), "a press outside closes it");
     assert_eq!(&**picked.peek(), "two", "and does nothing else");
 }
@@ -162,14 +162,14 @@ fn a_dialog_sits_in_the_middle_however_far_its_scrolled() {
     let mut h = Harness::new(small(), |_| oi_ui::__component(Asks::props()));
     h.click("ask");
     let d = h.get("Dialog:name").rect;
-    assert_eq!((d.x + d.w / 2.0, d.y + d.h / 2.0), (150.0, 100.0));
+    assert_eq!((d.x + d.w / 2.0, d.y + d.h / 2.0), (37.5, 25.0));
     h.send(Event::Wheel {
-        x: 150.0,
-        y: 100.0,
+        x: 37.5,
+        y: 25.0,
         dx: 0.0,
-        dy: 60.0,
+        dy: 15.0,
     });
-    h.click_at(5.0, 5.0);
+    h.click_at(1.25, 1.25);
     assert!(h.get("ask").rect.y == 0.0, "what's behind doesn't scroll");
     assert!(h.find("Dialog:name").is_none());
 }
@@ -180,13 +180,13 @@ fn a_tooltip_is_in_nobodys_way() {
     h.hover("save");
     let (tip, by) = (h.get("Tooltip:Saves it").rect, h.get("Button:save").rect);
     assert!(
-        (tip.x + tip.w / 2.0 - (by.x + by.w / 2.0)).abs() < 0.6 && tip.bottom() == by.y - 4.0,
+        (tip.x + tip.w / 2.0 - (by.x + by.w / 2.0)).abs() < 0.15 && tip.bottom() == by.y - 1.0,
         "{tip:?} {by:?}"
     );
     h.send(Event::Move {
         id: 0,
-        x: tip.x + 2.0,
-        y: tip.y + 2.0,
+        x: tip.x + 0.5,
+        y: tip.y + 0.5,
         touch: false,
     });
     assert!(
@@ -209,7 +209,7 @@ fn dragging_is_neither_scrolling_nor_a_click() {
         )
     });
     let take = || core::mem::take(&mut seen.borrow_mut().0);
-    h.swipe(40.0, 100.0, 60.0, 5.0);
+    h.swipe(10.0, 25.0, 15.0, 1.25);
     let d = take();
     assert!(d.iter().all(|d| d.moved) && d.iter().filter(|d| d.done).count() == 1);
     let end = d.last().unwrap();
@@ -217,11 +217,11 @@ fn dragging_is_neither_scrolling_nor_a_click() {
         end.done && end.x == Num(25.0) && end.vx.0 > 50.0 && end.w == Num(50.0),
         "{end:?}"
     );
-    assert_eq!((seen.borrow().1, h.get("thing").rect.y), (0, 80.0));
+    assert_eq!((seen.borrow().1, h.get("thing").rect.y), (0, 20.0));
 
-    h.swipe(40.0, 100.0, 5.0, -60.0);
+    h.swipe(10.0, 25.0, 1.25, -15.0);
     assert!(take().is_empty(), "that's scrolling");
-    assert!(h.get("thing").rect.y < 80.0);
+    assert!(h.get("thing").rect.y < 20.0);
 
     h.click("thing");
     let d = take();

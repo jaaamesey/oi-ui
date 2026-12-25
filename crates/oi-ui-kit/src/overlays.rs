@@ -246,7 +246,7 @@ ui! {
     /// Says something for a while without getting in the way. What's inside goes next to it, such as a button to undo.
     Toast(open: bool, text: Str, ms = 4000) =
         motion := ctx(Motions)
-        safe := ctx(Window).insets()
+        safe := ctx(Window).safe
         // The last time it opened, so that opening again starts the wait over.
         time := 0
         effect(|| {

@@ -62,6 +62,24 @@ impl Harness {
         h.wait(400.0);
         h
     }
+    /// On a screen with so many of its own pixels to a unit, rather than 4.
+    pub fn real_pixels(mut self, per_unit: f32) -> Self {
+        self.stage.set_real_pixels(per_unit);
+        self.frame();
+        self
+    }
+    /// The pictures asked for since the last time, for tests to answer themselves.
+    pub fn pictures(&self) -> Vec<crate::image::Want> {
+        crate::image::wanted()
+    }
+    /// Hands one of them over, or `None` if it can't be had.
+    pub fn deliver(&self, ix: usize, got: Option<crate::image::Got>) {
+        crate::image::deliver(ix, got)
+    }
+    /// How many pictures are here, and how many are on their way.
+    pub fn describe_pictures(&self) -> String {
+        crate::image::describe()
+    }
     /// Lets everything that was asked for arrive, and what follows arrive at once.
     pub fn arrive(&mut self) {
         self.slow = false;
@@ -168,7 +186,7 @@ impl Harness {
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert!(
             self.stage.hit(x, y).contains(&id),
-            "{query:?} (#{id}) can't be pressed: it's off screen or under something else at {x:.0},{y:.0}"
+            "{query:?} (#{id}) can't be pressed: it's off screen or under something else at {x:.2},{y:.2}"
         );
         (x, y)
     }
@@ -315,6 +333,7 @@ impl Harness {
                 frame: last.frame.clone(),
                 damage: all,
                 window: last.window.clone(),
+                scale: last.scale,
             });
             self.gpu = Some(g);
         }
@@ -436,7 +455,7 @@ impl Harness {
                 let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w"));
                 return debug::why(&self.stage, id.parse().unwrap_or(0), prop);
             }
-            "damage" => return format!("{:.0?}\n", self.last.as_ref().map(|d| &d.damage)),
+            "damage" => return format!("{:.1?}\n", self.last.as_ref().map(|d| &d.damage)),
             "stats" => return format!("{}\n", self.stage.describe()),
             "help" => return HELP.into(),
             _ => panic!("no command `{verb}`. {HELP}"),
@@ -455,17 +474,17 @@ NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.
 Only rows of a list near the view exist, so scroll to find others. `tree` says how many there aren't.
 ";
 
-/// Command-line entry: each argument is a command, run in order. `390x844@3` first sets the window.
+/// Command-line entry: each argument is a command, run in order. `98x211@12` first sets the window: how many units, and how many pixels go in one.
 pub fn cli(app: impl FnOnce(Signal<Window>) + 'static) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut window, mut warned) = (Window::default(), 0);
+    let (mut window, mut real, mut warned) = (Window::default(), 4.0, 0);
     if let Some((size, scale)) = args
         .first()
         .and_then(|a| a.split_once('@'))
         .map(|(a, b)| (a.to_string(), b.to_string()))
         && let Some((w, h)) = size.split_once('x')
     {
-        (window.w, window.h, window.scale) = (w.parse().unwrap(), h.parse().unwrap(), scale.parse().unwrap());
+        (window.w, window.h, real) = (w.parse().unwrap(), h.parse().unwrap(), scale.parse().unwrap());
         args.remove(0);
     }
     if args.is_empty() {
@@ -475,7 +494,7 @@ pub fn cli(app: impl FnOnce(Signal<Window>) + 'static) {
     std::panic::set_hook(alloc::boxed::Box::new(|p| {
         std::eprintln!("error: {}", p.payload_as_str().unwrap_or("panicked"))
     }));
-    let mut h = Harness::new(window, app);
+    let mut h = Harness::new(window, app).real_pixels(real);
     for a in args {
         std::print!("{}", h.command(&a));
         for w in crate::reactive::warnings().iter().skip(warned) {

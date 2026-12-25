@@ -101,7 +101,7 @@ try {
   await page.setViewportSize({ width: 1000, height: 300 });
   await page.waitForTimeout(300);
   const path = await page.evaluate(async () => {
-    const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?\d+,(-?\d+)/)[1]);
+    const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?[\d.]+,(-?[\d.]+)/)[1]);
     const push = (deltaY) => {
       const e = new WheelEvent("wheel", { deltaY, clientX: 500, clientY: 200, bubbles: true, cancelable: true });
       pad.dispatchEvent(e);
@@ -110,12 +110,12 @@ try {
     push(-5000);
     const home = top(), moves = [4, 12, 25, 18, 9, 3, 1, -8, -30, -60, -20];
     let at = 0;
-    const steps = moves.map((dy) => { at = Math.max(at + dy, 0); return [home - at, ...push(dy)] });
+    const steps = moves.map((dy) => { at = Math.max(at + dy / 4, 0); return [home - at, ...push(dy)] });
     const rest = top();
     await new Promise((ok) => setTimeout(ok, 500));
     return { steps, settled: top() === rest && rest === home };
   });
-  assert(path.steps.every(([want, got, ours]) => want === got && ours) && path.settled, JSON.stringify(path));
+  assert(path.steps.every(([want, got, ours]) => Math.abs(want - got) < 0.011 && ours) && path.settled, JSON.stringify(path));
   await page.setViewportSize({ width: 1000, height: 720 });
   // Assistive tech clicks the mirror directly.
   await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
@@ -313,7 +313,7 @@ try {
     const at = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName);
     const line = async (what) => (await see()).split("\n").find((l) => l.includes(what));
     const on = async (what) => until(async () => (await line(what))?.endsWith("focused"), `${what} has focus`);
-    const centre = async (what) => { const [x, y, w, h] = (await line(what)).match(/at (-?[\d.]+),(-?[\d.]+) .*?([\d.]+)[×x]([\d.]+)/).slice(1).map(Number); return [x + w / 2, y + h / 2] };
+    const centre = async (what) => { const [x, y, w, h] = (await line(what)).match(/at (-?[\d.]+),(-?[\d.]+) .*?([\d.]+)[×x]([\d.]+)/).slice(1).map(Number); return [(x + w / 2) * 4, (y + h / 2) * 4] };
     await until(async () => (await at()) === "INPUT", "the first field has focus");
     await page.keyboard.type("One");
     await page.keyboard.press("Enter");

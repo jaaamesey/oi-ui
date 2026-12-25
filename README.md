@@ -81,7 +81,7 @@ ui! {
 
 If you define your own `Palette`, names resolve to its fields, so typos are compile errors.
 
-**Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work.
+**Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work. A hairline is the thinnest line a screen can show. It takes no room, so it's for lines, not gaps.
 
 **Grids.** `<grid cols={(48, fill, fit)} gap=4>`, or `cols=3`, or `cols={at_least(60)}` for as many as fit. Children go in order, or where `col`, `row`, `colSpan` and `rowSpan` say.
 
@@ -178,7 +178,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `tile` both ways, `fit={tiled(8)}` with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `fit={tiled(8)}` both ways with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. An image has a shape and a quality, but no size of its own: with only `w`, or an `h` in units, the other follows from its shape. Otherwise it's as wide as there's room for, so in something that's only as wide as its content it needs a `w`. How many pixels the file has never matters to the layout. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
 **Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 
@@ -313,7 +313,7 @@ An `if` or `for` that starts on a new line after its `{` stays that way, and one
 The `agent` binary runs the app headlessly:
 
 ```bash
-cargo run -p todomvc --features headless --bin agent -- 390x700@2 dark 'type Buy milk' 'key Enter' see 'shot a.png' 'why #12.w'
+cargo run -p todomvc --features headless --bin agent -- 98x175@8 dark 'type Buy milk' 'key Enter' see 'shot a.png' 'why #12.w'
 ```
 
 The same commands work in the browser console, such as `oi("see")`.
@@ -340,4 +340,4 @@ tools/wayland.py check
 - No `await` in hooks or `Map`.
 - Hooks must declare their return type.
 - Shaders are compiled at startup, because WebGPU doesn't support precompiled ones.
-- In a long column, content that extends more than 64px outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.
+- In a long column, content that extends more than 16 units outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.

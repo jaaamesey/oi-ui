@@ -258,7 +258,7 @@ impl El {
         Rect::new(
             p[0] + self.text_start(&s) + s.x_of(at) - self.shift(),
             p[1] + s.row_of(at) as f32 * s.line_height(),
-            1.5,
+            0.375,
             s.line_height(),
         )
     }
@@ -329,7 +329,7 @@ impl El {
     /// Where a field's text starts: against the right if it reads that way and there's room.
     fn text_start(self: &Rc<Self>, s: &Shaped) -> f32 {
         if s.rtl() && !self.wraps_text() {
-            (self.room() - s.max - 2.0).max(0.0)
+            (self.room() - s.max - 0.5).max(0.0)
         } else {
             0.0
         }
@@ -349,7 +349,7 @@ impl El {
         if self.wraps_text() {
             0.0
         } else {
-            (self.shaped().reach() + 2.0 - self.room()).max(0.0)
+            (self.shaped().reach() + 0.5 - self.room()).max(0.0)
         }
     }
     pub(crate) fn shift(self: &Rc<Self>) -> f32 {
@@ -382,7 +382,7 @@ impl El {
         let left = left + self.text_start(&s) - if focused || self.multiline() { self.shift() } else { 0.0 };
         let line = s.line_height();
         // Room for the caret either side, and for tall glyphs.
-        out.push(Item::Clip(Rect::new(edge - 2.0, 0.0, self.room() + 4.0, self.h())));
+        out.push(Item::Clip(Rect::new(edge - 0.5, 0.0, self.room() + 1.0, self.h())));
         let flat = |rect, r, color| Item::Box {
             rect,
             r,
@@ -411,7 +411,7 @@ impl El {
             for (x, y, w) in parts(from.min(to)..from.max(to)) {
                 out.push(flat(
                     Rect::new(x, y, w, line),
-                    if self.multiline() { 0.0 } else { 3.0 },
+                    if self.multiline() { 0.0 } else { 0.75 },
                     palette.primary.alpha(0.25),
                 ))
             }
@@ -438,13 +438,13 @@ impl El {
         for (r, color) in val(self.style.marks(), Rc::new([])).iter() {
             let r = r.start.min(s.end())..r.end.min(s.end());
             for (x, y, w) in parts(r) {
-                out.push(flat(Rect::new(x, y + line - 2.0, w.max(line * 0.4), 2.0), 1.0, *color))
+                out.push(flat(Rect::new(x, y + line - 0.5, w.max(line * 0.4), 0.5), 0.25, *color))
             }
         }
         let (a, b) = edit.marked.get();
         if a != b && focused {
             for (x, y, w) in parts(a..b) {
-                out.push(flat(Rect::new(x, y + line - 2.0, w, 1.5), 0.0, color))
+                out.push(flat(Rect::new(x, y + line - 0.5, w, 0.375), 0.0, color))
             }
         }
         if focused && clocks().blink.get() {
@@ -452,10 +452,10 @@ impl El {
                 Rect::new(
                     left + s.x_of(to),
                     top + s.row_of(to) as f32 * line + line * 0.1,
-                    1.5,
+                    0.375,
                     line * 0.8,
                 ),
-                0.75,
+                0.1875,
                 palette.primary,
             ));
         }

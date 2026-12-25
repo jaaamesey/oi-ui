@@ -6,8 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 fn show(app: impl FnOnce() + 'static) -> Harness {
     Harness::slow(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         font::ENGLISH,

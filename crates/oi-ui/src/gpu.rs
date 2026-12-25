@@ -30,6 +30,19 @@ struct Quad {
     extra: [f32; 4],
     more: [f32; 4],
 }
+/// Lines thinner than a pixel still show: as the last one before what's after them, which would cover them otherwise. At the very
+/// start of what they're in there's none before, so there it's the first. In real pixels.
+fn thin([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> (f32, f32, f32, f32) {
+    let along = |at: f32, long: f32, start: f32| {
+        if long >= 1.0 {
+            (at, long)
+        } else {
+            (if at == start { at } else { at + long - 1.0 }, 1.0)
+        }
+    };
+    let ((x, w), (y, h)) = (along(x, w, inside[0]), along(y, h, inside[1]));
+    (x, y, w, h)
+}
 /// Where a line at an angle starts so that it ends in the far corner of a box, and how much of it each pixel is.
 fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     let (sin, cos) = libm::sincosf(degrees.to_radians());
@@ -986,11 +999,10 @@ impl Gpu {
                         (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()))
                     };
                     let (w, h) = (right - x, bottom - y);
-                    // A hairline-thin box still shows.
-                    let (w, h) = if rect.w > 0.0 && rect.h > 0.0 {
-                        (w.max(1.0), h.max(1.0))
+                    let (x, y, w, h) = if *blur > 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+                        (x, y, w, h)
                     } else {
-                        (w, h)
+                        thin([x, y, w, h], base.bounds)
                     };
                     let line = if *stroke > 0.0 {
                         libm::roundf(stroke * scale).max(1.0)
@@ -1014,7 +1026,11 @@ impl Gpu {
                 } => {
                     let q = rect.at(c.x, c.y);
                     let (x, y, right, bottom) = (snap(q.x), snap(q.y), snap(q.right()), snap(q.bottom()));
-                    let (w, h) = (right - x, bottom - y);
+                    let (x, y, w, h) = if rect.w <= 0.0 || rect.h <= 0.0 {
+                        (x, y, right - x, bottom - y)
+                    } else {
+                        thin([x, y, right - x, bottom - y], base.bounds)
+                    };
                     let Some((line, row)) = self.line(colors, [x, y, w, h]) else {
                         return false;
                     };
@@ -1078,7 +1094,7 @@ impl Gpu {
                             if !fits {
                                 return;
                             }
-                            let size = g.px * scale;
+                            let size = g.size * scale;
                             // Smooth enough to draw larger than it was made.
                             let made = libm::ceilf(size.min(192.0) / 16.0) * 16.0;
                             let Some(s) = self.glyph(&g, made, (0, 0), Part::Field) else {
@@ -1244,7 +1260,7 @@ impl Gpu {
                         } else {
                             Part::Fill
                         };
-                        let Some(s) = self.glyph(&g, g.px * scale, (sx, sy), part) else {
+                        let Some(s) = self.glyph(&g, g.size * scale, (sx, sy), part) else {
                             fits = false;
                             return;
                         };
@@ -1358,7 +1374,7 @@ impl Spot {
 
 impl Backend for Gpu {
     fn draw(&mut self, frame: &Drawn) {
-        let scale = frame.window.scale;
+        let scale = frame.real_pixels_because("this makes what shaders draw");
         let (width, height) = (
             libm::roundf(frame.window.w * scale).max(1.0) as u32,
             libm::roundf(frame.window.h * scale).max(1.0) as u32,
@@ -1460,7 +1476,7 @@ impl Gpu {
         ops: &mut Vec<Op>,
         anyway: bool,
     ) -> bool {
-        let scale = frame.window.scale;
+        let scale = frame.real_pixels_because("this makes what shaders draw");
         // Device pixels, no further than the edges.
         let pixels = |d: Rect| {
             let (x, y) = (
@@ -1487,7 +1503,7 @@ impl Gpu {
             extra: [0.0; 4],
             more: [0.0; 4],
         });
-        let near = d.grow(1.0);
+        let near = d.grow(0.25);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
             if quads.len() as u32 > *from {
@@ -1772,9 +1788,9 @@ impl Gpu {
                 let r = rect.at(c.x, c.y);
                 behind = self.haze(all, area, [r.x, r.y, r.w, r.h].map(|v| v * scale), blur, scale);
             }
-            // A few pixels more, as a frame's edge is a pixel's.
+            // A bit more, as a frame's edge is a pixel's.
             if let Some((_, since)) = &mut last {
-                since.push(c.bounds.grow(1.0))
+                since.push(c.bounds.grow(0.25))
             }
             if !self.encode(c, scale, &behind, quads) && !anyway {
                 return false;

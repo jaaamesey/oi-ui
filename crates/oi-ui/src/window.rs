@@ -2,16 +2,21 @@
 use crate::{Signal, Str};
 use core::cell::Cell;
 
+/// What a platform's own numbers have to be divided by to be units, which are a quarter of a rem. Every system and browser says
+/// where the mouse is and how large a window is in 16ths of one. That's their business: it ends where their numbers come in.
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
+pub(crate) const FOREIGN: f32 = 4.0;
+
+/// All an app knows of the screen. Not how many real pixels go in a unit: whatever is measured in those is right on one screen and
+/// wrong on the next, so only what draws gets to know, with each frame: see
+/// [`Drawn::real_pixels_because`](crate::stage::Drawn::real_pixels_because).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Window {
-    /// Size in logical pixels. Inside components, `space` is the same thing in units.
+    /// Its size, in units. Inside components, `space` is that of what they're in.
     pub w: f32,
     pub h: f32,
-    /// Device pixels per logical pixel.
-    pub scale: f32,
-    pub ui_scale: f32,
     pub text_scale: f32,
-    /// Notches and system bars: left, top, right, bottom, in logical pixels.
+    /// Notches and system bars: left, top, right, bottom, in units.
     pub safe: [f32; 4],
     pub dark: bool,
     pub reduced_motion: bool,
@@ -28,10 +33,8 @@ pub struct Window {
 impl Default for Window {
     fn default() -> Self {
         Window {
-            w: 800.0,
-            h: 600.0,
-            scale: 1.0,
-            ui_scale: 1.0,
+            w: 200.0,
+            h: 150.0,
             text_scale: 1.0,
             safe: [0.0; 4],
             dark: false,
@@ -44,7 +47,7 @@ impl Default for Window {
     }
 }
 
-local!(static SCALES: Cell<[f32; 3]> = Cell::new([1.0; 3]));
+local!(static TEXT: Cell<f32> = Cell::new(1.0));
 local!(static WINDOW: Cell<Option<Signal<Window>>> = Cell::new(None));
 
 macro_rules! fields {
@@ -60,12 +63,9 @@ impl Live {
         Window::signal()
     }
     fields!(w: f32, h: f32, reduced_motion: bool, touch: bool, ahead: f32);
-    /// Scales apply to everything, so rather than have everything subscribe, a change solves the layout again.
-    pub fn scale() -> f32 {
-        SCALES.with(Cell::get)[0]
-    }
+    /// It applies to all text, so rather than have everything subscribe, a change solves the layout again.
     pub fn text_scale() -> f32 {
-        SCALES.with(Cell::get)[2]
+        TEXT.with(Cell::get)
     }
 }
 
@@ -76,19 +76,10 @@ impl Window {
     pub(crate) fn signal() -> Signal<Window> {
         WINDOW.with(|w| w.get()).expect("oi-ui: no stage running")
     }
-    /// Logical pixels in one default unit: a quarter rem.
-    pub fn unit() -> f32 {
-        4.0 * SCALES.with(Cell::get)[1]
-    }
-    /// `safe` in units, for padding.
-    pub fn insets(&self) -> [f32; 4] {
-        self.safe.map(|v| v / Self::unit())
-    }
-    /// Takes up any new scales.
+    /// Takes up a new scale of text.
     pub(crate) fn rescale() {
         let w = Self::signal().peek();
-        let new = [w.scale, w.ui_scale, w.text_scale];
-        if SCALES.with(|s| s.replace(new)) != new {
+        if TEXT.with(|t| t.replace(w.text_scale)) != w.text_scale {
             crate::reactive::invalidate_layout()
         }
     }

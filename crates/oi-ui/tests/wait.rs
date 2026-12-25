@@ -6,8 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 fn show_slowly(app: impl FnOnce() + 'static) -> Harness {
     Harness::slow(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         font::ENGLISH,
@@ -18,8 +18,8 @@ fn show_slowly(app: impl FnOnce() + 'static) -> Harness {
 fn full(app: impl FnOnce() + 'static) -> Harness {
     Harness::new(
         Window {
-            w: 400.0,
-            h: 300.0,
+            w: 100.0,
+            h: 75.0,
             ..Default::default()
         },
         |_| app(),
@@ -322,7 +322,7 @@ fn what_it_was_can_stay_meanwhile() {
     let mut h = report(of, tail, busy, true);
     frames(&mut h, "line 1");
     let before = h.pixels().2;
-    h.resize(390.0, 300.0);
+    h.resize(97.5, 75.0);
     of.set(6000);
     h.wait(16.0);
     assert!(!*busy.peek(), "nothing flickers for what's done soon");
@@ -552,7 +552,7 @@ fn presses_between_frames_land() {
     // A frame that takes all the time there is.
     h.wait(1000.0);
     let r = h.get("More").rect;
-    let (x, y) = (r.x + 5.0, r.y + 5.0);
+    let (x, y) = (r.x + 1.25, r.y + 1.25);
     for _ in 0..3 {
         h.send(Event::Down {
             id: 1,

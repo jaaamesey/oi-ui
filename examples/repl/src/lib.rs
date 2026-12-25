@@ -135,7 +135,7 @@ ui! {
             }
         })
 
-        <v h=fill bg=background ink=on_surface pt={window.insets()[1]} pb={window.insets()[3]} onSave={save}>
+        <v h=fill bg=background ink=on_surface pt={window.safe[1]} pb={window.safe[3]} onSave={save}>
             <Bar
                 tab
                 source

@@ -7,8 +7,8 @@ fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
     let to = out.clone();
     let h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| to.set(Some(make())),
@@ -109,22 +109,22 @@ fn a_glide_that_is_caught_can_still_be_pulled_past_the_edge() {
     let pad = |h: &mut Harness, dy: f32| {
         h.wait(16.0);
         h.send(Event::Pad {
-            x: 100.0,
-            y: 100.0,
+            x: 25.0,
+            y: 25.0,
             dx: 0.0,
             dy,
         })
     };
     for _ in 0..4 {
-        pad(&mut h, 20.0)
+        pad(&mut h, 5.0)
     }
     h.send(Event::PadUp);
     h.wait(30.0);
     for _ in 0..12 {
-        pad(&mut h, -60.0)
+        pad(&mut h, -15.0)
     }
     let y = h.get("row 0").rect.y;
-    assert!(y > 20.0, "{y}");
+    assert!(y > 5.0, "{y}");
 }
 
 #[test]

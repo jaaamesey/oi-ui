@@ -28,7 +28,7 @@ pub struct Node {
     pub selection: (usize, usize),
     pub field: Option<Field>,
 }
-/// How a text field's text is set, in logical pixels, so a native one can lie exactly over it.
+/// How a text field's text is set, in units, so a native one can lie exactly over it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Field {
     pub size: f32,

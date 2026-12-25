@@ -12,7 +12,7 @@ use crate::{
     semantics::{self, Node},
     stage::{Event, Foreign, Stage},
     text::{self, Full},
-    window::Window,
+    window::{FOREIGN, Window},
 };
 use alloc::{
     boxed::Box,
@@ -27,6 +27,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
 
 struct Host {
+    /// How many pixels the canvas has, and how large the page was told they are.
+    sized: (u32, u32, f32),
     /// Whether the page mirrors everything, or only text fields. That's until someone presses `offer`, which is there for screen readers.
     whole: bool,
     offer: dom::HtmlElement,
@@ -267,11 +269,13 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     mirror.append_child(&moved).unwrap();
 
     let mut stage = Stage::new(measure(Window::default()), app);
+    stage.set_real_pixels(real_pixels());
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {
             whole: false,
+            sized: (0, 0, 0.0),
             offer,
             end,
             offered: false,
@@ -615,6 +619,9 @@ fn zoomed() -> bool {
 }
 
 /// Reads everything the page knows about its surroundings.
+fn real_pixels() -> f32 {
+    window().device_pixel_ratio() as f32 * FOREIGN
+}
 fn measure(old: Window) -> Window {
     let w = window();
     let matches = |q| media(q).is_some_and(|m| m.matches());
@@ -625,7 +632,7 @@ fn measure(old: Window) -> Window {
         .map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
     let touch = matches("(pointer: coarse)");
     let vh = match w.visual_viewport() {
-        Some(_) if touch && zoomed() => old.h,
+        Some(_) if touch && zoomed() => old.h * FOREIGN,
         Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32,
         _ => vh,
     };
@@ -639,11 +646,10 @@ fn measure(old: Window) -> Window {
     };
     let hash = w.location().hash().unwrap_or_default();
     Window {
-        w: vw,
-        h: vh,
-        scale: w.device_pixel_ratio() as f32,
+        w: vw / FOREIGN,
+        h: vh / FOREIGN,
         text_scale: pixels("font-size").unwrap_or(16.0) / 16.0,
-        safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0)),
+        safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0) / FOREIGN),
         dark: matches("(prefers-color-scheme: dark)"),
         reduced_motion: matches("(prefers-reduced-motion: reduce)"),
         touch,
@@ -682,7 +688,13 @@ fn listen() {
         });
     });
     let touch = |e: &dom::PointerEvent| e.pointer_type() == "touch";
-    let at = |e: &dom::PointerEvent| (e.pointer_id(), e.client_x() as f32, e.client_y() as f32);
+    let at = |e: &dom::PointerEvent| {
+        (
+            e.pointer_id(),
+            e.client_x() as f32 / FOREIGN,
+            e.client_y() as f32 / FOREIGN,
+        )
+    };
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
     // While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
@@ -758,7 +770,7 @@ fn listen() {
             if MENU_KEY.with(|k| k.replace(false)) {
                 return e.prevent_default();
             }
-            let (x, y) = (e.client_x() as f32, e.client_y() as f32);
+            let (x, y) = (e.client_x() as f32 / FOREIGN, e.client_y() as f32 / FOREIGN);
             if host(|h| h.stage.has_menu(x, y)) != Some(true) {
                 return;
             }
@@ -808,11 +820,12 @@ fn listen() {
         if !e.ctrl_key() {
             let before = writes();
             let unit = match e.delta_mode() {
-                1 => 16.0,
-                2 => 400.0,
-                _ => 1.0,
+                1 => 4.0,
+                2 => 100.0,
+                _ => 1.0 / FOREIGN,
             };
-            let (x, y, dy) = (e.client_x() as f32, e.client_y() as f32, e.delta_y() as f32 * unit);
+            let (x, y) = (e.client_x() as f32 / FOREIGN, e.client_y() as f32 / FOREIGN);
+            let dy = e.delta_y() as f32 * unit;
             let dx = e.delta_x() as f32 * unit;
             send(Event::Wheel { x, y, dx, dy });
             // Zoomed in, whatever the interface has no use for moves the view.
@@ -977,6 +990,7 @@ fn listen() {
             if new != *h.stage.window.peek() {
                 h.stage.window.set(new)
             }
+            h.stage.set_real_pixels(real_pixels());
         });
         // Draw now, so the canvas never shows a stretched old frame.
         frame(now());
@@ -1240,12 +1254,15 @@ impl Host {
             (config.width, config.height) = (w, h);
             self.canvas.set_width(w);
             self.canvas.set_height(h);
-            let (style, scale) = (self.canvas.style(), self.stage.window.peek().scale);
-            style.set_property("width", &format!("{}px", w as f32 / scale)).unwrap();
-            style
-                .set_property("height", &format!("{}px", h as f32 / scale))
-                .unwrap();
             surface.configure(gpu.device(), config);
+        }
+        // Zooming in the browser changes how large its pixels are, but not how many there are.
+        let zoom = self.stage.real_pixels_because("the canvas is made of them") / FOREIGN;
+        if self.sized != (w, h, zoom) {
+            self.sized = (w, h, zoom);
+            let style = self.canvas.style();
+            style.set_property("width", &format!("{}px", w as f32 / zoom)).unwrap();
+            style.set_property("height", &format!("{}px", h as f32 / zoom)).unwrap()
         }
         use wgpu::CurrentSurfaceTexture::*;
         let texture = match surface.get_current_texture() {
@@ -1279,11 +1296,11 @@ impl Host {
         }
         for f in &now {
             let Some(e) = find(f) else { continue };
-            let (r, c) = (f.rect, f.clip);
+            let (r, c) = (f.rect.times(FOREIGN), f.clip.times(FOREIGN));
             let _ = e.remove_attribute("hidden");
             let _ = e.set_attribute("data-oi-foreign", "");
             e.set_attribute("style", &format!("position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
-                r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r)).unwrap()
+                r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r * FOREIGN)).unwrap()
         }
         self.foreign = now
     }
@@ -1371,7 +1388,7 @@ impl Host {
                     o.rect.h - n.rect.h,
                 ]
                 .iter()
-                .all(|d| d.abs() < 0.05)
+                .all(|d| d.abs() < 0.0125)
             {
                 n.rect = o.rect
             }
@@ -1401,7 +1418,7 @@ impl Host {
     /// Goes along with whatever most of it did, so that scrolling moves one element rather than all of them.
     fn follow(&mut self, now: &[Node]) {
         let mut ways: BTreeMap<(i32, i32), (usize, (f32, f32))> = BTreeMap::new();
-        let near = |s: (f32, f32)| (libm::roundf(s.0 * 8.0) as i32, libm::roundf(s.1 * 8.0) as i32);
+        let near = |s: (f32, f32)| (libm::roundf(s.0 * 32.0) as i32, libm::roundf(s.1 * 32.0) as i32);
         for n in now {
             let Some((_, Some(old))) = self.nodes.get(&n.id) else {
                 continue;
@@ -1415,7 +1432,10 @@ impl Host {
         };
         self.shift = to;
         for (k, v) in [("left", to.0), ("top", to.1)] {
-            self.moved.style().set_property(k, &format!("{v}px")).unwrap()
+            self.moved
+                .style()
+                .set_property(k, &format!("{}px", v * FOREIGN))
+                .unwrap()
         }
     }
 
@@ -1523,14 +1543,15 @@ fn create(n: &Node) -> dom::HtmlElement {
 
 fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     // Phones zoom in on fields with text smaller than 16px, so those have it at 16 and are shrunk as a whole.
-    let shrink = |n: &Node| n.field.as_ref().map_or(1.0, |f| (f.size / 16.0).min(1.0));
+    let shrink = |n: &Node| n.field.as_ref().map_or(1.0, |f| (f.size * FOREIGN / 16.0).min(1.0));
     let k = shrink(n);
+    let r = |n: &Node| n.rect.times(FOREIGN);
     let sides = |n: &Node| {
         [
-            ("left", n.rect.x),
-            ("top", n.rect.y),
-            ("width", n.rect.w / shrink(n)),
-            ("height", n.rect.h / shrink(n)),
+            ("left", r(n).x),
+            ("top", r(n).y),
+            ("width", r(n).w / shrink(n)),
+            ("height", r(n).h / shrink(n)),
         ]
     };
     match old.map(sides) {
@@ -1557,10 +1578,11 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         }
     }
     if let Some(f) = n.field.as_ref().filter(|_| old.is_none_or(|o| o.field != n.field)) {
-        let [left, top, right, bottom] = f.pad.map(|v| v / k);
+        let px = |v: f32| v * FOREIGN / k;
+        let [left, top, right, bottom] = f.pad.map(px);
         // One line sits in the middle by itself.
         let (top, bottom, height) = if f.multiline {
-            (top, bottom, format!("{}px", f.height / k))
+            (top, bottom, format!("{}px", px(f.height)))
         } else {
             (0.0, 0.0, "normal".into())
         };
@@ -1570,7 +1592,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
                 format!(
                     "{} {}px/{height} {}",
                     f.weight,
-                    f.size / k,
+                    px(f.size),
                     match f.font {
                         "" => "oi,sans-serif".into(),
                         "mono" => "oi-mono,oi,monospace".into(),
@@ -1578,7 +1600,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
                     }
                 ),
             ),
-            ("letter-spacing", format!("{}px", f.tracking / k)),
+            ("letter-spacing", format!("{}px", px(f.tracking))),
             ("padding", format!("{top}px {right}px {bottom}px {left}px")),
             ("transform", if k < 1.0 { format!("scale({k})") } else { "none".into() }),
             ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
@@ -1586,7 +1608,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         for (k, v) in all {
             e.style().set_property(k, &v).unwrap()
         }
-        e.set_scroll_left(libm::roundf(f.shift / k) as i32);
+        e.set_scroll_left(libm::roundf(px(f.shift)) as i32);
     }
     let said = |on: Option<bool>, was: fn(&Node) -> Option<bool>, name: &str| {
         if let Some(v) = on.filter(|_| old.is_none_or(|o| was(o) != on)) {

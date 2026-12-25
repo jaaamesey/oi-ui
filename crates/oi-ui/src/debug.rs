@@ -8,20 +8,25 @@ use crate::{
 use alloc::{format, rc::Rc, string::String};
 use core::fmt::Write;
 
+/// To a hundredth of a unit, which is finer than any screen.
+fn short(v: f32) -> f32 {
+    libm::roundf(v * 100.0) / 100.0
+}
+
 /// The element tree: id, kind, absolute position, size, and what it says.
 pub fn tree(stage: &Stage) -> String {
     fn go(stage: &Stage, el: &Rc<El>, depth: usize, out: &mut String) {
         let r = stage.locate(el);
         let _ = write!(
             out,
-            "{:depth$}#{} {:?} {:.0},{:.0} {:.0}x{:.0}",
+            "{:depth$}#{} {:?} {},{} {}x{}",
             "",
             el.id,
             el.kind,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
+            short(r.x),
+            short(r.y),
+            short(r.w),
+            short(r.h),
             depth = depth * 2
         );
         if let Some(l) = el.style.label() {
@@ -58,8 +63,14 @@ pub fn semantics(stage: &Stage) -> String {
     for n in crate::semantics::semantics(stage) {
         let _ = write!(
             out,
-            "#{} {:?} {:?} at {:.0},{:.0} {:.0}x{:.0}",
-            n.id, n.role, &*n.label, n.rect.x, n.rect.y, n.rect.w, n.rect.h
+            "#{} {:?} {:?} at {},{} {}x{}",
+            n.id,
+            n.role,
+            &*n.label,
+            short(n.rect.x),
+            short(n.rect.y),
+            short(n.rect.w),
+            short(n.rect.h)
         );
         if let Some(v) = n.value {
             let _ = write!(out, " value={v:?} selection={:?}", n.selection);

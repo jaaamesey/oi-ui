@@ -24,8 +24,8 @@ fn it_lies_where_it_is_pinned() {
     let to = out.clone();
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -35,20 +35,20 @@ fn it_lies_where_it_is_pinned() {
         },
     );
     let all = h.get("box").rect;
-    assert_eq!((all.w, all.h), (240.0, 128.0));
+    assert_eq!((all.w, all.h), (60.0, 32.0));
     let at = |h: &Harness, name: &str| {
         let r = h.get(name).rect;
         [r.x - all.x, r.y - all.y, r.w, r.h]
     };
     for (name, want) in [
-        ("all", [0.0, 0.0, 240.0, 128.0]),
-        ("a", [20.0, 20.0, 200.0, 40.0]),
-        ("b", [20.0, 68.0, 200.0, 40.0]),
-        ("start", [0.0, 0.0, 16.0, 16.0]),
-        ("corner", [224.0, 0.0, 16.0, 24.0]),
-        ("middle", [104.0, 60.0, 40.0, 8.0]),
-        ("bar", [0.0, 116.0, 240.0, 12.0]),
-        ("fits", [106.0, 96.0, 28.0, 32.0]),
+        ("all", [0.0, 0.0, 60.0, 32.0]),
+        ("a", [5.0, 5.0, 50.0, 10.0]),
+        ("b", [5.0, 17.0, 50.0, 10.0]),
+        ("start", [0.0, 0.0, 4.0, 4.0]),
+        ("corner", [56.0, 0.0, 4.0, 6.0]),
+        ("middle", [26.0, 15.0, 10.0, 2.0]),
+        ("bar", [0.0, 29.0, 60.0, 3.0]),
+        ("fits", [26.5, 24.0, 7.0, 8.0]),
     ] {
         assert_eq!(at(&h, name), want, "{name}")
     }

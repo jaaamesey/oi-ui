@@ -13,7 +13,7 @@ use crate::{
     paint::*,
     reactive::*,
     theme::Motions,
-    window::{Live, Window},
+    window::Live,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -142,7 +142,7 @@ impl Lerp for Pose {
     }
 }
 
-/// Where a posed picture goes: `m` turns and scales, `to` moves, and `far` is how much further away it gets. All in pixels, from the
+/// Where a posed picture goes: `m` turns and scales, `to` moves, and `far` is how much further away it gets. All in units, from the
 /// window's corner.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Form {
@@ -154,9 +154,8 @@ pub struct Form {
 }
 impl Form {
     fn new(p: &Pose, r: Rect) -> Self {
-        let unit = Window::unit();
         let o = (r.x + r.w * p.origin.0, r.y + r.h * p.origin.1);
-        let by = (p.shift.0 * unit + p.slide.0 * r.w, p.shift.1 * unit + p.slide.1 * r.h);
+        let by = (p.shift.0 + p.slide.0 * r.w, p.shift.1 + p.slide.1 * r.h);
         let turn = |t: f32| libm::sincosf(t * core::f32::consts::TAU);
         let ((s, c), (sa, ca), (sb, cb)) = (turn(p.turn), turn(p.tilt.0), turn(p.tilt.1));
         // Turned flat first, then around the upright axis, then the level one.
@@ -164,7 +163,7 @@ impl Form {
         let row = |a: f32, b: f32| [x[0] * a + y[0] * b, x[1] * a + y[1] * b];
         let (mx, my, mz) = (row(ca, 0.0), row(sa * sb, cb), row(-sa * cb, sb));
         // As if seen from a few times its size away.
-        let d = r.w.max(r.h).max(1.0) * 2.5;
+        let d = r.w.max(r.h).max(0.25) * 2.5;
         let far = [-mz[0] / d, -mz[1] / d];
         // For points from the window's corner, rather than what it turns around.
         let w = 1.0 - (far[0] * o.0 + far[1] * o.1);
@@ -336,17 +335,15 @@ impl Area {
         }
     }
     fn of(r: Rect) -> Self {
-        let u = Window::unit();
         Area {
-            x: r.x / u,
-            y: r.y / u,
-            w: r.w / u,
-            h: r.h / u,
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
         }
     }
     fn rect(self) -> Rect {
-        let u = Window::unit();
-        Rect::new(self.x * u, self.y * u, self.w * u, self.h * u)
+        Rect::new(self.x, self.y, self.w, self.h)
     }
 }
 type Path = Rc<dyn Fn(Area, Area, Num) -> Area>;
@@ -818,10 +815,10 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
 
 /// Draws something posed: apart from the rest if it has to be, which goes where the pose says.
 fn posed(id: u32, mut w: Walk, rect: Rect, pose: &Pose, draw: impl FnOnce(Walk)) {
-    let (u, from) = (Window::unit(), w.out.cmds.len());
+    let from = w.out.cmds.len();
     let (dx, dy) = (
-        (pose.shift.0 * u + pose.slide.0 * rect.w) as f64,
-        (pose.shift.1 * u + pose.slide.1 * rect.h) as f64,
+        (pose.shift.0 + pose.slide.0 * rect.w) as f64,
+        (pose.shift.1 + pose.slide.1 * rect.h) as f64,
     );
     let opacity = pose.opacity.clamp(0.0, 1.0);
     if *pose
@@ -877,7 +874,7 @@ fn posed(id: u32, mut w: Walk, rect: Rect, pose: &Pose, draw: impl FnOnce(Walk))
         }
         return close(id, w, from, STILL, opacity, 0.0);
     }
-    formed(id, w, Form::new(pose, rect), opacity, pose.blur.max(0.0) * u, draw)
+    formed(id, w, Form::new(pose, rect), opacity, pose.blur.max(0.0), draw)
 }
 /// Something was put in or taken out ahead of what these have drawn.
 fn shift(out: &mut Draft, from: usize, by: isize) {
@@ -1063,8 +1060,8 @@ fn alike(a: &[Cmd], b: &[Cmd], (dx, dy): (f32, f32)) -> bool {
                 && a.layer.is_none()
                 && b.layer.is_none()
                 && a.opacity == b.opacity
-                && (a.x + dx - b.x).abs() < 0.01
-                && (a.y + dy - b.y).abs() < 0.01
+                && (a.x + dx - b.x).abs() < 0.0025
+                && (a.y + dy - b.y).abs() < 0.0025
         })
 }
 
@@ -1073,8 +1070,8 @@ fn split(p: &Picture) -> (Option<&Cmd>, &[Cmd]) {
     let own = p.cmds.first().filter(|c| {
         !p.text
             && c.layer.is_none()
-            && (c.x - p.rect.x).abs() < 0.01
-            && (c.y - p.rect.y).abs() < 0.01
+            && (c.x - p.rect.x).abs() < 0.0025
+            && (c.y - p.rect.y).abs() < 0.0025
             && c.items.iter().all(Item::spans)
     });
     (own, &p.cmds[own.is_some() as usize..])
@@ -1123,16 +1120,16 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
             return;
         }
         let mut k = if p.text {
-            at.h / p.rect.h.max(1.0)
+            at.h / p.rect.h.max(0.25)
         } else {
-            at.w / p.rect.w.max(1.0)
+            at.w / p.rect.w.max(0.25)
         };
         let mut across = k;
         // The same words in another style don't end up quite as wide, which would show as two of them.
         if p.text
             && let (Some(a), Some(b)) = (wide(from), wide(to))
         {
-            let by = (a + (b - a) * t) / wide(p).unwrap_or(a).max(1.0);
+            let by = (a + (b - a) * t) / wide(p).unwrap_or(a).max(0.25);
             if (0.8..1.25).contains(&(by / k)) {
                 across = by
             }
@@ -1208,7 +1205,7 @@ fn boxed(id: u32, items: Vec<Item>, at: Rect, w: &Walk, opacity: f32) -> Cmd {
     let whole = items
         .iter()
         .find_map(Item::behind)
-        .map(|(r, blur)| r.at(at.x, at.y).grow(blur.most() * REACH + 1.0));
+        .map(|(r, blur)| r.at(at.x, at.y).grow(blur.most() * REACH + 0.25));
     Cmd {
         id,
         items: Rc::new(items),

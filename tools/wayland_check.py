@@ -31,8 +31,8 @@ def run(Desktop, shots):
             d.scale = scale; d.output(); d.move(5, 5)
             size, alone = (round(800 * scale), round(700 * scale)), pathlib.Path(os.environ["OI_DESKTOP"]) / "alone.png"
             d.until(lambda: d.image().size == size, "the screen changes")
-            args = ["type Buy milk", "key Enter", "type Walk the dog", "key Enter", "type Water plants", "key Enter", "click Checkbox:Walk the dog", "move 5 5", "wait 1000", f"shot {alone}"]
-            subprocess.run([agent, f"800x700@{scale}", *args], check=True, stdout=subprocess.DEVNULL)
+            args = ["type Buy milk", "key Enter", "type Walk the dog", "key Enter", "type Water plants", "key Enter", "click Checkbox:Walk the dog", "move 1.25 1.25", "wait 1000", f"shot {alone}"]
+            subprocess.run([agent, f"200x175@{scale * 4}", *args], check=True, stdout=subprocess.DEVNULL)
 
             def same():
                 off = ImageChops.difference(d.image(), Image.open(alone).convert("RGB")).convert("L").point(lambda v: 255 if v > 3 else 0)

@@ -406,7 +406,7 @@ pub struct TextStyle {
     pub width: f32,
     /// How many degrees they lean. A font that can't is slanted.
     pub slant: f32,
-    /// The size to draw them for, in pixels, where a font has shapes for more than one. 0 is the size they are.
+    /// The size to draw them for, in units like `size`, where a font has shapes for more than one. 0 is the size they are.
     pub optical: f32,
     /// OpenType features: `"tnum ss01 cv05=2 -liga"`.
     pub features: &'static str,

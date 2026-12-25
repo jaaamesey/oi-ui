@@ -40,8 +40,8 @@ fn at(h: &Harness) -> f32 {
 fn starts_when_asked_however_long_it_was_still() {
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Window::default()
         },
         |_| oi_ui::__component(Moving::props()),
@@ -62,8 +62,8 @@ fn starts_when_asked_however_long_it_was_still() {
 fn hooks_work_where_theyre_used() {
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 600.0,
+            w: 100.0,
+            h: 150.0,
             ..Window::default()
         },
         |_| oi_ui::__component(Inline::props()),
@@ -103,8 +103,8 @@ mod own {
     fn a_function_of_the_same_name_is_left_alone() {
         let h = Harness::new(
             Window {
-                w: 400.0,
-                h: 400.0,
+                w: 100.0,
+                h: 100.0,
                 ..Window::default()
             },
             |_| oi_ui::__component(Curve::props()),
@@ -138,8 +138,8 @@ mod shapes {
         let m = m.into();
         Harness::new(
             Window {
-                w: 400.0,
-                h: 400.0,
+                w: 100.0,
+                h: 100.0,
                 ..Window::default()
             },
             |_| oi_ui::__component(Mover::props().motion(m)),
@@ -222,8 +222,8 @@ ui! {
 fn things_go_between_two_values() {
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         |_| oi_ui::element::component(Ways::props().on(Signal::new(false))),
@@ -232,14 +232,14 @@ fn things_go_between_two_values() {
         let r = h.get(n).rect;
         (r.w, r.h)
     };
-    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((40.0, 8.0), 80.0));
-    assert_eq!((size(&h, "short").0, size(&h, "not").0), (40.0, 72.0));
+    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((10.0, 2.0), 20.0));
+    assert_eq!((size(&h, "short").0, size(&h, "not").0), (10.0, 18.0));
     h.click("box");
     h.wait(50.0);
-    assert!((41.0..119.0).contains(&size(&h, "short").0));
+    assert!((10.25..29.75).contains(&size(&h, "short").0));
     h.wait(1000.0);
-    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((80.0, 14.0), 240.0));
-    assert_eq!((size(&h, "short").0, size(&h, "not").0), (120.0, 40.0));
+    assert_eq!((size(&h, "box"), size(&h, "whole").0), ((20.0, 3.5), 60.0));
+    assert_eq!((size(&h, "short").0, size(&h, "not").0), (30.0, 10.0));
     assert_eq!(0.5.between(6, 2), Num(4.0));
     assert_eq!(Num(1.5).between(0, 10), Num(15.0));
 }

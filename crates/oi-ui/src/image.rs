@@ -8,7 +8,6 @@ use crate::{
     animate::clocks,
     element::Num,
     paint::{Cmd, Item, Rect},
-    window::Window,
 };
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::cell::RefCell;
@@ -54,9 +53,7 @@ pub enum Fit {
     Contain,
     /// Whole and all over it, out of shape.
     Stretch,
-    /// Over and over, from the top left, as large as it is by itself.
-    Tile,
-    /// The same, but this wide each.
+    /// Over and over, from the top left, this wide each.
     Tiled(f32),
     /// As high as the box, and over and over sideways.
     TileX,
@@ -72,33 +69,33 @@ impl Fit {
     /// Which ways it repeats.
     pub(crate) fn repeats(self) -> [bool; 2] {
         [
-            matches!(self, Fit::Tile | Fit::Tiled(_) | Fit::TileX),
-            matches!(self, Fit::Tile | Fit::Tiled(_) | Fit::TileY),
+            matches!(self, Fit::Tiled(_) | Fit::TileX),
+            matches!(self, Fit::Tiled(_) | Fit::TileY),
         ]
     }
-    /// How large a picture is by itself.
-    pub(crate) fn own(self, (w, h): (f32, f32)) -> (f32, f32) {
-        if let Fit::Tiled(to) = self
+    /// How large one of it is. Pictures have a shape, but no size of their own: unless this says so, any will do.
+    pub(crate) fn one(self, aspect: f32) -> (f32, f32) {
+        let w = if let Fit::Tiled(to) = self
             && to > 0.0
         {
-            let to = to * Window::unit();
-            (to, h * to / w)
+            to
         } else {
-            (w, h)
-        }
+            aspect
+        };
+        (w, w / aspect)
     }
     /// Where in a box it goes, and which part of it shows there: more than all of it where it repeats.
-    pub(crate) fn lay(self, own: (f32, f32), w: f32, h: f32) -> (Rect, Rect) {
-        let (across, down) = (w / own.0, h / own.1);
+    pub(crate) fn lay(self, one: (f32, f32), w: f32, h: f32) -> (Rect, Rect) {
+        let (across, down) = (w / one.0, h / one.1);
         let (kx, ky) = match self {
             Fit::Cover => (across.max(down), across.max(down)),
             Fit::Contain => (across.min(down), across.min(down)),
             Fit::Stretch => (across, down),
-            Fit::Tile | Fit::Tiled(_) => (1.0, 1.0),
+            Fit::Tiled(_) => (1.0, 1.0),
             Fit::TileX => (down, down),
             Fit::TileY => (across, across),
         };
-        let (fw, fh) = ((own.0 * kx).max(1e-3), (own.1 * ky).max(1e-3));
+        let (fw, fh) = ((one.0 * kx).max(1e-3), (one.1 * ky).max(1e-3));
         match self {
             Fit::Contain => (
                 Rect::new((w - fw) / 2.0, (h - fh) / 2.0, fw, fh),
@@ -132,7 +129,7 @@ pub struct Want {
     pub src: Src,
     pub room: (f32, f32),
 }
-/// The answer. `natural` is the size it says it is, in logical pixels.
+/// The answer. `natural` is how many pixels it has of its own, which only says how good it can look.
 pub struct Got {
     pub natural: (f32, f32),
     pub vector: bool,
@@ -183,6 +180,8 @@ struct Library {
     queue: Vec<Want>,
     frame: u32,
     made: u32,
+    /// How many real pixels go in a unit. Only here, so that each picture is made with as many of its own as will show.
+    scale: f32,
 }
 
 impl Entry {
@@ -204,17 +203,21 @@ fn library<R>(f: impl FnOnce(&mut Library) -> R) -> R {
 pub(crate) fn forget() {
     library(|l| *l = Library::default())
 }
+pub(crate) fn rescale(real_pixels: f32) {
+    library(|l| l.scale = real_pixels)
+}
 
-/// What an element knows of its picture. `natural` is `None` until it's here, and if it can't be had.
+/// What an element knows of its picture: how much wider it is than high, but not how many pixels it has, which mustn't matter to
+/// any layout. `aspect` is `None` until it's here, and if it can't be had.
 #[derive(Clone, Copy)]
 pub(crate) struct Known {
     pub ix: usize,
-    pub natural: Option<(f32, f32)>,
+    pub aspect: Option<f32>,
     pub version: u32,
     pub pending: bool,
 }
 
-/// Looks a picture up, asking for it the first time. Tracked.
+/// Looks a picture up, asking for it the first time, for so much room in units. Tracked.
 pub(crate) fn get(src: &Src, room: (f32, f32)) -> Known {
     clocks().images.it();
     library(|l| {
@@ -223,14 +226,14 @@ pub(crate) fn get(src: &Src, room: (f32, f32)) -> Known {
             l.queue.push(Want {
                 ix: l.all.len() - 1,
                 src: src.clone(),
-                room,
+                room: (room.0 * l.scale, room.1 * l.scale),
             });
             l.all.len() - 1
         });
         let e = &l.all[ix];
         Known {
             ix,
-            natural: e.natural,
+            aspect: e.natural.filter(|n| n.0 > 0.0 && n.1 > 0.0).map(|n| n.0 / n.1),
             version: e.version,
             pending: e.natural.is_none() && !e.failed,
         }
@@ -243,7 +246,7 @@ pub(crate) fn room(rect: &Rect, crop: &Rect, scale: f32) -> (f32, f32) {
 }
 
 /// Goes through the pictures in a frame, asking for any that aren't here at the size they show at.
-pub(crate) fn seen(cmds: &[Cmd], scale: f32) {
+pub(crate) fn seen(cmds: &[Cmd]) {
     library(|l| {
         if l.all.is_empty() {
             return;
@@ -254,7 +257,7 @@ pub(crate) fn seen(cmds: &[Cmd], scale: f32) {
             let Item::Image { ix, rect, crop, .. } = item else {
                 continue;
             };
-            let (e, room) = (&mut l.all[*ix], room(rect, crop, scale));
+            let (e, room) = (&mut l.all[*ix], room(rect, crop, l.scale));
             let Some(natural) = e.natural else { continue };
             let best = e.best(room);
             if let Some(b) = best {
@@ -309,13 +312,13 @@ pub(crate) fn seen(cmds: &[Cmd], scale: f32) {
     })
 }
 
-/// What to fetch or make, once each.
-pub fn wanted() -> Vec<Want> {
+/// What to fetch or make, once each. Not public, as it says how many real pixels that takes.
+pub(crate) fn wanted() -> Vec<Want> {
     library(|l| core::mem::take(&mut l.queue))
 }
 
 /// Hands over what was asked for, or `None` if it can't be had.
-pub fn deliver(ix: usize, got: Option<Got>) {
+pub(crate) fn deliver(ix: usize, got: Option<Got>) {
     if got.is_none() {
         let name = library(|l| {
             l.known.iter().find(|(_, i)| **i == ix).map(|(s, _)| match s {
@@ -366,7 +369,8 @@ pub(crate) fn held() -> alloc::collections::BTreeSet<u32> {
 }
 
 /// For agents and tests.
-pub fn describe() -> String {
+#[cfg(any(target_family = "wasm", feature = "headless"))]
+pub(crate) fn describe() -> String {
     library(|l| {
         let (here, coming) = (
             l.all.iter().map(|e| e.prints.len()).sum::<usize>(),

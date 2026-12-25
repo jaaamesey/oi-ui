@@ -1317,7 +1317,7 @@ impl<T: 'static> Signal<T> {
         Self::from_id(rt(|r| r.create(name, None, compute)))
     }
 
-    /// A derived signal that turns pixels into units.
+    /// A derived signal that goes by how things are laid out.
     pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self
     where
         T: PartialEq,
@@ -1329,7 +1329,7 @@ impl<T: 'static> Signal<T> {
         rt(|r| r.node(self.id).steady = true);
         self
     }
-    /// Solved again whenever what a unit is worth changes.
+    /// Solved again whenever how large text or a pixel is changes.
     pub(crate) fn rescaled(self) -> Self {
         rt(|r| r.node(self.id).scaled = true);
         self

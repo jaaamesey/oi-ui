@@ -163,7 +163,9 @@ pub struct Stage {
     shown: Rc<paint::Frame>,
     /** What it has of `looks`. */
     styled: Rc<Vec<paint::Look>>,
-    last_size: (f32, f32, f32),
+    /// How many real pixels go in a unit.
+    scale: f32,
+    last_size: Option<(f32, f32, f32)>,
     now: f64,
     focus: Option<Rc<El>>,
     /// What had it last, from where Tab goes on. And the field and caret that were last scrolled to.
@@ -205,6 +207,18 @@ pub struct Drawn {
     pub frame: Rc<paint::Frame>,
     pub damage: Vec<Rect>,
     pub window: Window,
+    /// Not public, so that an app can't make one of these to find out.
+    pub(crate) scale: f32,
+}
+impl Drawn {
+    /// How many of the screen's own pixels go in a unit, for what draws them, which is all that ever needs it. To be treated like an
+    /// `unsafe` block: it says why, and what comes out goes no further than it must.
+    ///
+    /// Lines thinner than a pixel are drawn as thick as one: the last before where they end, or the first of what they're in.
+    pub fn real_pixels_because(&self, why: &'static str) -> f32 {
+        debug_assert!(!why.is_empty(), "say why");
+        self.scale
+    }
 }
 
 impl Stage {
@@ -236,6 +250,7 @@ impl Stage {
                 images: Signal::new(0),
             });
             crate::image::forget();
+            crate::image::rescale(SCALE);
             crate::task::forget();
             crate::slow::forget();
             let root = Scope::new().run(|| {
@@ -267,7 +282,8 @@ impl Stage {
                 styled: Rc::default(),
                 root,
                 shown: Rc::default(),
-                last_size: (0.0, 0.0, 0.0),
+                last_size: None,
+                scale: SCALE,
                 now: 0.0,
                 focus: None,
                 left: None,
@@ -286,6 +302,17 @@ impl Stage {
                 rolled: None,
             }
         })
+    }
+    /// For hosts to say how many of the screen's own pixels go in a unit. The app never gets to know.
+    pub fn set_real_pixels(&mut self, per_unit: f32) {
+        self.scale = per_unit;
+        crate::image::rescale(per_unit)
+    }
+    /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
+    #[cfg(any(target_family = "wasm", target_os = "linux"))]
+    pub(crate) fn real_pixels_because(&self, why: &'static str) -> f32 {
+        debug_assert!(!why.is_empty(), "say why");
+        self.scale
     }
     /// What was drawn last, whether or not that's out of date. Asking works nothing out.
     #[cfg(feature = "headless")]
@@ -316,6 +343,7 @@ impl Stage {
     pub fn is_dirty(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
+            || self.last_size.is_some_and(|s| s.2 != self.scale)
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
@@ -367,7 +395,7 @@ impl Stage {
     }
     /// Forgets what's on screen, so the next frame draws all of it.
     pub fn redraw(&mut self) {
-        self.last_size = (0.0, 0.0, 0.0)
+        self.last_size = None
     }
     /// Focus goes to something that isn't ours. It comes back in at the first thing, or at the last.
     #[cfg(target_family = "wasm")]
@@ -449,9 +477,9 @@ impl Stage {
         self.turn();
         let size = {
             let w = self.window.peek();
-            (w.w, w.h, w.scale)
+            (w.w, w.h, self.scale)
         };
-        if size != self.last_size
+        if Some(size) != self.last_size
             && let Some(f) = &self.focus
         {
             // A keyboard may have opened over it.
@@ -462,7 +490,7 @@ impl Stage {
         let (laid, looks) = (self.frame.peek(), self.looks.peek());
         let window = (*self.window.peek()).clone();
         let screen = Rect::new(0.0, 0.0, window.w, window.h);
-        if size == self.last_size && Rc::ptr_eq(&self.styled, &looks) {
+        if Some(size) == self.last_size && Rc::ptr_eq(&self.styled, &looks) {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
@@ -472,20 +500,21 @@ impl Stage {
         } else {
             let mut new = Rc::new(laid.first());
             new.restyle(&looks, screen);
-            if size == self.last_size {
+            if Some(size) == self.last_size {
                 damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
             }
             self.shown = new
         }
-        if size != self.last_size {
+        if Some(size) != self.last_size {
             damage = alloc::vec![screen]
         }
-        crate::image::seen(&self.shown.cmds, window.scale);
-        (self.last_size, self.styled) = (size, looks);
+        crate::image::seen(&self.shown.cmds);
+        (self.last_size, self.styled) = (Some(size), looks);
         (!damage.is_empty()).then(|| Drawn {
             frame: self.shown.clone(),
             damage,
             window,
+            scale: self.scale,
         })
     }
 
@@ -1020,7 +1049,7 @@ impl Stage {
                 {
                     let p = self.press.as_mut().unwrap();
                     let (dx, dy) = ((x - p.x).abs(), (y - p.y).abs());
-                    if !d.moved && dx.max(dy) > if touch { 8.0 } else { 3.0 } {
+                    if !d.moved && dx.max(dy) > if touch { STRAY } else { 0.75 } {
                         // A finger going the other way means something else.
                         if touch && d.axis.is_some_and(|a| (a == Axis::X) != (dx > dy)) {
                             return self.handle(Event::Move { id, x, y, touch });
@@ -1039,7 +1068,7 @@ impl Stage {
                     return;
                 };
                 let by = (x - p.last.0, y - p.last.1);
-                self.strayed |= p.touch && (x - p.x).abs().max((y - p.y).abs()) > 8.0;
+                self.strayed |= p.touch && (x - p.x).abs().max((y - p.y).abs()) > STRAY;
                 if let Some(b) = p.bar.as_ref().filter(|b| b.held) {
                     if let Some(f) = &mut self.fling {
                         f.drag_bar(b.axis, if b.axis == Axis::X { by.0 } else { by.1 }, touch, now)
@@ -1049,7 +1078,7 @@ impl Stage {
                 }
                 if p.held {
                     // With a menu that opened under it, it can go straight on to what it wants there.
-                    if (x - p.x).abs().max((y - p.y).abs()) > 8.0 {
+                    if (x - p.x).abs().max((y - p.y).abs()) > STRAY {
                         let path = self.path_at(x, y);
                         if path.last().is_some_and(|e| e.layer) {
                             self.hover(path)
@@ -1064,7 +1093,7 @@ impl Stage {
                 let el = |pulls: bool| {
                     [main, main.other()]
                         .into_iter()
-                        .filter(|a| *a == main || !pulls && across.min((y - p.y).abs()) > 8.0)
+                        .filter(|a| *a == main || !pulls && across.min((y - p.y).abs()) > STRAY)
                         .find_map(|a| p.path.iter().find(|e| scroll::max(e, a) > 0.0))
                 };
                 let pull = || {
@@ -1079,7 +1108,7 @@ impl Stage {
                 };
                 if p.touch
                     && !p.scrolling
-                    && across.max((y - p.y).abs()) > 8.0
+                    && across.max((y - p.y).abs()) > STRAY
                     && let pull = pull()
                     && let el = el(pull.is_some()).cloned()
                     && (el.is_some() || pull.is_some())
@@ -1151,7 +1180,7 @@ impl Stage {
                     return;
                 }
                 let path = self.path_at(x, y);
-                if p.held && (p.x - x).abs().max((p.y - y).abs()) > 8.0 {
+                if p.held && (p.x - x).abs().max((p.y - y).abs()) > STRAY {
                     let on = path
                         .iter()
                         .find(|e| is_target(e))
@@ -1299,7 +1328,7 @@ impl Stage {
 
     /// Has whatever wants to know of it take its part of a finger's movement, and returns the rest.
     fn pulled(&mut self, by: f32, done: bool) -> f32 {
-        let (now, unit) = (self.now, Window::unit());
+        let now = self.now;
         let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else {
             return by;
         };
@@ -1318,14 +1347,14 @@ impl Stage {
             .filter(|f| scroll::is_in(&f.el, &p.el))
             .map_or(0.0, |f| untrack(|| scroll::room(&f.el, p.axis, by < 0.0))) as f32;
         let pull = Pull {
-            by: Num(by / unit),
-            speed: Num(speed / unit),
-            room: Num(room / unit),
+            by: Num(by),
+            speed: Num(speed),
+            room: Num(room),
             done,
             taken: Rc::default(),
         };
         p.on.call_with(pull.clone());
-        let taken = pull.taken.get() * unit;
+        let taken = pull.taken.get();
         if done
             && taken != 0.0
             && let Some(f) = &mut self.fling
@@ -1355,8 +1384,8 @@ impl Stage {
         self.menu(&el, at, true)
     }
     fn menu(&self, el: &Rc<El>, (x, y): (f32, f32), touch: bool) {
-        let (r, unit) = (self.locate(el), Window::unit());
-        let n = |v: f32| Num(v / unit);
+        let r = self.locate(el);
+        let n = Num;
         if let Some(f) = el.style.on_menu() {
             f.call_with(Spot {
                 x: n(x - r.x),
@@ -1373,11 +1402,11 @@ impl Stage {
     }
 
     fn dragged(&self, d: &Dragging, done: bool) {
-        let (r, unit) = (self.locate(&d.el), Window::unit());
+        let r = self.locate(&d.el);
         let (Some(first), Some(last)) = (d.trail.first(), d.trail.last()) else {
             return;
         };
-        let n = |v: f32| Num(v / unit);
+        let n = Num;
         let speed = |v: f32| {
             if last.0 - first.0 > 1.0 {
                 n(v / (last.0 - first.0) as f32 * 1000.0)
@@ -1403,7 +1432,7 @@ impl Stage {
 
     /// Whether a click is the second of two.
     fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool {
-        first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < 8.0
+        first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
     }
 
     fn lift_pad(&mut self) {
@@ -1495,10 +1524,10 @@ impl Stage {
         let Some(f) = self.focus.clone() else {
             let page = self.window.peek().h as f64 * 0.9;
             let by = match key {
-                "ArrowDown" => [0.0, 40.0],
-                "ArrowUp" => [0.0, -40.0],
-                "ArrowRight" => [40.0, 0.0],
-                "ArrowLeft" => [-40.0, 0.0],
+                "ArrowDown" => [0.0, 10.0],
+                "ArrowUp" => [0.0, -10.0],
+                "ArrowRight" => [10.0, 0.0],
+                "ArrowLeft" => [-10.0, 0.0],
                 "PageDown" | " " => [0.0, page],
                 "PageUp" => [0.0, -page],
                 _ => return,
@@ -1699,6 +1728,10 @@ fn focused(e: &El, v: bool) {
     }
 }
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
+/// How far a finger can wander and still have stayed where it is.
+const STRAY: f32 = 2.0;
+/// How many real pixels go in a unit, until a host says.
+const SCALE: f32 = 4.0;
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
 impl Press {
@@ -1709,7 +1742,7 @@ impl Press {
             && !self.scrolling
             && self.bar.is_none()
             && self.drag.as_ref().is_none_or(|d| !d.moved)
-            && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= 8.0
+            && (self.last.0 - self.x).abs().max((self.last.1 - self.y).abs()) <= STRAY
             && self
                 .path
                 .iter()

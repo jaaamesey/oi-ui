@@ -90,11 +90,12 @@ fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
 }
 fn window() -> Window {
     Window {
-        w: 400.0,
-        h: 400.0,
+        w: 100.0,
+        h: 100.0,
         ..Default::default()
     }
 }
+/// The colour of one of the real pixels, of which there are 4 to a unit.
 fn at(h: &mut Harness, x: u32, y: u32) -> [u8; 3] {
     let (w, _, p) = h.pixels();
     let i = ((y * w + x) * 4) as usize;
@@ -117,14 +118,14 @@ fn what_is_gone_still_fades() {
     });
     // Nothing plays as the app opens.
     is(&mut h, 20, 20, [255, 0, 0]);
-    h.click_at(300.0, 300.0);
+    h.click_at(75.0, 75.0);
     is(&mut h, 20, 20, [255, 0, 0]);
     h.wait(50.0);
     is(&mut h, 20, 20, [128, 0, 0]);
     h.wait(60.0);
     is(&mut h, 20, 20, [0, 0, 0]);
     // And back, from nothing.
-    h.click_at(300.0, 300.0);
+    h.click_at(75.0, 75.0);
     is(&mut h, 20, 20, [0, 0, 0]);
     h.wait(50.0);
     is(&mut h, 20, 20, [128, 0, 0]);
@@ -141,7 +142,7 @@ fn what_has_the_same_name_turns_into_the_other() {
     is(&mut h, 40, 240, [255, 0, 0]);
     h.click("small");
     // It's all there already as far as pressing goes, and looks as it did.
-    assert_eq!(h.get("big").rect.w, 320.0);
+    assert_eq!(h.get("big").rect.w, 80.0);
     is(&mut h, 40, 240, [255, 0, 0]);
     is(&mut h, 40, 100, [0, 0, 0]);
     h.wait(50.0);
@@ -168,7 +169,7 @@ fn a_finger_can_take_it_there_and_back() {
         oi_ui::element::component(Pages::props().page(p).t(t).keep(true));
         (p, t)
     });
-    h.click_at(10.0, 10.0);
+    h.click_at(2.5, 2.5);
     assert!(h.find("1 times").is_some());
     oi_ui::reactive::batch(|| {
         page.set(1);
@@ -264,29 +265,29 @@ fn rows_only_arrive_when_they_are_new() {
         i
     });
     h.send(oi_ui::stage::Event::Wheel {
-        x: 200.0,
-        y: 200.0,
+        x: 50.0,
+        y: 50.0,
         dx: 0.0,
-        dy: 5000.0,
+        dy: 1250.0,
     });
     h.wait(17.0);
     is(&mut h, 200, 200, [255, 0, 0]);
     assert!(!h.stage.is_dirty() || at(&mut h, 200, 200) == [255, 0, 0]);
     items.set((-1..500).collect());
     h.send(oi_ui::stage::Event::Wheel {
-        x: 200.0,
-        y: 200.0,
+        x: 50.0,
+        y: 50.0,
         dx: 0.0,
-        dy: -50000.0,
+        dy: -12500.0,
     });
     h.wait(17.0);
     is(&mut h, 200, 200, [255, 0, 0]);
     items.set((-2..500).collect());
     h.send(oi_ui::stage::Event::Wheel {
-        x: 200.0,
-        y: 200.0,
+        x: 50.0,
+        y: 50.0,
         dx: 0.0,
-        dy: -50000.0,
+        dy: -12500.0,
     });
     h.wait(50.0);
     assert!((60..200).contains(&at(&mut h, 200, 40)[0]));

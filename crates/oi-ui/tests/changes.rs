@@ -102,8 +102,8 @@ ui! {
         </>
 }
 
-const W: f32 = 240.0;
-const H: f32 = 330.0;
+const W: f32 = 60.0;
+const H: f32 = 82.5;
 fn scene(scale: f32) -> (Harness, State) {
     let (to, from) = {
         let c = Rc::new(Cell::new(None));
@@ -113,7 +113,6 @@ fn scene(scale: f32) -> (Harness, State) {
         Window {
             w: W,
             h: H,
-            scale,
             ..Default::default()
         },
         move |_| {
@@ -138,7 +137,8 @@ fn scene(scale: f32) -> (Harness, State) {
                     .text(s.text),
             )
         },
-    );
+    )
+    .real_pixels(scale);
     (h, from.get().unwrap())
 }
 
@@ -146,7 +146,7 @@ fn scene(scale: f32) -> (Harness, State) {
 /// pixels have to be those of drawing all of it.
 #[test]
 fn whatever_changes_it_is_as_if_drawn_from_scratch() {
-    for (scale, mut seed) in [(1.0f32, 7u32), (1.0, 99), (1.5, 3), (1.25, 12)] {
+    for (scale, mut seed) in [(4.0f32, 7u32), (4.0, 99), (6.0, 3), (5.0, 12)] {
         let (mut h, s) = scene(scale);
         h.pixels();
         for step in 0..100 {
@@ -165,10 +165,10 @@ fn whatever_changes_it_is_as_if_drawn_from_scratch() {
                     6 => s.haze.set((r % 3) as f32),
                     _ => h.stage.event(
                         Event::Wheel {
-                            x: 20.0,
-                            y: 100.0,
+                            x: 5.0,
+                            y: 25.0,
                             dx: 0.0,
-                            dy: (r % 60) as f32 * 0.75 - 20.0,
+                            dy: (r % 60) as f32 * 0.1875 - 5.0,
                         },
                         h.now,
                     ),
@@ -209,22 +209,22 @@ fn what_is_not_drawn_moves_too() {
         h.send(Event::Down {
             id: 1,
             x,
-            y: 5.0,
+            y: 1.25,
             touch: true,
             shift: false,
         });
         h.send(Event::Up {
             id: 1,
             x,
-            y: 5.0,
+            y: 1.25,
             touch: true,
         })
     };
-    tap(&mut h, 300.0);
+    tap(&mut h, 75.0);
     h.wait(500.0);
     open.set(true);
     h.wait(1000.0);
-    tap(&mut h, 205.0);
+    tap(&mut h, 51.25);
     assert_eq!(*hit.peek(), 1, "it went there a second ago");
 
     let mut h = Harness::new(Window::default(), move |_| oi_ui::__component(Hole::props().x(x)));

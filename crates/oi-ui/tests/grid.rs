@@ -6,11 +6,11 @@ use oi_ui::{
     prelude::*,
 };
 
-/// A box with a name to find it by. Sizes below are in units, which are 4 pixels.
+/// A box with a name to find it by.
 fn w(w: f32) -> Window {
     Window {
         w,
-        h: 400.0,
+        h: 100.0,
         ..Default::default()
     }
 }
@@ -149,12 +149,12 @@ impl Arrange for Stairs {
 
 fn at(h: &Harness, name: &str) -> [f32; 4] {
     let r = h.get(name).rect;
-    [r.x / 4.0, r.y / 4.0, r.w / 4.0, r.h / 4.0]
+    [r.x, r.y, r.w, r.h]
 }
 
 #[test]
 fn a_number_of_columns() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Even::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Even::props()));
     assert_eq!(
         [at(&h, "0"), at(&h, "1"), at(&h, "2")],
         [[0.0, 0.0, 30.0, 5.0], [35.0, 0.0, 30.0, 5.0], [70.0, 0.0, 30.0, 5.0]]
@@ -164,7 +164,7 @@ fn a_number_of_columns() {
 
 #[test]
 fn columns_of_every_kind() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Mixed::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Mixed::props()));
     assert_eq!(
         [at(&h, "0")[2], at(&h, "1")[2], at(&h, "2")[2], at(&h, "3")[2]].map(|v| (v * 100.0).round()),
         [2000.0, 2167.0, 4333.0, 1500.0]
@@ -174,17 +174,17 @@ fn columns_of_every_kind() {
 
 #[test]
 fn as_many_columns_as_fit() {
-    let mut h = Harness::new(w(400.0), |_| oi_ui::__component(Many::props()));
+    let mut h = Harness::new(w(100.0), |_| oi_ui::__component(Many::props()));
     assert_eq!((at(&h, "3")[0], at(&h, "0")[2]), (0.0, 32.0));
-    h.resize(240.0, 400.0);
+    h.resize(60.0, 100.0);
     assert_eq!((at(&h, "2")[0], at(&h, "0")[2]), (0.0, 29.0 + 31.0));
-    h.resize(256.0, 400.0);
+    h.resize(64.0, 100.0);
     assert_eq!((at(&h, "2")[0], at(&h, "0")[2]), (0.0, 31.0));
 }
 
 #[test]
 fn spans_and_places() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Areas::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Areas::props()));
     assert_eq!(
         ["top", "side", "main", "foot"].map(|n| at(&h, n)),
         [
@@ -194,7 +194,7 @@ fn spans_and_places() {
             [0.0, 95.0, 100.0, 5.0]
         ]
     );
-    let h = Harness::new(w(120.0), |_| oi_ui::__component(Tiles::props()));
+    let h = Harness::new(w(30.0), |_| oi_ui::__component(Tiles::props()));
     assert_eq!(
         ["a", "b", "c", "d"].map(|n| at(&h, n)),
         [
@@ -204,7 +204,7 @@ fn spans_and_places() {
             [20.0, 20.0, 10.0, 10.0]
         ]
     );
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Sits::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Sits::props()));
     assert_eq!(
         ["low", "mid"].map(|n| at(&h, n)),
         [[0.0, 15.0, 10.0, 5.0], [70.0, 7.5, 10.0, 5.0]]
@@ -213,10 +213,10 @@ fn spans_and_places() {
 
 #[test]
 fn it_goes_by_its_content_until_theres_no_room() {
-    let mut h = Harness::new(w(800.0), |_| oi_ui::__component(Hugs::props()));
+    let mut h = Harness::new(w(200.0), |_| oi_ui::__component(Hugs::props()));
     let (wide, one) = (at(&h, "hug"), at(&h, "some words"));
     assert!(wide[2] < 150.0 && wide[3] == 6.0, "{wide:?}");
-    h.resize(200.0, 400.0);
+    h.resize(50.0, 100.0);
     let (tight, still) = (at(&h, "hug"), at(&h, "some words"));
     assert!(tight[2] <= 50.0 && tight[3] > 6.0, "{tight:?}");
     assert_eq!(one[2], still[2], "what can't wrap keeps its width");
@@ -224,13 +224,13 @@ fn it_goes_by_its_content_until_theres_no_room() {
 
 #[test]
 fn whats_in_a_cell_knows_its_room() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Rooms::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Rooms::props()));
     assert!(h.find("room 10 by 10").is_some() && h.find("room 90 by 10").is_some());
 }
 
 #[test]
 fn a_layout_is_a_function() {
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Ours::props()));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Ours::props()));
     assert_eq!(
         ["0", "1", "2"].map(|n| at(&h, n)),
         [[0.0, 0.0, 80.0, 5.0], [10.0, 5.0, 80.0, 5.0], [20.0, 10.0, 80.0, 5.0]]
@@ -240,7 +240,7 @@ fn a_layout_is_a_function() {
 
 #[test]
 fn a_plain_function_can_choose_columns_by_height() {
-    let h = Harness::new(w(408.0), |_| oi_ui::__component(Bricks::props()));
+    let h = Harness::new(w(102.0), |_| oi_ui::__component(Bricks::props()));
     // 10 on the left, then 4, 4 and (the 4s end at 12, as does the 10, and ties go left) 3 there, 5 on the right.
     assert_eq!(
         ["10", "4", "3", "5"].map(|n| at(&h, n)),
@@ -257,7 +257,7 @@ fn a_plain_function_can_choose_columns_by_height() {
         (102.0, at(&h, "0")[1] + at(&h, "0")[3]),
         "as tall as its tallest column"
     );
-    let h = Harness::new(w(400.0), |_| oi_ui::__component(Laid::props().width(100.0)));
+    let h = Harness::new(w(100.0), |_| oi_ui::__component(Laid::props().width(100.0)));
     assert_eq!(
         at(&h, "pile"),
         [0.0, 0.0, 12.0, 7.0],

@@ -8,11 +8,14 @@
 - **Real pixels** are the screen's own. They're for shaders, and for the very edges that can't do without: making bitmaps of letters and pictures, and talking to the platform, whose numbers become units the moment they arrive.
 - **Real pixels never appear in code by those who use oi-ui**, unless they're writing a fragment shader.
 - **An image's pixels** are a space of their own, not a length on the screen. They may only be named where it's specifically about an image's pixels, and never be mixed with the other two.
+- **There's no intrinsic size.** Images, canvases and the like have an aspect ratio, and a quality, which is how good they look when large. They have no size of their own: how many pixels a file has must never matter to a layout.
+- **Apps can't get at real pixels**: nothing public says how many go in a unit, except a frame that's handed to whatever draws the screen (`Drawn::real_pixels_because("why")`). Keep it that way. Inside the library, treat that call like an `unsafe` block: as few as possible, each with its reason, looked at twice in a review, and what comes out goes no further than it must. Layout never needs it: a hairline is a length next to nothing, which whatever draws makes one pixel.
 
-Some code still breaks this, with logical pixels. That's a bug to be fixed, not an example to follow. If something seems to need an exception, stop and ask the owner.
+If something seems to need an exception, stop and ask the owner.
 
 ## The rest
 
+- Never tell the owner that something is done, fixed or measured on your own word alone. When an ask is done, have another agent check what you're about to claim against the code and the tests, and say what it found.
 - `./target/debug/agent help` drives TodoMVC headlessly. `see` prints what's on screen by name, `tree` the elements, `why #ID.PROP` where a size came from, `shot F.png` a picture. Look at the picture.
 - What a host does (keys, clipboard, trackpad, scale, screen readers) is quickest seen in a real window: `cargo build -p todomvc && tools/wayland.py todomvc 800x700@2 'type Hi' see 'shot F.png'` takes 2 s. Prefer it to the browser unless the change is in `web.rs`. `tools/wayland.py check` tests it all in 25 s; its `help` says what it needs. Python must be the system's (3.12 here).
 - Tests: `cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,gameboy/headless`. Native pictures need a Vulkan driver (`mesa-vulkan-drivers`).

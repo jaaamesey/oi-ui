@@ -91,17 +91,19 @@ ui! {
         </>
 }
 
+/// `scale` is how many real pixels go in a unit.
 fn open(w: f32, h: f32, scale: f32, app: impl FnOnce() + 'static) -> Harness {
     Harness::new(
         Window {
             w,
             h,
-            scale,
             ..Default::default()
         },
         move |_| app(),
     )
+    .real_pixels(scale)
 }
+/// The colour of one of the real pixels.
 fn at(p: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] {
     let i = ((y * p.0 + x) * 4) as usize;
     [p.2[i], p.2[i + 1], p.2[i + 2]]
@@ -112,7 +114,7 @@ fn near(a: [u8; 3], b: [u8; 3]) {
 
 #[test]
 fn gradients_go_where_they_say() {
-    let p = open(400.0, 100.0, 1.0, || oi_ui::__component(Gradients::props())).pixels();
+    let p = open(100.0, 25.0, 4.0, || oi_ui::__component(Gradients::props())).pixels();
     near(at(&p, 1, 50), [255, 0, 0]);
     near(at(&p, 98, 50), [0, 0, 255]);
     let mid = at(&p, 50, 10);
@@ -127,7 +129,7 @@ fn gradients_go_where_they_say() {
 
 #[test]
 fn an_arc_goes_as_far_as_it_says() {
-    let p = open(100.0, 100.0, 1.0, || oi_ui::__component(Ring::props())).pixels();
+    let p = open(25.0, 25.0, 4.0, || oi_ui::__component(Ring::props())).pixels();
     near(at(&p, 80, 20), [255, 0, 0]);
     near(at(&p, 20, 20), [255, 255, 255]);
     near(at(&p, 50, 50), [255, 255, 255]);
@@ -136,7 +138,7 @@ fn an_arc_goes_as_far_as_it_says() {
 /// Glass that's near other glass joins it, and what shows is more blurred the higher up it is.
 #[test]
 fn glass_runs_together_and_blur_fades() {
-    let p = open(100.0, 200.0, 1.0, || oi_ui::__component(Near::props())).pixels();
+    let p = open(25.0, 50.0, 4.0, || oi_ui::__component(Near::props())).pixels();
     let row = |y: u32| (0..100).map(|x| at(&p, x, y)).collect::<Vec<_>>();
     // Between the two, where neither is.
     assert!(
@@ -156,7 +158,7 @@ fn glass_runs_together_and_blur_fades() {
 
 #[test]
 fn a_mask_cuts_what_its_in() {
-    let mut h = open(100.0, 300.0, 1.0, || oi_ui::__component(Masks::props()));
+    let mut h = open(25.0, 75.0, 4.0, || oi_ui::__component(Masks::props()));
     let p = h.pixels();
     near(at(&p, 20, 20), [255, 0, 0]);
     near(at(&p, 60, 20), [255, 255, 255]);
@@ -170,17 +172,17 @@ fn a_mask_cuts_what_its_in() {
     near(at(&p, 60, 210), [0, 0, 255]);
     near(at(&p, 60, 260), [255, 0, 0]);
     // Only looks change.
-    assert!(h.get("in").rect.w == 100.0);
+    assert!(h.get("in").rect.w == 25.0);
 }
 
 /// Blur spreads, so a change to one pixel is a change to those around it. What's redrawn in parts has to come to the same as all of it at once.
 #[test]
 fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
     use std::{cell::Cell, rc::Rc};
-    for scale in [1.0, 2.0] {
+    for scale in [4.0, 8.0] {
         let signals = Rc::new(Cell::new(None));
         let give = signals.clone();
-        let mut h = open(400.0, 300.0, scale, move || {
+        let mut h = open(100.0, 75.0, scale, move || {
             let (x, on) = (Signal::new(0.0f32), Signal::new(true));
             give.set(Some((x, on)));
             oi_ui::__component(Glass::props().x(x).on(on))
@@ -188,13 +190,13 @@ fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
         let (x, on) = signals.get().unwrap();
         let first = h.pixels();
         let px = |x: f32, y: f32| at(&first, (x * scale) as u32, (y * scale) as u32);
-        let glass = px(150.0, 150.0);
+        let glass = px(37.5, 37.5);
         assert!(
             glass[0] > 100 && glass[2] > 100 && glass[0] < 255 && glass[2] < 255,
             "red and blue run into each other behind glass: {glass:?}"
         );
-        near(px(20.0, 250.0), [255, 0, 0]);
-        let (over, edge, under) = (px(350.0, 205.0), px(350.0, 239.0), px(350.0, 275.0));
+        near(px(5.0, 62.5), [255, 0, 0]);
+        let (over, edge, under) = (px(87.5, 51.25), px(87.5, 59.75), px(87.5, 68.75));
         assert!(
             over[0] < edge[0] && edge[0] < under[0],
             "a blurred edge is soft: {over:?} {edge:?} {under:?}"
@@ -262,17 +264,17 @@ fn moving_takes_no_walk() {
     h.wait(16.0);
     let d = h.last.as_ref().unwrap();
     assert!(std::rc::Rc::ptr_eq(&before, &d.frame.laid), "it was all walked again");
-    // Where it was and where it is, and a pixel around those.
+    // Where it was and where it is, and a quarter of a unit around those.
     assert!(
-        d.damage.len() == 2 && d.damage.iter().all(|r| r.w <= was.w + 2.0 && r.h <= was.h + 2.0),
+        d.damage.len() == 2 && d.damage.iter().all(|r| r.w <= was.w + 0.5 && r.h <= was.h + 0.5),
         "{:?}",
         d.damage
     );
     let now = h.get("mover 0").rect;
     assert!(now.x > was.x && now.y == was.y);
-    h.click_at(was.x + 1.0, was.y + 1.0);
+    h.click_at(was.x + 0.25, was.y + 0.25);
     assert!(!on.get(), "nothing's there any more");
-    h.click_at(now.right() - 1.0, now.y + 1.0);
+    h.click_at(now.right() - 0.25, now.y + 0.25);
     assert!(on.get());
 }
 
@@ -309,8 +311,8 @@ fn only_what_differs_is_drawn_again() {
         Signal::new(9.0f32),
     );
     let window = || Window {
-        w: 300.0,
-        h: 300.0,
+        w: 75.0,
+        h: 75.0,
         ..Window::default()
     };
     let mut h = Harness::new(window(), move |_| {
@@ -334,13 +336,13 @@ fn only_what_differs_is_drawn_again() {
         let off = is.2.iter().zip(&should.2).filter(|(a, b)| a != b).count();
         assert!(off == 0, "{what}: {off} are off, {d:?}");
     };
-    step("a letter", 40.0 * 40.0, &|| last.set(12));
-    step("one more letter", 230.0 * 40.0, &|| last.set(123));
-    step("a longer bar", 60.0 * 24.0, &|| wide.set(32.0));
-    step("corners further away", 82.0 * 38.0, &|| tall.set(13.0));
-    step("another row", 300.0 * 110.0, &|| n.set(7));
+    step("a letter", 10.0 * 10.0, &|| last.set(12));
+    step("one more letter", 57.5 * 10.0, &|| last.set(123));
+    step("a longer bar", 15.0 * 6.0, &|| wide.set(32.0));
+    step("corners further away", 20.5 * 9.5, &|| tall.set(13.0));
+    step("another row", 75.0 * 27.5, &|| n.set(7));
     step("less room, but enough", 0.0, &|| room.set(65.0));
-    step("not enough", 300.0 * 300.0, &|| room.set(30.0));
+    step("not enough", 75.0 * 75.0, &|| room.set(30.0));
 }
 
 ui! {
@@ -380,8 +382,8 @@ fn what_reaches_into_view_from_outside_is_there() {
     };
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -406,7 +408,7 @@ fn what_reaches_into_view_from_outside_is_there() {
         [255, 0, 0],
         "it's in view, though what it's in isn't"
     );
-    h.click_at(20.0, 40.0);
+    h.click_at(5.0, 10.0);
     assert!(h.find("pressed 1").is_some(), "and can be pressed");
     // What's all out of view can change as much as it likes.
     h.last = None;
@@ -442,8 +444,8 @@ fn only_what_a_clip_uncovers_is_drawn_again() {
         };
         let mut h = Harness::new(
             Window {
-                w: 400.0,
-                h: 400.0,
+                w: 100.0,
+                h: 100.0,
                 ..Default::default()
             },
             move |_| {
@@ -455,12 +457,12 @@ fn only_what_a_clip_uncovers_is_drawn_again() {
         let high = from.get().unwrap();
         h.pixels();
         for to in [70.0, 64.0, 64.5, 80.0] {
-            let by = (to - *high.peek()).abs() * 4.0;
+            let by = (to - *high.peek()).abs();
             high.set(to);
             h.wait(16.0);
             let is = h.pixels().2;
             // With round corners, those and what's between them too.
-            let most = 400.0 * (by + if r > 0.0 { 2.0 * (r * 4.0 * 1.3 + 4.0) } else { 4.0 });
+            let most = 100.0 * (by + if r > 0.0 { 2.0 * (r * 1.3 + 1.0) } else { 1.0 });
             let much: f32 = h.last.as_ref().unwrap().damage.iter().map(|r| r.area()).sum();
             assert!(much <= most, "r {r}, to {to}: {much} rather than at most {most}");
             h.last = None;
@@ -500,8 +502,8 @@ fn what_reaches_into_view_can_take_its_time_to_leave() {
     let on = Signal::new(true);
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| oi_ui::__component(Leaver::props().on(on)),
@@ -535,17 +537,17 @@ ui! {
 }
 #[test]
 fn an_outline_comes_and_goes_without_a_walk() {
-    for (scale, r) in [(1.0, 0.0f32), (1.0, 3.0), (1.5, 3.0), (2.0, 99.0)] {
+    for (scale, r) in [(4.0, 0.0f32), (4.0, 3.0), (6.0, 3.0), (8.0, 99.0)] {
         let new = |own: bool, on: Signal<bool>| {
             Harness::new(
                 Window {
-                    w: 200.0,
-                    h: 100.0,
-                    scale,
+                    w: 50.0,
+                    h: 25.0,
                     ..Default::default()
                 },
                 move |_| oi_ui::__component(Lined::props().own(own).on(on).r(r)),
             )
+            .real_pixels(scale)
         };
         let [none, should] = [false, true].map(|on| new(false, Signal::new(on)).pixels().2);
         let on = Signal::new(false);
@@ -562,5 +564,28 @@ fn an_outline_comes_and_goes_without_a_walk() {
         on.set(false);
         h.wait(16.0);
         assert!(none == h.pixels().2, "{scale} {r}: it's gone");
+    }
+}
+
+ui! {
+    Thin() =
+        <v w=fill h=fill bg="#ffffff">
+            <v h=hairline bg="#000000" />
+            <v h=5 />
+            <v h=hairline bg="#000000" />
+            <v h=5 bg="#ffffff" />
+            <v h=5 clip bg="#ffffff">
+                <v h=hairline bg="#000000" />
+            </>
+        </>
+}
+/// A hairline takes no room, and is one real pixel of any screen: the last before what's after it, or the first of what it's in.
+#[test]
+fn hairlines_are_a_pixel_and_take_no_room() {
+    for scale in [4.0, 5.0, 8.0] {
+        let p = open(20.0, 20.0, scale, || oi_ui::__component(Thin::props())).pixels();
+        let five = 5 * scale as u32;
+        let dark: Vec<u32> = (0..p.1).filter(|y| at(&p, 8, *y)[0] < 128).collect();
+        assert_eq!(dark, [0, five - 1, five * 2], "{scale} real pixels a unit")
     }
 }

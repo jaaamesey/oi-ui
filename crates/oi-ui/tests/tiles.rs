@@ -100,8 +100,8 @@ fn app<T: Copy + 'static>(make: impl FnOnce() -> T + 'static) -> (Harness, T) {
     let to = out.clone();
     let h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| to.set(Some(make())),
@@ -117,8 +117,8 @@ macro_rules! scene {
         })
     };
 }
-/// Tiles there are elements for: which, and where on the page.
-fn built(h: &Harness) -> Vec<(i32, [i32; 4])> {
+/// Tiles there are elements for: which, and where on the page, to the nearest quarter of a unit.
+fn built(h: &Harness) -> Vec<(i32, [f32; 4])> {
     let mut all: Vec<_> = h
         .stage
         .elements()
@@ -134,22 +134,22 @@ fn built(h: &Harness) -> Vec<(i32, [i32; 4])> {
                 .parse()
                 .ok()?;
             let r = h.stage.locate(e);
-            Some((i, [r.x, r.y, r.w, r.h].map(|v| v.round() as i32)))
+            Some((i, [r.x, r.y, r.w, r.h].map(|v| (v * 4.0).round() / 4.0)))
         })
         .collect();
-    all.sort();
+    all.sort_by_key(|b| b.0);
     all
 }
-fn shows(h: &Harness) -> Vec<(i32, [i32; 4])> {
+fn shows(h: &Harness) -> Vec<(i32, [f32; 4])> {
     built(h)
         .into_iter()
-        .filter(|b| b.1[1] < 400 && b.1[1] + b.1[3] > 0)
+        .filter(|b| b.1[1] < 100.0 && b.1[1] + b.1[3] > 0.0)
         .collect()
 }
 fn wheel(h: &mut Harness, dy: f32) {
     h.send(Event::Wheel {
-        x: 100.0,
-        y: 60.0,
+        x: 25.0,
+        y: 15.0,
         dx: 0.0,
         dy,
     })
@@ -172,7 +172,7 @@ fn only_those_near_are_built() {
         let n = built(&h).len();
         assert!(n > 12 && n < 80, "{n}");
         for _ in 0..30 {
-            wheel(&mut h, 300.0);
+            wheel(&mut h, 75.0);
             let (n, s) = (built(&h).len(), shows(&h));
             assert!(n < 140 && s.len() >= 9, "{n} built, {} in view", s.len());
             // No holes: whatever is between the first and the last in view is there as well.
@@ -197,12 +197,12 @@ fn they_are_where_they_would_be() {
     for _ in 0..20 {
         same(&h, &all);
         for h in [&mut h, &mut all] {
-            wheel(h, 260.0)
+            wheel(h, 65.0)
         }
     }
     for _ in 0..8 {
         for h in [&mut h, &mut all] {
-            wheel(h, -700.0)
+            wheel(h, -175.0)
         }
         same(&h, &all);
     }
@@ -212,7 +212,7 @@ fn they_are_where_they_would_be() {
 fn what_is_in_view_stays_when_there_are_more_above() {
     for (mut h, items) in [scene!(Known, 1000), scene!(Even, 999)] {
         for _ in 0..10 {
-            wheel(&mut h, 300.0)
+            wheel(&mut h, 75.0)
         }
         let was = shows(&h);
         // Three more on top, so each is in the column it was in only if they're even, but none moves up or down much.
@@ -225,7 +225,7 @@ fn what_is_in_view_stays_when_there_are_more_above() {
         let now = shows(&h);
         let kept = was
             .iter()
-            .filter(|w| now.iter().any(|n| n.0 == w.0 && (n.1[1] - w.1[1]).abs() <= 60))
+            .filter(|w| now.iter().any(|n| n.0 == w.0 && (n.1[1] - w.1[1]).abs() <= 15.0))
             .count();
         assert!(kept * 10 >= was.len() * 8, "{was:?}\n{now:?}");
         assert!(built(&h).len() < 140);
@@ -238,11 +238,11 @@ fn rows_keep_what_was_done_to_them() {
     h.click("tile 4 0");
     assert!(h.find("tile 4 1").is_some());
     for _ in 0..12 {
-        wheel(&mut h, 600.0)
+        wheel(&mut h, 150.0)
     }
     assert!(!built(&h).iter().any(|b| b.0 == 3) && built(&h).iter().any(|b| b.0 == 4));
     for _ in 0..14 {
-        wheel(&mut h, -600.0)
+        wheel(&mut h, -150.0)
     }
     assert!(h.find("tile 4 1").is_some() && h.find("tile 3 0").is_some());
 }
@@ -256,12 +256,12 @@ fn it_follows_the_width() {
     });
     let columns = |h: &Harness| {
         let mut x: Vec<_> = shows(h).iter().map(|b| b.1[0]).collect();
-        x.sort();
+        x.sort_by(f32::total_cmp);
         x.dedup();
         x.len()
     };
     assert_eq!(columns(&h), 4);
-    wheel(&mut h, 900.0);
+    wheel(&mut h, 225.0);
     w.set(Num(45.0));
     h.wait(20.0);
     assert_eq!(columns(&h), 2);
@@ -273,19 +273,19 @@ fn all_are_built_when_the_layout_needs_them() {
     assert_eq!(built(&scene!(Odd, 200).0).len(), 200);
     let fits = built(&scene!(Fits, 200).0);
     assert_eq!(fits.len(), 200);
-    assert!(fits.iter().all(|b| b.1[0] == 0 || b.1[0] == 28));
+    assert!(fits.iter().all(|b| b.1[0] == 0.0 || b.1[0] == 7.0));
 }
 
 #[test]
 fn the_end_can_be_reached() {
     for (mut h, _) in [scene!(Wall, 2000), scene!(Known, 2000), scene!(Gallery, 2000)] {
         for _ in 0..3 {
-            wheel(&mut h, 1e7)
+            wheel(&mut h, 2.5e6)
         }
         let s = shows(&h);
         assert!(s.iter().any(|b| b.0 == 1999), "{s:?}");
-        let end = s.iter().map(|b| b.1[1] + b.1[3]).max().unwrap();
-        assert!((end - 400).abs() <= 1, "{end}");
+        let end = s.iter().map(|b| b.1[1] + b.1[3]).fold(f32::MIN, f32::max);
+        assert!((end - 100.0).abs() <= 0.25, "{end}");
     }
 }
 
@@ -333,8 +333,8 @@ fn it_is_as_if_all_were_there() {
                         }
                     }),
                     3 => w.set(Num(40.0 + (a % 50) as f32)),
-                    4 => wheel(h, a as f32 * 20.0 - 10_000.0),
-                    _ => wheel(h, a as f32 - 400.0),
+                    4 => wheel(h, a as f32 * 5.0 - 2500.0),
+                    _ => wheel(h, a as f32 * 0.25 - 100.0),
                 }
                 h.wait(20.0);
             }
@@ -348,16 +348,16 @@ fn it_is_as_if_all_were_there() {
             for (i, r) in &some {
                 let o = all[i];
                 assert!(
-                    o[0].abs_diff(r[0]) < 2
-                        && o[2].abs_diff(r[2]) < 2
-                        && o[3].abs_diff(r[3]) < 2
-                        && (o[1] - r[1] - by).abs() < 3,
+                    (o[0] - r[0]).abs() < 0.5
+                        && (o[2] - r[2]).abs() < 0.5
+                        && (o[3] - r[3]).abs() < 0.5
+                        && (o[1] - r[1] - by).abs() < 0.75,
                     "{seed} {step} {what}: {i} at {r:?} rather than {o:?}, {by} off"
                 )
             }
             for (i, o) in &all {
                 let y = o[1] - by;
-                if y < 398 && y + o[3] > 2 {
+                if y < 99.5 && y + o[3] > 0.5 {
                     assert!(
                         some.iter().any(|s| s.0 == *i),
                         "{seed} {step} {what}: {i} is missing at {y}"
@@ -390,7 +390,7 @@ fn one_can_be_asked_for_and_tab_gets_to_all() {
     assert!(
         shows(&h)
             .iter()
-            .any(|b| b.0 == 2500 && b.1[1] >= 0 && b.1[1] + b.1[3] <= 400),
+            .any(|b| b.0 == 2500 && b.1[1] >= 0.0 && b.1[1] + b.1[3] <= 100.0),
         "{:?}",
         shows(&h)
     );

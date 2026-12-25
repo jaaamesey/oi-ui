@@ -35,8 +35,8 @@ fn scene(pose: Pose, around: Pose, opacity: f32) -> (Harness, Signal<Num>) {
     let to = out.clone();
     let h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         move |_| {
@@ -53,6 +53,7 @@ fn scene(pose: Pose, around: Pose, opacity: f32) -> (Harness, Signal<Num>) {
     );
     (h, out.get().unwrap())
 }
+/// The colour of one of the real pixels, of which there are 4 to a unit.
 #[track_caller]
 fn is(h: &mut Harness, x: u32, y: u32, want: [u8; 3], off: u8) {
     let (w, _, p) = h.pixels();
@@ -140,8 +141,8 @@ ui! {
 fn drops_on_top_of_each_other_are_no_bigger_than_one() {
     let mut h = Harness::new(
         Window {
-            w: 400.0,
-            h: 400.0,
+            w: 100.0,
+            h: 100.0,
             ..Default::default()
         },
         |_| oi_ui::element::component(Drops::props()),
