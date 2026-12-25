@@ -509,7 +509,7 @@ impl El {
     }
 
     /// Only heights that share space need their siblings.
-    fn shares_height(&self) -> bool {
+    pub(crate) fn shares_height(&self) -> bool {
         matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y)
     }
     /// A size that style alone decides.

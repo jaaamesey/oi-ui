@@ -733,6 +733,8 @@ struct Kept {
     /** The signal that says what the item is. */
     item: Id,
     owned: bool,
+    /** How far along it is if it's not in the list yet. */
+    coming: Option<Cell<usize>>,
 }
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
@@ -815,6 +817,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             kids,
             item: item.id,
             owned,
+            coming: None,
         }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
@@ -905,13 +908,37 @@ struct Own {
 }
 
 impl Own {
+    /// Has a row in the list, whatever it takes.
     fn build(&mut self, i: usize) {
+        self.begin(i);
+        self.moved |= self.kept.get_mut(&i).unwrap().coming.take().is_some()
+    }
+    /// The same, but only for as long as this frame has time. Whether it's there.
+    fn build_slowly(&mut self, i: usize) -> bool {
+        if self.kept.get(&i).is_some_and(|k| k.coming.is_none()) {
+            return true;
+        }
+        if !crate::slow::has_room() {
+            return false;
+        }
+        self.begin(i);
+        let row = &self.kept[&i];
+        let mut els = Vec::new();
+        row.kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
+        let there = row.coming.as_ref().is_none_or(|done| crate::slow::ready(&els, done));
+        if there {
+            self.build(i)
+        }
+        there
+    }
+    fn begin(&mut self, i: usize) {
         if !self.kept.contains_key(&i) {
             // Only looked for among a screenful or so, or it would be most of the work.
             if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) {
                 warn("two rows of a `for` share a key, so either may end up with the other's state".into())
             }
-            let row = self.items.make(i, &self.home, self.place.clone());
+            let mut row = self.items.make(i, &self.home, self.place.clone());
+            row.coming = Some(Cell::new(0));
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -935,7 +962,6 @@ impl Own {
                 }
             }
             self.kept.insert(i, row);
-            self.moved = true;
         }
     }
     fn drop(&mut self, i: usize) {
@@ -947,8 +973,8 @@ impl Own {
                 }
             }
         }
-        row.end();
-        self.moved = true;
+        self.moved |= row.coming.is_none();
+        row.end()
     }
     /// Takes up new items, if there are any.
     fn turn(&mut self) -> bool {
@@ -1122,7 +1148,11 @@ impl Own {
     fn go_on(&mut self, top: f64, view: f64, [back, on]: [f64; 2], gap: f64) -> (usize, usize) {
         let list = self.list.clone();
         let (first, last) = (list.find(top, self.n), list.find(top + view, self.n));
-        let mut ready = self.kept.range(first..=last).map(|k| *k.0);
+        let mut ready = self
+            .kept
+            .range(first..=last)
+            .filter(|k| k.1.coming.is_none())
+            .map(|k| *k.0);
         // With nothing there, the end that comes into view is what stays for longest.
         let (near, end) = if self.ahead {
             (ready.next_back(), last)
@@ -1145,7 +1175,7 @@ impl Own {
                 from > 0 && up > -by
             } {
                 let i = if forward { to } else { from - 1 };
-                if !self.kept.contains_key(&i) && !crate::slow::has_room() {
+                if !self.build_slowly(i) {
                     clocks().slices.it();
                     list.late.set(true);
                     return (from, to);
@@ -1327,7 +1357,7 @@ impl Own {
             for i in others {
                 if far(&self.list, i) && self.can_go(i, &home, &mut held) {
                     self.drop(i)
-                } else {
+                } else if self.kept[&i].coming.is_none() {
                     self.size(i, gap);
                 }
             }
@@ -1348,7 +1378,8 @@ impl Own {
                 self.list.before(to) - self.list.before(from)
             }
         };
-        for i in self.kept.keys() {
+        let there = || self.kept.iter().filter(|k| k.1.coming.is_none());
+        for (i, _) in there() {
             gaps.push(between(next, *i));
             next = i + 1
         }
@@ -1366,7 +1397,7 @@ impl Own {
         }
         Some(Built {
             n,
-            rows: self.kept.iter().map(|(i, k)| (*i, k.kids.clone())).collect(),
+            rows: there().map(|(i, k)| (*i, k.kids.clone())).collect(),
             gaps,
             down,
         })

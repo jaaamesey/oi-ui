@@ -195,6 +195,65 @@ pub(crate) fn has_room() -> bool {
         a.built == 1 || a.only.map_or(now < until, |n| a.built <= n)
     })
 }
+/// Goes on with getting a row ready, which `done` steps have been taken for, for as long as the time for rows lasts. Whether that's all
+/// of it. It's all kept, so once the row is in the list there's hardly anything left to do.
+pub(crate) fn ready(els: &[Rc<El>], done: &Cell<usize>) -> bool {
+    if all(|a| a.steps.is_some()) {
+        return true;
+    }
+    let mut steps = Steps { at: 0, done };
+    untrack(|| {
+        // Going by the size of what holds the list would go round in circles.
+        let own = |e: &Rc<El>| !e.shares_height();
+        els.iter().all(|e| steps.widths(e))
+            && els.iter().all(|e| steps.heights(e))
+            && els.iter().filter(|e| own(e)).all(|e| steps.looks(e))
+            && els.iter().filter(|e| own(e)).all(|e| {
+                steps.take(|| {
+                    e.spill();
+                })
+            })
+    })
+}
+struct Steps<'a> {
+    at: usize,
+    done: &'a Cell<usize>,
+}
+impl Steps<'_> {
+    /// Takes a step unless that was done before. False if there's no time for the next.
+    fn take(&mut self, step: impl FnOnce()) -> bool {
+        self.at += 1;
+        if self.at <= self.done.get() {
+            return true;
+        }
+        step();
+        self.done.set(self.at);
+        let now = clock();
+        all(|a| a.rows.is_none_or(|until| now < until))
+    }
+    /// What's in there is built on the way.
+    fn widths(&mut self, el: &Rc<El>) -> bool {
+        self.take(|| {
+            el.w();
+        }) && self.each(el, Self::widths)
+    }
+    fn heights(&mut self, el: &Rc<El>) -> bool {
+        self.each(el, Self::heights)
+            && self.take(|| {
+                el.nat_h();
+            })
+    }
+    fn looks(&mut self, el: &Rc<El>) -> bool {
+        self.take(|| {
+            if el.draws() {
+                el.painted();
+            }
+        }) && self.each(el, Self::looks)
+    }
+    fn each(&mut self, el: &Rc<El>, f: fn(&mut Self, &Rc<El>) -> bool) -> bool {
+        el.children().0.iter().filter(|k| k.slow.is_none()).all(|k| f(self, k))
+    }
+}
 #[cfg(feature = "headless")]
 pub(crate) fn only(rows: usize) {
     all(|a| a.only = Some(rows))
