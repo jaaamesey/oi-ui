@@ -2,7 +2,7 @@
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
 use crate::{
     Str,
-    image::{self, Data},
+    image::{self, Data, Pixels},
     morph::{Form, STILL},
     paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows},
     raster::Path,
@@ -192,6 +192,7 @@ fn cut(c: &Clip, scale: f32) -> f32 {
     libm::roundf(r * 16.0).max(1.0) + ((n - 2.0) / 2.0).clamp(0.0, 0.98)
 }
 /// Every pipeline there is. They're all compiled at the start, as doing so later would hold up whichever frame first needed one.
+/// Browsers and drivers may leave some of that for the first draw, so `new` also draws with each, and has no other way to make one.
 struct Pipelines {
     plain: wgpu::RenderPipeline,
     /** Halves a picture, or blurs one along a line. */
@@ -202,18 +203,42 @@ struct Pipelines {
     pose: [wgpu::RenderPipeline; 2],
 }
 impl Pipelines {
+    /// What's bound is for those draws, which are of a single quad each and go on a sheet that's then thrown away.
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        drops: &wgpu::BindGroupLayout,
+        queue: &wgpu::Queue,
+        layouts: [&wgpu::BindGroupLayout; 2],
+        binds: [&wgpu::BindGroup; 2],
+        quads: &wgpu::Buffer,
         format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into()),
         });
-        let make = |binds: &[_], vs, fs, blend| Gpu::pipeline(device, &shader, binds, vs, fs, format, blend);
-        let both = |src_factor, dst_factor| {
+        let sheet = Gpu::texture(device, (2, 2), format).create_view(&Default::default());
+        // Something that all of them would show.
+        let quad = Quad {
+            rect: [0.0, 0.0, 2.0, 2.0],
+            color: [1.0, 0.0, 0.0, 1.0],
+            shape: [1.0, 1.0, 0.0, 0.0],
+            bounds: [0.0, 0.0, 2.0, 2.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        queue.write_buffer(quads, 0, bytemuck::bytes_of(&quad));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pass = Gpu::pass(&mut encoder, &sheet, true);
+        pass.set_vertex_buffer(0, quads.slice(..));
+        for (i, bind) in binds.into_iter().enumerate() {
+            pass.set_bind_group(i as u32, bind, &[])
+        }
+        let mut make = |laid: &[_], vs, fs, blend| {
+            let pipeline = Gpu::pipeline(device, &shader, laid, vs, fs, format, blend);
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..4, 0..1);
+            pipeline
+        };
+        let blend = |src_factor, dst_factor| {
             let c = wgpu::BlendComponent {
                 src_factor,
                 dst_factor,
@@ -222,16 +247,20 @@ impl Pipelines {
             Some(wgpu::BlendState { color: c, alpha: c })
         };
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let keep = both(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
-        let add = both(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
-        let most = [Some(layout)];
-        Pipelines {
-            plain: make(&most, "vs", "fs", over),
-            step: make(&most, "vs_step", "fs_step", None),
-            glass: make(&[Some(layout), Some(drops)], "vs", "fs_glass", over),
-            mask: make(&most, "vs", "fs_mask", keep),
-            pose: [over, add].map(|blend| make(&most, "vs_pose", "fs_pose", blend)),
-        }
+        let keep = blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
+        let add = blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
+        let both = layouts.map(Some);
+        let most = &both[..1];
+        let all = Pipelines {
+            plain: make(most, "vs", "fs", over),
+            step: make(most, "vs_step", "fs_step", None),
+            glass: make(&both, "vs", "fs_glass", over),
+            mask: make(most, "vs", "fs_mask", keep),
+            pose: [over, add].map(|blend| make(most, "vs_pose", "fs_pose", blend)),
+        };
+        drop(pass);
+        queue.submit([encoder.finish()]);
+        all
     }
 }
 struct Sheet {
@@ -319,7 +348,6 @@ impl Gpu {
                 },
             )],
         });
-        let pipelines = Pipelines::new(&device, &layout, &given_as, format);
         let given = Self::given(&device, &given_as, 1);
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -346,6 +374,15 @@ impl Gpu {
             &ramps,
         );
         let quads = Self::buffer(&device, 256);
+        queue.write_buffer(&screen, 0, bytemuck::cast_slice(&[2.0f32, 2.0, 0.0, 0.0]));
+        let pipelines = Pipelines::new(
+            &device,
+            &queue,
+            [&layout, &given_as],
+            [&bind, &given.1],
+            &quads,
+            format,
+        );
         Gpu {
             device,
             queue,
@@ -433,6 +470,27 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         })
+    }
+    /// Starts drawing on something: on what it already has, unless that's to be cleared first.
+    fn pass(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool) -> wgpu::RenderPass<'static> {
+        encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if clear {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime()
     }
     /// Room for that many shapes of glass, or a few more.
     fn given(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, many: usize) -> (wgpu::Buffer, wgpu::BindGroup) {
@@ -851,6 +909,12 @@ impl Gpu {
         if self.pictures.contains_key(&id) {
             return Some(id);
         }
+        let bind = self.binding(&self.copy(&p).create_view(&Default::default()));
+        self.pictures.insert(id, bind);
+        Some(id)
+    }
+    /// Browsers have a shader of their own for this, so `web.rs` does it once at the start to have that compiled too.
+    pub(crate) fn copy(&self, p: &Pixels) -> wgpu::Texture {
         let texture = Self::texture(&self.device, (p.w, p.h), wgpu::TextureFormat::Rgba8Unorm);
         match &p.data {
             Data::Bytes(b) => self.queue.write_texture(
@@ -876,9 +940,7 @@ impl Gpu {
                 texture.size(),
             ),
         }
-        let bind = self.binding(&texture.create_view(&Default::default()));
-        self.pictures.insert(id, bind);
-        Some(id)
+        texture
     }
 
     /// Where a gradient starts in a box and how much further along each pixel is, or its middle and how far it reaches.
@@ -1811,25 +1873,7 @@ impl Gpu {
                      view: &wgpu::TextureView,
                      clear: bool,
                      pipeline: &wgpu::RenderPipeline| {
-            let load = if clear {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
+            let mut pass = Self::pass(encoder, view, clear);
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, self.quads.slice(..));
             pass
