@@ -37,7 +37,7 @@ fn go() -> (Vec<f32>, f32) {
         for f in 0..40 {
             now += 16.0;
             let Some(d) = stage.draw(now) else { continue };
-            moved.extend(d.moved.map(|m| m.y));
+            moved.extend(d.moved.map(|m| (m.from.1 - m.to.1) as f32));
             if i + f > 0 {
                 tall = d.damage.iter().map(|r| r.h).fold(tall, f32::max)
             }

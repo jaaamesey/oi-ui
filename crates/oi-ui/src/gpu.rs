@@ -160,6 +160,10 @@ struct Opened {
     at: usize,
     behind: Option<usize>,
 }
+/// Scrolls by whole pixels.
+fn whole(scale: f32) -> impl Fn(f64) -> f64 + Copy {
+    move |v| libm::round(v * scale as f64) / scale as f64
+}
 /// How what began there is posed in the end.
 fn ending(frame: &crate::paint::Frame, at: usize) -> Form {
     let mut deep = 0;
@@ -1604,6 +1608,7 @@ impl Backend for Gpu {
 impl Gpu {
     /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
     fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
+        let by = m.by(whole(scale));
         let along = |at: f32, end: f32, by: f32, most: u32| {
             let (at, end, by) = (
                 snap(at, scale).max(0.0) as i32,
@@ -1614,8 +1619,8 @@ impl Gpu {
             let to = at + by.max(0);
             (to as u32, (end - at - by.abs()).max(0) as u32, (to - by) as u32)
         };
-        let (x, w, left) = along(m.area.x, m.area.right(), m.x, width);
-        let (y, h, top) = along(m.area.y, m.area.bottom(), m.y, height);
+        let (x, w, left) = along(m.area.x, m.area.right(), by.0, width);
+        let (y, h, top) = along(m.area.y, m.area.bottom(), by.1, height);
         if w == 0 || h == 0 {
             return;
         }
@@ -1653,7 +1658,9 @@ impl Gpu {
     ) -> bool {
         let scale = frame.real_pixels_because("this makes what shaders draw");
         // Device pixels, no further than the edges.
+        let more = if frame.frame.scrolls() { 1.0 / scale } else { 0.0 };
         let pixels = |d: Rect| {
+            let d = d.grow(more);
             let (x, y) = (
                 libm::floorf(d.x * scale).max(0.0) as u32,
                 libm::floorf(d.y * scale).max(0.0) as u32,
@@ -1678,7 +1685,7 @@ impl Gpu {
             extra: [0.0; 4],
             more: [0.0; 4],
         });
-        let near = d.grow(0.25);
+        let near = d.grow(0.25 + more);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
             if quads.len() as u32 > *from {
@@ -1690,7 +1697,7 @@ impl Gpu {
         let mut open: Vec<Option<Opened>> = Vec::new();
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
-        for (n, c) in frame.frame.cmds().enumerate() {
+        for (n, c) in frame.frame.cmds_by(whole(scale)).enumerate() {
             let c = &*c;
             let inside = c
                 .whole

@@ -1148,6 +1148,10 @@ impl Ride {
         let by = |a, from: f64| grid(from - scroll::offset(&self.el, a));
         (by(X, self.from.0), by(Y, self.from.1))
     }
+    fn travel(&self) -> (f64, f64) {
+        let on = |a| grid(scroll::travel(&self.el, a));
+        (on(X), on(Y))
+    }
     /// Where a clip in it is on screen.
     pub(crate) fn clip(&self, c: &Clip, by: (f64, f64)) -> Clip {
         let nothing = Cmd { clip: *c, ..blank() };
@@ -1162,6 +1166,8 @@ impl Ride {
 struct Ridden {
     ride: Rc<Ride>,
     by: (f64, f64),
+    /** How much of that is from being scrolled, which is what whatever draws may round. */
+    travel: (f64, f64),
     /** Whether anything in it is drawn apart, so that how deep each is in those matters. */
     apart: bool,
 }
@@ -1213,6 +1219,7 @@ struct Late {
 pub(crate) struct Look {
     items: Rc<Vec<Item>>,
     by: (f64, f64),
+    travel: (f64, f64),
 }
 impl Late {
     fn look(&self) -> Look {
@@ -1221,6 +1228,7 @@ impl Late {
             return Look {
                 items: Rc::new(scroll::bars(&self.el, at)),
                 by: (0.0, 0.0),
+                travel: (0.0, 0.0),
             };
         }
         Look {
@@ -1230,6 +1238,7 @@ impl Late {
             } else {
                 (0.0, 0.0)
             },
+            travel: (0.0, 0.0),
         }
     }
 }
@@ -1328,6 +1337,7 @@ impl Laid {
         let rides = self.rides.borrow();
         let rides = rides.iter().filter(|r| r.at.end <= cmds.len()).map(|r| Ridden {
             by: untrack(|| r.by()),
+            travel: untrack(|| r.travel()),
             apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
             ride: r.clone(),
         });
@@ -1366,6 +1376,11 @@ impl Shown for Frame {
         self.found[i].id
     }
     fn at(&self, i: usize) -> Cow<'_, Cmd> {
+        self.placed(i, |v| v)
+    }
+}
+impl Frame {
+    fn placed(&self, i: usize, whole: impl Fn(f64) -> f64) -> Cow<'_, Cmd> {
         let c = &self.found[i];
         let Some(r) = self.rides.iter().find(|r| r.ride.at.contains(&i)) else {
             return Cow::Borrowed(c);
@@ -1380,10 +1395,109 @@ impl Shown for Frame {
             }
             deep -= ends(c) as usize
         }
-        Cow::Owned(r.ride.put(c, deep, r.by))
+        let ((x, y), (tx, ty)) = (r.by, r.travel);
+        Cow::Owned(r.ride.put(c, deep, (x + tx - whole(tx), y + ty - whole(ty))))
     }
-}
-impl Frame {
+    /// The same as `cmds`, for whatever draws them to say how far something can scroll in one go. It gets how far that is, and gives what
+    /// it makes of it, so that everything in there keeps to the same pixels.
+    pub fn cmds_by(&self, whole: impl Fn(f64) -> f64 + Copy) -> impl Iterator<Item = Cow<'_, Cmd>> {
+        (0..self.found.len()).map(move |i| self.placed(i, whole))
+    }
+    /// Whether anything in it scrolls, and may be drawn part of a pixel from where it is.
+    pub fn scrolls(&self) -> bool {
+        !self.rides.is_empty()
+    }
+    /// Scrolls one of them to where it is by now. What of the screen has to be drawn again then, besides what's moved, goes in `dirty`:
+    /// what comes into view, the round corners, and whatever is over it or under it.
+    fn scroll(&mut self, i: usize, to: (f64, f64), dirty: &mut Dirty) -> Option<Moved> {
+        let r = &self.rides[i];
+        let (area, from) = (r.ride.view.rect.intersect(dirty.screen), r.travel);
+        let (x, y) = ((from.0 - to.0) as f32, (from.1 - to.1) as f32);
+        let mut wrong = Vec::new();
+        // It's wrong where it was, and wherever that has been moved to.
+        let mut stays = |r: Rect| {
+            let r = r.intersect(area);
+            if r.area() > 0.0 {
+                wrong.extend([r, r.at(x, y).intersect(area)])
+            }
+        };
+        let view = &r.ride.view;
+        if view.r > 0.0 {
+            let (s, far) = (view.shape, view.r * ROUND);
+            for (x, y) in [
+                (s.x, s.y),
+                (s.right() - far, s.y),
+                (s.x, s.bottom() - far),
+                (s.right() - far, s.bottom() - far),
+            ] {
+                stays(Rect::new(x, y, far, far))
+            }
+        }
+        // Lines next to nothing are drawn on the other side of an edge than they are elsewhere.
+        const LINE: f32 = 1.0 / 256.0;
+        let at = &r.ride.at;
+        // Nothing shows of what's under an opaque background.
+        let mut deep = 0;
+        let mut under = 0;
+        for (i, c) in self.found[..at.start].iter().enumerate() {
+            match c.layer.as_deref() {
+                Some(Layer::Open) => deep += 1,
+                Some(_) => deep -= 1,
+                None if deep == 0 && c.is_even(view, area, LINE) && c.covers() => under = i,
+                None => {}
+            }
+        }
+        // Something as large as the view can be rounded to end just before it does, and then the edges show what's behind it.
+        let mut edges = false;
+        for i in (under..at.start).chain(at.end..self.found.len()) {
+            let c = self.at(i);
+            if c.layer.is_some() || c.whole.is_some() || !c.is_even(view, area, LINE) {
+                stays(c.reach())
+            } else {
+                edges |= !c.is_even(view, area, 0.0)
+            }
+        }
+        if x != 0.0 || edges {
+            stays(Rect::new(area.x, area.y, LINE, area.h));
+            stays(Rect::new(area.right() - LINE, area.y, LINE, area.h))
+        }
+        if y != 0.0 || edges {
+            stays(Rect::new(area.x, area.y, area.w, LINE));
+            stays(Rect::new(area.x, area.bottom() - LINE, area.w, LINE))
+        }
+        // What's blurred or see-through depends on what's around it.
+        if r.apart || self.found[at.clone()].iter().any(|c| c.whole.is_some()) {
+            for i in at.clone() {
+                let c = self.at(i);
+                if c.layer.is_some() || c.whole.is_some() {
+                    stays(c.reach())
+                }
+            }
+        }
+        let (left, top) = (
+            if x > 0.0 { area.x } else { area.right() + x },
+            if y > 0.0 { area.y } else { area.bottom() + y },
+        );
+        wrong.extend(
+            [
+                Rect::new(left, area.y, x.abs(), area.h),
+                Rect::new(area.x, top, area.w, y.abs()),
+            ]
+            .map(|r| r.intersect(area)),
+        );
+        let r = &mut self.rides[i];
+        (r.by.0, r.by.1) = (r.by.0 + x as f64, r.by.1 + y as f64);
+        r.travel = to;
+        // With most of it drawn anyway, moving the rest is only more to do.
+        let mut all = Dirty::new(area);
+        all.extend(wrong);
+        if all.all.iter().map(|r| r.area()).sum::<f32>() > area.area() * 0.75 {
+            dirty.extend([area]);
+            return None;
+        }
+        dirty.extend(all.all);
+        Some(Moved { area, from, to })
+    }
     /// What there is to draw, one after the other, each where it is on screen. That's only worked out here, and kept nowhere.
     pub fn cmds(&self) -> impl DoubleEndedIterator<Item = Cow<'_, Cmd>> + ExactSizeIterator + Clone {
         (0..self.found.len()).map(|i| self.at(i))
@@ -1448,18 +1562,27 @@ impl Frame {
             .or_else(|| first("mark", marks(self), marks(o)))
     }
     /// Gives what looks different now its new look, and says what to draw again.
-    pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> Vec<Rect> {
+    pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> (Option<Moved>, Vec<Rect>) {
         let mut dirty = Dirty::new(screen);
+        let mut moved = None;
         let laid = self.laid.clone();
         let late = laid.late.borrow();
         for (i, look) in looks[late.len().min(looks.len())..].iter().enumerate() {
-            if self.rides.get(i).is_some_and(|r| r.by != look.by) {
-                let to = Rc::make_mut(self);
-                to.rides[i].by = look.by;
+            let Some(r) = self.rides.get(i) else { break };
+            if (r.by, r.travel) == (look.by, look.travel) {
+                continue;
+            }
+            // Only one can be, and mostly only one is.
+            let goes = moved.is_none() && start(r.by, r.travel) == start(look.by, look.travel);
+            let to = Rc::make_mut(self);
+            if goes {
+                moved = to.scroll(i, look.travel, &mut dirty)
+            } else {
                 dirty.extend([to.rides[i].ride.view.rect])
             }
+            (to.rides[i].by, to.rides[i].travel) = (look.by, look.travel)
         }
-        for (l, Look { items, by }) in late.iter().zip(looks) {
+        for (l, Look { items, by, .. }) in late.iter().zip(looks) {
             let c = &self.found[l.cmd];
             let (x, y) = l
                 .from
@@ -1487,8 +1610,37 @@ impl Frame {
                     .filter(|_| was.whole != new.whole),
             )
         }
-        dirty.with(|| self.cmds().filter_map(|c| c.whole))
+        dirty.slack = self.scrolls();
+        (moved, dirty.with(|| self.cmds().filter_map(|c| c.whole)))
     }
+    /// What there is to do to go from this to another, which takes some of it along.
+    pub(crate) fn go_on(self: &mut Rc<Self>, new: &Frame, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
+        let mut dirty = Dirty::new(screen);
+        dirty.slack = self.scrolls() || new.scrolls();
+        let to = |r: &Ridden| new.rides.iter().find(|n| Rc::ptr_eq(&n.ride.el, &r.ride.el));
+        let goes = self.rides.iter().enumerate().filter_map(|(i, r)| {
+            let n = to(r)?;
+            (n.ride.view == r.ride.view && n.travel != r.travel).then_some((i, n.travel, r.ride.view.rect.area()))
+        });
+        let most = goes.max_by(|a, b| a.2.total_cmp(&b.2));
+        let moved = most.and_then(|(i, travel, _)| Rc::make_mut(self).scroll(i, travel, &mut dirty));
+        // What doesn't go along can be drawn part of a pixel from where it was, even where it's in the same place.
+        let odd = |a: &Frame, b: &Frame| {
+            let there = |r: &Ridden| b.rides.iter().find(|n| Rc::ptr_eq(&n.ride.el, &r.ride.el));
+            let odd = a
+                .rides
+                .iter()
+                .filter(|r| r.travel != there(r).map_or((0.0, 0.0), |n| n.travel));
+            odd.map(|r| r.ride.view.rect).collect::<Vec<_>>()
+        };
+        dirty.extend(odd(self, new));
+        dirty.extend(odd(new, self));
+        (moved, between(self, new, dirty))
+    }
+}
+/// Where something would be if it had never been scrolled.
+fn start(by: (f64, f64), travel: (f64, f64)) -> (f64, f64) {
+    (grid(by.0 + travel.0), grid(by.1 + travel.1))
 }
 
 /// Every element's corner goes on a grid of 1024ths of a unit, where sums are exact. So something that has moved is where it was and
@@ -2234,9 +2386,9 @@ pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) ->
 
 /// Regions that differ between two frames. If that's nearly all of it, it's all of it.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
-    differ(old, new, screen, |_, _| false)
+    differ(old, new, Dirty::new(screen), |_, _| false)
 }
-pub(crate) fn between(old: &Frame, new: &Frame, screen: Rect) -> Vec<Rect> {
+fn between(old: &Frame, new: &Frame, dirty: Dirty) -> Vec<Rect> {
     // Where things are on screen takes some working out, which most of what's still there doesn't need.
     let still = |i: usize, j: usize| {
         let on = |f: &Frame, i: usize| f.rides.iter().position(|r| r.ride.at.contains(&i));
@@ -2250,10 +2402,10 @@ pub(crate) fn between(old: &Frame, new: &Frame, screen: Rect) -> Vec<Rect> {
         };
         same && old.found[i].same(&new.found[j])
     };
-    differ(old, new, screen, still)
+    differ(old, new, dirty, still)
 }
-fn differ<S: Shown + ?Sized>(old: &S, new: &S, screen: Rect, still: impl Fn(usize, usize) -> bool) -> Vec<Rect> {
-    let mut dirty = Dirty::new(screen);
+fn differ<S: Shown + ?Sized>(old: &S, new: &S, mut dirty: Dirty, still: impl Fn(usize, usize) -> bool) -> Vec<Rect> {
+    let screen = dirty.screen;
     let both = |i: usize, j: usize, dirty: &mut Dirty| {
         if !dirty.is_all() && !still(i, j) {
             old.at(i).changed(&new.at(j), true, dirty)
@@ -2296,19 +2448,54 @@ fn differ<S: Shown + ?Sized>(old: &S, new: &S, screen: Rect, still: impl Fn(usiz
     }
     dirty.with(whole)
 }
-/// Part of the screen where most things go somewhere else, by whole real pixels. With
-/// [`move_pixels`](crate::move_pixels), what's there is moved instead of drawn, before what's in `damage` is drawn.
+/// Something that has scrolled. What's on screen there can be moved instead of drawn, before what's in `damage` is drawn.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Moved {
-    /// Every pixel whose middle is in here gets what was this much before it, if that was in here too.
+    /// What it's seen through. What was outside of it doesn't come in.
     pub area: Rect,
-    pub x: f32,
-    pub y: f32,
+    /// How far it had been scrolled, and how far it is now. Whatever draws rounds each as [`Frame::cmds_by`] has it do, so that it never
+    /// adds up to more than part of a pixel.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+}
+impl Moved {
+    /// How far everything in there goes.
+    pub fn by(&self, whole: impl Fn(f64) -> f64) -> (f32, f32) {
+        let by = |from, to| (whole(from) - whole(to)) as f32;
+        (by(self.from.0, self.to.0), by(self.from.1, self.to.1))
+    }
+}
+impl Cmd {
+    /// Whether nothing shows through it.
+    fn covers(&self) -> bool {
+        let solid = |i: &Item| matches!(i, Item::Box { color, .. } if color.a >= 1.0);
+        self.opacity >= 1.0 && self.items.iter().any(solid)
+    }
+    /// Whether all it does behind something that scrolls is give every pixel the same colour, so that moving them changes nothing. Round
+    /// corners don't matter where those of the view are, as they're drawn again. It may be `less` than all of it at the edges.
+    fn is_even(&self, view: &Clip, area: Rect, less: f32) -> bool {
+        if self.bounds.intersect(area).area() <= 0.0 {
+            return self.whole.is_none();
+        }
+        let near = |a: Rect, b: Rect| a.grow(less).holds(b) && b.grow(less).holds(a);
+        let holds =
+            |rect: Rect, r: f32| rect.grow(less - r * ROUND).holds(area) || near(rect, view.shape) && r <= view.r;
+        holds(self.clip.rect, 0.0)
+            && (self.clip.r == 0.0 || holds(self.clip.shape, self.clip.r))
+            && self.items.iter().all(|i| match i {
+                Item::Box {
+                    rect, r, stroke, blur, ..
+                } if *stroke == 0.0 && *blur == 0.0 => holds(rect.at(self.x, self.y), *r),
+                _ => false,
+            })
+    }
 }
 /// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
 struct Dirty {
     all: Vec<Rect>,
     screen: Rect,
+    /** Whether whatever draws may go a pixel further than each. */
+    slack: bool,
 }
 impl Dirty {
     const MOST: usize = 8;
@@ -2316,6 +2503,7 @@ impl Dirty {
         Dirty {
             all: Vec::new(),
             screen,
+            slack: false,
         }
     }
     /// Whether one of them is nearly the whole screen. They only ever grow, so nothing else that's found makes a difference.
@@ -2346,7 +2534,8 @@ impl Dirty {
     /// Along with all of whatever can't be drawn in part, if any of that has to be. If it's nearly everything, it's everything.
     fn with<I: Iterator<Item = Rect>>(mut self, whole: impl Fn() -> I) -> Vec<Rect> {
         let screen = self.screen;
-        let cuts = |m: &Rect, w: Rect| m.intersect(w).area() > 0.0 && !m.grow(0.025).holds(w);
+        let far = if self.slack { 0.5 } else { 0.0 };
+        let cuts = |m: &Rect, w: Rect| m.grow(far).intersect(w).area() > 0.0 && !m.grow(0.025).holds(w);
         while let Some(w) = whole()
             .map(|w| w.intersect(screen))
             .find(|w| self.all.iter().any(|m| cuts(m, *w)))
@@ -2390,6 +2579,7 @@ pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> {
         all.extend(laid.rides.borrow().iter().map(|r| Look {
             items: nothing(),
             by: r.by(),
+            travel: r.travel(),
         }));
         Some(all)
     })

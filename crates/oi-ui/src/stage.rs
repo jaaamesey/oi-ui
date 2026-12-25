@@ -592,22 +592,22 @@ impl Stage {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
-        let mut damage = Vec::new();
+        let (mut moved, mut damage) = (None, Vec::new());
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
-                damage = paint::between(&self.shown, &new, screen)
+                (moved, damage) = self.shown.go_on(&new, screen)
             }
             self.shown = new
         } else {
-            damage = self.shown.restyle(&looks, screen)
+            (moved, damage) = self.shown.restyle(&looks, screen)
         }
         if Some(size) != self.last_size {
-            damage = alloc::vec![screen]
+            (moved, damage) = (None, alloc::vec![screen])
         }
         crate::image::seen(self.shown.cmds());
         (self.last_size, self.styled) = (Some(size), looks);
-        (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, None))
+        (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved))
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -617,11 +617,7 @@ impl Stage {
             .scope
             .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)));
         let (again, shown) = (laid.first(), &self.shown);
-        let damage = paint::between(
-            shown,
-            &again,
-            Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h),
-        );
+        let (_, damage) = shown.clone().go_on(&again, self.screen());
         if !damage.is_empty() {
             return Err(alloc::format!(
                 "nothing changed, yet this would be drawn again: {damage:?}"

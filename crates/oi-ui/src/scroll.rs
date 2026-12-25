@@ -65,13 +65,15 @@ impl Scroller {
 #[derive(Clone, Default)]
 struct Spot {
     at: f64,
+    /** How far it has been scrolled in all. What changes above moves the numbers, but not this, as nothing on screen goes anywhere. */
+    travel: f64,
     pins: Rc<Vec<Pin>>,
     /** Something in that row, or the next, that starts in view, and how far into the row it was. If that moves, what grew was above it. */
     inner: Option<(Weak<El>, f64)>,
 }
 impl PartialEq for Spot {
     fn eq(&self, o: &Self) -> bool {
-        self.at == o.at && Rc::ptr_eq(&self.pins, &o.pins)
+        (self.at, self.travel) == (o.at, o.travel) && Rc::ptr_eq(&self.pins, &o.pins)
     }
 }
 struct Pin {
@@ -206,6 +208,11 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
         at.clamp(0.0, max(el, a))
     }
 }
+/// How much of that is from being scrolled. The rest is from what has changed above since.
+pub(crate) fn travel(el: &El, a: Axis) -> f64 {
+    let s = el.scroll.as_ref().filter(|_| el.scrolls(a));
+    s.map_or(0.0, |s| s.spots[a as usize].it().travel)
+}
 /// Between which two places the content is now. That stays the same until it leaves them, so whatever only has to know what could be in
 /// view asks for this, and has nothing to do while it scrolls from one to the other.
 pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
@@ -275,6 +282,10 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
         at: to,
         ..Default::default()
     };
+    // At the very start it's right there, whatever has changed since.
+    if to != 0.0 {
+        spot.travel = untrack(|| travel(el, a) + to - offset(el, a))
+    }
     if to > 0.0 {
         let mut pins: Vec<(f64, Pin)> = Vec::new();
         for l in s.along(el, a) {

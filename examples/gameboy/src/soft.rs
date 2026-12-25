@@ -550,10 +550,14 @@ impl Soft {
         }
         self.make(&d.frame, screen, scale);
         if let Some(m) = &d.moved {
-            let by = [m.x, m.y].map(|v| libm::roundf(v * scale) as i32);
+            let (x, y) = m.by(whole(scale));
+            let by = [x, y].map(|v| libm::roundf(v * scale) as i32);
             to.shift(near(m.area, scale).cut(screen), by.into())
         }
+        // What scrolls can be drawn part of a pixel from where it is.
+        let more = if d.frame.scrolls() { 1.0 / scale } else { 0.0 };
         for rect in &d.damage {
+            let rect = rect.grow(more);
             let area = Area {
                 x: libm::floorf(rect.x * scale) as i32,
                 y: libm::floorf(rect.y * scale) as i32,
@@ -729,7 +733,7 @@ impl Soft {
             self.laid = Some(frame.laid.clone())
         }
         let (mut n, mut along) = (0, Along::new(screen, scale));
-        for (i, c) in frame.cmds().enumerate() {
+        for (i, c) in frame.cmds_by(whole(scale)).enumerate() {
             let c = &*c;
             let on = open.last().copied().unwrap_or(Some((
                 0.0,
@@ -1085,6 +1089,10 @@ impl Soft {
     }
 }
 
+/// Scrolls by whole pixels.
+fn whole(scale: f32) -> impl Fn(f64) -> f64 + Copy {
+    move |v| libm::round(v * scale as f64) / scale as f64
+}
 /// What ends the picture that's opened there.
 fn ending(frame: &Frame, at: usize) -> Option<Layer> {
     let mut deep = 0;
