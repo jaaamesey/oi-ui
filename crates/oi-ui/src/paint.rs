@@ -421,7 +421,7 @@ impl Cmd {
         Some(out)
     }
     /// What has to be drawn again now that this is `new`.
-    fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Vec<Rect>) {
+    fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Dirty) {
         if self.same(new) { return }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
         let place = |c: &Cmd| (c.x, c.y, c.opacity, c.layer.is_none() && c.whole.is_none());
@@ -469,6 +469,10 @@ pub(crate) struct Draft {
     /// Whether what's out of view is gone through too, to check that it makes no difference.
     all: bool,
 }
+impl Draft {
+    #[cfg(all(feature = "headless", debug_assertions))]
+    pub fn of_all() -> Self { Draft { all: true, ..Draft::default() } }
+}
 /// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
 /// without another walk over all there is.
 pub struct Laid {
@@ -484,18 +488,19 @@ impl Laid {
     fn of(d: Draft) -> Rc<Self> { Rc::new(Laid { hits: d.hits.into(), layers: d.layers, marks: d.marks, late: d.late.into(), many: d.cmds.len(), cmds: RefCell::new(d.cmds) }) }
     /// What can be pressed and where, lowest first. A frame that's no longer the one on screen has let go of it.
     pub fn hits(&self) -> Ref<'_, Vec<Hit>> { self.hits.borrow() }
-    /// Lets go of what was where, and says how much there was. It's still to be compared with the next one, but only by what it
-    /// looks like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
-    fn outdated(&self) -> [usize; 3] {
-        fn all<T>(of: &RefCell<Vec<T>>) -> usize { let gone = of.take(); gone.len() }
-        [self.many + 8, all(&self.hits) + 4, all(&self.late) + 8]
+    /// Lets go of what was where, and makes room for the next one, which will have much the same. The two are still to be compared,
+    /// but only by what they look like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
+    fn outdated(&self) -> Draft {
+        // Room for a few more than last time, as one too many would take twice the room.
+        let (hits, late) = (self.hits.take().len(), self.late.take().len());
+        Draft { cmds: Vec::with_capacity(self.many + 8), hits: Vec::with_capacity(hits + 4), late: Vec::with_capacity(late + 8), ..Draft::default() }
     }
     pub(crate) fn first(self: &Rc<Self>) -> Frame { Frame { cmds: self.cmds.take(), laid: self.clone() } }
 }
 impl Frame {
     /// Gives what looks different now its new look, and says what to draw again.
     pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> Vec<Rect> {
-        let mut dirty = Vec::new();
+        let mut dirty = Dirty::new(screen);
         for (l, Look { items, by }) in self.laid.clone().late.borrow().iter().zip(looks) {
             let c = &self.cmds[l.cmd];
             let (x, y) = l.from.map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
@@ -507,8 +512,7 @@ impl Frame {
             dirty.extend(c.whole.into_iter().chain(whole).filter(|_| c.whole != whole));
             *c = new
         }
-        if dirty.is_empty() { return dirty }
-        merge(dirty, self.cmds.iter().filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect(), screen)
+        dirty.with(|| self.cmds.iter().filter_map(|c| c.whole), screen)
     }
 }
 
@@ -530,12 +534,10 @@ impl Walk<'_> {
 }
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
-/// `last` is how much the frame before had, as this one will have much the same.
-pub(crate) fn walk(root: &Rc<El>, last: [usize; 3], all: bool) -> Rc<Laid> {
+pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
-    let mut out = Draft { cmds: Vec::with_capacity(last[0]), hits: Vec::with_capacity(last[1]), late: Vec::with_capacity(last[2]), all, ..Draft::default() };
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
     let clip = Clip { rect, shape: rect, r: 0.0, smooth: 0.0 };
@@ -726,14 +728,14 @@ pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) ->
 
 /// Regions that differ between two frames. If that's nearly all of it, it's all of it.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
-    let mut dirty: Vec<Rect> = Vec::new();
+    let mut dirty = Dirty::new(screen);
     // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
     let start = old.iter().zip(new).take_while(|(o, c)| o.id == c.id).count();
     let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(o, c)| o.id == c.id).count();
     let (old, before_end) = old.split_at(old.len() - end);
     let (new, after_end) = new.split_at(new.len() - end);
     for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) { o.changed(c, true, &mut dirty) }
-    let whole: Vec<Rect> = old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole).map(|w| w.intersect(screen)).collect();
+    let whole = || old.iter().chain(before_end).chain(new).chain(after_end).filter_map(|c| c.whole);
     let (old, new) = (&old[start..], &new[start..]);
     let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
     let mut seen = 0;
@@ -747,39 +749,44 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
                 last = *i;
                 o.changed(c, true, &mut dirty)
             }
-            None => dirty.push(c.bounds),
+            None => dirty.extend([c.bounds]),
         }
     }
     if seen < old.len() {
         let now: alloc::collections::BTreeSet<u32> = new.iter().map(|c| c.id).collect();
         dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
     }
-    merge(dirty, whole, screen)
+    dirty.with(whole, screen)
 }
-fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
-    const MAX_RECTS: usize = 8;
-    let mut merged: Vec<Rect> = Vec::new();
-    // What another region costs, however small it is.
-    let each = screen.area() / 256.0;
-    let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
-    let add = |merged: &mut Vec<Rect>, mut d: Rect| loop {
-        // Joins what overlaps, and what takes about as long together.
-        while let Some(i) = merged.iter().position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each) { d = d.union(merged.swap_remove(i)) }
-        merged.push(d);
-        if merged.len() <= MAX_RECTS { return }
-        // One too many, so the two that lose the least by it become one, which may reach others.
-        let pairs = (1..merged.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
-        let (i, j) = pairs.min_by(|a, b| more(merged[a.0], merged[a.1]).total_cmp(&more(merged[b.0], merged[b.1]))).unwrap();
-        d = merged.swap_remove(j).union(merged.swap_remove(i))
-    };
-    for d in dirty { if d.area() > 0.0 { add(&mut merged, d) } }
-    while let Some(w) = whole.iter().find(|w| merged.iter().any(|m| m.intersect(**w).area() > 0.0 && !m.grow(0.1).holds(**w))) { add(&mut merged, *w) }
-    let area: f32 = merged.iter().map(|r| r.area()).sum();
-    if area > screen.area() * 0.9 { alloc::vec![screen] } else { merged }
+/// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
+struct Dirty { all: Vec<Rect>, /** What another region costs, however small it is. */ each: f32 }
+impl Dirty {
+    const MOST: usize = 8;
+    fn new(screen: Rect) -> Self { Dirty { all: Vec::new(), each: screen.area() / 256.0 } }
+    fn add(&mut self, mut d: Rect) {
+        let (all, each) = (&mut self.all, self.each);
+        let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
+        loop {
+            // Joins what overlaps, and what takes about as long together.
+            while let Some(i) = all.iter().position(|m| m.grow(2.0).intersect(d).area() > 0.0 || more(*m, d) < each) { d = d.union(all.swap_remove(i)) }
+            all.push(d);
+            if all.len() <= Self::MOST { return }
+            // One too many, so the two that lose the least by it become one, which may reach others.
+            let pairs = (1..all.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
+            let (i, j) = pairs.min_by(|a, b| more(all[a.0], all[a.1]).total_cmp(&more(all[b.0], all[b.1]))).unwrap();
+            d = all.swap_remove(j).union(all.swap_remove(i))
+        }
+    }
+    /// Along with all of whatever can't be drawn in part, if any of that has to be. If it's nearly everything, it's everything.
+    fn with<I: Iterator<Item = Rect>>(mut self, whole: impl Fn() -> I, screen: Rect) -> Vec<Rect> {
+        while let Some(w) = whole().map(|w| w.intersect(screen)).find(|w| self.all.iter().any(|m| m.intersect(*w).area() > 0.0 && !m.grow(0.1).holds(*w))) { self.add(w) }
+        let area: f32 = self.all.iter().map(|r| r.area()).sum();
+        if area > screen.area() * 0.9 { alloc::vec![screen] } else { self.all }
+    }
 }
+impl Extend<Rect> for Dirty { fn extend<T: IntoIterator<Item = Rect>>(&mut self, found: T) { found.into_iter().filter(|d| d.area() > 0.0).for_each(|d| self.add(d)) } }
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
-/// There's room for a few more than last time, as one too many takes twice the room.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| f.outdated()), false))).steady() }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or_else(Draft::default, |f| f.outdated())))).steady() }
 /// How each of what's `late` in there looks now.
 pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.borrow().iter().map(Late::look).collect())).steady() }

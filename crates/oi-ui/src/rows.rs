@@ -335,6 +335,10 @@ impl Rows {
 }
 
 struct Kept { scope: Scope, kids: Vec<Child>, /** The signal that says what the item is. */ item: Id, owned: bool }
+impl Kept {
+    /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
+    fn end(self) { self.scope.dispose(); for c in &self.kids { if let Child::El(e) = c { e.empty() } } }
+}
 /// What became of the rows there were: how many there are now, how many are as they were at the start and the end, and where the others went.
 struct Moves { new: usize, head: usize, tail: usize, to: BTreeMap<usize, usize> }
 /// All that depends on what the items are. An app has many loops, and whatever isn't in here is only compiled once for all of them.
@@ -362,7 +366,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
     fn is_current(&self) -> bool { Rc::ptr_eq(&self.seen, &self.source.items.it()) }
     fn make(&self, i: usize, home: &Scope, mut place: Place) -> Kept {
         let scope = home.run(Scope::row);
-        let (item, owned) = match &self.seen.rows[i] { Row::Item(s) => (*s, false), Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
+        let (item, owned) = match &self.seen.rows[i] { Row::Item(s) => { scope.shows(*s); (*s, false) } Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
         place.set = self.source.set.map(|s| (s.axis, s.of.peek())).map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
         let kids = collect(place, || scope.run(|| (self.build)(item)));
         Kept { scope, kids, item: item.id, owned }
@@ -435,8 +439,7 @@ impl Own {
     fn drop(&mut self, i: usize) {
         let row = self.kept.remove(&i).unwrap();
         if let Some(t) = &self.list.tiles { for c in &row.kids { if let Child::El(e) = c { t.rows.borrow_mut().remove(&e.id); } } }
-        row.scope.dispose();
-        for c in &row.kids { if let Child::El(e) = c { e.empty() } }
+        row.end();
         self.moved = true;
     }
     /// Takes up new items, if there are any.
@@ -532,7 +535,7 @@ impl Own {
             *sizes = Sizes::new(all);
         }
         for (i, k) in core::mem::take(&mut self.kept) {
-            if let Some(i) = shift(i).filter(|i| self.items.keep(*i, &k)) { self.kept.insert(i, k); } else { k.scope.dispose() }
+            if let Some(i) = shift(i).filter(|i| self.items.keep(*i, &k)) { self.kept.insert(i, k); } else { k.end() }
         }
         if let Some(t) = &self.list.tiles {
             let els = |(i, k): (&usize, &Kept)| k.kids.iter().filter_map(|c| if let Child::El(e) = c { e.in_flow().then_some(e.id) } else { None }).map(|id| (id, *i)).collect::<Vec<_>>();

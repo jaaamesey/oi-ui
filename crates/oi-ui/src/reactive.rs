@@ -108,7 +108,7 @@ impl Node {
 #[derive(Default)]
 struct Arena { blocks: Vec<Vec<Node>>, len: usize }
 impl Arena {
-    const BLOCK: usize = 64;
+    const BLOCK: usize = 32;
     fn get_mut(&mut self, ix: Half) -> Option<&mut Node> { self.blocks.get_mut(ix as usize / Self::BLOCK)?.get_mut(ix as usize % Self::BLOCK) }
     fn get(&self, ix: Half) -> Option<&Node> { self.blocks.get(ix as usize / Self::BLOCK)?.get(ix as usize % Self::BLOCK) }
     fn push(&mut self, n: Node) {
@@ -228,6 +228,16 @@ impl Runtime {
         let mut at = Some(id);
         while let Some(n) = at.and_then(|id| self.try_node(id)) { n.touched |= n.row; at = Some(n.owner) }
     }
+    /// What keeps the parts of a signal that are asked for: the row that shows it if that's where, so that they go along with it
+    /// however long the list is. Or else the signal.
+    fn keeper(&mut self, id: Id) -> Id {
+        let mut at = self.owner;
+        while let Some(o) = at && let Some(n) = self.try_node(o) {
+            if n.row && matches!(&n.value, Some(Value::Shared(v)) if v.downcast_ref() == Some(&id)) { return o }
+            at = n.owner()
+        }
+        id
+    }
     fn unsubscribe(&mut self, id: Id) {
         for s in core::mem::take(&mut self.node(id).sources) {
             if let Some(n) = self.try_node(s) { n.subs.remove(id); }
@@ -246,7 +256,9 @@ impl Runtime {
     fn subscribe(&mut self, id: Id, from: usize) {
         let Some(old) = self.try_node(id).map(|n| core::mem::take(&mut n.sources)) else { return self.reads.truncate(from) };
         if old[..] == self.reads[from..] { self.node(id).sources = old; return self.reads.truncate(from) }
-        let new: SmallVec<[Id; 2]> = self.reads.drain(from..).collect();
+        // Only as much room as it takes, which `collect` would double.
+        let new = SmallVec::<[Id; 2]>::from_slice(&self.reads[from..]);
+        self.reads.truncate(from);
         // Mostly something came or went in one place.
         let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
@@ -591,6 +603,8 @@ impl Scope {
     pub(crate) fn row() -> Self { let s = Self::new(); rt(|r| r.node(s.0).row = true); s }
     /// Effects inside only run while `f` says it's going to stay.
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) { rt(|r| r.node(self.0).rare().stays = Some(f)) }
+    /// Which item of a list the row is for.
+    pub(crate) fn shows<T>(self, item: Signal<T>) { rt(|r| r.node(self.0).value = Some(Value::Shared(Rc::new(item.id)))) }
     pub(crate) fn touched(self) -> bool { rt(|r| r.try_node(self.0).is_some_and(|n| n.touched)) }
     pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.0).is_some()) }
     /// The one around everything, where nothing's ever held up. What's made there has to be disposed.
@@ -735,9 +749,10 @@ impl<T: 'static> Signal<T> {
 
     /// A signal for one part of this one, reading and writing through it. Only wakes when that part changes.
     pub fn at<U: Clone + PartialEq + 'static>(self, path: &'static str, get: fn(&T) -> &U, get_mut: fn(&mut T) -> &mut U) -> Signal<U> where T: Clone + PartialEq {
-        if let Some(id) = rt(|r| r.node(self.id).paths().iter().find(|p| p.0 == path).map(|p| p.1)) && rt(|r| r.try_node(id).is_some()) { return Signal::from_id(id) }
-        // Lives as long as the signal it focuses on, whoever asked first.
-        let saved = rt(|r| { let owner = r.node(self.id).owner(); core::mem::replace(&mut r.owner, owner) });
+        let keeper = rt(|r| r.keeper(self.id));
+        if let Some(id) = rt(|r| r.node(keeper).paths().iter().find(|p| p.0 == path).map(|p| p.1)) && rt(|r| r.try_node(id).is_some()) { return Signal::from_id(id) }
+        // Lives as long as what keeps it, whoever asked first.
+        let saved = rt(|r| { let owner = if keeper == self.id { r.node(self.id).owner() } else { Some(keeper) }; core::mem::replace(&mut r.owner, owner) });
         let s = Signal::named(path, move || get(&self.it()).clone());
         rt(|r| {
             r.owner = saved;
@@ -745,7 +760,7 @@ impl<T: 'static> Signal<T> {
                 let v = v.downcast_ref::<U>().unwrap().clone();
                 self.update(|t| *get_mut(t) = v)
             }));
-            r.node(self.id).rare().paths.push((path, s.id));
+            r.node(keeper).rare().paths.push((path, s.id));
         });
         s
     }

@@ -114,9 +114,11 @@ impl Stage {
             }
         })
     }
-    /// What's on screen, whether or not that's out of date. Asking works nothing out.
+    /// What was drawn last, whether or not that's out of date. Asking works nothing out.
+    #[cfg(feature = "headless")]
+    #[doc(hidden)]
     pub fn shown(&self) -> &paint::Frame { &self.shown }
-    /// Everything foreign in the last frame.
+    /// Everything foreign, where it is now.
     pub fn foreign(&self) -> Vec<Foreign> {
         let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect(), clip: h.rect().intersect(h.clip), r: h.el.radius() });
         self.frame.peek().hits().iter().filter_map(of).collect()
@@ -214,7 +216,7 @@ impl Stage {
     #[cfg(all(feature = "headless", debug_assertions))]
     #[doc(hidden)]
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
-        let laid = self.scope.run(|| paint::walk(&self.root, [0; 3], true));
+        let laid = self.scope.run(|| paint::walk(&self.root, paint::Draft::of_all()));
         let (again, shown) = (laid.first(), &self.shown);
         let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
         if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }
