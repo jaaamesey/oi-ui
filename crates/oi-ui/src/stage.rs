@@ -1434,7 +1434,8 @@ impl Stage {
             Event::Key { key, shift, word } => self.key(&key, shift, word),
             Event::Text(t) => {
                 if let Some(f) = &self.focus {
-                    f.insert(&t)
+                    f.insert(&t);
+                    self.blink_from = self.now
                 }
             }
             Event::Compose { text, at } => {

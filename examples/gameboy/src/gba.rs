@@ -231,6 +231,7 @@ gba_deep:
 "#
 );
 unsafe extern "C" {
+    #[expect(improper_ctypes, reason = "it only hands it on, to a function that's Rust too")]
     safe fn gba_deep(f: &mut &mut dyn FnMut(), run: extern "C" fn(&mut &mut dyn FnMut()));
 }
 /// The larger and smaller of two numbers, as whole numbers in the same order: a few steps, where the usual ones compare as
