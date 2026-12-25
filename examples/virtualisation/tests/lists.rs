@@ -292,8 +292,11 @@ fn nothing_moves_when_fonts_and_pictures_come() {
         assert!(!was.is_empty(), "step {step}: no posts");
         pictures += was.iter().filter(|n| n.0 == "A view of the hills").count();
         h.wait(800.0);
-        for (is, was) in seen(&h, 25.0).iter().zip(&was) {
-            assert!(is.0 == was.0 && (is.1.y - was.1.y).abs() < 0.025, "step {step}: {was:?} became {is:?}")
+        let is = seen(&h, 25.0);
+        assert_eq!(is.len(), was.len(), "step {step}: {was:?} became {is:?}");
+        for ((name, r), (was_name, was)) in is.iter().zip(&was) {
+            let off = (r.y - was.y).abs().max((r.h - was.h).abs());
+            assert!(name == was_name && off < 0.025, "step {step}: {was_name} {was:?} became {name} {r:?}")
         }
         // Further than what's built ahead, so that what's new is in view as it comes.
         wheel(&mut h, 0.0, 900.0)
