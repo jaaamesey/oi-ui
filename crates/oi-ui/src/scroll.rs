@@ -422,6 +422,7 @@ fn rest_of(el: &Rc<El>, a: Axis, to: Align, i: usize) -> f64 {
     far().or(all.last().map(|r| r.1)).unwrap_or(0.0).clamp(0.0, max(el, a))
 }
 /// Says which child it's at, or goes to the one that was asked for. That can take a while, which is up to what it returns.
+/// `moving` is what moves it already.
 pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
     let (s, says) = (el.scroll.as_ref()?, el.style.snapped()?);
     untrack(|| {
@@ -430,10 +431,10 @@ pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
         if last != Some(asked) {
             s.rest.set(Some(asked));
             if last.is_some() && !Live::reduced_motion() {
-                return Some(Fling::to(el.clone(), a, asked));
+                return Some(Fling::to(el.clone(), a, asked, moving));
             }
             move_to(el, a, rest_of(el, a, to, asked));
-        } else if moving.is_none_or(|f| !f.sent)
+        } else if moving.is_none_or(|f| !matches!(f.to, Goal::Child(_, true)))
             && let Some((i, _)) = rest_near(el, a, to, offset(el, a))
             && i != asked
         {
@@ -552,27 +553,224 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
     })
 }
 
-/// Finger scrolling, on glass or a trackpad, with iOS physics: exponential decay, rubber-banded edges, a critically damped return.
+/// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
+/// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
+#[derive(Clone, Copy)]
+struct Course {
+    since: f64,
+    from: f64,
+    speed: f64,
+    /** Where a spring takes it, and how stiff that is. Without one it slows down until it stops. */
+    spring: Option<(f64, f64)>,
+    /** When it's as good as there. */
+    until: f64,
+}
+impl Course {
+    fn glide(since: f64, from: f64, speed: f64) -> Self {
+        let until = since + (libm::log(speed.abs() / STOPS) / SLOWING).max(0.0);
+        Course {
+            since,
+            from,
+            speed,
+            spring: None,
+            until,
+        }
+    }
+    /// A spring that never swings past, but for what it's thrown away with.
+    fn spring(since: f64, from: f64, speed: f64, to: f64, stiff: f64) -> Self {
+        // It's never further than this many units at first, and as many more each millisecond, but for how the spring has given way.
+        let (off, more) = ((from - to).abs(), (speed + stiff * (from - to)).abs());
+        let mut takes = 0.0;
+        for _ in 0..4 {
+            takes = (libm::log((off + more * takes) / NEAR) / stiff).max(1.0 / stiff)
+        }
+        let until = if off == 0.0 && speed == 0.0 { since } else { since + takes };
+        Course {
+            since,
+            from,
+            speed,
+            spring: Some((to, stiff)),
+            until,
+        }
+    }
+    /// Let go of between 0 and `max`, or past those, where it's pulled back unless it's thrown back in faster than that.
+    fn free(since: f64, from: f64, speed: f64, max: f64) -> Self {
+        let edge = from.clamp(0.0, max);
+        let off = from - edge;
+        if off == 0.0 || speed * off < 0.0 && speed.abs() > (STIFF * off.abs()).max(2.0 * STOPS) {
+            Course::glide(since, from, speed)
+        } else {
+            Course::spring(since, from, speed, edge, STIFF)
+        }
+    }
+    /// To somewhere it's to be, from `from`: stiffer if it's so fast that it would swing past, but no more than `most`.
+    fn toward(since: f64, from: f64, speed: f64, to: f64, stiff: f64, most: f64) -> Self {
+        let off = from - to;
+        let needs = if speed * off < 0.0 { (speed / off).abs() } else { 0.0 };
+        Course::spring(since, from, speed, to, needs.min(most).max(stiff))
+    }
+    /// Where it is, and how fast it's going.
+    fn at(&self, now: f64) -> (f64, f64) {
+        let t = (now - self.since).max(0.0);
+        let Some((to, stiff)) = self.spring else {
+            let left = libm::exp(-SLOWING * t);
+            return (self.from + self.speed * (1.0 - left) / SLOWING, self.speed * left);
+        };
+        let (off, left) = (self.from - to, libm::exp(-stiff * t));
+        let more = self.speed + stiff * off;
+        (to + (off + more * t) * left, (self.speed - stiff * more * t) * left)
+    }
+    /// When a glide comes to `x`, if that's still ahead of where it set off and it gets that far.
+    fn reaches(&self, x: f64) -> Option<f64> {
+        let part = (x - self.from) * SLOWING / self.speed;
+        (0.0..1.0).contains(&part).then(|| self.since - libm::log(1.0 - part) / SLOWING)
+    }
+    /// When it next comes past `x`, being just past it then.
+    fn passes(&self, x: f64, now: f64) -> Option<f64> {
+        let side = |t: f64| self.at(t).0 > x;
+        // A spring turns round at most once.
+        let turns = self.spring.map_or(self.until, |(to, stiff)| {
+            self.since + 1.0 / stiff - (self.from - to) / (self.speed + stiff * (self.from - to))
+        });
+        let mut from = now;
+        for to in [turns, self.until] {
+            if to > from && side(from) != side(to) {
+                let (mut before, mut after) = (from, to);
+                for _ in 0..40 {
+                    let mid = (before + after) / 2.0;
+                    if side(mid) == side(from) { before = mid } else { after = mid }
+                }
+                return Some(after);
+            }
+            from = from.max(to)
+        }
+        None
+    }
+    /// The numbers have changed by this much, but nothing on screen.
+    fn shift(&mut self, by: f64) {
+        self.from += by;
+        if let Some((to, _)) = &mut self.spring {
+            *to += by
+        }
+    }
+}
+
+/// One scroller, one way.
+struct Way {
+    el: Rc<El>,
+    a: Axis,
+    /** Whether there's anywhere to go. */
+    goes: bool,
+    /** Where a finger has it, which past an edge is further than it shows. */
+    pulled: f64,
+    /** Where that puts it, and where it was last put. */
+    at: f64,
+    shown: f64,
+    /** How it goes on once it's let go, until it's there. */
+    course: Option<Course>,
+    /** Which side something that's to come into view comes from: far below 0, or far above. */
+    side: Option<f64>,
+}
+impl Way {
+    fn new(el: Rc<El>, a: Axis) -> Self {
+        Way {
+            goes: max(&el, a) > 0.0,
+            el,
+            a,
+            pulled: 0.0,
+            at: 0.0,
+            shown: 0.0,
+            course: None,
+            side: None,
+        }
+    }
+    fn is(&self, el: &Rc<El>, a: Axis) -> bool {
+        self.goes && self.a == a && Rc::ptr_eq(&self.el, el)
+    }
+    /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
+    fn keep_up(&mut self) {
+        let by = raw(&self.el, self.a) - self.shown;
+        (self.pulled, self.at, self.shown) = (self.pulled + by, self.at + by, self.shown + by);
+        if let Some(c) = &mut self.course {
+            c.shift(by)
+        }
+    }
+    /// Goes on to where it is by `now`, one course after the other. `to` is where it's to be, if it's on its way somewhere.
+    fn go_on(&mut self, now: f64, to: Option<f64>) {
+        let max = max(&self.el, self.a);
+        while let Some(c) = self.course {
+            let (at, speed) = c.at(now);
+            self.at = at;
+            let next = match c.spring {
+                // What it's on its way to has turned out to be somewhere else, or the edge has.
+                Some((was, stiff)) => {
+                    let aim = to.unwrap_or(if was <= 0.0 { 0.0 } else { max });
+                    if (aim - was).abs() > 1e-3 {
+                        self.course = Some(match to {
+                            Some(to) => Course::toward(now, at, speed, to, stiff, f64::INFINITY),
+                            None => Course::free(now, at, speed, max),
+                        });
+                        return;
+                    }
+                    if now < c.until {
+                        return;
+                    }
+                    self.at = aim;
+                    None
+                }
+                None => {
+                    let edge = if c.speed > 0.0 { max } else { 0.0 };
+                    if let Some(t) = c.reaches(edge).filter(|t| *t <= now.min(c.until)) {
+                        Some(Course::spring(t, edge, c.at(t).1, edge, STIFF))
+                    } else if at != at.clamp(0.0, max) && (at - edge) * c.speed > 0.0 {
+                        // That edge wasn't there when it came past.
+                        Some(Course::free(now, at, speed, max))
+                    } else if now < c.until {
+                        return;
+                    } else {
+                        self.at = c.at(c.until).0;
+                        (self.at != self.at.clamp(0.0, max)).then(|| Course::free(c.until, self.at, 0.0, max))
+                    }
+                }
+            };
+            self.course = next
+        }
+    }
+    /// When it goes on some other way.
+    fn turns(&self) -> Option<f64> {
+        let c = self.course?;
+        let edge = if c.speed > 0.0 { max(&self.el, self.a) } else { 0.0 };
+        let edge = c.spring.is_none().then(|| c.reaches(edge)).flatten();
+        Some(edge.map_or(c.until, |t| t.min(c.until)))
+    }
+}
+
+/// What it's on its way to, if it isn't wherever it comes to rest.
+enum Goal {
+    Anywhere,
+    /** One of its children, and whether that was asked for. */
+    Child(usize, bool),
+    /** Something that has focus now, which is to be in view. */
+    Focus(Rc<El>),
+}
+
+/// Scrolling that isn't over at once. By finger, on glass or a trackpad, it has iOS physics: exponential decay, rubber-banded edges,
+/// a critically damped return. And it's what takes a scroller to something.
 pub(crate) struct Fling {
     pub el: Rc<El>,
-    /** What goes each way: the same, or a field in it whose text goes sideways. */
-    on: [Rc<El>; 2],
+    /** What goes each way: the same, or a field in it whose text goes sideways. Or whatever has to for something to show. */
+    ways: Vec<Way>,
     pub held: bool,
-    /** Whether its scroller counts this one. */
+    /** Whether its scrollers count this one. */
     moving: bool,
-    /// Which ways it can go. For each: where the finger has it, where that put it, and how fast it's going.
-    goes: [bool; 2],
-    raw: [f64; 2],
-    shown: [f64; 2],
-    velocity: [f64; 2],
-    last: f64,
+    /// When something comes of it next: it goes on another way, is over, or gets somewhere that matters.
+    pub next: f64,
     /// How far the content goes for each unit the finger does, which is more than one by the scroll bar.
     ratio: f64,
     /// Where the finger has been lately: when, and how far it had pulled.
     trail: Vec<(f64, [f64; 2])>,
-    /// The child it's on its way to, whether that was asked for, and where it was when it was grabbed.
-    aim: Option<usize>,
-    pub sent: bool,
+    to: Goal,
+    /// The child it was at when it was grabbed.
     from: Option<usize>,
 }
 
@@ -584,6 +782,14 @@ const FASTEST: f64 = 2.0;
 const TURN: f64 = 1.0;
 /// How stiff the spring is that pulls content back to its edge.
 const STIFF: f64 = 0.012;
+/// And the ones that take it to a child it stops at, and to what has focus, which is there in about 200 ms.
+const SNAPS: f64 = 0.009;
+const SHOWS: f64 = 0.03;
+/// How much of its speed a glide loses each millisecond: what's left is 0.998 of it, of which this is the natural logarithm.
+/// Slower than `STOPS` it has stopped, and nearer than `NEAR` a spring is there.
+const SLOWING: f64 = 0.002002002670673079;
+const STOPS: f64 = 0.005;
+const NEAR: f64 = 0.02;
 /// How far past the end content goes for each unit it would by hand, when it's the scroll bar that's pulled past its own.
 /// And how fast it can be thrown there.
 const BAR_GIVE: f64 = 0.3;
@@ -598,45 +804,45 @@ fn unband(shown: f64, view: f64) -> f64 {
 
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
-        Fling::over([el.clone(), el])
+        Fling::over(BOTH.map(|a| (el.clone(), a)).into(), el)
     }
     /// Both ways at once, for a finger that landed on `from`, whose nearest scroller is `el`, and moves it by `by` first.
     pub fn grab_at(el: Rc<El>, from: &Rc<El>, by: [f64; 2]) -> Self {
-        Fling::over(untrack(|| pair(&el, from, by)))
+        let [x, y] = untrack(|| pair(&el, from, by));
+        Fling::over([(x, X), (y.clone(), Y)].into(), y)
     }
     /// Whether it moves this.
     pub fn is_on(&self, e: &Rc<El>) -> bool {
-        self.on.iter().any(|o| Rc::ptr_eq(o, e))
+        self.all().any(|o| Rc::ptr_eq(o, e))
     }
-    pub fn all(&self) -> &[Rc<El>; 2] {
-        &self.on
+    /// Everything that has to be there for it to go on.
+    pub fn all(&self) -> impl Iterator<Item = &Rc<El>> {
+        let to = if let Goal::Focus(el) = &self.to { Some(el) } else { None };
+        self.ways.iter().map(|w| &w.el).chain(to)
     }
-    fn over(on: [Rc<El>; 2]) -> Self {
-        let goes = BOTH.map(|a| untrack(|| max(&on[a as usize], a)) > 0.0);
+    fn over(ways: Vec<(Rc<El>, Axis)>, el: Rc<El>) -> Self {
+        let ways = untrack(|| ways.into_iter().map(|(el, a)| Way::new(el, a)).collect());
         let mut f = Fling {
-            el: on[1].clone(),
-            on,
+            el,
+            ways,
             moving: false,
             held: true,
-            goes,
-            raw: [0.0; 2],
-            shown: [0.0; 2],
-            velocity: [0.0; 2],
-            last: 0.0,
+            next: 0.0,
             ratio: 1.0,
             trail: Vec::new(),
-            aim: None,
-            sent: false,
+            to: Goal::Anywhere,
             from: None,
         };
         f.catch();
         f
     }
-    /// Goes to one of its children.
-    fn to(el: Rc<El>, a: Axis, i: usize) -> Self {
-        let mut f = Fling::grab(el);
-        (f.held, f.last, f.aim, f.sent) = (false, *clocks().now.peek(), Some(i), true);
-        f.goes[a.other() as usize] = false;
+    /// Goes to one of its children, on from however it's `moving` already.
+    fn to(el: Rc<El>, a: Axis, i: usize, moving: Option<&Fling>) -> Self {
+        let now = *clocks().now.peek();
+        let speed = moving.map_or(0.0, |f| f.speed_of(&el, a, now));
+        let mut f = Fling::over(alloc::vec![(el.clone(), a)], el);
+        (f.held, f.to) = (false, Goal::Child(i, true));
+        f.set_off(now, |_| speed);
         f
     }
     /// Lets it come to rest where it should, after being moved some other way.
@@ -644,8 +850,53 @@ impl Fling {
         untrack(|| snaps(&el))?;
         let mut f = Fling::grab(el);
         f.release(now);
-        f.last = now;
         Some(f)
+    }
+    /// Takes whatever scrolls around `el` to where that shows, on from however it's `moving` already. None if it's all there.
+    pub fn show(el: &Rc<El>, now: f64, mut moving: Option<&mut Fling>) -> Option<Self> {
+        // What's on its way somewhere still gets there, whether or not it's around this too.
+        let mut ways = Vec::new();
+        untrack(|| {
+            if let Some(f) = &mut moving {
+                f.ways().for_each(Way::keep_up);
+                let going = f.ways().filter(|w| w.course.is_some_and(|c| c.spring.is_some()));
+                ways.extend(going.map(|w| (w.el.clone(), w.a, None, w.course)))
+            }
+            // From where it's going, if it is, as what shows there need go nowhere else.
+            place(el, |p, a, least, most| {
+                let was = ways.iter().position(|w| w.1 == a && Rc::ptr_eq(&w.0, p));
+                let bound = was.and_then(|i| ways[i].3?.spring);
+                let from = bound.map_or_else(|| offset(p, a), |s| s.0);
+                let to = from.clamp(least, most).clamp(0.0, max(p, a));
+                let side = if to > from { f64::NEG_INFINITY } else { f64::INFINITY };
+                match was {
+                    _ if to == from => {}
+                    Some(i) => ways[i].2 = Some(side),
+                    None => ways.push((p.clone(), a, Some(side), None)),
+                }
+                to
+            })
+        });
+        let first = ways.first()?.0.clone();
+        let speeds: Vec<f64> = ways
+            .iter()
+            .map(|(p, a, ..)| moving.as_ref().map_or(0.0, |f| f.speed_of(p, *a, now)))
+            .collect();
+        let mut f = Fling::over(ways.iter().map(|(p, a, ..)| (p.clone(), *a)).collect(), first);
+        for (w, (_, _, side, course)) in f.ways.iter_mut().zip(ways) {
+            (w.side, w.course) = (side, course)
+        }
+        (f.held, f.to) = (false, Goal::Focus(el.clone()));
+        f.set_off(now, |i| speeds[i]);
+        Some(f)
+    }
+    /// Whether it's on its way to where this shows.
+    pub fn shows(&self, el: &Rc<El>) -> bool {
+        matches!(&self.to, Goal::Focus(e) if Rc::ptr_eq(e, el))
+    }
+    fn speed_of(&self, el: &Rc<El>, a: Axis, now: f64) -> f64 {
+        let way = self.ways.iter().find(|w| w.is(el, a));
+        way.and_then(|w| w.course).map_or(0.0, |c| c.at(now).1)
     }
     /// Forgets how fast the finger was, as that went into something else.
     pub fn halt(&mut self) {
@@ -655,7 +906,7 @@ impl Fling {
         if core::mem::replace(&mut self.moving, on) == on {
             return;
         }
-        for el in &self.on {
+        for Way { el, .. } in &self.ways {
             if let Some(m) = el
                 .edit
                 .as_ref()
@@ -666,49 +917,40 @@ impl Fling {
             }
         }
     }
-    fn ways(&self) -> impl Iterator<Item = (usize, Axis)> + use<> {
-        let goes = self.goes;
-        BOTH.into_iter().enumerate().filter(move |(i, _)| goes[*i])
+    fn ways(&mut self) -> impl Iterator<Item = &mut Way> {
+        self.ways.iter_mut().filter(|w| w.goes)
     }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
         untrack(|| {
             // Whatever isn't being moved yet may be out of range without showing it.
-            let at = BOTH.map(|a| offset(&self.on[a as usize], a));
+            let at: Vec<f64> = self.ways.iter().map(|w| offset(&w.el, w.a)).collect();
             self.moves(true);
-            (self.held, self.velocity, self.ratio) = (true, [0.0; 2], 1.0);
+            (self.held, self.ratio, self.to) = (true, 1.0, Goal::Anywhere);
             self.trail.clear();
-            (self.aim, self.sent) = (None, false);
             if let Some((a, to)) = snaps(&self.el) {
-                self.from = rest_near(&self.el, a, to, at[a as usize]).map(|r| r.0)
+                let at = self.ways.iter().zip(&at).find(|(w, _)| w.a == a).map(|w| *w.1);
+                self.from = at.and_then(|at| rest_near(&self.el, a, to, at)).map(|r| r.0)
             }
-            for (i, a) in self.ways() {
-                let (at, max, view) = (at[i], max(&self.on[i], a), self.on[i].size(a) as f64);
-                if raw(&self.on[i], a) != at {
-                    go(&self.on[i], a, at)
+            for (w, at) in self.ways.iter_mut().zip(at).filter(|(w, _)| w.goes) {
+                let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
+                if raw(&w.el, w.a) != at {
+                    go(&w.el, w.a, at)
                 }
-                self.raw[i] = if at < 0.0 {
+                w.pulled = if at < 0.0 {
                     -unband(-at, view)
                 } else if at > max {
                     max + unband(at - max, view)
                 } else {
                     at
                 };
-                self.shown[i] = at;
+                (w.at, w.shown, w.course) = (at, at, None);
             }
         })
     }
-    /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
-    fn keep_up(&mut self) {
-        for (i, a) in self.ways() {
-            let by = raw(&self.on[i], a) - self.shown[i];
-            self.raw[i] += by;
-            self.shown[i] += by
-        }
-    }
     pub fn drag(&mut self, by: [f64; 2], now: f64) {
         untrack(|| {
-            self.keep_up();
+            self.ways().for_each(Way::keep_up);
             self.pull(by, now)
         })
     }
@@ -742,51 +984,45 @@ impl Fling {
     }
     fn pull(&mut self, by: [f64; 2], now: f64) {
         self.note(by, now);
-        let mut to = [None; 2];
-        for (i, a) in self.ways() {
-            self.raw[i] += by[i];
-            let (raw, max, view) = (self.raw[i], max(&self.on[i], a), self.on[i].size(a) as f64);
-            to[i] = Some(if raw < 0.0 {
-                -band(-raw, view)
-            } else if raw > max {
-                max + band(raw - max, view)
+        for w in self.ways() {
+            w.pulled += by[w.a as usize];
+            let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
+            w.at = if w.pulled < 0.0 {
+                -band(-w.pulled, view)
+            } else if w.pulled > max {
+                max + band(w.pulled - max, view)
             } else {
-                raw
-            });
+                w.pulled
+            };
         }
-        self.show(to);
+        self.put();
     }
     /// The same by the scroll bar: further for each unit. The bar stays with the pointer, and the list goes to where that
     /// is in it. Past an edge it gives a little to a finger, and not at all to a mouse.
     pub fn drag_bar(&mut self, axis: Axis, by: f32, touch: bool, now: f64) {
         untrack(|| {
-            self.keep_up();
+            self.ways().for_each(Way::keep_up);
             let Some((_, size, ratio)) = thumb(&self.el, axis, 0.0) else {
                 return;
             };
-            let (i, room) = (axis as usize, (self.el.size(axis) - size) as f64);
+            let room = (self.el.size(axis) - size) as f64;
             let grabbed = *clocks().grabbed.peek();
             let pulled = grabbed.at + by as f64;
             let at = pulled.clamp(0.0, room);
-            clocks().grabbed.set(Grabbed {
-                at: if touch { pulled } else { at },
-                ..grabbed
-            });
+            clocks().grabbed.set(Grabbed { at: pulled, ..grabbed });
             self.ratio = ratio;
             let mut moved = [0.0; 2];
-            moved[i] = by as f64 * ratio;
+            moved[axis as usize] = by as f64 * ratio;
             self.note(moved, now);
             // The end is wherever the list turns out to end.
             move_to(&self.el, axis, if at == room { f64::INFINITY } else { at * ratio });
             let edge = raw(&self.el, axis);
-            (self.raw[i], self.shown[i]) = (edge, edge);
-            if touch && pulled != at {
-                let mut to = [None; 2];
-                to[i] = Some(
-                    edge + (pulled - at).signum() * band((pulled - at).abs(), self.el.size(axis) as f64) * BAR_GIVE,
-                );
-                self.show(to);
+            let give = (pulled - at).signum() * band((pulled - at).abs(), self.el.size(axis) as f64) * BAR_GIVE;
+            for w in self.ways().filter(|w| w.a == axis) {
+                (w.pulled, w.shown) = (edge, edge);
+                w.at = if touch && pulled != at { edge + give } else { edge }
             }
+            self.put()
         })
     }
     pub fn release(&mut self, now: f64) {
@@ -794,131 +1030,161 @@ impl Fling {
         let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
         self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         untrack(|| {
-            for (i, a) in self.ways() {
-                self.raw[i] = raw(&self.on[i], a);
-                // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
-                let v = (self.speed(i, now) / self.ratio).clamp(-FASTEST, FASTEST);
-                let out = if v < 0.0 {
-                    self.raw[i] <= 0.0
-                } else {
-                    self.raw[i] >= max(&self.on[i], a)
-                };
-                self.velocity[i] = if out && self.ratio != 1.0 {
-                    v.clamp(-BAR_FASTEST, BAR_FASTEST)
-                } else {
-                    v
-                };
-                self.shown[i] = self.raw[i];
-            }
-        });
-        // Wherever it would have glided to, the nearest place to rest is where it goes. One at a time, if they're large.
-        self.aim = untrack(|| {
-            let (a, to) = snaps(&self.el)?;
-            const GLIDE: f64 = 1.0 / 0.002002002670673079;
-            let all = rests(&self.el, a, to);
-            let end = self.raw[a as usize] + self.velocity[a as usize] * GLIDE;
-            let one = self.from.filter(|f| {
-                self.el
-                    .children()
-                    .0
-                    .iter()
-                    .filter(|k| k.in_flow())
-                    .any(|k| k.size(a) >= self.el.size(a) / 2.0)
-                    && all.iter().any(|r| r.0 == *f)
-            });
-            all.into_iter()
-                .filter(|r| one.is_none_or(|f| r.0.abs_diff(f) <= 1))
-                .min_by(|x, y| (x.1 - end).abs().total_cmp(&(y.1 - end).abs()))
-                .map(|r| r.0)
-        });
-        self.held = false;
-        self.last = from;
+            self.ways().for_each(Way::keep_up);
+            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
+            let bar = self.ratio != 1.0;
+            let speeds = BOTH.map(|a| (self.speed(a as usize, now) / self.ratio).clamp(-FASTEST, FASTEST));
+            let speeds: Vec<f64> = self
+                .ways
+                .iter()
+                .map(|w| {
+                    let v = speeds[w.a as usize];
+                    let out = if v < 0.0 { w.at <= 0.0 } else { w.at >= max(&w.el, w.a) };
+                    if out && bar { v.clamp(-BAR_FASTEST, BAR_FASTEST) } else { v }
+                })
+                .collect();
+            self.held = false;
+            self.to = self.lands(&speeds).map_or(Goal::Anywhere, |i| Goal::Child(i, false));
+            self.set_off(from, |i| speeds[i])
+        })
     }
-    /// Moves one frame on. False once it has settled.
-    pub fn step(&mut self, now: f64) -> bool {
+    /// Wherever it would have glided to, the nearest place to rest is where it goes. One at a time, if they're large.
+    fn lands(&self, speeds: &[f64]) -> Option<usize> {
+        let (a, to) = snaps(&self.el)?;
+        let (w, speed) = self.ways.iter().zip(speeds).find(|(w, _)| w.a == a)?;
+        let (all, end) = (rests(&self.el, a, to), w.at + speed / SLOWING);
+        let one = self.from.filter(|f| {
+            self.el
+                .children()
+                .0
+                .iter()
+                .filter(|k| k.in_flow())
+                .any(|k| k.size(a) >= self.el.size(a) / 2.0)
+                && all.iter().any(|r| r.0 == *f)
+        });
+        all.into_iter()
+            .filter(|r| one.is_none_or(|f| r.0.abs_diff(f) <= 1))
+            .min_by(|x, y| (x.1 - end).abs().total_cmp(&(y.1 - end).abs()))
+            .map(|r| r.0)
+    }
+    /// Has each way go on by itself from here, as fast as `speed` says.
+    fn set_off(&mut self, since: f64, speed: impl Fn(usize) -> f64) {
+        untrack(|| {
+            let goals = self.goals();
+            for (i, (w, to)) in self.ways.iter_mut().zip(goals).enumerate().filter(|(_, (w, _))| w.goes) {
+                let (at, speed) = (w.at, speed(i));
+                w.course = Some(match (to, &self.to) {
+                    (Some(to), Goal::Focus(_)) => Course::toward(since, at, speed, to, SHOWS, f64::INFINITY),
+                    (Some(to), _) => Course::toward(since, at, speed, to, SNAPS, 0.1),
+                    (None, _) => Course::free(since, at, speed, max(&w.el, w.a)),
+                })
+            }
+            self.next = self.turns(since)
+        })
+    }
+    /// Where each way is to end up, if that's known.
+    fn goals(&self) -> Vec<Option<f64>> {
+        let mut goals = alloc::vec![None; self.ways.len()];
+        match &self.to {
+            Goal::Anywhere => {}
+            Goal::Child(n, _) => {
+                if let Some((a, to)) = snaps(&self.el)
+                    && let Some(i) = self.ways.iter().position(|w| w.is(&self.el, a))
+                {
+                    goals[i] = Some(rest_of(&self.el, a, to, *n))
+                }
+            }
+            Goal::Focus(el) => {
+                for (w, to) in self.ways.iter().zip(&mut goals) {
+                    *to = Some(w.course.and_then(|c| c.spring).map_or(w.at, |s| s.0))
+                }
+                if el.scope.is_live() {
+                    place(el, |p, a, least, most| {
+                        let Some(i) = self.ways.iter().position(|w| w.is(p, a)) else {
+                            return offset(p, a);
+                        };
+                        let from = self.ways[i].side.or(goals[i]).unwrap_or(0.0);
+                        let to = from.clamp(least, most).clamp(0.0, max(p, a));
+                        goals[i] = Some(to);
+                        to
+                    })
+                }
+            }
+        }
+        goals
+    }
+    /// Goes on to where it is by `now`. False once it has settled.
+    pub fn go_on(&mut self, now: f64) -> bool {
         if self.held {
             return true;
         }
-        let dt = (now - self.last).clamp(0.0, 64.0);
-        self.last = now;
-        let mut moving = false;
-        untrack(|| {
-            self.keep_up();
-            let mut to = [None; 2];
-            for (i, a) in self.ways() {
-                moving |= self.step_along(i, a, dt);
-                to[i] = Some(self.raw[i])
+        let moving = untrack(|| {
+            self.ways().for_each(Way::keep_up);
+            let goals = self.goals();
+            for (w, to) in self.ways.iter_mut().zip(goals).filter(|(w, _)| w.goes) {
+                w.go_on(now, to)
             }
-            self.show(to)
+            self.put();
+            self.next = self.turns(now);
+            self.ways().any(|w| w.course.is_some())
         });
         if !moving {
             self.moves(false)
         }
         moving
     }
-    fn step_along(&mut self, i: usize, a: Axis, dt: f64) -> bool {
-        let aim = self.aim.and_then(|n| {
-            let (along, to) = snaps(&self.el)?;
-            (along == a).then(|| rest_of(&self.el, a, to, n))
-        });
-        let (max, raw, velocity) = (max(&self.on[i], a), &mut self.raw[i], &mut self.velocity[i]);
-        if let Some(to) = aim {
-            // A spring that never swings past, stiffer if it has to be for that.
-            let x = *raw - to;
-            let stiff = if *velocity * x < 0.0 {
-                (velocity.abs() / x.abs()).clamp(0.009, 0.1)
-            } else {
-                0.009
+    /// When to look again, whatever the frames do: when a way goes on differently, and when it comes past what someone wants to know of.
+    fn turns(&self, now: f64) -> f64 {
+        let mut next = f64::INFINITY;
+        for w in self.ways.iter().filter(|w| w.goes) {
+            let (Some(c), Some(turns)) = (w.course, w.turns()) else { continue };
+            next = next.min(turns);
+            let Some(s) = &w.el.scroll else { continue };
+            let view = w.el.size(w.a) as f64;
+            let mut past = |x: f64| {
+                if let Some(t) = c.passes(x, now) {
+                    next = next.min(t)
+                }
             };
-            let (c, decay) = (*velocity + stiff * x, libm::exp(-stiff * dt));
-            *velocity = (*velocity - stiff * c * dt) * decay;
-            let next = (x + c * dt) * decay;
-            *raw = if next.abs() < 0.075 && velocity.abs() < 0.0125 {
-                to
-            } else {
-                to + next
-            };
-            return *raw != to;
-        }
-        let edge = raw.clamp(0.0, max);
-        // Thrown back in faster than the spring would bring it, it glides on past the edge.
-        let thrown = *velocity * (*raw - edge) < 0.0 && velocity.abs() > STIFF * (*raw - edge).abs();
-        if *raw != edge && !thrown {
-            let (x, decay) = (*raw - edge, libm::exp(-STIFF * dt));
-            let c = *velocity + STIFF * x;
-            *velocity = (*velocity - STIFF * c * dt) * decay;
-            let next = (x + c * dt) * decay;
-            *raw = if next.abs() < 0.075 || next * x < 0.0 {
-                edge
-            } else {
-                edge + next
-            };
-            *raw != edge
-        } else {
-            // The natural logarithm of 0.998, which is what's left of the speed after a millisecond.
-            const SLOWING: f64 = -0.002002002670673079;
-            let decay = libm::exp(SLOWING * dt);
-            *raw += *velocity * (decay - 1.0) / SLOWING;
-            *velocity *= decay;
-            *raw != raw.clamp(0.0, max) || velocity.abs() > 0.005
-        }
-    }
-    fn show(&mut self, to: [Option<f64>; 2]) {
-        let to: [_; 2] = core::array::from_fn(|i| to[i].filter(|to| self.shown[i] != *to));
-        if to != [None; 2] {
-            if Rc::ptr_eq(&self.on[0], &self.on[1]) {
-                go_both(&self.el, to)
-            } else {
-                for (i, a) in self.ways() {
-                    if let Some(to) = to[i] {
-                        go(&self.on[i], a, to)
-                    }
+            if w.el.style.snapped().is_some()
+                && let Some((a, to)) = snaps(&w.el)
+                && a == w.a
+            {
+                for (x, y) in rests(&w.el, a, to).iter().zip(rests(&w.el, a, to).iter().skip(1)) {
+                    past((x.1 + y.1) / 2.0)
                 }
             }
-            shown(&self.el)
+            if w.el.style.on_near_end().is_some() {
+                past(max(&w.el, w.a) - view)
+            }
+            // Rows are as large as they are once they're built, so none may be skipped, or it would come out somewhere else.
+            if c.spring.is_none() && s.along(&w.el, w.a).next().is_some() {
+                let (before, after) = crate::rows::built(&w.el, w.a);
+                past(w.at - before);
+                past(w.at + after)
+            }
         }
-        for (i, a) in self.ways() {
-            self.shown[i] = raw(&self.on[i], a)
+        // Whatever rounding does, time goes on.
+        next.max(now + 1e-3)
+    }
+    /// Moves everything to where it's supposed to be.
+    fn put(&mut self) {
+        let mut moved = false;
+        for i in 0..self.ways.len() {
+            let mut to = [None; 2];
+            let el = self.ways[i].el.clone();
+            for w in self.ways[i..].iter_mut().filter(|w| w.goes && Rc::ptr_eq(&w.el, &el)) {
+                if w.at != w.shown {
+                    (to[w.a as usize], w.shown) = (Some(w.at), w.at)
+                }
+            }
+            if to != [None; 2] {
+                go_both(&el, to);
+                moved = true
+            }
+        }
+        if moved {
+            shown(&self.el)
         }
     }
 }
@@ -994,6 +1260,18 @@ pub(crate) fn under(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
 
 /// Scrolls so `el` is in view, or if that's a text field, its caret.
 pub(crate) fn reveal(el: &Rc<El>) {
+    place(el, |p, a, least, most| {
+        let old = offset(p, a);
+        let to = old.clamp(least, most);
+        if to != old {
+            move_to(p, a, to)
+        }
+        offset(p, a)
+    })
+}
+/// Goes through every scroller around `el`, from the inside out. `put` is told the least and the most each can have moved with `el` in
+/// view, and says how far it has or will have.
+fn place(el: &Rc<El>, mut put: impl FnMut(&Rc<El>, Axis, f64, f64) -> f64) {
     let mut part = [(0.0, el.w() as f64), (0.0, el.h() as f64)];
     if let Some(edit) = &el.edit {
         let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);
@@ -1016,16 +1294,10 @@ pub(crate) fn reveal(el: &Rc<El>) {
             let (from, size) = &mut part[i];
             *from += a.of(by);
             if p.scrolls(a) {
-                let old = offset(&p, a);
-                let to = old.clamp(
-                    (*from + *size - p.size(a) as f64).max(0.0).min(from.max(0.0)),
-                    from.max(0.0),
-                );
-                if to != old {
-                    move_to(&p, a, to)
-                }
+                let most = from.max(0.0);
+                let moved = put(&p, a, (*from + *size - p.size(a) as f64).max(0.0).min(most), most);
                 // Rows built on the way there can have moved it.
-                *from = a.of(at.offset()) + *from - a.of(by) - offset(&p, a);
+                *from += a.of(at.offset()) - a.of(by) - moved;
             }
         }
         at = p;

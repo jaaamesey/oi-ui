@@ -321,6 +321,14 @@ fn spare(view: f64, both: bool) -> (f64, f64) {
     ((view * build).max(4.0), (view * keep).max(4.0))
 }
 
+/// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
+/// ways that's hardly at all going back, where it's half a screen instead.
+pub(crate) fn built(scroller: &Rc<El>, a: Axis) -> (f64, f64) {
+    let view = scroller.view(a) as f64;
+    let more = spare(view, scroller.scrolls(a.other())).0;
+    (more.max(view / 2.0), view + more)
+}
+
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
 #[derive(Default)]
 struct Sizes {

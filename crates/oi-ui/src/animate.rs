@@ -54,13 +54,14 @@ pub(crate) fn clocks() -> Rc<Clocks> {
     CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running")
 }
 
-/// Runs something once, `ms` from now, unless what asked for it is gone by then.
+/// Runs something once, `ms` from now, unless what asked for it is gone by then. It takes a millisecond at least, so that whatever keeps
+/// asking again doesn't stop time.
 pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
     let (clocks, scope) = (
         clocks(),
         Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
     );
-    let at = *clocks.now.peek() + ms.into().0 as f64;
+    let at = *clocks.now.peek() + (ms.into().0 as f64).max(1.0);
     clocks.alarms.borrow_mut().push((at, scope, alloc::boxed::Box::new(f)));
 }
 
@@ -312,34 +313,35 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         let now = *clock.now.peek();
         let mut state = state.borrow_mut();
         let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
-        if *legs.last().map_or(&*from, |l| &l.to) != to {
-            // One that never got going leaves nothing behind.
-            if legs.last().is_some_and(|l| l.since == now) {
-                legs.pop();
-            }
-        }
-        if *legs.last().map_or(&*from, |l| &l.to) != to {
-            legs.push(Leg {
-                to: to.clone(),
-                since: now,
-                motion: motion.now(),
-            })
-        }
         if Live::reduced_motion() {
             (*from, *legs) = (to.clone(), Vec::new());
             return to;
         }
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
-        if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
-            *from = legs.drain(..=i).last().unwrap().to
+        let forget = |from: &mut T, legs: &mut Vec<Leg<T>>| {
+            if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
+                *from = legs.drain(..=i).last().unwrap().to
+            }
+        };
+        forget(from, legs);
+        // One that never got going leaves nothing behind.
+        if *legs.last().map_or(&*from, |l| &l.to) != to && legs.last().is_some_and(|l| l.since == now) {
+            legs.pop();
         }
-        // Nor, by much, does the oldest of many.
-        if legs.len() > 6 {
-            let l = legs.remove(0);
-            if let Some(v) = go(from, &l) {
+        if *legs.last().map_or(&*from, |l| &l.to) != to {
+            // Nor, by much, does the oldest of many. That's settled as another begins, not whenever someone looks.
+            if legs.len() == 6
+                && let Some(v) = go(from, &legs.remove(0))
+            {
                 *from = v
             }
+            legs.push(Leg {
+                to: to.clone(),
+                since: now,
+                motion: motion.now(),
+            });
+            forget(from, legs)
         }
         if !legs.is_empty() {
             clock.now.it();
