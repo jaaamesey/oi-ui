@@ -1,7 +1,7 @@
 //! What there is of a host: buttons in, rows of pixels out.
 use crate::{
     app::App,
-    soft::{Screen, Soft},
+    soft::{Pixel, Soft},
 };
 use oi_ui::{
     stage::{Event, Stage},
@@ -69,10 +69,10 @@ impl Console {
     }
 
     /// Whether there was anything to draw.
-    pub fn frame(&mut self, now: f64, to: impl Screen) -> bool {
+    pub fn frame(&mut self, now: f64, put: impl FnMut(usize, usize, &[Pixel])) -> bool {
         let drawn = self.stage.draw(now);
         if let Some(d) = &drawn {
-            self.soft.draw(d, to)
+            self.soft.draw(d, put)
         }
         drawn.is_some()
     }
@@ -86,7 +86,6 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::soft::Pixel;
     use oi_ui::paint::Rect;
 
     /// Every frame, what's on screen after drawing only what changed is what drawing all of it anew would give.
@@ -98,14 +97,11 @@ mod tests {
             for _ in 0..40 {
                 now += 16.0;
                 let Some(mut d) = c.stage.draw(now) else { continue };
-                c.soft.draw(&d, |x: usize, y: usize, row: &[Pixel]| {
-                    px[y * W + x..][..row.len()].copy_from_slice(row)
-                });
+                c.soft
+                    .draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
                 let mut anew = vec![0; W * H];
                 d.damage = vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)];
-                Soft::default().draw(&d, |x: usize, y: usize, row: &[Pixel]| {
-                    anew[y * W + x..][..row.len()].copy_from_slice(row)
-                });
+                Soft::default().draw(&d, |x, y, row| anew[y * W + x..][..row.len()].copy_from_slice(row));
                 let off = px.iter().zip(&anew).position(|(a, b)| a != b);
                 assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}");
                 frames += 1
