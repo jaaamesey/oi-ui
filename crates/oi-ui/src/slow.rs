@@ -21,7 +21,10 @@
 //! Until then the container is as large as it last was, or as its `fallback`.
 use crate::{
     element::{Child, Content, El},
-    layout::Slot,
+    layout::{
+        Axis::{self, *},
+        Slot,
+    },
     morph::Picture,
     reactive::{Signal, untrack},
     scroll,
@@ -133,12 +136,24 @@ struct All {
     built: usize,
     rows: Option<f64>,
     only: Option<usize>,
+    /** How many pieces of rows were done in it, and in tests how many there's time for. */
+    pieces: usize,
+    most: Option<usize>,
     /** Whether this is for something that happened between frames. */
     between: bool,
     /** How many waits there have been. */
     turns: u32,
     /** Without a clock, every element takes as long. */
     steps: Option<f64>,
+}
+impl All {
+    fn has_time(&self, now: f64) -> bool {
+        if self.steps.is_some() {
+            self.most.is_none_or(|n| self.pieces < n)
+        } else {
+            self.rows.is_none_or(|until| now < until)
+        }
+    }
 }
 crate::local!(static ALL: RefCell<All> = RefCell::new(All::default()));
 fn all<R>(f: impl FnOnce(&mut All) -> R) -> R {
@@ -164,14 +179,17 @@ pub(crate) fn count() {
 /// Starts over, for a new stage.
 pub(crate) fn forget() {
     drop(all(|a| {
-        a.only = None;
+        (a.only, a.most) = (None, None);
         core::mem::take(&mut a.list)
     }))
 }
 
 /// A new frame has time for more.
 pub(crate) fn begin(now: f64) {
-    all(|a| (a.now, a.frame, a.until, a.between, a.built, a.rows) = (now, a.frame + 1, None, false, 0, None))
+    all(|a| {
+        (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false);
+        (a.built, a.pieces, a.rows) = (0, 0, None)
+    })
 }
 /// Something happened between frames, and what it changes a little has to be there for the next: a press lands on what's
 /// under it. What isn't done waits for the frame, or each of a hundred moves of a mouse would take a slice.
@@ -184,79 +202,74 @@ pub(crate) fn between(now: f64) {
 pub(crate) fn has_room() -> bool {
     let now = clock();
     all(|a| {
-        if a.steps.is_some() && a.only.is_none() {
+        if a.steps.is_some() && a.only.is_none() && a.most.is_none() {
             return true;
         }
         if a.between {
             return false;
         }
         a.built += 1;
-        let until = *a.rows.get_or_insert(now + ROWS);
-        a.built == 1 || a.only.map_or(now < until, |n| a.built <= n)
+        a.rows.get_or_insert(now + ROWS);
+        a.built == 1 || a.only.is_none_or(|n| a.built <= n) && a.has_time(now)
     })
 }
-/// Goes on with getting a row ready, which `done` steps have been taken for, for as long as the time for rows lasts. Whether that's all
-/// of it. It's all kept, so once the row is in the list there's hardly anything left to do.
-pub(crate) fn ready(els: &[Rc<El>], done: &Cell<usize>) -> bool {
-    if all(|a| a.steps.is_some()) {
+/// Goes on with getting a row of a list ready that isn't in there yet, for as long as the time for rows lasts. Whether it is. The graph
+/// remembers what's done, so this only asks for one thing after the other, from the inside out: how large it is, as the list will, and what
+/// it draws. Nothing may be asked that goes by what else is in the list, as that hangs on this.
+pub(crate) fn ready(els: &[Rc<El>], a: Axis) -> bool {
+    let mut went = false;
+    untrack(|| {
+        els.iter().filter(|e| e.in_flow()).all(|e| match a {
+            X => each(e, Slot::max_w, &mut went, &|e| {
+                e.max_w();
+            }),
+            Y => {
+                each(e, Slot::nat_h, &mut went, &|e| {
+                    e.nat_h();
+                }) && (e.shares_height()
+                    || each(e, Slot::paint, &mut went, &|e| {
+                        if e.draws() {
+                            e.painted();
+                        }
+                    }))
+            }
+        })
+    })
+}
+/// Asks one thing of everything in an element and then of itself. At least one of those that aren't known gets done each time.
+fn each(el: &Rc<El>, slot: Slot, went: &mut bool, ask: &dyn Fn(&Rc<El>)) -> bool {
+    if !stale(el, slot) {
         return true;
     }
-    let mut steps = Steps { at: 0, done };
-    untrack(|| {
-        // Going by the size of what holds the list would go round in circles.
-        let own = |e: &Rc<El>| !e.shares_height();
-        els.iter().all(|e| steps.widths(e))
-            && els.iter().all(|e| steps.heights(e))
-            && els.iter().filter(|e| own(e)).all(|e| steps.looks(e))
-            && els.iter().filter(|e| own(e)).all(|e| {
-                steps.take(|| {
-                    e.spill();
-                })
-            })
-    })
+    let kids = el.children().0;
+    if !kids
+        .iter()
+        .filter(|k| k.slow.is_none())
+        .all(|k| each(k, slot, went, ask))
+        || *went && !has_time()
+    {
+        return false;
+    }
+    ask(el);
+    // Some know without working it out.
+    if el.slots.get(slot).is_some() {
+        *went = true;
+        all(|a| a.pieces += 1)
+    }
+    true
 }
-struct Steps<'a> {
-    at: usize,
-    done: &'a Cell<usize>,
-}
-impl Steps<'_> {
-    /// Takes a step unless that was done before. False if there's no time for the next.
-    fn take(&mut self, step: impl FnOnce()) -> bool {
-        self.at += 1;
-        if self.at <= self.done.get() {
-            return true;
-        }
-        step();
-        self.done.set(self.at);
-        let now = clock();
-        all(|a| a.rows.is_none_or(|until| now < until))
-    }
-    /// What's in there is built on the way.
-    fn widths(&mut self, el: &Rc<El>) -> bool {
-        self.take(|| {
-            el.w();
-        }) && self.each(el, Self::widths)
-    }
-    fn heights(&mut self, el: &Rc<El>) -> bool {
-        self.each(el, Self::heights)
-            && self.take(|| {
-                el.nat_h();
-            })
-    }
-    fn looks(&mut self, el: &Rc<El>) -> bool {
-        self.take(|| {
-            if el.draws() {
-                el.painted();
-            }
-        }) && self.each(el, Self::looks)
-    }
-    fn each(&mut self, el: &Rc<El>, f: fn(&mut Self, &Rc<El>) -> bool) -> bool {
-        el.children().0.iter().filter(|k| k.slow.is_none()).all(|k| f(self, k))
-    }
+/// Whether there's time left for rows in this frame.
+fn has_time() -> bool {
+    let now = clock();
+    all(|a| a.has_time(now))
 }
 #[cfg(feature = "headless")]
 pub(crate) fn only(rows: usize) {
     all(|a| a.only = Some(rows))
+}
+#[cfg(feature = "headless")]
+pub(crate) fn only_pieces(n: usize) {
+    all(|a| a.most = Some(n))
 }
 fn spent() -> bool {
     let now = clock();

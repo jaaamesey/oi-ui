@@ -101,6 +101,25 @@ ui! {
             <v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</>
         </>
     Everything(n: usize) = <v h=fill>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
+    Across(n: usize) =
+        <h scroll w=fill h=40 gap=2>
+            for i in 0..n {
+                <v pad=2><text>"Card {i}"</></>
+            }
+        </>
+    Heavy(n: usize) =
+        <v scroll w=fill h=fill>
+            for i in 0..n {
+                <v pad=2>
+                    <text>"Row {i}"</>
+                    <h wrap w=fill>
+                        for j in 0..20 {
+                            <v w=9 h=3 label="{i}.{j}" role=button onClick={|| ()} />
+                        }
+                    </>
+                </>
+            }
+        </>
     Grows(tall: bool) =
         <v w=fill h=fill scroll>
             for i in 0..60 {
@@ -618,5 +637,40 @@ fn what_grows_out_of_view_moves_nothing_in_it() {
         h.wait(1.0);
         let off = at(&h) - was - 2.0 * step;
         assert!(off.abs() < 0.5, "it jumped by {off}, gliding: {lifts}")
+    }
+}
+
+/// What's in view once a list was left alone, whose rows take several frames each.
+fn after(app: impl FnOnce(Signal<Window>) + 'static, pieces: usize, (dx, dy): (f32, f32), times: usize) -> Vec<String> {
+    let mut h = Harness::new(window(100.0, 60.0), app);
+    h.pieces_per_frame(pieces);
+    for _ in 0..times {
+        h.send(Event::Wheel {
+            x: 10.0,
+            y: 10.0,
+            dx,
+            dy,
+        });
+        h.wait(16.0)
+    }
+    for _ in 0..600 {
+        h.wait(16.0)
+    }
+    let seen = semantics(&h.stage);
+    let seen = seen
+        .iter()
+        .filter(|n| n.rect.x < 100.0 && n.rect.x + n.rect.w > 0.0 && n.rect.y < 60.0 && n.rect.y + n.rect.h > 0.0);
+    let named = seen.filter(|n| n.label.starts_with("Card") || n.label.starts_with("Row"));
+    named.map(|n| n.label.to_string()).collect()
+}
+#[test]
+fn rows_that_take_several_frames_all_get_there() {
+    for pieces in [1, 2, 7] {
+        let across = after(|_| component(Across::props().n(500)), pieces, (9.0, 0.0), 60);
+        assert!(across.len() > 2, "sideways, {pieces} at a time: {across:?}");
+        for (by, times) in [(9.0, 60), (3000.0, 1), (900.0, 5)] {
+            let down = after(|_| component(Heavy::props().n(500)), pieces, (0.0, by), times);
+            assert!(!down.is_empty(), "{times} times {by}, {pieces} at a time")
+        }
     }
 }

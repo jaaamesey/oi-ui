@@ -588,7 +588,7 @@ impl Rows {
             .then(|| Down::new(place(Axis::Y, Room::Most), n));
         Some(Across { by, gap, w, xs, ys })
     }
-    /// Where the first row of a grid would start in the scroller `of`.
+    /// Where the first row would start if the list is all there is in there, as in a grid, in the scroller `of`.
     fn origin(&self, of: &Rc<El>) -> Option<f64> {
         let home = self.home.upgrade()?;
         Some(scroll::place_in(&home, of, self.axis)? + home.pad()[1] as f64)
@@ -628,12 +628,18 @@ impl Rows {
         }
         let at = built.rows.partition_point(|r| r.0 <= i);
         let mut near = built.rows[..at].iter().rev().chain(&built.rows[at..]);
-        let (from, top) = near.find_map(|r| Some((r.0, self.start(&r.1, of)?)))?;
+        let near = near.find_map(|r| Some((r.0, self.start(&r.1, of)?)));
+        let (from, top) = near.or_else(|| self.guessed(&built, of))?;
         Some(if from == i {
             top
         } else {
             top + self.before(i) - self.before(from)
         })
+    }
+    /// Where the first row about is while none are built, as after a long way in one go. What the scroller holds on to is the row, so being
+    /// a little off moves nothing once it's there.
+    fn guessed(&self, built: &Built, of: &Rc<El>) -> Option<(usize, f64)> {
+        (built.rows.is_empty() && built.n > 0).then_some((0, self.origin(of)?))
     }
     fn start(&self, kids: &[Child], of: &Rc<El>) -> Option<f64> {
         let (mut els, mut skips) = (Vec::new(), Vec::new());
@@ -682,13 +688,14 @@ impl Rows {
         }
         let near = built.rows.iter().filter_map(|r| Some((r.0, self.start(&r.1, of)?)));
         // From the nearest that's built, by what the others are thought to be.
-        let (from, top) = if self.known.is_some() {
+        let near = if self.known.is_some() {
             near.take(1).next()
         } else {
             let mut near = near.peekable();
             let first = near.peek().copied();
             near.take_while(|r| r.1 <= y).last().or(first)
-        }?;
+        };
+        let (from, top) = near.or_else(|| self.guessed(&built, of))?;
         let zero = top - self.before(from);
         let i = self.find(y - zero, built.n);
         // What's built is where it is, not where it was thought to be.
@@ -733,8 +740,8 @@ struct Kept {
     /** The signal that says what the item is. */
     item: Id,
     owned: bool,
-    /** How far along it is if it's not in the list yet. */
-    coming: Option<Cell<usize>>,
+    /** Whether it's still being made ready, and not in the list yet. */
+    coming: bool,
 }
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
@@ -817,7 +824,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             kids,
             item: item.id,
             owned,
-            coming: None,
+            coming: false,
         }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
@@ -911,11 +918,11 @@ impl Own {
     /// Has a row in the list, whatever it takes.
     fn build(&mut self, i: usize) {
         self.begin(i);
-        self.moved |= self.kept.get_mut(&i).unwrap().coming.take().is_some()
+        self.moved |= core::mem::take(&mut self.kept.get_mut(&i).unwrap().coming)
     }
     /// The same, but only for as long as this frame has time. Whether it's there.
     fn build_slowly(&mut self, i: usize) -> bool {
-        if self.kept.get(&i).is_some_and(|k| k.coming.is_none()) {
+        if self.kept.get(&i).is_some_and(|k| !k.coming) {
             return true;
         }
         if !crate::slow::has_room() {
@@ -925,7 +932,7 @@ impl Own {
         let row = &self.kept[&i];
         let mut els = Vec::new();
         row.kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-        let there = row.coming.as_ref().is_none_or(|done| crate::slow::ready(&els, done));
+        let there = crate::slow::ready(&els, self.list.axis);
         if there {
             self.build(i)
         }
@@ -938,7 +945,7 @@ impl Own {
                 warn("two rows of a `for` share a key, so either may end up with the other's state".into())
             }
             let mut row = self.items.make(i, &self.home, self.place.clone());
-            row.coming = Some(Cell::new(0));
+            row.coming = true;
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -973,7 +980,7 @@ impl Own {
                 }
             }
         }
-        self.moved |= row.coming.is_none();
+        self.moved |= !row.coming;
         row.end()
     }
     /// Takes up new items, if there are any.
@@ -1148,11 +1155,7 @@ impl Own {
     fn go_on(&mut self, top: f64, view: f64, [back, on]: [f64; 2], gap: f64) -> (usize, usize) {
         let list = self.list.clone();
         let (first, last) = (list.find(top, self.n), list.find(top + view, self.n));
-        let mut ready = self
-            .kept
-            .range(first..=last)
-            .filter(|k| k.1.coming.is_none())
-            .map(|k| *k.0);
+        let mut ready = self.kept.range(first..=last).filter(|k| !k.1.coming).map(|k| *k.0);
         // With nothing there, the end that comes into view is what stays for longest.
         let (near, end) = if self.ahead {
             (ready.next_back(), last)
@@ -1357,7 +1360,7 @@ impl Own {
             for i in others {
                 if far(&self.list, i) && self.can_go(i, &home, &mut held) {
                     self.drop(i)
-                } else if self.kept[&i].coming.is_none() {
+                } else if !self.kept[&i].coming {
                     self.size(i, gap);
                 }
             }
@@ -1378,7 +1381,7 @@ impl Own {
                 self.list.before(to) - self.list.before(from)
             }
         };
-        let there = || self.kept.iter().filter(|k| k.1.coming.is_none());
+        let there = || self.kept.iter().filter(|k| !k.1.coming);
         for (i, _) in there() {
             gaps.push(between(next, *i));
             next = i + 1

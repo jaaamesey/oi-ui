@@ -96,6 +96,10 @@ impl Harness {
     pub fn rows_per_frame(&mut self, n: usize) {
         crate::slow::only(n)
     }
+    /// The same for the pieces rows are made of, so that one takes several frames.
+    pub fn pieces_per_frame(&mut self, n: usize) {
+        crate::slow::only_pieces(n)
+    }
     /// Lets everything that was asked for arrive, and what follows arrive at once.
     pub fn arrive(&mut self) {
         self.slow = false;
