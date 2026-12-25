@@ -17,7 +17,7 @@ use alloc::{
     rc::{Rc, Weak},
     vec::Vec,
 };
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 const BOTH: [Axis; 2] = [X, Y];
 
@@ -34,6 +34,8 @@ pub struct Scroller {
     moved: Cell<u32>,
     /** Whether it was last moved by hand, rather than to show something. Then rows may come later than their place. */
     by_hand: Cell<bool>,
+    /** See `stretch`. Made once something asks. */
+    stretches: [OnceCell<Signal<(f64, f64)>>; 2],
 }
 impl Default for Scroller {
     fn default() -> Self {
@@ -44,6 +46,7 @@ impl Default for Scroller {
             rest: Cell::new(None),
             moved: Cell::new(0),
             by_hand: Cell::new(false),
+            stretches: [const { OnceCell::new() }; 2],
         }
     }
 }
@@ -203,6 +206,29 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
         at.clamp(0.0, max(el, a))
     }
 }
+/// Between which two places the content is now. That stays the same until it leaves them, so whatever only has to know what could be in
+/// view asks for this, and has nothing to do while it scrolls from one to the other.
+pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
+    let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
+        return (0.0, 0.0);
+    };
+    let at = s.stretches[a as usize].get_or_init(|| {
+        let of = Rc::downgrade(el);
+        el.scope.run(|| {
+            Signal::memo("stretch", move |last| {
+                let el = of.upgrade()?;
+                let wide = libm::ceil((el.size(a) as f64 / STRETCHES).max(1.0));
+                let new = (libm::floor(offset(&el, a) / wide) * wide, wide);
+                (last != Some(&new)).then_some(new)
+            })
+            .steady()
+        })
+    });
+    let (from, wide) = *at.it();
+    (from, from + wide)
+}
+/// How many of those there are to a view. With more, less is gone through that doesn't show. With fewer, that happens less often.
+const STRETCHES: f64 = 4.0;
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
     // On one line it shows its start until it has focus.
     if field(el, a).is_some() {

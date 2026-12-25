@@ -385,7 +385,11 @@ fn changing_comes_to_the_same_as_starting_over() {
                 move |_| Scope::new().run(|| live(&tree, &k, 0)),
             )
         };
-        let drawn = |f: &oi_ui::paint::Frame| f.cmds.iter().map(|c| (c.bounds, c.clip, c.opacity)).collect::<Vec<_>>();
+        // Not what's ready just out of view, which goes by where it was scrolled before.
+        let drawn = |f: &oi_ui::paint::Frame| {
+            let shows = f.cmds.iter().filter(|c| c.bounds.area() > 0.0 || c.layer.is_some());
+            shows.map(|c| (c.bounds, c.clip, c.opacity)).collect::<Vec<_>>()
+        };
         let (mut w, mut h) = (100.0, 75.0);
         let mut s = start(w, h);
         let mut shown = s.draw(0.0).unwrap().frame;

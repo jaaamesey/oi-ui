@@ -343,7 +343,7 @@ impl Stage {
             h.el.style.foreign().map(|f| Foreign {
                 name: f.get(),
                 rect: h.rect(),
-                clip: h.rect().intersect(h.clip),
+                clip: h.rect().intersect(h.clip()),
                 r: h.el.radius(),
             })
         };
@@ -613,7 +613,9 @@ impl Stage {
     #[cfg(all(feature = "headless", debug_assertions))]
     #[doc(hidden)]
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
-        let laid = self.scope.run(|| paint::walk(&self.root, paint::Draft::of_all()));
+        let laid = self
+            .scope
+            .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)));
         let (again, shown) = (laid.first(), &self.shown);
         let damage = paint::damage(
             &shown.cmds,
@@ -978,7 +980,7 @@ impl Stage {
             .hits()
             .iter()
             .rev()
-            .find(|h| h.rect().contains(x, y) && h.clip.contains(x, y))
+            .find(|h| h.rect().contains(x, y) && h.clip().contains(x, y))
             .map(|h| h.el.clone());
         around(hit)
     }

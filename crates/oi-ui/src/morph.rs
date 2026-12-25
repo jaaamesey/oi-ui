@@ -517,6 +517,8 @@ pub(crate) struct Mark {
     at: Range<usize>,
     clip: Clip,
     rect: Rect,
+    /** What it scrolls along with, which `rect` leaves out. */
+    ride: Option<Rc<Ride>>,
     r: f32,
     clips: bool,
     /// Only while it moves: where from and to. And whether `at` is still among what goes over the rest.
@@ -552,6 +554,10 @@ impl Mark {
 pub(crate) struct Tags {
     over: RefCell<Vec<Ghost>>,
     begun: Cell<bool>,
+    /** Whether anything was going on as of the last walk, or has begun since. */
+    busy: Cell<bool>,
+    /** Whether the walk that's on has come across any of that. */
+    acts: Cell<bool>,
     ids: Cell<u32>,
 }
 /// The transition this is in, or 0, and what that can draw on.
@@ -644,6 +650,15 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             }),
         )
     };
+    // On screen, as scrolling isn't what any of this is about, and it may have since.
+    let was_at = |m: &Mark| {
+        let by = m.ride.as_ref().map_or((0.0, 0.0), |r| shown.by(r));
+        m.rect.at(by.0 as f32, by.1 as f32)
+    };
+    let is_at = |m: &Mark| {
+        let by = m.ride.as_ref().map_or((0.0, 0.0), |r| r.by());
+        m.rect.at(by.0 as f32, by.1 as f32)
+    };
     let mut moves = false;
     // Those that changed as a whole, and what takes them there: nothing, if it was called off.
     let mut turned: BTreeMap<u32, Option<Run>> = BTreeMap::new();
@@ -701,8 +716,8 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             .collect();
         Picture {
             cmds,
-            clip: m.clip,
-            rect: m.rect,
+            clip: m.ride.as_ref().map_or(m.clip, |r| r.clip(&m.clip, shown.by(r))),
+            rect: was_at(m),
             r: m.r,
             text: matches!(m.el.kind, Kind::Text | Kind::Icon),
             clips: m.clips,
@@ -725,14 +740,14 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             apart.insert(was.el.id);
             flown.insert(was.el.id);
             let mut whence = Whence {
-                rect: was.rect,
+                rect: was_at(was),
                 moving: was.moving.clone(),
             };
             if whence.depth() > 3 {
                 whence.moving = None
             }
             let same = was.el.id == m.el.id;
-            if same && whence.moving.is_none() && whence.rect == m.rect && run.is_none() {
+            if same && whence.moving.is_none() && whence.rect == is_at(m) && run.is_none() {
                 continue;
             }
             flights.push((m, *was, whence, run.cloned().unwrap_or_else(|| time(m)), !same));
@@ -809,6 +824,9 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             was: was.is.clone().unwrap(),
         });
         m.el.act(|a| a.swap = swap);
+    }
+    if moves {
+        tags.busy.set(true)
     }
     moves
 }
@@ -995,6 +1013,43 @@ pub(crate) fn taken(w: &Walk, from: usize, clip: Clip, rect: Rect) -> Picture {
 }
 pub(crate) fn redraw(p: &Picture, w: Walk, rect: Rect) {
     again(&p.cmds, p.clip, (rect.x - p.rect.x, rect.y - p.rect.y), w)
+}
+/// Whether anything is on its way somewhere. Then where things are on screen matters, not only where they are in what scrolls.
+pub(crate) fn is_busy() -> bool {
+    clocks().tags.busy.get()
+}
+/// A walk has been through everything.
+pub(crate) fn walked(only_to_check: bool) {
+    let tags = &clocks().tags;
+    let busy = tags.acts.take() || !tags.over.borrow().is_empty();
+    if !only_to_check {
+        tags.busy.set(busy)
+    }
+}
+/// The same thing somewhere else, `deep` in others that are drawn apart, and cut off by what's around it there.
+pub(crate) fn along(c: &Cmd, deep: usize, was: &Clip, now: &Clip, (dx, dy): (f32, f32)) -> Cmd {
+    let mut c = c.clone();
+    (c.x, c.y) = (c.x + dx, c.y + dy);
+    if deep == 0 && (c.clip.r == 0.0 || (c.clip.shape, c.clip.r) == (was.shape, was.r)) {
+        (c.clip.shape, c.clip.r, c.clip.smooth) = (now.shape, now.r, now.smooth)
+    } else {
+        c.clip.shape = c.clip.shape.at(dx, dy)
+    }
+    let whole = deep == 0 && c.clip.rect == was.rect;
+    c.clip.rect = if whole { now.rect } else { c.clip.rect.at(dx, dy) };
+    c.bounds = c.bounds.at(dx, dy);
+    if deep == 0 {
+        c.clip.rect = c.clip.rect.intersect(now.rect);
+        if c.layer.is_none() {
+            c.bounds = crate::paint::extent(&c.items, c.x, c.y, 0.0, c.clip.rect)
+                .map_or(Rect::new(c.x, c.y, 0.0, 0.0), |e| e.0)
+        }
+    }
+    c.whole = c.whole.map(|r| r.at(dx, dy));
+    if let Some(Layer::Pose(f, _)) = c.layer.as_deref_mut() {
+        *f = f.along(dx, dy)
+    }
+    c
 }
 /// Draws a picture again, moved.
 fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
@@ -1263,7 +1318,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         }
     };
     let (from, marked) = (w.out.cmds.len(), w.out.marks.len());
-    let clip = *w.clip;
+    let (clip, ride) = (*w.clip, w.ride.cloned());
     let mark = |out: &mut Draft, at: Range<usize>, rect: Rect, r: f32, field: u32, moving, over: bool| {
         if !el.takes_part() {
             return;
@@ -1291,6 +1346,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
             at,
             clip,
             rect,
+            ride: ride.clone(),
             r,
             clips,
             moving,
@@ -1328,10 +1384,13 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
             text: matches!(el.kind, Kind::Text | Kind::Icon),
             clips,
         };
+        clocks().tags.acts.set(true);
         let mut acts = el.acts.borrow_mut();
         let a = acts.as_mut().unwrap();
         let fly = a.fly.take().unwrap();
-        let whence = fly.whence.at();
+        // That's on screen.
+        let (sx, sy) = w.ride.map_or((0.0, 0.0), |r| r.by());
+        let whence = fly.whence.at().at(-sx as f32, -sy as f32);
         let at = between(whence, home, t, &fly.path);
         let before = core::mem::take(&mut w.out.cmds);
         let clip = if fly.apart { &field.clip } else { w.clip };
@@ -1470,6 +1529,9 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     {
         *acts = None
     }
+    if acts.is_some() {
+        clocks().tags.acts.set(true)
+    }
 }
 
 /// Draws what goes over the rest of what it's in. `marked` is how many marks there were before that.
@@ -1494,6 +1556,7 @@ pub(crate) fn leaving(el: &Rc<El>, w: Walk, at: (f64, f64)) {
     };
     depart(&mut ghosts, w, at);
     if !ghosts.is_empty() {
+        clocks().tags.acts.set(true);
         el.act(|a| a.ghosts.extend(ghosts))
     }
 }
