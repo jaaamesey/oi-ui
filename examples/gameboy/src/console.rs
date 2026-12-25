@@ -1,4 +1,6 @@
 //! What there is of a host: buttons in, rows of pixels out.
+#[cfg(not(target_os = "none"))]
+use crate::soft::{Area, Pixel};
 use crate::{
     app::App,
     soft::{Screen, Soft},
@@ -12,7 +14,9 @@ pub const W: usize = 240;
 pub const H: usize = 160;
 
 /// How many of its pixels go in a unit. There are so few that everything has to be small.
-const SCALE: f32 = 2.8;
+///
+/// Everything stands on 1024ths of a unit. One of these is 366 of them, so that what scrolls can be moved instead of drawn.
+const SCALE: f32 = 1024.0 / 366.0;
 
 pub struct Console {
     stage: Stage,
@@ -69,7 +73,7 @@ impl Console {
     }
 
     /// Whether there was anything to draw.
-    pub fn frame(&mut self, now: f64, to: impl Screen) -> bool {
+    pub fn frame(&mut self, now: f64, to: &mut impl Screen) -> bool {
         let drawn = self.stage.draw(now);
         if let Some(d) = &drawn {
             self.soft.draw(d, to)
@@ -83,34 +87,67 @@ impl Console {
     }
 }
 
+/// A screen that's only kept in memory.
+#[cfg(not(target_os = "none"))]
+pub struct Shot(pub Vec<Pixel>);
+#[cfg(not(target_os = "none"))]
+impl Default for Shot {
+    fn default() -> Self {
+        Shot(vec![0; W * H])
+    }
+}
+#[cfg(not(target_os = "none"))]
+impl Screen for Shot {
+    fn put(&mut self, x: usize, y: usize, row: &[Pixel]) {
+        self.0[y * W + x..][..row.len()].copy_from_slice(row)
+    }
+    fn shift(&mut self, area: Area, (x, y): (i32, i32)) {
+        let was = self.0.clone();
+        let to = area.cut(area.at((x, y)));
+        for row in to.y..to.b {
+            for i in to.x..to.r {
+                self.0[row as usize * W + i as usize] = was[(row - y) as usize * W + (i - x) as usize]
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::soft::Pixel;
-    use oi_ui::paint::Rect;
+    use oi_ui::{paint::Rect, stage::Drawn};
 
-    /// Every frame, what's on screen after drawing only what changed is what drawing all of it anew would give.
+    /// All of a frame, drawn by itself.
+    fn whole(d: &Drawn) -> Shot {
+        let mut out = Shot::default();
+        let mut all = d.clone();
+        (all.moved, all.damage) = (None, vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)]);
+        Soft::default().draw(&all, &mut out);
+        out
+    }
+    fn same(a: &Shot, b: &Shot, what: &str) {
+        let off = a.0.iter().zip(&b.0).position(|(a, b)| a != b);
+        assert_eq!(off.map(|i| (i % W, i / W)), None, "{what}")
+    }
+
+    /// Every frame, what's on screen after moving what was there and drawing only what changed is what drawing all of it would give.
     #[test]
     fn what_changed_is_all_that_changed() {
-        let (mut c, mut px, mut now, mut frames) = (Console::new(Soft::default()), vec![0; W * H], 0.0, 0);
-        for b in " A>AvASA>SRA^RARRAvvvLLA<<AB".chars() {
+        let (mut c, mut on, mut now) = (Console::new(Soft::default()), Shot::default(), 0.0);
+        let (mut frames, mut moved) = (0, 0);
+        for b in " A>AvASA>SRA^RARRAvvvLLA<<ABvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
             c.press(b, now);
-            for _ in 0..40 {
+            for _ in 0..60 {
                 now += 16.0;
-                let Some(mut d) = c.stage.draw(now) else { continue };
-                c.soft.draw(&d, |x: usize, y: usize, row: &[Pixel]| {
-                    px[y * W + x..][..row.len()].copy_from_slice(row)
-                });
-                let mut anew = vec![0; W * H];
-                d.damage = vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)];
-                Soft::default().draw(&d, |x: usize, y: usize, row: &[Pixel]| {
-                    anew[y * W + x..][..row.len()].copy_from_slice(row)
-                });
-                let off = px.iter().zip(&anew).position(|(a, b)| a != b);
-                assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}");
-                frames += 1
+                let Some(d) = c.stage.draw(now) else { continue };
+                c.soft.draw(&d, &mut on);
+                (frames, moved) = (frames + 1, moved + d.moved.is_some() as i32);
+                same(&on, &whole(&d), &format!("after {b:?}, at {now}"))
             }
         }
-        assert!(frames > 100, "only {frames} frames")
+        assert!(
+            frames > 100 && moved > 50,
+            "only {frames} frames, and {moved} that moved something"
+        )
     }
 }

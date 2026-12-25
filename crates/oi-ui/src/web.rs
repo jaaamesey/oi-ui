@@ -19,9 +19,13 @@ use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
-use core::cell::{Cell, RefCell};
+use core::{
+    cell::{Cell, RefCell},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
@@ -64,6 +68,8 @@ struct Screen {
     gpu: Gpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /** Whether the device has been taken away, which can be before it's ever used. */
+    lost: Arc<AtomicBool>,
 }
 
 impl Screen {
@@ -84,24 +90,53 @@ impl Screen {
             .await
             .map_err(|e| e.to_string())?;
         // Phones take the device back from tabs in the background.
-        device.set_device_lost_callback(|_, _| {
-            if host(|h| h.screen.take().is_some()) == Some(true) {
-                reopen()
-            }
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| {
+            flag.store(true, Relaxed);
+            replace_lost()
         });
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("no compatible canvas format")?;
         config.format = config.format.remove_srgb_suffix();
         config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let gpu = Gpu::new(device, queue, config.format);
+        if let Ok(b) = dot().await {
+            gpu.copy(&b);
+        }
         Ok(Screen {
-            gpu: Gpu::new(device, queue, config.format),
+            gpu,
             surface,
             config,
+            lost,
         })
+    }
+    /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
+    fn ready(&self) -> impl Future<Output = ()> + use<> {
+        let done = js_sys::Promise::new(&mut |done, _| {
+            self.gpu.queue().on_submitted_work_done(move || {
+                let _ = done.call0(&JsValue::NULL);
+            })
+        });
+        async {
+            let _ = JsFuture::from(done).await;
+        }
     }
 }
 
+/// The smallest picture there is.
+async fn dot() -> Result<Pixels, JsValue> {
+    let made = window().create_image_bitmap_with_image_data(&dom::ImageData::new_with_sw(1, 1)?)?;
+    let data = Data::Bitmap(JsFuture::from(made).await?.unchecked_into());
+    Ok(Pixels { w: 1, h: 1, data })
+}
+
+fn replace_lost() {
+    if host(|h| h.screen.take_if(|s| s.lost.load(Relaxed)).is_some()) == Some(true) {
+        reopen()
+    }
+}
 /// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
 fn reopen() {
     if document().hidden() {
@@ -114,12 +149,14 @@ fn reopen() {
         let Ok(screen) = Screen::open(&canvas).await else {
             return;
         };
+        screen.ready().await;
         host(|h| {
             if h.screen.is_none() {
                 h.screen = Some(screen);
                 h.stage.redraw()
             }
         });
+        replace_lost();
         frame(now());
     });
 }
@@ -220,7 +257,9 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let canvas: dom::HtmlCanvasElement =
         make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
     canvas.set_attribute("aria-hidden", "true").unwrap();
-    let screen = Some(Screen::open(&canvas).await?);
+    let screen = Screen::open(&canvas).await?;
+    // Only waited for once everything else is there, which takes a while too.
+    let ready = screen.ready();
     let body = document().body().unwrap();
     body.append_child(&canvas).unwrap();
     let style = document().create_element("style").unwrap();
@@ -272,6 +311,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     stage.set_real_pixels(real_pixels());
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
+    ready.await;
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {
             whole: false,
@@ -280,7 +320,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
             end,
             offered: false,
             stage,
-            screen,
+            screen: Some(screen),
             canvas,
             pad,
             mirror,
@@ -296,6 +336,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
         })
     });
     listen();
+    replace_lost();
     // Whoever needed it once needs it every time.
     if load(TOLD).is_some() {
         host(|h| h.reflect(true));
@@ -1243,7 +1284,10 @@ fn frame(t: f64) {
 
 impl Host {
     fn draw(&mut self, t: f64) {
-        let Some(Screen { gpu, surface, config }) = &mut self.screen else {
+        let Some(Screen {
+            gpu, surface, config, ..
+        }) = &mut self.screen
+        else {
             return;
         };
         let drawn = self.stage.draw(t);

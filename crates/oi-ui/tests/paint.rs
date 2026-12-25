@@ -424,6 +424,62 @@ fn what_reaches_into_view_from_outside_is_there() {
 }
 
 ui! {
+    /// Enough rows that a frame doesn't look at each, with something far above the last one, and something in a list in that.
+    Rows(by: f32, eager: bool) =
+        hits := 0
+        <v scroll w=fill h=fill bg="#ffffff">
+            for i in 0..12 eager={eager} {
+                <v h=20>
+                    if i == 11 {
+                        <v h=0>
+                            <v dy={by} w=10 h=10 bg="#ff0000" focusable=false onClick={|| hits += 1} />
+                            for j in 0..9 eager { <v h=0>if j == 8 { <v dx=20 dy={by} w=10 h=10 bg="#0000ff" /> }</> }
+                        </>
+                    }
+                    if i == 0 { <text>"pressed {hits}"</> }
+                </>
+            }
+        </>
+}
+#[test]
+fn what_sticks_far_out_of_a_row_is_there() {
+    for eager in [false, true] {
+        let by = oi_ui::reactive::root(|| Signal::new(-100.0f32));
+        let mut h = Harness::new(
+            Window {
+                w: 50.0,
+                h: 150.0,
+                ..Default::default()
+            },
+            move |_| oi_ui::__component(Rows::props().by(by).eager(eager)),
+        );
+        let at = |h: &mut Harness, x: usize, y: usize| {
+            let (w, _, px) = h.pixels();
+            let i = (y * w as usize + x) * 4;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        assert_eq!(
+            at(&mut h, 20, 500),
+            [255, 0, 0],
+            "the last row starts at 220, and this 100 above"
+        );
+        assert_eq!(
+            at(&mut h, 100, 540),
+            [0, 0, 255],
+            "as does this in the last of its own rows"
+        );
+        h.click_at(5.0, 125.0);
+        assert!(h.find("pressed 1").is_some(), "it can be pressed");
+        by.set(0.0);
+        h.wait(16.0);
+        assert_eq!(at(&mut h, 20, 500), [255; 3], "it's gone back");
+        by.set(-100.0);
+        h.wait(16.0);
+        assert_eq!(at(&mut h, 20, 500), [255, 0, 0], "and here again");
+    }
+}
+
+ui! {
     /// A lot in something that's cut off lower or higher.
     Cut(h: f32, r: f32) =
         <v w=fill h=fill bg="#ffffff">

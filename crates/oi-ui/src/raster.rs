@@ -332,7 +332,6 @@ impl Mask {
     pub fn field(&self) -> (Mask, f32) {
         const PAD: usize = 2;
         let (w, h) = (self.w as usize + 2 * PAD, self.h as usize + 2 * PAD);
-        const FAR: f32 = 1e10;
         let (mut out_, mut in_) = (alloc::vec![FAR; w * h], alloc::vec![0.0f32; w * h]);
         for (i, c) in self.data.iter().enumerate() {
             let at = (i / self.w as usize + PAD) * w + i % self.w as usize + PAD;
@@ -397,41 +396,61 @@ impl Mask {
         )
     }
 }
-/// Squared distances to the nearest zero, rows then columns: each is the lowest of the parabolas standing on the others.
-/// Felzenszwalb and Huttenlocher.
+/// Further than anything is.
+const FAR: f32 = 1e10;
+/// Squared distances to the nearest zero, or to what's near one and says how far, squared too and less than half a pixel.
+/// Columns, then rows.
 fn spread(g: &mut [f32], w: usize, h: usize) {
-    for (lines, step, n) in [(h, 1, w), (w, w, h)] {
-        let (mut on, mut from, mut f) = (
-            alloc::vec![0usize; n],
-            alloc::vec![0.0f32; n + 1],
-            alloc::vec![0.0f32; n],
-        );
-        for line in 0..lines {
-            let first = if step == 1 { line * w } else { line };
-            for (i, f) in f.iter_mut().enumerate() {
-                *f = g[first + i * step]
-            }
-            let mut k = 0;
-            (on[0], from[0], from[1]) = (0, f32::NEG_INFINITY, f32::INFINITY);
-            for q in 1..n {
-                let meet = |p: usize| ((f[q] - f[p]) / (q - p) as f32 + (q + p) as f32) / 2.0;
-                while k > 0 && meet(on[k]) <= from[k] {
-                    k -= 1
+    // Up and down, whatever comes first wins, as anything else is a whole pixel further. All columns at once.
+    let mut last = alloc::vec![(FAR, 1.0f32); w];
+    for up in [false, true] {
+        last.fill((FAR, 1.0));
+        for y in 0..h {
+            let row = if up { h - 1 - y } else { y };
+            for (v, (far, more)) in g[row * w..][..w].iter_mut().zip(&mut last) {
+                let on = *far + *more;
+                if *v <= on {
+                    (*far, *more) = (*v, 1.0)
+                } else {
+                    (*far, *more) = (on, *more + 2.0);
+                    *v = on
                 }
-                let s = meet(on[k]);
-                if s > from[k] {
-                    k += 1
-                }
-                (on[k], from[k], from[k + 1]) = (q, if k > 0 { s } else { f32::NEG_INFINITY }, f32::INFINITY);
             }
-            let mut k = 0;
-            for i in 0..n {
-                while from[k + 1] < i as f32 {
-                    k += 1
-                }
-                let d = i as f32 - on[k] as f32;
-                g[first + i * step] = d * d + f[on[k]];
+        }
+    }
+    // Along a row it's the lowest of the parabolas standing on each. Felzenszwalb and Huttenlocher.
+    let mut on: Vec<(f32, f32, f32)> = Vec::with_capacity(w);
+    for row in g.chunks_exact_mut(w) {
+        on.clear();
+        for q in 0..w {
+            let f = row[q];
+            // Between two zeros, another has nothing that's closer to it.
+            if f >= FAR || f == 0.0 && q > 0 && q + 1 < w && row[q - 1] == 0.0 && row[q + 1] == 0.0 {
+                continue;
             }
+            let at = q as f32;
+            let mut from = f32::NEG_INFINITY;
+            while let Some(&(p, low, start)) = on.last() {
+                from = ((f - low) / (at - p) + at + p) / 2.0;
+                if from > start {
+                    break;
+                }
+                on.pop();
+                from = f32::NEG_INFINITY
+            }
+            on.push((at, f, from))
+        }
+        let mut k = 0;
+        for (x, v) in row.iter_mut().enumerate().filter(|_| !on.is_empty()) {
+            if *v == 0.0 {
+                continue;
+            }
+            let x = x as f32;
+            while on.get(k + 1).is_some_and(|n| n.2 < x) {
+                k += 1
+            }
+            let (p, low, _) = on[k];
+            *v = (x - p) * (x - p) + low
         }
     }
 }
@@ -487,5 +506,42 @@ impl Reader<'_> {
         };
         self.rest = &self.rest[1..];
         Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every distance is the least there is to anything, whichever way that lies.
+    #[test]
+    fn what_is_nearest_is_found() {
+        let (w, h, mut seed) = (31, 23, 7u32);
+        for sparse in 1..60 {
+            let mut any = || {
+                (seed, _) = seed.overflowing_mul(48271);
+                seed >> 8
+            };
+            let from: Vec<f32> = (0..w * h)
+                .map(|_| match any() % (sparse * 2) {
+                    0 => 0.0,
+                    1 => (any() % 100) as f32 / 400.0,
+                    _ => FAR,
+                })
+                .collect();
+            let mut found = from.clone();
+            spread(&mut found, w, h);
+            for (i, found) in found.iter().enumerate() {
+                let away = |j: usize| {
+                    let (x, y) = ((i % w).abs_diff(j % w), (i / w).abs_diff(j / w));
+                    (x * x + y * y) as f32 + from[j]
+                };
+                let least = (0..w * h).filter(|j| from[*j] < FAR).map(away).fold(FAR, f32::min);
+                assert!(
+                    (found - least).abs() < 0.001,
+                    "{found} rather than {least} at {i}, 1 in {sparse}"
+                )
+            }
+        }
     }
 }

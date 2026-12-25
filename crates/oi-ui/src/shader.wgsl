@@ -4,7 +4,7 @@ struct Quad {
     @location(1) uv: vec4f,          // atlas texels, or fractions of a picture, or where a gradient or an arc goes
     @location(2) color: vec4f,       // straight alpha
     @location(3) clip: vec4f,        // rounded clip shape
-    @location(4) shape: vec4f,       // radius, stroke width (of what's behind: how thick the glass is), blur, corner exponent (0 = atlas mask)
+    @location(4) shape: vec4f,       // radius, stroke width (of what's behind: how thick the glass is), blur, corner exponent (0 = atlas mask, which has how it's turned in the first two)
     @location(5) bounds: vec4f,      // plain clip rectangle: left, top, right, bottom
     @location(6) extra: vec4f,       // clip corner (see `cut`), whether the mask has its own colours (-1 for an arc), picture number, gradient (below 0 goes outwards)
     @location(7) more: vec4f,        // where a gradient in letters, an arc or in how blurred it is goes, or 1 for a picture whose pixels stay squares, or where in the atlas the field of a letter of glass is
@@ -28,10 +28,13 @@ struct Out {
 @group(0) @binding(3) var smooth_: sampler;
 @group(0) @binding(4) var ramps: texture_2d<f32>;     // a gradient in each row, multiplied by alpha
 
+// Whether it's a letter that has been turned: by the cosine and sine that are where other shapes have their radius.
+fn turned(shape: vec4f) -> bool { return shape.w == 0.0 && any(shape.xy != vec2f(0.0)); }
 @vertex fn vs(@builtin(vertex_index) i: u32, q: Quad) -> Out {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u));
     let grow = select(q.shape.z * 1.5 + 1.0, 0.0, q.shape.w == 0.0);
-    let p = mix(q.rect.xy - grow, q.rect.xy + q.rect.zw + grow, corner);
+    var p = mix(q.rect.xy - grow, q.rect.xy + q.rect.zw + grow, corner);
+    if (turned(q.shape)) { p = q.rect.xy + mat2x2f(q.shape.xy, vec2f(-q.shape.y, q.shape.x)) * (corner * q.rect.zw); }
     var o: Out;
     o.pos = vec4f(p.x / screen.x * 2.0 - 1.0, 1.0 - p.y / screen.y * 2.0, 0.0, 1.0);
     o.p = p;
@@ -85,7 +88,9 @@ fn cut(o: Out) -> f32 {
 @fragment fn fs(o: Out) -> @location(0) vec4f {
     if (o.p.x < o.bounds.x || o.p.y < o.bounds.y || o.p.x > o.bounds.z || o.p.y > o.bounds.w) { discard; }
     var a: f32;
-    if (o.shape.w == 0.0) {
+    if (turned(o.shape)) {
+        a = select(textureSampleLevel(atlas, smooth_, o.texel / vec2f(textureDimensions(atlas)), 0.0).r, 1.0, o.extra.y > 0.0);
+    } else if (o.shape.w == 0.0) {
         a = select(textureLoad(atlas, vec2i(floor(o.texel)), 0).r, 1.0, o.extra.y > 0.0);
     } else {
         var d = rounded(o.p, o.rect, o.shape.x, o.shape.w);
@@ -97,6 +102,7 @@ fn cut(o: Out) -> f32 {
         } else { a = clamp(0.5 - d, 0.0, 1.0); }
     }
     a *= cut(o) * o.color.a;
+    if (o.extra.y > 0.0 && turned(o.shape)) { return textureSampleLevel(colors, smooth_, o.texel / vec2f(textureDimensions(colors)), 0.0) * a; }
     if (o.extra.y > 0.0) { return textureLoad(colors, vec2i(floor(o.texel)), 0) * a; }
     // One of several blurs, where that much is about right: up from the one below, and gone once the next is all there.
     if (o.extra.z > 0.0 && any(o.more.zw != vec2f(0.0))) {

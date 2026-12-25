@@ -136,20 +136,23 @@ fn a_for_takes_its_items_apart() {
 }
 
 ui! {
-    Fractions(n: i32) =
+    Fractions(n: i32, k: f32) =
         <v w=1/2 h=3/4 pad={1 / 8} gap={8 / 2}>
             <v w={1 / 3} h=1/4 />
+            <Part share=3/8 />
+            <v w={k * (1 / 4)} h={k.max(5 / 2)} />
             <text>"{n / 2}"</>
         </>
+
+    Part(share: f32) = <v w={share} h=1 />
 }
 #[test]
 fn a_fraction_is_what_it_says() {
     let h = oi_ui::headless::Harness::new(Window::default(), |_| {
-        oi_ui::element::component(Fractions::props().n(7))
+        oi_ui::element::component(Fractions::props().n(7).k(2.0))
     });
     let see = oi_ui::debug::tree(&h.stage);
-    assert!(
-        see.contains("0.5x0.75") && see.contains("0.33x0.25") && see.contains("\"3\""),
-        "{see}"
-    )
+    for size in ["0.5x0.75", "0.33x0.25", "0.38x1", "0.5x2.5", "\"3\""] {
+        assert!(see.contains(size), "{size} in\n{see}")
+    }
 }

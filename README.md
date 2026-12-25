@@ -59,7 +59,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
+**Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
@@ -178,7 +178,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `fit={tiled(8)}` both ways with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. An image has a shape and a quality, but no size of its own: with only `w`, or an `h` in units, the other follows from its shape. Otherwise it's as wide as there's room for, so in something that's only as wide as its content it needs a `w`. How many pixels the file has never matters to the layout. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `fit={tiled(8)}` both ways with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. An image has a shape and a quality, but no size of its own: with only `w`, or an `h` in units, the other follows from its shape. Otherwise it's as wide as there's room for, so in something that's only as wide as its content it needs a `w`. How many pixels the file has never matters to the layout. Its shape isn't known until it arrives, so say it with `aspect=16/9` and there's room for it from the start. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
 **Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 
@@ -201,6 +201,8 @@ ui! {
 All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
 `loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
+
+**What comes late.** A picture, text that waits for its font, or anything with a `fallback` grows to its new height once what it waited for is here, and what's around it goes along rather than jumping. `<provide {Motions { arriving: at_once(), ..Motions::default() }}>` turns that off, or has it move some other way. Without anything to wait for it's as tall as it is from the start, and changes for any other reason are never animated by themselves.
 
 **Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it fails, the nearest `failed` around it shows instead of everything inside:
 
@@ -270,6 +272,7 @@ ui! {
 
 - A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
+- Scrolling never waits for rows. Those that can't be built in 4 ms of a frame come in the next ones, and until then their place is empty. One is always built, so a row that takes long by itself still holds up its frame: put `deferred` in it. Rows are also all there at once where it snaps, and when it's moved by `reveal` or focus.
 - `eager` is for effects that must run for every row. It doesn't make anything faster.
 - `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
 - `onNearEnd` on the scrolling container says when to load more, once each time the list grows.
@@ -285,6 +288,8 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 **Multi-line text** uses `<textarea>`, which wraps by default and scrolls sideways with `nowrap`. For code, `indent="    "` handles indentation for Tab, Enter and Backspace, `inks` sets syntax colours, `marks` adds underlines, and `selection` can be read and set. `<code_editor>` combines these with line numbers.
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
+
+**Scrolling moves what's on screen already,** and draws only what comes into view and whatever is over it, such as a bar or a dialog. That goes by whole pixels of the screen. `oi_ui::move_pixels(false)` has all of it drawn instead.
 
 **Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 

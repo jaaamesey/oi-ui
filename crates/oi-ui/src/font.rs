@@ -24,7 +24,12 @@ pub enum Font {
     Named(&'static str, &'static Font),
 }
 
+/// What the fonts that come with this cover, for an app that wants some of them from the start.
 pub const LATIN: &str = "20-7e,a0-ff,131,152-153,2bb-2bc,2c6,2da,2dc,2000-206f,20ac,2122,2191,2193,2212,2215,feff,fffd";
+
+pub const VIETNAMESE: &str = "300-301,303-304,308-309,323,329,1ea0-1ef9";
+pub const GREEK: &str = "370-377,37a-37f,384-38a,38c,38e-3a1,3a3-3ff";
+pub const CYRILLIC: &str = "400-45f,490-491,4b0-4b1,2116";
 
 /// English and western Europe, in the app.
 pub static ENGLISH: &[Font] = &[Font::Static(include_bytes!("../fonts/noto-sans-latin.ttf"))];
@@ -47,11 +52,11 @@ static WORLD: &[Font] = &[
     },
     Font::Lazy {
         from: "fonts/vietnamese.ttf.gz",
-        covers: "300-301,303-304,308-309,323,329,1ea0-1ef9",
+        covers: VIETNAMESE,
     },
     Font::Lazy {
         from: "fonts/greek.ttf.gz",
-        covers: "370-377,37a-37f,384-38a,38c,38e-3a1,3a3-3ff",
+        covers: GREEK,
     },
     Font::Lazy {
         from: "fonts/greek-ext.ttf.gz",
@@ -59,7 +64,7 @@ static WORLD: &[Font] = &[
     },
     Font::Lazy {
         from: "fonts/cyrillic.ttf.gz",
-        covers: "400-45f,490-491,4b0-4b1,2116",
+        covers: CYRILLIC,
     },
     Font::Lazy {
         from: "fonts/cyrillic-ext.ttf.gz",

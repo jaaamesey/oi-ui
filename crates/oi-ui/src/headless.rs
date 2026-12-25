@@ -3,6 +3,7 @@ use crate::{
     Font, Signal, Str, debug, font,
     gpu::{Backend, Gpu},
     native,
+    paint::{Item, Rect},
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
     text,
@@ -43,6 +44,8 @@ impl Harness {
     pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
         let mut h = Self::slow(window, font::ENGLISH, app);
         h.arrive();
+        // What came has grown into its place by then.
+        h.wait(600.0);
         h
     }
     /// With fonts of its own, and nothing fetched until `arrive`.
@@ -80,6 +83,10 @@ impl Harness {
     pub fn describe_pictures(&self) -> String {
         crate::image::describe()
     }
+    /// As if there were only time for so many more rows of a list in a frame while it's scrolled. Otherwise there's always enough.
+    pub fn rows_per_frame(&mut self, n: usize) {
+        crate::slow::only(n)
+    }
     /// Lets everything that was asked for arrive, and what follows arrive at once.
     pub fn arrive(&mut self) {
         self.slow = false;
@@ -91,6 +98,21 @@ impl Harness {
         while self.now < end {
             self.now = (self.now + 1000.0 / 60.0).min(end);
             self.turn();
+        }
+    }
+    /// Has `events` come and draws `frames`, each at its own time in ms from now, whatever comes first. `seen` is what there is to
+    /// see after each frame, drawn again or not.
+    pub fn play(&mut self, events: &[(f64, Event)], frames: &[f64], mut seen: impl FnMut(f64, &Drawn)) {
+        let (from, mut events) = (self.now, events.iter().peekable());
+        for at in frames {
+            while let Some((t, e)) = events.next_if(|e| e.0 <= *at) {
+                self.stage.event(e.clone(), from + t)
+            }
+            self.now = from + at;
+            self.turn();
+            if let Some(d) = &self.last {
+                seen(*at, d)
+            }
         }
     }
     /// Hosts draw nothing while nothing changes.
@@ -332,6 +354,7 @@ impl Harness {
             g.draw(&Drawn {
                 frame: last.frame.clone(),
                 damage: all,
+                moved: None,
                 window: last.window.clone(),
                 scale: last.scale,
             });
@@ -462,6 +485,103 @@ impl Harness {
         }
         self.frame();
         String::new()
+    }
+}
+
+/// Something that's drawn: where it is and how large, how much of it there is to see, and how strongly.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    at: [f32; 6],
+    shows: f32,
+    much: f32,
+}
+fn places(d: &Drawn) -> Vec<Place> {
+    let screen = Rect::new(0.0, 0.0, d.window.w, d.window.h);
+    let mut all = Vec::new();
+    for c in &d.frame.cmds {
+        let mut add = |r: Rect, much: f32| {
+            let shows = r.intersect(c.clip.rect).intersect(screen);
+            all.push(Place {
+                at: [c.x, c.y, r.x, r.y, r.w, r.h],
+                shows: shows.w.min(shows.h),
+                much,
+            })
+        };
+        add(c.bounds, c.opacity);
+        for i in c.items.iter() {
+            if let Item::Box { rect, color, .. } = i {
+                add(rect.at(c.x, c.y), c.opacity * color.a)
+            }
+        }
+    }
+    all
+}
+/// How far off something can be, in units. That's a fifth of a pixel.
+const OFF: f32 = 0.05;
+
+/// Plays `events`, each at its time in ms from now, to one app after another that all draw at other times: 30 to 144 times a second,
+/// now and then, and not at all for a while. At every frame of each, everything has to be where it is for one that draws every
+/// millisecond. Panics if it isn't. That goes for an app of your own too.
+#[track_caller]
+pub fn same_at_any_rate(app: impl Fn() -> Harness, events: impl Fn(&Harness) -> Vec<(f64, Event)>, ms: f64) {
+    let steady = |fps: f64, from: f64| {
+        let n = ((ms - from) * fps / 1000.0) as usize;
+        (0..=n).map(|i| from + i as f64 * 1000.0 / fps).collect::<Vec<_>>()
+    };
+    let mut seed = 7u32;
+    let mut uneven = alloc::vec![0.0];
+    while *uneven.last().unwrap() < ms {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        uneven.push(uneven.last().unwrap() + 4.0 + (seed >> 16) as f64 % 30.0)
+    }
+    let gap = |from: f64| {
+        uneven
+            .iter()
+            .copied()
+            .filter(|t| *t < from || *t >= from + 200.0)
+            .collect()
+    };
+    let rates: [(&str, Vec<f64>); 9] = [
+        ("30 frames a second", steady(30.0, 0.0)),
+        ("60", steady(60.0, 0.0)),
+        ("60, but 5 ms later", steady(60.0, 5.0)),
+        ("90", steady(90.0, 0.0)),
+        ("120", steady(120.0, 0.0)),
+        ("144", steady(144.0, 0.0)),
+        ("uneven frames", uneven.clone()),
+        ("none for 200 ms", gap(30.0)),
+        ("none for 200 ms later on", gap(180.0)),
+    ];
+    let play = |frames: &[f64]| {
+        let (mut h, mut seen) = (app(), Vec::new());
+        h.wait(1000.0);
+        let events = events(&h);
+        h.play(&events, frames, |at, d| seen.push((at, places(d))));
+        seen
+    };
+    let mut all: Vec<f64> = rates
+        .iter()
+        .flat_map(|r| r.1.clone())
+        .chain(steady(1000.0, 0.0))
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    let want = play(&all);
+    for (rate, frames) in rates {
+        for (at, got) in play(&frames) {
+            let want = &want[want.partition_point(|w| w.0 < at)].1;
+            for (these, those, who) in [(&got, want, "isn't there otherwise"), (want, &got, "is missing")] {
+                // What only just shows may as well not.
+                for p in these.iter().filter(|p| p.shows > 2.0 * OFF && p.much > 0.04) {
+                    let off = |q: &Place| p.at.iter().zip(q.at).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                    let nearest = those.iter().map(off).fold(f32::INFINITY, f32::min);
+                    assert!(
+                        those.iter().any(|q| off(q) <= OFF && (q.much - p.much).abs() < 0.02),
+                        "with {rate}, {at:.1} ms on, {p:.2?} {who}: the nearest is {nearest:.3} off"
+                    )
+                }
+            }
+        }
     }
 }
 

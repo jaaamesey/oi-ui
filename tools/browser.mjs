@@ -1,4 +1,5 @@
 // Serves a built example and drives it in headless Chromium with software WebGPU.
+// Needs dist/todomvc, dist/gallery and dist/components.
 // Checks what headless Rust can't: real text input, focus, the accessibility mirror and the canvas itself.
 // Usage: node tools/browser.mjs [outdir] [url]
 import { existsSync } from "node:fs";
@@ -48,6 +49,25 @@ async function open(options, at = url, ready = "TextField", mirrored = true) {
       const make = GPUDevice.prototype[what];
       GPUDevice.prototype[what] = function (d) { window.compiled.push([what, !!window.oi?.("see")]); return make.call(this, d) };
     }
+    // Making one isn't enough: some of it may be left for the first draw. So what counts is what each device had drawn with, and
+    // was done with, by its first frame. `cold` is what it hadn't, and a list for each device.
+    const after = (of, name, then) => { const f = of.prototype[name]; of.prototype[name] = function (...a) { const r = f.apply(this, a); then.call(this, r, ...a); return r } };
+    const made = new Map(), drawn = new Set(), done = new Set(), devices = new Map(), shown = new Set();
+    let using;
+    window.cold = [];
+    after(GPUDevice, "createRenderPipeline", function (pipeline, how) { made.set(pipeline, [this, how.fragment.entryPoint]) });
+    after(GPURenderPassEncoder, "setPipeline", (_, pipeline) => using = pipeline);
+    after(GPURenderPassEncoder, "draw", () => drawn.add(using));
+    after(GPUQueue, "copyExternalImageToTexture", function () { drawn.add(this) });
+    after(GPUQueue, "onSubmittedWorkDone", (promise) => { const all = [...drawn]; promise.then(() => all.forEach((p) => done.add(p))) });
+    after(GPUCanvasContext, "configure", function (_, { device }) { devices.set(this, device) });
+    after(GPUCanvasContext, "getCurrentTexture", function () {
+      const device = devices.get(this);
+      if (shown.has(device)) return;
+      shown.add(device);
+      const cold = [...made].filter(([p, [of]]) => of === device && !done.has(p)).map(([, [, name]]) => name);
+      window.cold.push(done.has(device.queue) ? cold : [...cold, "a picture"]);
+    });
   });
   page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
@@ -58,6 +78,7 @@ async function open(options, at = url, ready = "TextField", mirrored = true) {
   const close = page.close.bind(page);
   page.close = async () => {
     assert(await page.evaluate(() => window.compiled.length > 0 && window.compiled.every(([, late]) => !late)), "shaders are only compiled at boot");
+    assert.deepEqual(await page.evaluate(() => window.cold), [[]], "everything has been drawn with before the first frame");
     await close();
   };
   const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
@@ -128,6 +149,7 @@ try {
   await page.waitForTimeout(700);
   await page.keyboard.type("Back again");
   await shot(page, "web-returned");
+  assert.deepEqual(await page.evaluate(() => window.cold), [[], []], "and before the first one on a device that takes the place of another");
   // A refresh can break off the first fetch of the app, so it tries again.
   let broken = 0;
   await page.route("**/app_bg.wasm", (r) => broken++ ? r.continue() : r.abort());
@@ -152,6 +174,15 @@ try {
   const compass = await picture("A compass");
   assert(close_(await at(compass.x + compass.width / 2, compass.y + compass.height / 2), [255, 255, 255, 255]), "the SVG's hub is white");
   await pictures.page.close();
+
+  // Everything there is to draw with is on one page, from glass to masks. None of it may have to be compiled on the way down.
+  if (!process.argv[3]) {
+    const { page } = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 }, `${server.url}components/`, "Components");
+    await page.mouse.move(195, 400);
+    for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 500); await page.waitForTimeout(60) }
+    await shot(page, "web-components");
+    await page.close();
+  }
 
   // The REPL, with stand-ins for the compiler and for what it makes. Not everything that's tested has one yet.
   if (process.argv[3] || !existsSync("dist/repl")) console.log("no REPL here, so not testing it");

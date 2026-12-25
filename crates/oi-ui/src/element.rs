@@ -4,7 +4,7 @@ use crate::{
     animate::Motion,
     grid::{Layout, Tracks},
     image::{Fit, Src},
-    layout::{Axis, Kids, Skip, Slots},
+    layout::{Axis, Grows, Kids, Skip, Slots},
     morph::{Acts, Flight, Is, Pose, Way},
     paint::{Inks, Marks},
     reactive::*,
@@ -538,7 +538,7 @@ props! { {
     leading: Num, tracking: Num, font: Str, width: Num, slant: Num, features: Str,
     // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
-    edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
+    edge: Edge, src: Src, fit: Fit, aspect: Num, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
     // Whether it's measured a bit at a time, and whether what's there stays until what takes its place is ready.
     deferred: bool, keep_old: bool, deadline: Num,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
@@ -643,6 +643,8 @@ pub struct El {
     /** How many branches in it show what's out of date. */
     pub(crate) held: Cell<u32>,
     pub(crate) settled: Cell<bool>,
+    /** Since when what's in it shows rather than its fallback. Infinite while it doesn't. */
+    pub(crate) opened: Cell<f64>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
     /// Whether it's a `<layer>`.
@@ -657,6 +659,8 @@ pub struct El {
     pub(crate) met: Cell<bool>,
     pub(crate) quiet: Cell<bool>,
     pub(crate) away: Cell<bool>,
+    /// What it grows from, once it has what it waited for.
+    pub(crate) late: OnceCell<Box<Cell<Option<Grows>>>>,
 }
 
 /// Where new elements go while a component builds.
@@ -733,6 +737,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         turn: Cell::new(0),
         held: Cell::new(0),
         settled: Cell::new(false),
+        opened: Cell::new(f64::INFINITY),
         covers: covers || mask,
         layer,
         mask,
@@ -740,6 +745,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         acts: RefCell::default(),
         met: Cell::new(false),
         quiet: Cell::new(false),
+        late: OnceCell::new(),
         away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
@@ -995,9 +1001,8 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         let hold = hold.clone();
         on_cleanup(move || hold(false))
     }
-    push(Child::Slot(Signal::memo(
-        "branch",
-        move |was: Option<&Rc<Vec<Child>>>| {
+    push(Child::Slot(
+        Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
             let k = key();
             release();
             let keeps = || {
@@ -1076,8 +1081,9 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             }
             shown.set(Some((k, scope)));
             Some(kids)
-        },
-    )))
+        })
+        .picks(),
+    ))
 }
 /// Puts things away, or gets them back out.
 fn put(kids: &[Child], away: bool) {

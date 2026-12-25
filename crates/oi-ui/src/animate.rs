@@ -3,21 +3,32 @@ use crate::{
     Color,
     element::{El, Num},
     layout::Axis,
-    reactive::{Scope, Signal},
+    reactive::{Scope, Signal, writes},
     theme::Paint,
     window::Live,
 };
 use alloc::{rc::Rc, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-type Alarm = (f64, Scope, alloc::boxed::Box<dyn FnOnce()>);
+/// Something for later, if what asked for it is still there.
+pub(crate) struct Alarm {
+    pub at: f64,
+    pub scope: Scope,
+    pub run: alloc::boxed::Box<dyn FnOnce()>,
+    /** Whether the time it was asked for at is known. Nobody tells what's outside of the interface how late it is. */
+    pub timed: bool,
+}
 /// Signals a stage shares with everything on it.
 pub(crate) struct Clocks {
-    /** What happens later, and when. */
+    /** What happens later. */
     pub alarms: RefCell<Vec<Alarm>>,
     pub now: Signal<f64>,
     /** Goes up when transitions begin, as what's going on with elements isn't a signal. */
     pub turns: Signal<u32>,
+    /** Whether it's only time that goes on, a millisecond at a time. */
+    pub ticking: Cell<bool>,
+    /// Goes up with every frame while a list still has rows to build. Reading it is asking to go on in the next.
+    pub slices: Signal<u32>,
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,
@@ -36,6 +47,10 @@ pub(crate) struct Clocks {
     pub fonts: Signal<u32>,
     /** And pictures. */
     pub images: Signal<u32>,
+    /** Whether what scrolls is moved rather than drawn. */
+    pub moves: Cell<bool>,
+    /** What content is scrolled by whole numbers of, if anything. */
+    pub steps: Signal<Option<f64>>,
 }
 /// Whose scroll bar it was, when that was taken hold of or let go, and which. While it's held it stays where the pointer put it, however much turns out to be in the list.
 #[derive(Clone, Copy, PartialEq)]
@@ -54,14 +69,20 @@ pub(crate) fn clocks() -> Rc<Clocks> {
     CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running")
 }
 
-/// Runs something once, `ms` from now, unless what asked for it is gone by then.
+/// Runs something once, `ms` from now, unless what asked for it is gone by then. It takes a millisecond at least, so that whatever keeps
+/// asking again doesn't stop time.
 pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
     let (clocks, scope) = (
         clocks(),
         Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
     );
-    let at = *clocks.now.peek() + ms.into().0 as f64;
-    clocks.alarms.borrow_mut().push((at, scope, alloc::boxed::Box::new(f)));
+    let at = *clocks.now.peek() + (ms.into().0 as f64).max(1.0);
+    clocks.alarms.borrow_mut().push(Alarm {
+        at,
+        scope,
+        run: alloc::boxed::Box::new(f),
+        timed: false,
+    });
 }
 
 pub trait Lerp: Clone + PartialEq + 'static {
@@ -145,7 +166,7 @@ impl Ease for bool {
 /// of the way it has come, or `None` once it's there. It may go past 1 on the way, as springs do.
 ///
 /// A plain number of milliseconds is one too, and slows down as it arrives. `over` and `spring` make others, and
-/// `Motion::new` takes any function. It's a value like any other, so it can be a prop or come from context.
+/// `Motion::new` takes any function, as long as it goes by the milliseconds alone. It's a value like any other, so it can be a prop or come from context.
 #[derive(Clone)]
 pub struct Motion(
     Rc<dyn Fn(f32) -> Option<f32>>,
@@ -157,8 +178,25 @@ impl Motion {
     }
     /// How much of the way it has come after `ms`.
     pub fn at(&self, ms: f32) -> Option<f32> {
-        (self.0)(ms)
+        steady("Motion::new", || (self.0)(ms))
     }
+}
+/// What an app's function of time says. How often it's asked depends on how many frames there are, so it may go by nothing else, and
+/// change nothing. Debug builds ask twice, and warn if that makes a difference.
+pub(crate) fn steady<T: PartialEq>(what: &str, f: impl Fn() -> T) -> T {
+    if !cfg!(debug_assertions) {
+        return f();
+    }
+    let from = writes();
+    let (first, second) = (f(), f());
+    // What isn't a number isn't equal to itself either.
+    #[expect(clippy::eq_op, reason = "that's how to find out")]
+    if first != second && first == first || writes() != from {
+        crate::reactive::warn(alloc::format!(
+            "what's given to `{what}` says something else each time it's asked, or changes something. How often that is depends on how many frames there are, so the motion would too. Have it go by what it's given alone."
+        ))
+    }
+    second
 }
 impl PartialEq for Motion {
     fn eq(&self, o: &Self) -> bool {
@@ -296,6 +334,8 @@ pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion:
     follow(Some((*from.into().peek()).clone()), move || target.get(), motion.into())
 }
 
+/// How long an ease that follows something moving keeps to one way before it takes another, in ms. Each is adjusted until then.
+const LEG: f64 = 16.0;
 /// A way being gone: where to, since when, and how.
 struct Leg<T> {
     to: T,
@@ -312,34 +352,40 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         let now = *clock.now.peek();
         let mut state = state.borrow_mut();
         let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
-        if *legs.last().map_or(&*from, |l| &l.to) != to {
-            // One that never got going leaves nothing behind.
-            if legs.last().is_some_and(|l| l.since == now) {
-                legs.pop();
-            }
-        }
-        if *legs.last().map_or(&*from, |l| &l.to) != to {
-            legs.push(Leg {
-                to: to.clone(),
-                since: now,
-                motion: motion.now(),
-            })
-        }
         if Live::reduced_motion() {
             (*from, *legs) = (to.clone(), Vec::new());
             return to;
         }
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
-        if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
-            *from = legs.drain(..=i).last().unwrap().to
+        let forget = |from: &mut T, legs: &mut Vec<Leg<T>>| {
+            if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
+                *from = legs.drain(..=i).last().unwrap().to
+            }
+        };
+        forget(from, legs);
+        // One that never got going leaves nothing behind.
+        if *legs.last().map_or(&*from, |l| &l.to) != to && legs.last().is_some_and(|l| l.since == now) {
+            legs.pop();
         }
-        // Nor, by much, does the oldest of many.
-        if legs.len() > 6 {
-            let l = legs.remove(0);
-            if let Some(v) = go(from, &l) {
+        if clock.ticking.get()
+            && let Some(l) = legs.last_mut().filter(|l| now < l.since + LEG)
+        {
+            l.to = to.clone()
+        }
+        if *legs.last().map_or(&*from, |l| &l.to) != to {
+            // Nor, by much, does the oldest of many. That's settled as another begins, not whenever someone looks.
+            if legs.len() == 6
+                && let Some(v) = go(from, &legs.remove(0))
+            {
                 *from = v
             }
+            legs.push(Leg {
+                to: to.clone(),
+                since: now,
+                motion: motion.now(),
+            });
+            forget(from, legs)
         }
         if !legs.is_empty() {
             clock.now.it();
@@ -347,4 +393,5 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         legs.iter()
             .fold(from.clone(), |v, l| go(&v, l).unwrap_or_else(|| l.to.clone()))
     })
+    .eases()
 }

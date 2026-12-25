@@ -2,9 +2,9 @@
 //! the last frame. Everything else only sees `Backend`, so another rasterizer can take its place.
 use crate::{
     Str,
-    image::{self, Data},
+    image::{self, Data, Pixels},
     morph::{Form, STILL},
-    paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows},
+    paint::{Clip, Cmd, Haze, Item, Layer, Moved, Rect, shadows},
     raster::Path,
     stage::Drawn,
     text::{self, Make, Part, Picture, Placed},
@@ -14,7 +14,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
 pub trait Backend {
-    /// Draws one frame. Only `damage` may differ from the last one.
+    /// Draws one frame. Once what's `moved` is where it goes, only `damage` may differ from the last one.
     fn draw(&mut self, frame: &Drawn);
 }
 
@@ -52,6 +52,23 @@ fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
         [sin / long.max(1.0), -cos / long.max(1.0)],
     )
 }
+/// The nearest whole pixel. What's in the middle goes to the next, even if it's a hair off, so that everything goes the same way when it's
+/// moved by whole pixels.
+fn snap(v: f32, scale: f32) -> f32 {
+    libm::floorf(v * scale + 0.501)
+}
+/// Finds room for something in an atlas this wide, and as high.
+fn on_shelf(shelf: &mut (u32, u32, u32), size: u32, w: u32, h: u32) -> Option<(u32, u32)> {
+    let (mut x, mut y, mut tall) = *shelf;
+    if x + w + 1 > size {
+        (x, y, tall) = (SHELF.0, y + tall + 1, 0)
+    }
+    if x + w + 1 > size || y + h + 1 > size {
+        return None;
+    }
+    *shelf = (x + w + 1, y, tall.max(h));
+    Some((x, y))
+}
 impl Quad {
     /// Whether it's a picture that goes where a pose says.
     fn poses(&self) -> bool {
@@ -71,14 +88,13 @@ impl Quad {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
 enum Mask {
-    /// `sub` is how many quarters of a pixel it's off by, and `turn` is in 512ths of a radian.
+    /// `sub` is how many quarters of a pixel it's off by.
     Glyph {
         font: u16,
         make: Make,
         id: u32,
         size: u32,
-        sub: (u8, u8),
-        turn: i16,
+        sub: u8,
         part: u32,
     },
     Icon {
@@ -98,6 +114,8 @@ struct Spot {
     colored: bool,
     /** How far inside a letter's field goes. */
     deep: f32,
+    /** The last frame that had a use for it. */
+    seen: u32,
 }
 
 /// Sizes to begin with. They double if a frame needs more.
@@ -106,8 +124,14 @@ const COLORS: u32 = 1024;
 /// How many steps a gradient has, and how many there can be in a frame.
 const STEPS: u32 = 256;
 const RAMPS: u32 = 64;
+const QUADS: usize = 4096;
+/// How many frames a sheet is kept for without being used. Something that comes and goes would have it made again each time.
+const KEEP: u32 = 60;
 /// Textures drawn on the way to a frame count from here. Below are pictures.
 const SHEETS: u32 = 1 << 20;
+
+/// Where the first of them goes, and how tall those next to it are. There's a pixel of nothing around each, for those that are drawn between pixels.
+const SHELF: (u32, u32, u32) = (1, 1, 0);
 
 /// What small pictures are kept in: masks, those with colours, and gradients.
 #[derive(Clone, Copy, PartialEq)]
@@ -192,6 +216,7 @@ fn cut(c: &Clip, scale: f32) -> f32 {
     libm::roundf(r * 16.0).max(1.0) + ((n - 2.0) / 2.0).clamp(0.0, 0.98)
 }
 /// Every pipeline there is. They're all compiled at the start, as doing so later would hold up whichever frame first needed one.
+/// Browsers and drivers may leave some of that for the first draw, so `new` also draws with each, and has no other way to make one.
 struct Pipelines {
     plain: wgpu::RenderPipeline,
     /** Halves a picture, or blurs one along a line. */
@@ -202,18 +227,42 @@ struct Pipelines {
     pose: [wgpu::RenderPipeline; 2],
 }
 impl Pipelines {
+    /// What's bound is for those draws, which are of a single quad each and go on a sheet that's then thrown away.
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        drops: &wgpu::BindGroupLayout,
+        queue: &wgpu::Queue,
+        layouts: [&wgpu::BindGroupLayout; 2],
+        binds: [&wgpu::BindGroup; 2],
+        quads: &wgpu::Buffer,
         format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into()),
         });
-        let make = |binds: &[_], vs, fs, blend| Gpu::pipeline(device, &shader, binds, vs, fs, format, blend);
-        let both = |src_factor, dst_factor| {
+        let sheet = Gpu::texture(device, (2, 2), format).create_view(&Default::default());
+        // Something that all of them would show.
+        let quad = Quad {
+            rect: [0.0, 0.0, 2.0, 2.0],
+            color: [1.0, 0.0, 0.0, 1.0],
+            shape: [1.0, 1.0, 0.0, 0.0],
+            bounds: [0.0, 0.0, 2.0, 2.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        queue.write_buffer(quads, 0, bytemuck::bytes_of(&quad));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pass = Gpu::pass(&mut encoder, &sheet, true);
+        pass.set_vertex_buffer(0, quads.slice(..));
+        for (i, bind) in binds.into_iter().enumerate() {
+            pass.set_bind_group(i as u32, bind, &[])
+        }
+        let mut make = |laid: &[_], vs, fs, blend| {
+            let pipeline = Gpu::pipeline(device, &shader, laid, vs, fs, format, blend);
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..4, 0..1);
+            pipeline
+        };
+        let blend = |src_factor, dst_factor| {
             let c = wgpu::BlendComponent {
                 src_factor,
                 dst_factor,
@@ -222,16 +271,20 @@ impl Pipelines {
             Some(wgpu::BlendState { color: c, alpha: c })
         };
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let keep = both(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
-        let add = both(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
-        let most = [Some(layout)];
-        Pipelines {
-            plain: make(&most, "vs", "fs", over),
-            step: make(&most, "vs_step", "fs_step", None),
-            glass: make(&[Some(layout), Some(drops)], "vs", "fs_glass", over),
-            mask: make(&most, "vs", "fs_mask", keep),
-            pose: [over, add].map(|blend| make(&most, "vs_pose", "fs_pose", blend)),
-        }
+        let keep = blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
+        let add = blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
+        let both = layouts.map(Some);
+        let most = &both[..1];
+        let all = Pipelines {
+            plain: make(most, "vs", "fs", over),
+            step: make(most, "vs_step", "fs_step", None),
+            glass: make(&both, "vs", "fs_glass", over),
+            mask: make(most, "vs", "fs_mask", keep),
+            pose: [over, add].map(|blend| make(most, "vs_pose", "fs_pose", blend)),
+        };
+        drop(pass);
+        queue.submit([encoder.finish()]);
+        all
     }
 }
 struct Sheet {
@@ -241,6 +294,8 @@ struct Sheet {
     used: bool,
     /** Whether what comes next can draw over it. */
     free: bool,
+    /** For how many frames it hasn't been. */
+    idle: u32,
 }
 
 pub struct Gpu {
@@ -270,7 +325,9 @@ pub struct Gpu {
     color_shelf: (u32, u32, u32),
     sampler: wgpu::Sampler,
     /// Pictures, each a texture of its own.
-    pictures: BTreeMap<u32, wgpu::BindGroup>,
+    pictures: BTreeMap<u32, (wgpu::TextureView, wgpu::BindGroup)>,
+    /// Which frame this is.
+    now: u32,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
 }
@@ -319,7 +376,6 @@ impl Gpu {
                 },
             )],
         });
-        let pipelines = Pipelines::new(&device, &layout, &given_as, format);
         let given = Self::given(&device, &given_as, 1);
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -345,7 +401,9 @@ impl Gpu {
             &sampler,
             &ramps,
         );
-        let quads = Self::buffer(&device, 256);
+        let quads = Self::buffer(&device, QUADS);
+        queue.write_buffer(&screen, 0, bytemuck::cast_slice(&[2.0f32, 2.0, 0.0, 0.0]));
+        let pipelines = Pipelines::new(&device, &queue, [&layout, &given_as], [&bind, &given.1], &quads, format);
         Gpu {
             device,
             queue,
@@ -366,10 +424,11 @@ impl Gpu {
             format,
             target: None,
             masks: BTreeMap::new(),
-            shelf: (0, 0, 0),
-            color_shelf: (0, 0, 0),
+            shelf: SHELF,
+            color_shelf: SHELF,
             sampler,
             pictures: BTreeMap::new(),
+            now: 0,
             stats: (0, 0),
         }
     }
@@ -434,6 +493,27 @@ impl Gpu {
             cache: None,
         })
     }
+    /// Starts drawing on something: on what it already has, unless that's to be cleared first.
+    fn pass(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: bool) -> wgpu::RenderPass<'static> {
+        encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if clear {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime()
+    }
     /// Room for that many shapes of glass, or a few more.
     fn given(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, many: usize) -> (wgpu::Buffer, wgpu::BindGroup) {
         let drops = device.create_buffer(&wgpu::BufferDescriptor {
@@ -468,6 +548,8 @@ impl Gpu {
             // Browsers copy pictures in by drawing them.
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
+                // Small ones move to another once theirs is full.
+                | wgpu::TextureUsages::COPY_SRC
                 | if format == wgpu::TextureFormat::R8Unorm {
                     wgpu::TextureUsages::empty()
                 } else {
@@ -527,45 +609,92 @@ impl Gpu {
     fn rebind(&mut self) {
         self.bind = self.binding(&self.colors.create_view(&Default::default()))
     }
-    /// Empties what ran full. If even that wasn't enough for one frame it gets twice as large, until it can't.
+    /// Makes room in what ran full, by letting go of what was used longest ago. If even that wasn't enough for one frame it gets twice
+    /// as large, until it can't. What stays is moved rather than drawn again, which would hold up the frame.
     fn make_room(&mut self, what: Full, larger: bool) -> bool {
         let most = self.device.limits().max_texture_dimension_2d;
-        let t = match what {
+        let old = match what {
             Full::Atlas => &self.atlas,
             Full::Colors => &self.colors,
             Full::Ramps => &self.ramps,
-        };
-        if larger {
-            if t.height() * 2 > most {
-                return false;
-            }
-            let t = Self::texture(
-                &self.device,
-                (if what == Full::Ramps { STEPS } else { t.width() * 2 }, t.height() * 2),
-                t.format(),
-            );
-            match what {
-                Full::Atlas => self.atlas = t,
-                Full::Colors => self.colors = t,
-                Full::Ramps => self.ramps = t,
-            }
-            // These were made with the old one.
-            self.sheets.clear();
-            self.pictures.clear();
-            self.rebind();
         }
+        .clone();
+        let by = if larger { 2 } else { 1 };
+        if old.height() * by > most {
+            return false;
+        }
+        let width = if what == Full::Ramps { STEPS } else { old.width() * by };
+        let new = Self::texture(&self.device, (width, old.height() * by), old.format());
         match what {
-            Full::Ramps => self.gradients.clear(),
+            Full::Ramps => {
+                self.gradients.clear();
+                self.ramps = new
+            }
             Full::Atlas => {
-                self.masks.retain(|_, s| s.colored);
-                self.shelf = (0, 0, 0)
+                self.shelf = self.move_spots(false, &old, &new);
+                self.atlas = new
             }
             Full::Colors => {
-                self.masks.retain(|_, s| !s.colored);
-                self.color_shelf = (0, 0, 0)
+                self.color_shelf = self.move_spots(true, &old, &new);
+                self.colors = new
             }
         }
+        // These were made with the old one.
+        self.rebind();
+        for i in 0..self.sheets.len() {
+            self.sheets[i].bind = self.binding(&self.sheets[i].view)
+        }
+        let mut pictures = core::mem::take(&mut self.pictures);
+        for (view, bind) in pictures.values_mut() {
+            *bind = self.binding(view)
+        }
+        self.pictures = pictures;
         true
+    }
+    /// Takes the latest over from one atlas to the next, until that's half full, and forgets the rest. Says where there's room after them.
+    fn move_spots(&mut self, colored: bool, old: &wgpu::Texture, new: &wgpu::Texture) -> (u32, u32, u32) {
+        let mut spots: Vec<_> = self
+            .masks
+            .iter_mut()
+            .filter(|(_, s)| s.colored == colored && s.w > 0)
+            .collect();
+        spots.sort_by_key(|(_, s)| core::cmp::Reverse(s.seen));
+        let mut left = new.width() * new.height() / 2;
+        let stay = spots
+            .iter()
+            .take_while(|(_, s)| {
+                let takes = (s.w + 1) * (s.h + 1);
+                left.checked_sub(takes).inspect(|l| left = *l).is_some()
+            })
+            .count();
+        let mut gone: Vec<Mask> = spots.drain(stay..).map(|(k, _)| k.clone()).collect();
+        // Next to others as tall, they take the least room.
+        spots.sort_by_key(|(_, s)| core::cmp::Reverse(s.h));
+        let (mut shelf, mut encoder) = (SHELF, self.device.create_command_encoder(&Default::default()));
+        for (k, s) in spots {
+            let Some((x, y)) = on_shelf(&mut shelf, new.width(), s.w, s.h) else {
+                gone.push(k.clone());
+                continue;
+            };
+            let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            };
+            let size = wgpu::Extent3d {
+                width: s.w,
+                height: s.h,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(at(old, s.x, s.y), at(new, x, y), size);
+            (s.x, s.y) = (x, y)
+        }
+        self.queue.submit([encoder.finish()]);
+        for k in gone {
+            self.masks.remove(&k);
+        }
+        shelf
     }
     /// A texture to draw on during this frame, by number. They're kept for the next one.
     fn sheet(&mut self, w: u32, h: u32) -> usize {
@@ -585,6 +714,7 @@ impl Gpu {
             view,
             used: true,
             free: false,
+            idle: 0,
         });
         self.sheets.len() - 1
     }
@@ -775,7 +905,8 @@ impl Gpu {
 
     /// Finds a mask in its atlas, drawing it there first if needed. `None` means the atlas is full.
     fn spot(&mut self, key: Mask, make: impl FnOnce() -> Option<Picture>) -> Option<Spot> {
-        if let Some(s) = self.masks.get(&key) {
+        if let Some(s) = self.masks.get_mut(&key) {
+            s.seen = self.now;
             return Some(*s);
         }
         let Some(Picture { mask: m, colored, deep }) = make() else {
@@ -788,6 +919,7 @@ impl Gpu {
                 top: 0,
                 colored: false,
                 deep: 0.0,
+                seen: self.now,
             };
             self.masks.insert(key, s);
             return Some(s);
@@ -801,15 +933,10 @@ impl Gpu {
         } else {
             (&self.atlas, &mut self.shelf, self.atlas.width(), 1)
         };
-        let (mut x, mut y, mut tall) = *shelf;
-        if x + m.w + 1 > size {
-            (x, y, tall) = (0, y + tall + 1, 0)
-        }
-        if x + m.w + 1 > size || y + m.h + 1 > size {
+        let Some((x, y)) = on_shelf(shelf, size, m.w, m.h) else {
             self.full = Some(if colored { Full::Colors } else { Full::Atlas });
             return None;
-        }
-        *shelf = (x + m.w + 1, y, tall.max(m.h));
+        };
         if m.w > 0 && m.h > 0 {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -840,6 +967,7 @@ impl Gpu {
             top: m.top,
             colored,
             deep,
+            seen: self.now,
         };
         self.masks.insert(key, s);
         Some(s)
@@ -851,6 +979,13 @@ impl Gpu {
         if self.pictures.contains_key(&id) {
             return Some(id);
         }
+        let view = self.copy(&p).create_view(&Default::default());
+        let bind = self.binding(&view);
+        self.pictures.insert(id, (view, bind));
+        Some(id)
+    }
+    /// Browsers have a shader of their own for this, so `web.rs` does it once at the start to have that compiled too.
+    pub(crate) fn copy(&self, p: &Pixels) -> wgpu::Texture {
         let texture = Self::texture(&self.device, (p.w, p.h), wgpu::TextureFormat::Rgba8Unorm);
         match &p.data {
             Data::Bytes(b) => self.queue.write_texture(
@@ -876,9 +1011,7 @@ impl Gpu {
                 texture.size(),
             ),
         }
-        let bind = self.binding(&texture.create_view(&Default::default()));
-        self.pictures.insert(id, bind);
-        Some(id)
+        texture
     }
 
     /// Where a gradient starts in a box and how much further along each pixel is, or its middle and how far it reaches.
@@ -911,17 +1044,14 @@ impl Gpu {
             }
         })
     }
-    /// A letter in the atlas, `sub` quarters of a pixel along and down.
-    fn glyph(&mut self, g: &Placed, size: f32, sub: (u8, u8), part: Part) -> Option<Spot> {
-        // Closer than anyone can see.
-        let turn = libm::roundf(g.turn * 512.0);
+    /// A letter in the atlas, `sub` quarters of a pixel along. It's never turned there, as that would be another for each frame that turns it.
+    fn glyph(&mut self, g: &Placed, size: f32, sub: u8, part: Part) -> Option<Spot> {
         let key = Mask::Glyph {
             font: g.font,
             make: g.make,
             id: g.id,
             size: size.to_bits(),
             sub,
-            turn: turn as i16,
             part: match part {
                 Part::Fill => 0,
                 Part::Stroke(w) => w.to_bits(),
@@ -929,21 +1059,13 @@ impl Gpu {
             },
         };
         self.spot(key, || {
-            text::draw(
-                &Placed {
-                    turn: turn / 512.0,
-                    ..*g
-                },
-                size,
-                (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0),
-                part,
-            )
+            text::draw(&Placed { turn: 0.0, ..*g }, size, (sub as f32 / 4.0, 0.0), part)
         })
     }
 
     /// Turns one element's items into device-pixel quads. False if something ran `full`.
     fn encode(&mut self, c: &Cmd, scale: f32, behind: &[Quad], out: &mut Vec<Quad>) -> bool {
-        let snap = |v: f32| libm::roundf(v * scale);
+        let snap = |v: f32| snap(v, scale);
         let clip = c.clip;
         let mut base = Quad {
             rect: [0.0; 4],
@@ -1097,7 +1219,7 @@ impl Gpu {
                             let size = g.size * scale;
                             // Smooth enough to draw larger than it was made.
                             let made = libm::ceilf(size.min(192.0) / 16.0) * 16.0;
-                            let Some(s) = self.glyph(&g, made, (0, 0), Part::Field) else {
+                            let Some(s) = self.glyph(&g, made, 0, Part::Field) else {
                                 fits = false;
                                 return;
                             };
@@ -1242,30 +1364,27 @@ impl Gpu {
                         if !fits {
                             return;
                         }
-                        // Letters stand on whole pixels, unless they're turned.
-                        let quarters = |v: f32| {
-                            let q = libm::roundf(v * scale * 4.0) as i32;
-                            (q.div_euclid(4), q.rem_euclid(4) as u8)
-                        };
-                        let ((px, sx), (py, sy)) = (
-                            quarters(c.x + x + g.x),
-                            if g.turn == 0.0 {
-                                (snap(c.y + y + g.y) as i32, 0)
-                            } else {
-                                quarters(c.y + y + g.y)
-                            },
-                        );
+                        // Drawn twice as large if it's turned, so that each pixel is the average of four.
+                        let k = if g.turn == 0.0 { 1.0 } else { 2.0 };
+                        // Others stand on whole pixels, and on quarters along the line.
+                        let along = snap((c.x + x + g.x) * 4.0) as i32;
                         let part = if *stroke > 0.0 {
-                            Part::Stroke(stroke * scale)
+                            Part::Stroke(stroke * scale * k)
                         } else {
                             Part::Fill
                         };
-                        let Some(s) = self.glyph(&g, g.size * scale, (sx, sy), part) else {
+                        let sub = if g.turn == 0.0 { along.rem_euclid(4) as u8 } else { 0 };
+                        let Some(s) = self.glyph(&g, g.size * scale * k, sub, part) else {
                             fits = false;
                             return;
                         };
                         if s.w > 0 {
-                            let q = s.quad((px + s.left) as f32, (py + s.top) as f32, color, base);
+                            let q = if g.turn == 0.0 {
+                                let (x, y) = (along.div_euclid(4) + s.left, snap(c.y + y + g.y) as i32 + s.top);
+                                s.quad(x as f32, y as f32, color, base)
+                            } else {
+                                s.turned((c.x + x + g.x) * scale, (c.y + y + g.y) * scale, g.turn, k, color, base)
+                            };
                             out.push(Quad {
                                 extra: [q.extra[0], q.extra[1], 0.0, if s.colored { 0.0 } else { ramp }],
                                 more: line,
@@ -1367,6 +1486,19 @@ impl Spot {
             ..base
         }
     }
+    /// One that's `k` times too large, turned around where its letter starts.
+    fn turned(&self, x: f32, y: f32, turn: f32, k: f32, color: [f32; 4], base: Quad) -> Quad {
+        let (sin, cos) = libm::sincosf(turn);
+        // Half a pixel of the nothing around it too, which is what makes its edges smooth.
+        let (left, top) = ((self.left as f32 - 0.5) / k, (self.top as f32 - 0.5) / k);
+        let (w, h) = (self.w as f32 + 1.0, self.h as f32 + 1.0);
+        Quad {
+            rect: [x + left * cos - top * sin, y + left * sin + top * cos, w / k, h / k],
+            uv: [self.x as f32 - 0.5, self.y as f32 - 0.5, w, h],
+            shape: [cos, sin, 0.0, 0.0],
+            ..self.quad(x, y, color, base)
+        }
+    }
 }
 
 impl Backend for Gpu {
@@ -1394,6 +1526,7 @@ impl Backend for Gpu {
                 format: self.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -1403,6 +1536,16 @@ impl Backend for Gpu {
                 0,
                 bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
             );
+            // Most are as large as that.
+            self.sheets.clear()
+        }
+        self.now += 1;
+        for s in &mut self.sheets {
+            s.idle = if s.used { 0 } else { s.idle + 1 }
+        }
+        self.sheets.retain(|s| s.idle < KEEP);
+        if let Some(m) = &frame.moved {
+            self.shift(m, scale, (width, height))
         }
         if !self.pictures.is_empty() {
             let held = image::held();
@@ -1449,10 +1592,6 @@ impl Backend for Gpu {
             self.queue
                 .write_buffer(&self.given.0, 0, bytemuck::cast_slice(&self.drops))
         }
-        // Whatever this frame had no use for.
-        while self.sheets.last().is_some_and(|s| !s.used) {
-            self.sheets.pop();
-        }
         if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 {
             self.quads = Self::buffer(&self.device, quads.len().next_power_of_two())
         }
@@ -1463,6 +1602,45 @@ impl Backend for Gpu {
 }
 
 impl Gpu {
+    /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
+    fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
+        let along = |at: f32, end: f32, by: f32, most: u32| {
+            let (at, end, by) = (
+                snap(at, scale).max(0.0) as i32,
+                (snap(end, scale) as i32).min(most as i32),
+                libm::roundf(by * scale) as i32,
+            );
+            // Where it goes, how long it is there, and where that was.
+            let to = at + by.max(0);
+            (to as u32, (end - at - by.abs()).max(0) as u32, (to - by) as u32)
+        };
+        let (x, w, left) = along(m.area.x, m.area.right(), m.x, width);
+        let (y, h, top) = along(m.area.y, m.area.bottom(), m.y, height);
+        if w == 0 || h == 0 {
+            return;
+        }
+        for s in &mut self.sheets {
+            s.used = false
+        }
+        let sheet = self.sheet(width, height);
+        self.sheets[sheet].idle = 0;
+        let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let (screen, by) = (self.target.as_ref().unwrap(), &self.sheets[sheet].texture);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(at(screen, left, top), at(by, 0, 0), size);
+        encoder.copy_texture_to_texture(at(by, 0, 0), at(screen, x, y), size);
+        self.queue.submit([encoder.finish()]);
+    }
     /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
     fn region(
         &mut self,
@@ -1615,7 +1793,7 @@ impl Gpu {
                                 },
                             );
                         }
-                        let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
+                        let (clip, snap) = (c.clip, |v: f32| snap(v, scale));
                         for mut q in blurred {
                             q.clip = [
                                 snap(clip.shape.x),
@@ -1672,7 +1850,7 @@ impl Gpu {
                             q = self.blur(&mut all, area, (blur * scale).max(0.4));
                             ops.push(Op::Blur(all))
                         }
-                        let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
+                        let (clip, snap) = (c.clip, |v: f32| snap(v, scale));
                         let form = form.scaled(scale);
                         quads.push(Quad {
                             color: form.m,
@@ -1811,25 +1989,7 @@ impl Gpu {
                      view: &wgpu::TextureView,
                      clear: bool,
                      pipeline: &wgpu::RenderPipeline| {
-            let load = if clear {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
+            let mut pass = Self::pass(encoder, view, clear);
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, self.quads.slice(..));
             pass
@@ -1929,7 +2089,7 @@ impl Gpu {
                         let bind = if id >= SHEETS {
                             &self.sheets[(id - SHEETS) as usize].bind
                         } else {
-                            self.pictures.get(&id).unwrap_or(&self.bind)
+                            self.pictures.get(&id).map_or(&self.bind, |p| &p.1)
                         };
                         let (first, all) = (&run[0], &self.pipelines);
                         if first.is_glass() {

@@ -21,14 +21,17 @@
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
 use crate::{
+    animate::clocks,
     element::*,
     grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks},
     image::{self, Fit},
-    paint::Rect,
-    reactive::{Id, Value, property},
+    morph::{Form, Pose},
+    paint::{Haze, Item, REACH, Rect, SLACK},
+    reactive::{Id, Scope, Value, ctx, property},
     rows::{Across, Rows},
     slow::{Phase, Why},
     text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans},
+    theme::Motions,
     window::{Live, Window},
 };
 use alloc::{rc::Rc, vec::Vec};
@@ -182,6 +185,13 @@ pub fn val<T: Clone>(v: Option<&Val<T>>, or: T) -> T {
     v.map_or(or, Val::get)
 }
 
+/// How tall something was when it still waited, and since when it's growing from that, if it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Grows {
+    from: f32,
+    since: Option<f64>,
+}
+
 impl El {
     property!(min_w_of_content -> f32 = min_w compute_min_w);
     property!(max_w_of_content -> f32 = max_w compute_max_w);
@@ -210,6 +220,8 @@ impl El {
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
     property!(/// How far everything in it reaches, only asked of what may be out of view.
         pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+    property!(/// The children something sticks far out of. A container has no lines, so it uses that place.
+        pub(crate) strays -> Rc<Vec<u32>> = lines compute_strays);
     property!(/// All that a walk finds in it, from its own corner. A container has no text to shape, so it uses that place.
         pub(crate) parts -> Rc<Option<crate::paint::Parts>> = shaped compute_parts);
 
@@ -425,6 +437,77 @@ impl El {
         };
         (along(X), along(Y))
     }
+    /// How far anything in here sticks out of it along `a`, before and after, without what little is drawn around each. A layer
+    /// shows wherever this is, so that's endless. `whole` says whether it's sure to be as large as its content, and sizes are only
+    /// asked for where that's not so: rows can be many, and most hold what's in them.
+    fn sticks_out(self: &Rc<Self>, a: Axis, whole: bool) -> (f32, f32) {
+        let (s, mut out) = (&self.style, (0.0f32, 0.0f32));
+        let past = |all: Rect| match a {
+            X => (-all.x, all.right() - self.w()),
+            Y => (-all.y, all.bottom() - self.h()),
+        };
+        if s.shadow().is_some_and(|d| d.get().0 > 4.0) {
+            out = past(
+                self.painted()
+                    .iter()
+                    .map(Item::bounds)
+                    .fold(Rect::new(0.0, 0.0, 0.0, 0.0), Rect::union),
+            )
+        }
+        if self.kind != Kind::Text && !self.is_covered() {
+            let whole = whole && a == Y && self.kind != Kind::Grid;
+            let cut = self.scroll.is_some() || val(s.clip(), false);
+            let shapes = |k: &El| k.mask || matches!(k.kind, Kind::Fill | Kind::Stroke);
+            for (i, k) in self.children().0.iter().enumerate().filter(|k| !shapes(k.1)) {
+                let mut by = if k.layer {
+                    (f32::INFINITY, f32::INFINITY)
+                } else {
+                    crate::deep(|| k.sticks_out(a, self.is_whole(k, whole)))
+                };
+                if cut && by.0.max(by.1) < f32::INFINITY {
+                    continue;
+                }
+                // An icon in a button, say.
+                let fits =
+                    || a == Y && self.kind == Kind::H && k.own_size(Y).zip(self.styled(Y)).is_some_and(|(k, h)| k <= h);
+                if !k.in_flow() || !(whole && !matches!(k.len(Y), Len::Pct(_)) || fits()) {
+                    let at = a.of(self.positions().at[i]) as f32;
+                    by = (by.0 - at, by.1 + at + k.size(a) - self.size(a))
+                }
+                out = (out.0.max(by.0), out.1.max(by.1))
+            }
+        }
+        if let Some(p) = s.pose().map(Val::get).filter(|p| *p != Pose::default())
+            && out.0.max(out.1) < f32::INFINITY
+        {
+            let (own, more) = (Rect::new(0.0, 0.0, self.w(), self.h()), out.0 + out.1);
+            out = past(Form::new(&p, own).bounds(match a {
+                X => Rect::new(-out.0, 0.0, own.w + more, own.h),
+                Y => Rect::new(0.0, -out.0, own.w, own.h + more),
+            }))
+        }
+        let (by, blur) = (a.of(self.moved()) as f32, Haze::of(s.blur()).most() * REACH);
+        (out.0 + blur - by, out.1 + blur + by)
+    }
+    /// Whether a child is as high as its content, given whether this is.
+    fn is_whole(&self, k: &Rc<El>, whole: bool) -> bool {
+        k.scroll.is_none()
+            && k.limits(Y).1 == f32::INFINITY
+            && match k.len(Y) {
+                Len::Fit => whole || self.kind == Kind::V,
+                Len::Fill(_) => whole,
+                _ => false,
+            }
+    }
+    fn compute_strays(self: &Rc<Self>) -> Vec<u32> {
+        let (kids, a) = (self.children().0, self.along());
+        let far = |k: &Rc<El>| {
+            let by = k.sticks_out(a, self.is_whole(k, false));
+            by.0.max(by.1) as f64 > SLACK
+        };
+        (0..kids.len() as u32).filter(|i| far(&kids[*i as usize])).collect()
+    }
+
     /// Only heights that share space need their siblings.
     fn shares_height(&self) -> bool {
         matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y)
@@ -545,6 +628,11 @@ impl El {
             self.settled.set(!waits);
             waits as u8 as f32
         };
+        if now > 0.0 {
+            self.opened.set(f64::INFINITY)
+        } else if self.opened.get() == f64::INFINITY {
+            self.opened.set(*clocks().now.peek())
+        }
         // What it was still shows while it's only being measured, unless there's something else in it now.
         let late = self.keeps();
         self.waits_for(Why::Slow, late);
@@ -963,8 +1051,10 @@ impl El {
         };
         Some(image::get(&self.style.src()?.get(), room))
     }
+    /// What it's said to be, or else that of the picture once it's here.
     fn aspect(&self) -> Option<f32> {
-        self.picture()?.aspect
+        let known = self.picture()?.aspect;
+        self.style.aspect().map(|a| a.get().0).filter(|a| *a > 0.0).or(known)
     }
     fn fits(&self) -> Fit {
         val(self.style.fit(), Fit::Cover)
@@ -1014,6 +1104,50 @@ impl El {
     }
 
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
+        let h = self.settled_h();
+        let waits = match self.kind {
+            Kind::Img => self.picture().is_some_and(|p| p.pending),
+            Kind::Text => self.shaped().pending,
+            _ => self.style.fallback().is_some() && self.is_covered(),
+        };
+        self.arrive(h, waits)
+    }
+    /// What waited for something grows to the height it has with that, so nothing around it jumps. If it never had to wait, it's
+    /// that tall from the start, and so it is if nobody saw it wait.
+    fn arrive(&self, h: f32, waits: bool) -> f32 {
+        if waits {
+            self.late
+                .get_or_init(Default::default)
+                .set(Some(Grows { from: h, since: None }));
+            return h;
+        }
+        let Some((late, Grows { from, since })) = self.late.get().and_then(|l| Some((l, l.get()?))) else {
+            return h;
+        };
+        let now = *clocks().now.peek();
+        let mut around = core::iter::successors(self.parent.upgrade(), |e| e.parent.upgrade());
+        if since.is_none() && around.any(|e| e.style.fallback().is_some() && e.opened.get() >= now) {
+            late.set(None);
+            return h;
+        }
+        let since = since.unwrap_or(now);
+        let motion = Scope::run(self.scope, ctx::<Motions>).it().arriving.clone();
+        match motion.at((now - since) as f32) {
+            Some(t) if from != h && !Live::reduced_motion() => {
+                late.set(Some(Grows {
+                    from,
+                    since: Some(since),
+                }));
+                clocks().now.it();
+                from + (h - from) * t
+            }
+            _ => {
+                late.set(None);
+                h
+            }
+        }
+    }
+    fn settled_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, false, || {
             self.pad_y()
                 + match self.kind {

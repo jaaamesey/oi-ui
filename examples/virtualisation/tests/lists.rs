@@ -1,8 +1,9 @@
 //! The stress tests, smaller and beside the same with every row built: nothing on screen may differ.
 #![cfg(feature = "headless")]
 use oi_ui::{
-    List, Signal,
+    Font, List,
     element::{Role, component},
+    font,
     headless::Harness,
     paint::Rect,
     reactive::warnings,
@@ -10,7 +11,7 @@ use oi_ui::{
     stage::Event,
     window::Window,
 };
-use virtualisation::{Feed, Sheet, posts};
+use virtualisation::{App, Feed, Sheet, posts};
 
 struct Random(u64);
 impl Random {
@@ -87,6 +88,14 @@ fn same(late: &mut Harness, all: &mut Harness, pixels: bool, what: &str) {
 
 #[test]
 fn the_feed_looks_the_same_built_late() {
+    feed_looks_the_same(None)
+}
+/// However little time there is for rows, they're all there in the end.
+#[test]
+fn the_feed_looks_the_same_a_row_at_a_time() {
+    feed_looks_the_same(Some(1))
+}
+fn feed_looks_the_same(rows: Option<usize>) {
     let mut r = Random(77);
     let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
     let feed = |list, eager| {
@@ -95,6 +104,9 @@ fn the_feed_looks_the_same_built_late() {
         })
     };
     let (mut late, mut all) = (feed(mine, false), feed(theirs, true));
+    if let Some(n) = rows {
+        late.rows_per_frame(n)
+    }
     let tag = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#'));
     for step in 0..24 {
         let what = match r.below(6) {
@@ -128,6 +140,7 @@ fn the_feed_looks_the_same_built_late() {
                 "fling".into()
             }
         };
+        late.wait(400.0);
         // The end loads more, and the other has to have it too.
         if mine.len() > theirs.len() {
             theirs.extend(mine.snapshot().split_off(theirs.len()));
@@ -135,7 +148,8 @@ fn the_feed_looks_the_same_built_late() {
         }
         // A post can be taller than the view, so go down to where one starts.
         while tag(&late).is_none() {
-            wheel(&mut late, 0.0, 75.0)
+            wheel(&mut late, 0.0, 75.0);
+            late.wait(400.0)
         }
         for _ in 0..2 {
             let Some((name, at)) = tag(&late) else { break };
@@ -151,6 +165,13 @@ fn the_feed_looks_the_same_built_late() {
 
 #[test]
 fn the_sheet_looks_the_same_built_late() {
+    sheet_looks_the_same(None)
+}
+#[test]
+fn the_sheet_looks_the_same_a_few_cells_at_a_time() {
+    sheet_looks_the_same(Some(20))
+}
+fn sheet_looks_the_same(rows: Option<usize>) {
     let mut r = Random(5);
     let sheet = |eager| {
         Harness::new(window(125.0, 100.0), move |_| {
@@ -158,6 +179,9 @@ fn the_sheet_looks_the_same_built_late() {
         })
     };
     let (mut late, mut all) = (sheet(false), sheet(true));
+    if let Some(n) = rows {
+        late.rows_per_frame(n)
+    }
     for step in 0..30 {
         let what = match r.below(4) {
             0..=2 => {
@@ -176,8 +200,44 @@ fn the_sheet_looks_the_same_built_late() {
                 format!("fling {dx} {dy}")
             }
         };
+        // Both are on one clock, so neither may be ahead.
+        for h in [&mut late, &mut all] {
+            h.wait(800.0)
+        }
         same(&mut late, &mut all, step % 20 == 19, &format!("step {step}: {what}"));
     }
+}
+
+/// Rows that come a frame or more late fill in what's empty. What's already there only ever moves with the scrolling.
+#[test]
+fn rows_that_come_late_move_nothing() {
+    let list = List::from(posts(0, 3000));
+    let mut h = Harness::new(window(105.0, 150.0), move |_| component(Feed::props().posts(list)));
+    h.rows_per_frame(1);
+    let mut r = Random(3);
+    let (mut empty, mut old) = (0, seen(&h, 15.0));
+    for step in 0..400 {
+        if step % 25 == 0 {
+            wheel(&mut h, 0.0, r.below(1600) as f32 - 600.0)
+        } else if step % 25 < 8 {
+            wheel(&mut h, 0.0, r.below(60) as f32 - 20.0)
+        }
+        h.wait(16.0);
+        let new = seen(&h, 15.0);
+        let by: Vec<f32> = new
+            .iter()
+            .filter(|n| n.1.y > 15.0)
+            .filter_map(|n| Some(n.1.y - old.iter().find(|o| o.0 == n.0 && o.0.starts_with('#'))?.1.y))
+            .collect();
+        assert!(by.iter().all(|b| (b - by[0]).abs() < 0.025), "step {step}: {by:?}");
+        assert!(
+            step % 25 < 8 || by.iter().all(|b| b.abs() < 0.025),
+            "step {step} moved by itself: {by:?}"
+        );
+        empty += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 100.0) as usize;
+        old = new
+    }
+    assert!(empty > 0, "nothing was ever late")
 }
 
 #[test]
@@ -215,41 +275,92 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
     assert!(h.find("Text:Mine").is_some() && h.find("Text:A1").is_none_or(|n| &*n.label != "A1"));
 }
 
+/// The fonts are here before anything shows, and there's room for the pictures.
 #[test]
-fn a_picture_that_comes_late_moves_nothing_in_view() {
-    let list: Signal<List<_>> = Signal::new(List::from(posts(0, 3000)));
-    let list = *list.peek();
-    let mut h = Harness::slow(window(105.0, 150.0), oi_ui::font::ENGLISH, move |_| {
-        component(Feed::props().posts(list))
+fn nothing_moves_when_fonts_and_pictures_come() {
+    let fonts = [
+        font::ENGLISH[0],
+        Font::Eager {
+            from: "fonts/greek.ttf.gz",
+            covers: font::GREEK,
+        },
+        Font::Eager {
+            from: "fonts/cyrillic.ttf.gz",
+            covers: font::CYRILLIC,
+        },
+        Font::Eager {
+            from: "fonts/vietnamese.ttf.gz",
+            covers: font::VIETNAMESE,
+        },
+    ];
+    let mut h = Harness::slow(window(105.0, 150.0), &fonts, move |window| {
+        component(App::props().window(window))
     });
+    assert!(h.find("Text:One moment").is_some() && h.find("Text:#0").is_none());
+    h.arrive();
+    let mut pictures = 0;
+    for step in 0..60 {
+        let was = seen(&h, 25.0);
+        assert!(!was.is_empty(), "step {step}: no posts");
+        pictures += was.iter().filter(|n| n.0 == "A view of the hills").count();
+        h.wait(800.0);
+        let is = seen(&h, 25.0);
+        assert_eq!(is.len(), was.len(), "step {step}: {was:?} became {is:?}");
+        for ((name, r), (was_name, was)) in is.iter().zip(&was) {
+            let off = (r.y - was.y).abs().max((r.h - was.h).abs());
+            assert!(
+                name == was_name && off < 0.025,
+                "step {step}: {was_name} {was:?} became {name} {r:?}"
+            )
+        }
+        // Further than what's built ahead, so that what's new is in view as it comes.
+        wheel(&mut h, 0.0, 900.0)
+    }
+    assert!(pictures > 10, "only {pictures} pictures")
+}
+
+oi_ui::ui! {
+    Views() =
+        <v scroll h=fill>
+            for i in 0..500 {
+                <v>
+                    <text>"#{i}"</>
+                    <img src="pictures/{i % 4}.svg" alt="Hills" w=fill />
+                </>
+            }
+        </>
+}
+
+#[test]
+fn a_picture_of_unknown_shape_above_moves_nothing_in_view() {
+    let mut h = Harness::slow(window(105.0, 150.0), font::ENGLISH, move |_| component(Views::props()));
     wheel(&mut h, 0.0, 1250.0);
-    let first = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y > 15.0);
-    // Somewhere with a picture on its way, just out of sight above.
+    let first = |h: &Harness| seen(h, 0.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y >= 0.0);
+    // How tall the pictures are that are just out of sight above.
     let above = |h: &Harness| {
+        let hills = |n: &oi_ui::semantics::Node| n.role == Role::Image && n.rect.y < 0.0;
         semantics(&h.stage)
-            .into_iter()
-            .filter(|n| n.role == Role::Image && n.rect.y < 0.0)
+            .iter()
+            .filter(|n| hills(n))
             .map(|n| n.rect.h)
             .sum::<f32>()
     };
-    let waits = |h: &Harness| {
-        semantics(&h.stage)
-            .into_iter()
-            .any(|n| n.role == Role::Image && n.rect.y < 0.0)
-    };
-    while first(&h).is_none() || !waits(&h) {
-        wheel(&mut h, 0.0, 37.5)
-    }
+    // Right at the top, or there'd be a picture above it that's in view.
+    let y = first(&h).unwrap().1.y;
+    wheel(&mut h, 0.0, y);
     let (was, tall) = (first(&h).unwrap(), above(&h));
     h.arrive();
-    h.wait(50.0);
+    // All the while they grow, too.
+    for _ in 0..40 {
+        h.wait(16.0);
+        let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
+        assert!(
+            (now.1.y - was.1.y).abs() < 0.025,
+            "{} went from {} to {}",
+            was.0,
+            was.1.y,
+            now.1.y
+        );
+    }
     assert!(above(&h) > tall + 25.0, "no picture came");
-    let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
-    assert!(
-        (now.1.y - was.1.y).abs() < 0.025,
-        "{} went from {} to {}",
-        was.0,
-        was.1.y,
-        now.1.y
-    );
 }

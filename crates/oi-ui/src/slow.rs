@@ -34,6 +34,8 @@ use core::cell::{Cell, RefCell};
 
 /// Milliseconds of a frame this may take.
 const SLICE: f64 = 8.0;
+/// The same for the rows of lists that scroll. Drawing them takes time as well.
+const ROWS: f64 = 4.0;
 /// Milliseconds after which something that keeps changing is done in one go, unless `deadline` says otherwise.
 const PATIENCE: f64 = 500.0;
 /// The same while the last picture shows. Being late with the next is better than holding up everything else for it: someone
@@ -127,6 +129,10 @@ struct All {
     now: f64,
     frame: u32,
     until: Option<f64>,
+    /** How many rows of lists were built in it, when there's no more time for that, and in tests how many there's time for. */
+    built: usize,
+    rows: Option<f64>,
+    only: Option<usize>,
     /** Whether this is for something that happened between frames. */
     between: bool,
     /** How many waits there have been. */
@@ -157,12 +163,15 @@ pub(crate) fn count() {
 }
 /// Starts over, for a new stage.
 pub(crate) fn forget() {
-    drop(all(|a| core::mem::take(&mut a.list)))
+    drop(all(|a| {
+        a.only = None;
+        core::mem::take(&mut a.list)
+    }))
 }
 
 /// A new frame has time for more.
 pub(crate) fn begin(now: f64) {
-    all(|a| (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false))
+    all(|a| (a.now, a.frame, a.until, a.between, a.built, a.rows) = (now, a.frame + 1, None, false, 0, None))
 }
 /// Something happened between frames, and what it changes a little has to be there for the next: a press lands on what's
 /// under it. What isn't done waits for the frame, or each of a hundred moves of a mouse would take a slice.
@@ -170,12 +179,36 @@ pub(crate) fn between(now: f64) {
     begin(now);
     all(|a| a.between = true)
 }
+/// Whether this frame has time for another row of a list that's being scrolled. There's always time for one, so that it gets
+/// there, and none between frames. Where elements are counted instead, as in tests, there's no end to it.
+pub(crate) fn has_room() -> bool {
+    let now = clock();
+    all(|a| {
+        if a.steps.is_some() && a.only.is_none() {
+            return true;
+        }
+        if a.between {
+            return false;
+        }
+        a.built += 1;
+        let until = *a.rows.get_or_insert(now + ROWS);
+        a.built == 1 || a.only.map_or(now < until, |n| a.built <= n)
+    })
+}
+#[cfg(feature = "headless")]
+pub(crate) fn only(rows: usize) {
+    all(|a| a.only = Some(rows))
+}
 fn spent() -> bool {
     let now = clock();
     all(|a| a.until.is_some_and(|u| now >= u))
 }
 
 impl El {
+    /// Whether this is in something `deferred`, which has slices of its own.
+    pub(crate) fn is_deferred(self: &Rc<Self>) -> bool {
+        core::iter::successors(Some(self.clone()), |e| e.parent.upgrade()).any(|e| e.slow.is_some())
+    }
     /// Whether its last picture shows, while it's being measured again.
     pub(crate) fn keeps(self: &Rc<Self>) -> bool {
         !self.is_ready()
