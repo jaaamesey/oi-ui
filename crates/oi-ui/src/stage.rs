@@ -170,6 +170,8 @@ pub struct Stage {
     looked: Rc<Vec<paint::Look>>,
     /// How many real pixels go in a unit.
     scale: f32,
+    /// Whether the host moves those there are when something scrolls.
+    moves: bool,
     last_size: Option<(f32, f32, f32)>,
     /// The window's size when what has focus was last kept in view.
     fits: (f32, f32),
@@ -214,6 +216,8 @@ pub struct Foreign {
 pub struct Drawn {
     pub frame: Rc<paint::Frame>,
     pub damage: Vec<Rect>,
+    /// What to move before drawing the rest, for a host that asked for that.
+    pub moved: Option<paint::Moved>,
     pub window: Window,
     /// Not public, so that an app can't make one of these to find out.
     pub(crate) scale: f32,
@@ -258,6 +262,7 @@ impl Stage {
                 held: RefCell::default(),
                 fonts: Signal::new(0),
                 images: Signal::new(0),
+                steps: Signal::new(None),
             });
             crate::image::forget();
             crate::image::rescale(SCALE);
@@ -297,6 +302,7 @@ impl Stage {
                 last_size: None,
                 fits: (0.0, 0.0),
                 scale: SCALE,
+                moves: false,
                 now: 0.0,
                 focus: None,
                 left: None,
@@ -320,7 +326,24 @@ impl Stage {
     /// For hosts to say how many of the screen's own pixels go in a unit. The app never gets to know.
     pub fn set_real_pixels(&mut self, per_unit: f32) {
         self.scale = per_unit;
-        crate::image::rescale(per_unit)
+        crate::image::rescale(per_unit);
+        self.step()
+    }
+    /// For hosts where drawing takes much longer than moving what's on screen already: scrolling goes by whole real pixels then, and
+    /// [`Drawn::moved`] says what to move. That's off unless asked for, as anything faster draws all of it, which looks smoother.
+    ///
+    /// Everything stands on 1024ths of a unit, so a pixel has to be a whole number of those to come out exactly where it would be
+    /// drawn. With any other this does nothing.
+    pub fn move_pixels(&mut self, on: bool) {
+        self.moves = on;
+        self.step()
+    }
+    fn step(&self) {
+        let wide = 1024.0 / self.scale as f64;
+        let whole = libm::round(wide);
+        clocks()
+            .steps
+            .sync((self.moves && (wide - whole).abs() < 1e-3).then_some(whole / 1024.0))
     }
     /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
     #[cfg(any(target_family = "wasm", target_os = "linux"))]
@@ -573,24 +596,29 @@ impl Stage {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
-        let mut damage = Vec::new();
+        let (mut damage, mut moved) = (Vec::new(), None);
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
-                damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
+                (moved, damage) = if clocks().steps.peek().is_some() {
+                    paint::moved(&self.shown.cmds, &new.cmds, screen)
+                } else {
+                    (None, paint::damage(&self.shown.cmds, &new.cmds, screen))
+                }
             }
             self.shown = new
         } else {
             damage = self.shown.restyle(&looks, screen)
         }
         if Some(size) != self.last_size {
-            damage = alloc::vec![screen]
+            (moved, damage) = (None, alloc::vec![screen])
         }
         crate::image::seen(&self.shown.cmds);
         (self.last_size, self.styled) = (Some(size), looks);
         (!damage.is_empty()).then(|| Drawn {
             frame: self.shown.clone(),
             damage,
+            moved,
             window,
             scale: self.scale,
         })
@@ -1809,8 +1837,8 @@ impl Stage {
             }
             let (x, y) = at.offset();
             (left, top) = (
-                left + x - scroll::offset(&p, Axis::X),
-                top + y - scroll::offset(&p, Axis::Y),
+                left + x - scroll::drawn(&p, Axis::X),
+                top + y - scroll::drawn(&p, Axis::Y),
             );
             at = p;
         }

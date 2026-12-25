@@ -1,8 +1,10 @@
 //! What there is of a host: buttons in, rows of pixels out.
 use crate::{
     app::App,
-    soft::{Pixel, Soft},
+    soft::{Screen, Soft},
 };
+#[cfg(not(target_os = "none"))]
+use crate::soft::{Area, Pixel};
 use oi_ui::{
     stage::{Event, Stage},
     window::Window,
@@ -12,7 +14,9 @@ pub const W: usize = 240;
 pub const H: usize = 160;
 
 /// How many of its pixels go in a unit. There are so few that everything has to be small.
-const SCALE: f32 = 2.8;
+///
+/// Everything stands on 1024ths of a unit. One of these is 366 of them, so that what scrolls can be moved instead of drawn.
+const SCALE: f32 = 1024.0 / 366.0;
 
 pub struct Console {
     stage: Stage,
@@ -29,6 +33,7 @@ impl Console {
         };
         let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));
         stage.set_real_pixels(SCALE);
+        stage.move_pixels(true);
         Console { stage, soft }
     }
 
@@ -69,10 +74,10 @@ impl Console {
     }
 
     /// Whether there was anything to draw.
-    pub fn frame(&mut self, now: f64, put: impl FnMut(usize, usize, &[Pixel])) -> bool {
+    pub fn frame(&mut self, now: f64, to: &mut impl Screen) -> bool {
         let drawn = self.stage.draw(now);
         if let Some(d) = &drawn {
-            self.soft.draw(d, put)
+            self.soft.draw(d, to)
         }
         drawn.is_some()
     }
@@ -83,30 +88,54 @@ impl Console {
     }
 }
 
+/// A screen that's only kept in memory.
+#[cfg(not(target_os = "none"))]
+pub struct Shot(pub Vec<Pixel>);
+#[cfg(not(target_os = "none"))]
+impl Default for Shot {
+    fn default() -> Self {
+        Shot(vec![0; W * H])
+    }
+}
+#[cfg(not(target_os = "none"))]
+impl Screen for Shot {
+    fn put(&mut self, x: usize, y: usize, row: &[Pixel]) {
+        self.0[y * W + x..][..row.len()].copy_from_slice(row)
+    }
+    fn shift(&mut self, area: Area, (x, y): (i32, i32)) {
+        let was = self.0.clone();
+        let to = area.cut(area.at((x, y)));
+        for row in to.y..to.b {
+            for i in to.x..to.r {
+                self.0[row as usize * W + i as usize] = was[(row - y) as usize * W + (i - x) as usize]
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use oi_ui::paint::Rect;
 
-    /// Every frame, what's on screen after drawing only what changed is what drawing all of it anew would give.
+    /// Every frame, what's on screen after moving what scrolled and drawing only what changed is what drawing all of it anew would give.
     #[test]
     fn what_changed_is_all_that_changed() {
-        let (mut c, mut px, mut now, mut frames) = (Console::new(Soft::default()), vec![0; W * H], 0.0, 0);
-        for b in " A>AvASA>SRA^RARRAvvvLLA<<AB".chars() {
+        let (mut c, mut on, mut now, mut frames, mut moves) = (Console::new(Soft::default()), Shot::default(), 0.0, 0, 0);
+        for b in " A>AvASA>SRA^RARRAvvvLLA<<ABvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
             c.press(b, now);
             for _ in 0..40 {
                 now += 16.0;
                 let Some(mut d) = c.stage.draw(now) else { continue };
-                c.soft
-                    .draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
-                let mut anew = vec![0; W * H];
-                d.damage = vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)];
-                Soft::default().draw(&d, |x, y, row| anew[y * W + x..][..row.len()].copy_from_slice(row));
-                let off = px.iter().zip(&anew).position(|(a, b)| a != b);
-                assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}");
-                frames += 1
+                c.soft.draw(&d, &mut on);
+                (frames, moves) = (frames + 1, moves + d.moved.is_some() as usize);
+                let mut anew = Shot::default();
+                (d.moved, d.damage) = (None, vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)]);
+                Soft::default().draw(&d, &mut anew);
+                let off = on.0.iter().zip(&anew.0).position(|(a, b)| a != b);
+                assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}")
             }
         }
-        assert!(frames > 100, "only {frames} frames")
+        assert!(frames > 100 && moves > 50, "only {frames} frames, and what was there moved in {moves}")
     }
 }

@@ -5,7 +5,7 @@ use crate::{
     element::*,
     layout::{Axis::*, val},
     paint::Rect,
-    scroll::offset,
+    scroll::drawn,
     stage::Stage,
     stage::is_focusable,
 };
@@ -218,7 +218,7 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: View, out: &mut Vec<N
         };
     }
     // Where this element's own corner would be if what's in it hadn't moved.
-    let (left, top) = (at.0 - offset(el, X), at.1 - offset(el, Y));
+    let (left, top) = (at.0 - drawn(el, X), at.1 - drawn(el, Y));
     let (kids, placed) = (el.children().0, el.positions());
     const ALL: Rect = Rect::new(-1e30, -1e30, 2e30, 2e30);
     let v = view.rect.unwrap_or(ALL);

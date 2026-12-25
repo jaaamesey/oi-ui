@@ -1708,7 +1708,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     if el.scroll.is_some() || val(s.clip(), false) {
         clip = clip.within(el, rect);
-        (dx, dy) = (scroll::offset(el, X), scroll::offset(el, Y));
+        (dx, dy) = (scroll::drawn(el, X), scroll::drawn(el, Y));
     }
     let placed = el.positions();
     let c = clip.rect;
@@ -2039,6 +2039,111 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     }
     dirty.with(whole)
 }
+/// Part of the screen where nearly everything goes somewhere else, by whole real pixels. A host that asked for it with
+/// `Stage::move_pixels` moves what's there instead of drawing it, before it draws what's in `damage`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Moved {
+    /// Every pixel whose middle is in here gets what was this much before it, if that was in here too.
+    pub area: Rect,
+    pub x: f32,
+    pub y: f32,
+}
+impl Moved {
+    /// What scrolled furthest over the most of the screen, if anything did.
+    fn find(old: &[Cmd], new: &[Cmd]) -> Option<Self> {
+        let before: BTreeMap<u32, &Cmd> = old.iter().map(|c| (c.id, c)).collect();
+        new.iter()
+            .filter_map(|c| {
+                let o = before.get(&c.id)?;
+                let (x, y) = (c.x - o.x, c.y - o.y);
+                let scrolled = (x, y) != (0.0, 0.0)
+                    && Rc::ptr_eq(&c.items, &o.items)
+                    && (c.clip.rect, c.clip.r) == (o.clip.rect, 0.0);
+                scrolled.then_some((
+                    c.bounds.area(),
+                    Moved {
+                        area: c.clip.rect,
+                        x,
+                        y,
+                    },
+                ))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|m| m.1)
+    }
+    /// What a frame would be with everything in the area moved, and what of it would be wrong, for what's only partly in there and stays.
+    fn put(&self, old: &[Cmd], screen: Rect) -> Option<(Vec<Cmd>, Vec<Rect>)> {
+        let Moved { area, x, y } = *self;
+        let mut wrong = Vec::new();
+        // What comes into view.
+        if x != 0.0 {
+            let from = if x > 0.0 { area.x } else { area.right() + x };
+            wrong.push(Rect::new(from, area.y, x.abs(), area.h).intersect(area))
+        }
+        if y != 0.0 {
+            let from = if y > 0.0 { area.y } else { area.bottom() + y };
+            wrong.push(Rect::new(area.x, from, area.w, y.abs()).intersect(area))
+        }
+        let cmds = old
+            .iter()
+            .map(|c| {
+                if c.layer.is_some() || c.whole.is_some() {
+                    return (c.reach().intersect(area).area() <= 0.0).then(|| c.clone());
+                }
+                if c.bounds.intersect(area).area() <= 0.0 || c.is_even(area) {
+                    return Some(c.clone());
+                }
+                if !area.holds(c.bounds) {
+                    wrong.extend([c.bounds, c.bounds.at(x, y).intersect(area)]);
+                    return Some(c.clone());
+                }
+                let mut clip = c.clip;
+                if clip.rect != area {
+                    clip.rect = clip.rect.at(x, y).intersect(area);
+                    clip.shape = clip.shape.at(x, y)
+                }
+                let (x, y) = (c.x + x, c.y + y);
+                let bounds = extent(&c.items, x, y, 0.0, clip.rect).map_or(Rect::new(x, y, 0.0, 0.0), |e| e.0);
+                Some(Cmd {
+                    x,
+                    y,
+                    clip,
+                    bounds,
+                    ..c.clone()
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        wrong.retain(|r| r.intersect(screen).area() > 0.0);
+        Some((cmds, wrong))
+    }
+}
+impl Cmd {
+    /// Whether all it does there is give every pixel the same colour, so that moving them changes nothing.
+    fn is_even(&self, area: Rect) -> bool {
+        let holds = |rect: Rect, r: f32| rect.grow(-r * ROUND).holds(area);
+        holds(self.clip.rect, 0.0)
+            && (self.clip.r == 0.0 || holds(self.clip.shape, self.clip.r))
+            && self.items.iter().all(|i| match i {
+                Item::Box {
+                    rect, r, stroke, blur, ..
+                } if *stroke == 0.0 && *blur == 0.0 => holds(rect.at(self.x, self.y), *r),
+                _ => false,
+            })
+    }
+}
+/// What differs between two frames, but for what only has to be moved, if there's any that's worth it.
+pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect) -> (Option<Moved>, Vec<Rect>) {
+    let some = Moved::find(old, new).and_then(|m| {
+        let (old, wrong) = m.put(old, screen)?;
+        let mut dirty = Dirty::new(screen);
+        dirty.extend(wrong.into_iter().chain(damage(&old, new, screen)));
+        let whole = || old.iter().chain(new).filter_map(|c| c.whole);
+        let damage = dirty.with(whole);
+        (damage != [screen]).then_some((Some(m), damage))
+    });
+    some.unwrap_or_else(|| (None, damage(old, new, screen)))
+}
+
 /// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
 struct Dirty {
     all: Vec<Rect>,

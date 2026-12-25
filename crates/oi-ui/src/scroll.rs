@@ -203,6 +203,11 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
         at.clamp(0.0, max(el, a))
     }
 }
+/// How far it's drawn to have moved, which is by whole pixels where those on screen are moved along.
+pub(crate) fn drawn(el: &Rc<El>, a: Axis) -> f64 {
+    let at = offset(el, a);
+    clocks().steps.it().map_or(at, |s| libm::round(at / s) * s)
+}
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
     // On one line it shows its start until it has focus.
     if field(el, a).is_some() {

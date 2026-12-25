@@ -354,6 +354,7 @@ impl Harness {
             g.draw(&Drawn {
                 frame: last.frame.clone(),
                 damage: all,
+                moved: None,
                 window: last.window.clone(),
                 scale: last.scale,
             });

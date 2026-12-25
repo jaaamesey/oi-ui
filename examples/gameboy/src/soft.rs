@@ -16,6 +16,14 @@ use smallvec::SmallVec;
 /// Red in the lowest five bits, then green, then blue.
 pub type Pixel = u16;
 
+/// Where it all goes: somewhere that keeps what it's given.
+pub trait Screen {
+    /// Pixels side by side, from there on.
+    fn put(&mut self, x: usize, y: usize, row: &[Pixel]);
+    /// Every pixel in there gets what was this much before it, if that was in there too.
+    fn shift(&mut self, area: Area, by: (i32, i32));
+}
+
 /// How the inner loops go. A machine with some faster memory can keep its own there.
 #[derive(Clone, Copy)]
 pub struct Loops {
@@ -79,14 +87,22 @@ pub fn mask(under: &mut [Pixel], mask: &[u8], ink: Ink, much: u32) {
 
 /// A whole number of pixels: left, top, right, bottom.
 #[derive(Clone, Copy, PartialEq)]
-struct Area {
-    x: i32,
-    y: i32,
-    r: i32,
-    b: i32,
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub r: i32,
+    pub b: i32,
 }
 impl Area {
-    fn cut(self, o: Area) -> Area {
+    pub fn at(self, (x, y): (i32, i32)) -> Area {
+        Area {
+            x: self.x + x,
+            y: self.y + y,
+            r: self.r + x,
+            b: self.b + y,
+        }
+    }
+    pub fn cut(self, o: Area) -> Area {
         Area {
             x: self.x.max(o.x),
             y: self.y.max(o.y),
@@ -102,7 +118,7 @@ impl Area {
             b: self.b + by,
         }
     }
-    fn empty(self) -> bool {
+    pub fn empty(self) -> bool {
         self.r <= self.x || self.b <= self.y
     }
 }
@@ -245,6 +261,9 @@ type Small = [i16; 4];
 fn both(a: Small, b: Small) -> Small {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
+fn at(a: Small, x: i16, y: i16) -> Small {
+    [a[0] + x, a[1] + y, a[2] + x, a[3] + y]
+}
 fn none(a: Small) -> bool {
     a[2] <= a[0] || a[3] <= a[1]
 }
@@ -272,6 +291,8 @@ struct Made {
     at: [u32; 26],
     /** All that the clip in `at` matters for. */
     cut: Option<Cut>,
+    /** Whether nothing cuts it off, so that it's the same wherever it goes. */
+    free: bool,
     /** Around all of `ops`. */
     area: Small,
     ops: Vec<Op>,
@@ -497,8 +518,8 @@ impl Soft {
         out
     }
 
-    /// Draws what has changed, handing over each row of it: where it starts, and its pixels.
-    pub fn draw(&mut self, d: &Drawn, mut put: impl FnMut(usize, usize, &[Pixel])) {
+    /// Moves what's there already, and draws what has changed.
+    pub fn draw(&mut self, d: &Drawn, to: &mut impl Screen) {
         let scale = d.real_pixels_because("this draws the screen itself");
         let screen = Area {
             x: 0,
@@ -514,6 +535,10 @@ impl Soft {
             self.made.clear()
         }
         self.make(&d.frame, screen, scale);
+        if let Some(m) = &d.moved {
+            let by = [m.x, m.y].map(|v| libm::roundf(v * scale) as i32);
+            to.shift(near(m.area, scale).cut(screen), by.into())
+        }
         for rect in &d.damage {
             let area = Area {
                 x: libm::floorf(rect.x * scale) as i32,
@@ -525,7 +550,7 @@ impl Soft {
             if area.empty() {
                 continue;
             }
-            self.rows(area, &mut put)
+            self.rows(area, to)
         }
     }
 
@@ -582,7 +607,7 @@ impl Soft {
         }
     }
 
-    fn rows(&mut self, area: Area, put: &mut impl FnMut(usize, usize, &[Pixel])) {
+    fn rows(&mut self, area: Area, to: &mut impl Screen) {
         let all = [area.x, area.y, area.r, area.b].map(|v| v as i16);
         self.find(all);
         let (there, made, parts, loops) = (&self.there, &self.made, &mut self.parts, self.loops);
@@ -675,7 +700,7 @@ impl Soft {
                     }
                 }
             }
-            put(area.x as usize, y as usize, row)
+            to.put(area.x as usize, y as usize, row)
         }
     }
 
@@ -746,13 +771,11 @@ impl Soft {
                         };
                         if !self.made.get(n).is_some_and(|m| same(m)) {
                             // Mostly it's there still, and what was before it has gone.
-                            let old = (n..self.made.len())
+                            let mut old = (n..self.made.len())
                                 .find(|j| self.made[*j].id == c.id)
                                 .map(|j| self.made.remove(j));
-                            let new = match old {
-                                Some(m) if same(&m) => m,
-                                old => Box::new(self.cmd(c, place, at, old, screen, scale)),
-                            };
+                            let still = old.take_if(|m| same(m) || m.scroll(c, at, scale));
+                            let new = still.unwrap_or_else(|| Box::new(self.cmd(c, place, at, old, screen, scale)));
                             self.made.insert(n, new)
                         }
                         n += 1
@@ -778,6 +801,7 @@ impl Soft {
             items: c.items.clone(),
             at,
             cut: c.cut(),
+            free: is_free(c),
             area: [0; 4],
             ops: Vec::new(),
             ends: SmallVec::new(),
@@ -785,13 +809,8 @@ impl Soft {
             ramps: Vec::new(),
         };
         let mut old = old.filter(|o| o.at == at);
-        let snap = |v: f32| libm::roundf(v * scale) as i32;
-        let whole = |r: Rect| Area {
-            x: snap(r.x),
-            y: snap(r.y),
-            r: snap(r.right()),
-            b: snap(r.bottom()),
-        };
+        let snap = |v: f32| snap(v, scale);
+        let whole = |r: Rect| near(r, scale);
         let (cx, cy) = (c.x + dx, c.y + dy);
         let mut inside = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(screen);
         let round = if c.clip.r > 0.0 { moved(&c.clip, dx, dy) } else { within };
@@ -1076,7 +1095,58 @@ fn whereabouts(c: &Cmd, (dx, dy, much, within): &Place) -> [u32; 26] {
     }
     out
 }
+/// To the nearest pixel. Things stand on 1024ths of a unit, and a pixel is hundreds of those, so this decides for what's right in the
+/// middle and nothing else.
+fn snap(v: f32, scale: f32) -> i32 {
+    libm::floorf(v * scale + 0.501) as i32
+}
+fn near(r: Rect, scale: f32) -> Area {
+    let snap = |v| snap(v, scale);
+    Area {
+        x: snap(r.x),
+        y: snap(r.y),
+        r: snap(r.right()),
+        b: snap(r.bottom()),
+    }
+}
+/// Whether all there is of it can be seen, with a pixel to spare.
+fn is_free(c: &Cmd) -> bool {
+    c.clip.rect.grow(-1.0).holds(c.bounds)
+}
 impl Made {
+    /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different.
+    fn scroll(&mut self, c: &Cmd, new: [u32; 26], scale: f32) -> bool {
+        let of = |a: &[u32; 26], i: usize| f32::from_bits(a[i]);
+        let by = |i| (of(&new, i) - of(&self.at, i)) * scale;
+        let (x, y) = (by(0), by(1));
+        let whole = [x, y].map(libm::roundf);
+        // Where its corners are, if it's in something that has them, and how round those are.
+        let goes_along = new[14..16] == self.at[14..16]
+            && (c.clip.r == 0.0
+                || new[12..14] == self.at[12..14] && (by(10) - x).abs() < 0.01 && (by(11) - y).abs() < 0.01);
+        if !self.free
+            || !is_free(c)
+            || self.id != c.id
+            || !Rc::ptr_eq(&self.items, &c.items)
+            || (&self.at[2..6], &self.at[16..]) != (&new[2..6], &new[16..])
+            || !goes_along
+            || (x - whole[0]).abs().max((y - whole[1]).abs()) > 0.01
+        {
+            return false;
+        }
+        let [x, y] = whole.map(|v| v as i16);
+        for o in &mut self.ops {
+            o.area = at(o.area, x, y);
+            if let What::Mask(_, left, top) = &mut o.what {
+                (*left, *top) = (*left + x, *top + y)
+            }
+        }
+        for s in &mut self.shapes {
+            s.area = s.area.at((x as i32, y as i32))
+        }
+        (self.area, self.at, self.cut) = (at(self.area, x, y), new, None);
+        true
+    }
     fn push(&mut self, what: What, at: Area, ink: Ink, much: u32, clip: u16) {
         if !at.empty() && much > 0 {
             self.ops.push(Op {
