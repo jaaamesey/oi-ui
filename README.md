@@ -178,7 +178,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 ```
 
-**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `fit={tiled(8)}` both ways with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. An image has a shape and a quality, but no size of its own: with only `w`, or an `h` in units, the other follows from its shape. Otherwise it's as wide as there's room for, so in something that's only as wide as its content it needs a `w`. How many pixels the file has never matters to the layout. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
+**Images** are `<img src="photo.jpg" alt="Dawn" w=fill />`. JPEG, PNG and SVG work, from a URL or `include_bytes!`. When the box has a different aspect ratio, `fit` is `cover` (the default), `contain`, `stretch`, or repeats it: `fit={tiled(8)}` both ways with each that wide, `tile_x` as high as the box and `tile_y` as wide. `pixelated` keeps pixel art sharp when it's enlarged. An image has a shape and a quality, but no size of its own: with only `w`, or an `h` in units, the other follows from its shape. Otherwise it's as wide as there's room for, so in something that's only as wide as its content it needs a `w`. How many pixels the file has never matters to the layout. Its shape isn't known until it arrives, so say it with `aspect=16/9` and there's room for it from the start. Images are stored at their displayed size to save memory, and SVGs are re-rendered when resized. See the [gallery](examples/gallery/src/lib.rs).
 
 **Async.** `await` in a declaration starts the work, and anything using the value renders once it's ready:
 
@@ -201,6 +201,8 @@ ui! {
 All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
 `loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
+
+**What comes late.** A picture, text that waits for its font, or anything with a `fallback` grows to its new height once what it waited for is here, and what's around it goes along rather than jumping. `<provide {Motions { arriving: at_once(), ..Motions::default() }}>` turns that off, or has it move some other way. Without anything to wait for it's as tall as it is from the start, and changes for any other reason are never animated by themselves.
 
 **Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it fails, the nearest `failed` around it shows instead of everything inside:
 
@@ -270,6 +272,7 @@ ui! {
 
 - A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
+- Scrolling never waits for rows. Those that can't be built in 4 ms of a frame come in the next ones, and until then their place is empty. One is always built, so a row that takes long by itself still holds up its frame: put `deferred` in it. `whole` on the scrolling container waits for all of them instead. Rows are also all there at once where it snaps, and when it's moved by `reveal` or focus.
 - `eager` is for effects that must run for every row. It doesn't make anything faster.
 - `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
 - `onNearEnd` on the scrolling container says when to load more, once each time the list grows.

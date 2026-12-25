@@ -21,14 +21,16 @@
 //! while the column's width comes from its content. Style alone shows it, so it's settled before
 //! anything is solved: `space.h` is unbounded there, and a warning says so.
 use crate::{
+    animate::clocks,
     element::*,
     grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks},
     image::{self, Fit},
     paint::Rect,
-    reactive::{Id, Value, property},
+    reactive::{Id, Scope, Value, ctx, property},
     rows::{Across, Rows},
     slow::{Phase, Why},
     text::{Set, Shaped, Track, Wrap, shape, shape_unless, spans},
+    theme::Motions,
     window::{Live, Window},
 };
 use alloc::{rc::Rc, vec::Vec};
@@ -963,8 +965,10 @@ impl El {
         };
         Some(image::get(&self.style.src()?.get(), room))
     }
+    /// What it's said to be, or else that of the picture once it's here.
     fn aspect(&self) -> Option<f32> {
-        self.picture()?.aspect
+        let known = self.picture()?.aspect;
+        self.style.aspect().map(|a| a.get().0).filter(|a| *a > 0.0).or(known)
     }
     fn fits(&self) -> Fit {
         val(self.style.fit(), Fit::Cover)
@@ -1014,6 +1018,40 @@ impl El {
     }
 
     fn compute_nat_h(self: &Rc<Self>) -> f32 {
+        let h = self.settled_h();
+        let waits = match self.kind {
+            Kind::Img => self.picture().is_some_and(|p| p.pending),
+            Kind::Text => self.shaped().pending,
+            _ => self.style.fallback().is_some() && self.is_covered(),
+        };
+        self.arrive(h, waits)
+    }
+    /// What waited for something grows to the height it has with that, so nothing around it jumps. If it never had to wait, it's
+    /// that tall from the start.
+    fn arrive(&self, h: f32, waits: bool) -> f32 {
+        if waits {
+            self.late.get_or_init(Default::default).set(Some((h, None)));
+            return h;
+        }
+        let Some((late, (from, since))) = self.late.get().and_then(|l| Some((l, l.get()?))) else {
+            return h;
+        };
+        let now = *clocks().now.peek();
+        let since = since.unwrap_or(now);
+        let motion = Scope::run(self.scope, ctx::<Motions>).it().arriving.clone();
+        match motion.at((now - since) as f32) {
+            Some(t) if from != h && !Live::reduced_motion() => {
+                late.set(Some((from, Some(since))));
+                clocks().now.it();
+                from + (h - from) * t
+            }
+            _ => {
+                late.set(None);
+                h
+            }
+        }
+    }
+    fn settled_h(self: &Rc<Self>) -> f32 {
         self.natural(Y, false, || {
             self.pad_y()
                 + match self.kind {

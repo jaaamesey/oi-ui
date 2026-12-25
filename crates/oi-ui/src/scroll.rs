@@ -32,6 +32,8 @@ pub struct Scroller {
     rest: Cell<Option<usize>>,
     /** How many are moving it: one that takes over from another is there before that's gone. */
     moved: Cell<u32>,
+    /** Whether it was last moved by hand, rather than to show something. Then rows may come later than their place. */
+    by_hand: Cell<bool>,
 }
 impl Default for Scroller {
     fn default() -> Self {
@@ -41,6 +43,7 @@ impl Default for Scroller {
             told: Cell::new(None),
             rest: Cell::new(None),
             moved: Cell::new(0),
+            by_hand: Cell::new(false),
         }
     }
 }
@@ -93,6 +96,15 @@ pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f6
         .iter()
         .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)))
         .map(|p| (p.row.get(), p.past.get()))
+}
+fn by_hand(el: &El, on: bool) {
+    if let Some(s) = &el.scroll {
+        s.by_hand.set(on)
+    }
+}
+/// Whether rows can be late here. Not where it comes to rest at one of them, which has to know where they are.
+pub(crate) fn can_be_late(el: &El) -> bool {
+    !crate::layout::val(el.style.whole(), false) && el.style.snap().is_none() && el.scroll.as_ref().is_some_and(|s| s.by_hand.get())
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
@@ -252,7 +264,7 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
         if let Some((top, pin)) = pins.last() {
             let row = pin.row.get();
             spot.inner = pin.list.upgrade().and_then(|l| {
-                within(l.elements(row), el, a, *top, to).or_else(|| within(l.elements(row + 1), el, a, *top, to))
+                l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to))
             })
         }
         spot.pins = Rc::new(pins.into_iter().map(|p| p.1).collect());
@@ -291,6 +303,7 @@ fn within(mut els: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Opti
 fn move_to(el: &Rc<El>, a: Axis, to: f64) {
     let mut both = [None; 2];
     both[a as usize] = Some(to);
+    by_hand(el, false);
     move_both(el, both)
 }
 fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
@@ -338,6 +351,10 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
         let lost = || {
             s.along(el, a).any(|l| {
                 l.built();
+                // The first rows to be ready in view are what it holds on to from then on.
+                if l.late.get() && s.spots[a as usize].peek().inner.as_ref().is_none_or(|i| i.0.strong_count() == 0) && !l.is_empty() {
+                    return true;
+                }
                 let Some((row, past)) = pinned(el, a, &l) else {
                     return l.at(to, el).is_some();
                 };
@@ -777,7 +794,10 @@ impl Fling {
             moved[i] = by as f64 * ratio;
             self.note(moved, now);
             // The end is wherever the list turns out to end.
-            move_to(&self.el, axis, if at == room { f64::INFINITY } else { at * ratio });
+            let mut to = [None; 2];
+            to[i] = Some(if at == room { f64::INFINITY } else { at * ratio });
+            by_hand(&self.el, true);
+            move_both(&self.el, to);
             let edge = raw(&self.el, axis);
             (self.raw[i], self.shown[i]) = (edge, edge);
             if touch && pulled != at {
@@ -906,6 +926,7 @@ impl Fling {
     fn show(&mut self, to: [Option<f64>; 2]) {
         let to: [_; 2] = core::array::from_fn(|i| to[i].filter(|to| self.shown[i] != *to));
         if to != [None; 2] {
+            self.on.iter().for_each(|e| by_hand(e, true));
             if Rc::ptr_eq(&self.on[0], &self.on[1]) {
                 go_both(&self.el, to)
             } else {
@@ -974,6 +995,7 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
         let on = pair(&e, el, by);
         let to =
             BOTH.map(|a| can(&on[a as usize], a, by[a as usize]).then(|| offset(&on[a as usize], a) + by[a as usize]));
+        on.iter().for_each(|e| by_hand(e, true));
         if Rc::ptr_eq(&on[0], &on[1]) {
             move_both(&e, to)
         } else {

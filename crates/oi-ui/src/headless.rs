@@ -80,6 +80,10 @@ impl Harness {
     pub fn describe_pictures(&self) -> String {
         crate::image::describe()
     }
+    /// As if there were only time for so many more rows of a list in a frame while it's scrolled. Otherwise there's always enough.
+    pub fn rows_per_frame(&mut self, n: usize) {
+        crate::slow::only(n)
+    }
     /// Lets everything that was asked for arrive, and what follows arrive at once.
     pub fn arrive(&mut self) {
         self.slow = false;
