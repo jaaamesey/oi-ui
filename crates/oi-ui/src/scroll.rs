@@ -86,8 +86,10 @@ struct Hold {
     pins: Vec<Pin>,
     /** Something in that row, or the next, that starts in view, and how far into the row it was. If that moves, what grew was above it. */
     inner: Option<(Weak<El>, f64)>,
-    /** How far it can go back and on until it takes hold again. */
+    /** How far it can go back and on until it's in another stretch. */
     room: Option<(f64, f64)>,
+    /** How far it can go back and on until something else is what shouldn't move, as this has gone out of view. */
+    firm: Option<(f64, f64)>,
 }
 impl PartialEq for Hold {
     fn eq(&self, o: &Self) -> bool {
@@ -108,6 +110,9 @@ impl Hold {
     }
     fn reaches(&self, by: f64) -> bool {
         self.room.is_some_and(|(back, on)| by >= -back && by < on)
+    }
+    fn is_firm(&self, by: f64) -> bool {
+        self.firm.is_none_or(|(back, on)| by >= -back && by <= on)
     }
 }
 struct Pin {
@@ -346,7 +351,7 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Optio
     let by = to - held(el, s, a).unwrap_or(now.at);
     let on = Spot { at: to, by, travel };
     let stays = to != 0.0 && now.reaches(by);
-    if step && stays {
+    if step && stays && now.is_firm(by) {
         return (on, None);
     }
     let hold = hold(el, s, a, to);
@@ -379,7 +384,9 @@ fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
     if let Some((top, pin)) = pins.last() {
         let row = pin.row.get();
         let list = pin.list.upgrade();
-        hold.inner = list.and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)))
+        hold.inner = list.and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)));
+        let on = hold.inner.as_ref().map_or(0.0, |i| top + i.1 - to);
+        hold.firm = Some((to - top, on.max(0.0)))
     }
     hold.pins = pins.into_iter().map(|p| p.1).collect();
     hold

@@ -101,6 +101,12 @@ ui! {
             <v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</>
         </>
     Everything(n: usize) = <v h=fill>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
+    Grows(tall: bool) =
+        <v w=fill h=fill scroll>
+            for i in 0..60 {
+                <v h={if i == 1 && tall { 40.0 } else { 10.0 }} label="row {i}" role=button onClick={|| ()} />
+            }
+        </>
     Twice() =
         <v scroll h=fill>
             for i in [1, 2, 2] key=i { <text>"Number {i}"</> }
@@ -578,4 +584,39 @@ fn rows_that_share_a_key_all_show() {
         2
     );
     assert!(warnings().iter().any(|w| w.contains("share a key")));
+}
+
+/// Also while a finger is on it, or while it glides, where a step doesn't look for rows again.
+#[test]
+fn what_grows_out_of_view_moves_nothing_in_it() {
+    for lifts in [false, true] {
+        let tall = Signal::new(false);
+        let mut h = Harness::new(window(100.0, 200.0), move |_| component(Grows::props().tall(tall)));
+        let (id, x, touch, mut y) = (0, 50.0, true, 180.0);
+        h.send(Event::Down {
+            id,
+            x,
+            y,
+            touch,
+            shift: false,
+        });
+        for _ in 0..24 {
+            y -= 1.0;
+            h.wait(16.0);
+            h.send(Event::Move { id, x, y, touch })
+        }
+        if lifts {
+            h.send(Event::Up { id, x, y, touch })
+        }
+        let at = |h: &Harness| h.get("row 12").rect.y;
+        h.wait(1.0);
+        let was = at(&h);
+        h.wait(1.0);
+        let step = at(&h) - was;
+        assert_eq!(step < 0.0, lifts, "it should only glide once it's let go of");
+        tall.set(true);
+        h.wait(1.0);
+        let off = at(&h) - was - 2.0 * step;
+        assert!(off.abs() < 0.5, "it jumped by {off}, gliding: {lifts}")
+    }
 }
