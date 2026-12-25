@@ -510,7 +510,7 @@ fn places(d: &Drawn) -> Vec<Place> {
         add(c.bounds, c.opacity);
         for i in c.items.iter() {
             if let Item::Box { rect, color, .. } = i {
-                add(rect.at(c.x, c.y), c.opacity * color.a as f32 / 255.0)
+                add(rect.at(c.x, c.y), c.opacity * color.a)
             }
         }
     }

@@ -246,7 +246,7 @@ fn what_comes_goes_and_moves() {
 #[test]
 fn flings() {
     let long = app!(Long);
-    same_at_any_rate(&long, |_| swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), 2500.0);
+    same_at_any_rate(long, |_| swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), 2500.0);
     // Into an edge, and thrown there from far off.
     let edge = |_: &Harness| {
         [
@@ -255,12 +255,12 @@ fn flings() {
         ]
         .concat()
     };
-    same_at_any_rate(&long, edge, 1500.0);
+    same_at_any_rate(long, edge, 1500.0);
     let far = |_: &Harness| [vec![wheel(7.0, 100.0)], swipe(27.0, (50.0, 20.0), 50.0, 40.0, true)].concat();
-    same_at_any_rate(&long, far, 1500.0);
+    same_at_any_rate(long, far, 1500.0);
     // Pulled past the start, by the content and by the bar.
-    same_at_any_rate(&long, |_| swipe(7.0, (50.0, 20.0), 60.0, 80.0, true), 1000.0);
-    same_at_any_rate(&long, |_| swipe(7.0, (99.0, 5.0), 60.0, 200.0, true), 1500.0);
+    same_at_any_rate(long, |_| swipe(7.0, (50.0, 20.0), 60.0, 80.0, true), 1000.0);
+    same_at_any_rate(long, |_| swipe(7.0, (99.0, 5.0), 60.0, 200.0, true), 1500.0);
     // Caught on the way.
     let caught = Down {
         id: 1,
@@ -276,7 +276,7 @@ fn flings() {
         ]
         .concat()
     };
-    same_at_any_rate(&long, caught, 600.0);
+    same_at_any_rate(long, caught, 600.0);
 }
 /// None of them has a size until it's built, so none may be skipped.
 #[test]
@@ -293,10 +293,10 @@ fn flings_through_rows() {
 #[test]
 fn what_snaps() {
     let snaps = app!(Snaps);
-    same_at_any_rate(&snaps, |_| swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), 1200.0);
-    same_at_any_rate(&snaps, |_| swipe(7.0, (50.0, 90.0), -20.0, 200.0, true), 1200.0);
-    same_at_any_rate(&snaps, |_| vec![wheel(7.0, 10.0), wheel(31.0, 10.0)], 1200.0);
-    same_at_any_rate(&snaps, |h| press(h, "Next", &[7.0, 107.0]), 1200.0);
+    same_at_any_rate(snaps, |_| swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), 1200.0);
+    same_at_any_rate(snaps, |_| swipe(7.0, (50.0, 90.0), -20.0, 200.0, true), 1200.0);
+    same_at_any_rate(snaps, |_| vec![wheel(7.0, 10.0), wheel(31.0, 10.0)], 1200.0);
+    same_at_any_rate(snaps, |h| press(h, "Next", &[7.0, 107.0]), 1200.0);
 }
 #[test]
 fn keyboard_focus() {

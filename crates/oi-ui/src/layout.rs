@@ -185,6 +185,13 @@ pub fn val<T: Clone>(v: Option<&Val<T>>, or: T) -> T {
     v.map_or(or, Val::get)
 }
 
+/// How tall something was when it still waited, and since when it's growing from that, if it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Grows {
+    from: f32,
+    since: Option<f64>,
+}
+
 impl El {
     property!(min_w_of_content -> f32 = min_w compute_min_w);
     property!(max_w_of_content -> f32 = max_w compute_max_w);
@@ -1109,10 +1116,10 @@ impl El {
     /// that tall from the start, and so it is if nobody saw it wait.
     fn arrive(&self, h: f32, waits: bool) -> f32 {
         if waits {
-            self.late.get_or_init(Default::default).set(Some((h, None)));
+            self.late.get_or_init(Default::default).set(Some(Grows { from: h, since: None }));
             return h;
         }
-        let Some((late, (from, since))) = self.late.get().and_then(|l| Some((l, l.get()?))) else {
+        let Some((late, Grows { from, since })) = self.late.get().and_then(|l| Some((l, l.get()?))) else {
             return h;
         };
         let now = *clocks().now.peek();
@@ -1125,7 +1132,10 @@ impl El {
         let motion = Scope::run(self.scope, ctx::<Motions>).it().arriving.clone();
         match motion.at((now - since) as f32) {
             Some(t) if from != h && !Live::reduced_motion() => {
-                late.set(Some((from, Some(since))));
+                late.set(Some(Grows {
+                    from,
+                    since: Some(since),
+                }));
                 clocks().now.it();
                 from + (h - from) * t
             }

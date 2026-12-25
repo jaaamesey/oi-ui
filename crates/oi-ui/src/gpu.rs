@@ -662,12 +662,13 @@ impl Gpu {
                 left.checked_sub(takes).inspect(|l| left = *l).is_some()
             })
             .count();
-        let gone: Vec<Mask> = spots.drain(stay..).map(|(k, _)| k.clone()).collect();
+        let mut gone: Vec<Mask> = spots.drain(stay..).map(|(k, _)| k.clone()).collect();
         // Next to others as tall, they take the least room.
         spots.sort_by_key(|(_, s)| core::cmp::Reverse(s.h));
         let (mut shelf, mut encoder) = (SHELF, self.device.create_command_encoder(&Default::default()));
-        for (_, s) in spots {
+        for (k, s) in spots {
             let Some((x, y)) = on_shelf(&mut shelf, new.width(), s.w, s.h) else {
+                gone.push(k.clone());
                 continue;
             };
             let at = |texture, x, y| wgpu::TexelCopyTextureInfo {

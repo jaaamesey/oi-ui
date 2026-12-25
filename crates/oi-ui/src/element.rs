@@ -4,7 +4,7 @@ use crate::{
     animate::Motion,
     grid::{Layout, Tracks},
     image::{Fit, Src},
-    layout::{Axis, Kids, Skip, Slots},
+    layout::{Axis, Grows, Kids, Skip, Slots},
     morph::{Acts, Flight, Is, Pose, Way},
     paint::{Inks, Marks},
     reactive::*,
@@ -659,8 +659,8 @@ pub struct El {
     pub(crate) met: Cell<bool>,
     pub(crate) quiet: Cell<bool>,
     pub(crate) away: Cell<bool>,
-    /// How tall it was when it still waited for something, and since when it's growing from that.
-    pub(crate) late: OnceCell<Box<Cell<Option<(f32, Option<f64>)>>>>,
+    /// What it grows from, once it has what it waited for.
+    pub(crate) late: OnceCell<Box<Cell<Option<Grows>>>>,
 }
 
 /// Where new elements go while a component builds.
