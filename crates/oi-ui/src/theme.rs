@@ -382,6 +382,9 @@ pub struct Motions {
     pub quick: Motion,
     pub smooth: Motion,
     pub lively: Motion,
+    /// How a picture, text or `fallback` gets to the height it turns out to have, once what it waited for is here. Everything around it goes
+    /// along. `at_once()` is as it says.
+    pub arriving: Motion,
 }
 impl Default for Motions {
     fn default() -> Self {
@@ -389,6 +392,7 @@ impl Default for Motions {
             quick: spring(260, 0),
             smooth: spring(420, 0),
             lively: spring(420, 0.35),
+            arriving: spring(260, 0),
         }
     }
 }

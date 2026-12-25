@@ -18,6 +18,8 @@ pub(crate) struct Clocks {
     pub now: Signal<f64>,
     /** Goes up when transitions begin, as what's going on with elements isn't a signal. */
     pub turns: Signal<u32>,
+    /// Goes up with every frame while a list still has rows to build. Reading it is asking to go on in the next.
+    pub slices: Signal<u32>,
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,

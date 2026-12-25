@@ -87,6 +87,14 @@ fn same(late: &mut Harness, all: &mut Harness, pixels: bool, what: &str) {
 
 #[test]
 fn the_feed_looks_the_same_built_late() {
+    feed_looks_the_same(None)
+}
+/// However little time there is for rows, they're all there in the end.
+#[test]
+fn the_feed_looks_the_same_a_row_at_a_time() {
+    feed_looks_the_same(Some(1))
+}
+fn feed_looks_the_same(rows: Option<usize>) {
     let mut r = Random(77);
     let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
     let feed = |list, eager| {
@@ -95,6 +103,9 @@ fn the_feed_looks_the_same_built_late() {
         })
     };
     let (mut late, mut all) = (feed(mine, false), feed(theirs, true));
+    if let Some(n) = rows {
+        late.rows_per_frame(n)
+    }
     let tag = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#'));
     for step in 0..24 {
         let what = match r.below(6) {
@@ -128,6 +139,7 @@ fn the_feed_looks_the_same_built_late() {
                 "fling".into()
             }
         };
+        late.wait(400.0);
         // The end loads more, and the other has to have it too.
         if mine.len() > theirs.len() {
             theirs.extend(mine.snapshot().split_off(theirs.len()));
@@ -135,7 +147,8 @@ fn the_feed_looks_the_same_built_late() {
         }
         // A post can be taller than the view, so go down to where one starts.
         while tag(&late).is_none() {
-            wheel(&mut late, 0.0, 75.0)
+            wheel(&mut late, 0.0, 75.0);
+            late.wait(400.0)
         }
         for _ in 0..2 {
             let Some((name, at)) = tag(&late) else { break };
@@ -151,6 +164,13 @@ fn the_feed_looks_the_same_built_late() {
 
 #[test]
 fn the_sheet_looks_the_same_built_late() {
+    sheet_looks_the_same(None)
+}
+#[test]
+fn the_sheet_looks_the_same_a_few_cells_at_a_time() {
+    sheet_looks_the_same(Some(20))
+}
+fn sheet_looks_the_same(rows: Option<usize>) {
     let mut r = Random(5);
     let sheet = |eager| {
         Harness::new(window(125.0, 100.0), move |_| {
@@ -158,6 +178,9 @@ fn the_sheet_looks_the_same_built_late() {
         })
     };
     let (mut late, mut all) = (sheet(false), sheet(true));
+    if let Some(n) = rows {
+        late.rows_per_frame(n)
+    }
     for step in 0..30 {
         let what = match r.below(4) {
             0..=2 => {
@@ -176,8 +199,38 @@ fn the_sheet_looks_the_same_built_late() {
                 format!("fling {dx} {dy}")
             }
         };
+        late.wait(800.0);
         same(&mut late, &mut all, step % 20 == 19, &format!("step {step}: {what}"));
     }
+}
+
+/// Rows that come a frame or more late fill in what's empty. What's already there only ever moves with the scrolling.
+#[test]
+fn rows_that_come_late_move_nothing() {
+    let list = List::from(posts(0, 3000));
+    let mut h = Harness::new(window(105.0, 150.0), move |_| component(Feed::props().posts(list)));
+    h.rows_per_frame(1);
+    let mut r = Random(3);
+    let (mut empty, mut old) = (0, seen(&h, 15.0));
+    for step in 0..400 {
+        if step % 25 == 0 {
+            wheel(&mut h, 0.0, r.below(1600) as f32 - 600.0)
+        } else if step % 25 < 8 {
+            wheel(&mut h, 0.0, r.below(60) as f32 - 20.0)
+        }
+        h.wait(16.0);
+        let new = seen(&h, 15.0);
+        let by: Vec<f32> = new
+            .iter()
+            .filter(|n| n.1.y > 15.0)
+            .filter_map(|n| Some(n.1.y - old.iter().find(|o| o.0 == n.0 && o.0.starts_with('#'))?.1.y))
+            .collect();
+        assert!(by.iter().all(|b| (b - by[0]).abs() < 0.025), "step {step}: {by:?}");
+        assert!(step % 25 < 8 || by.iter().all(|b| b.abs() < 0.025), "step {step} moved by itself: {by:?}");
+        empty += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 100.0) as usize;
+        old = new
+    }
+    assert!(empty > 0, "nothing was ever late")
 }
 
 #[test]

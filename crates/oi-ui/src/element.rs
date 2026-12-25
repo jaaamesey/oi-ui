@@ -538,7 +538,7 @@ props! { {
     leading: Num, tracking: Num, font: Str, width: Num, slant: Num, features: Str,
     // The most lines it takes before an ellipsis, whether it's only as tall as its capitals, and parts of it with a style of their own.
     lines: Num, trim: bool, spans: Spans, multiline: bool, indent: Str, inks: Inks, marks: Marks, foreign: Str,
-    edge: Edge, src: Src, fit: Fit, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
+    edge: Edge, src: Src, fit: Fit, aspect: Num, pixelated: bool, path: Str, stroke: Num, placeholder: Str,
     // Whether it's measured a bit at a time, and whether what's there stays until what takes its place is ready.
     deferred: bool, keep_old: bool, deadline: Num,
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
@@ -550,6 +550,8 @@ props! { {
     // which it turns into what else has that. Then what a transition of all that's inside goes by, how far along that is if it isn't up to
     // the clock, how named things get from place to place, and whether what isn't shown is kept as it was.
     enter: Way, leave: Way, motion: Motion, shared: Str, on: Is, t: Num, flight: Flight, keep: bool,
+    // Whether every row in view is there in each frame of scrolling, however long that takes.
+    whole: bool,
     // Arrow keys go from one thing to the next in here, and Tab goes past all of them. Which way `on_drag` goes, if only one.
     arrows: bool, axis: Axis,
 } {
@@ -657,6 +659,8 @@ pub struct El {
     pub(crate) met: Cell<bool>,
     pub(crate) quiet: Cell<bool>,
     pub(crate) away: Cell<bool>,
+    /// How tall it was when it still waited for something, and since when it's growing from that.
+    pub(crate) late: OnceCell<Box<Cell<Option<(f32, Option<f64>)>>>>,
 }
 
 /// Where new elements go while a component builds.
@@ -740,6 +744,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         acts: RefCell::default(),
         met: Cell::new(false),
         quiet: Cell::new(false),
+        late: OnceCell::new(),
         away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {

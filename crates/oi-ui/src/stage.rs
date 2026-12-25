@@ -237,6 +237,7 @@ impl Stage {
                 alarms: RefCell::default(),
                 now: Signal::new(0.0),
                 turns: Signal::new(0),
+                slices: Signal::new(0),
                 tags: Default::default(),
                 blink: Signal::new(true),
                 focused: Signal::new(None),
@@ -356,6 +357,7 @@ impl Stage {
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
+            || clocks().slices.is_followed()
             || crate::slow::waits(&self.root)
             || self.next.is_some()
             || !Rc::ptr_eq(&self.styled, &self.looks.peek())
@@ -454,6 +456,10 @@ impl Stage {
             && el.scope.is_live()
         {
             self.fling = Fling::rest(el, now)
+        }
+        // Only now that everything has moved, so that rows are built for where it is.
+        if clock.slices.has_subscribers() {
+            quietly(|| clock.slices.set(*clock.slices.peek() + 1))
         }
     }
     /// Has all that follows from a change follow, before time goes on.

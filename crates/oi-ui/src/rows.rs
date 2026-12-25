@@ -236,6 +236,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
             known: set.map(|s| s.known),
             also: Signal::new(0..0),
             tried: Cell::new(0),
+            late: Cell::new(false),
             fresh: Cell::new(0),
         });
         let items = Box::new(Loop {
@@ -266,6 +267,9 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 stayed: BTreeSet::new(),
                 down: None,
                 guess: 0.0,
+                spot: (0, 0.0),
+                top: 0.0,
+                ahead: true,
             })
         });
         if let Some(t) = &list.tiles {
@@ -479,6 +483,8 @@ pub struct Rows {
     pub(crate) fresh: Cell<u64>,
     /// How many of those Tab has gone through without finding anything.
     pub(crate) tried: Cell<usize>,
+    /// Whether some that should be there aren't yet.
+    pub(crate) late: Cell<bool>,
 }
 
 impl Rows {
@@ -627,6 +633,17 @@ impl Rows {
             scroll::place_in(&els[i], of, self.axis)?
                 - skips.iter().take_while(|s| s.before <= i).map(|s| s.size).sum::<f64>(),
         )
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.built().rows.is_empty()
+    }
+    /// The first rows from `i` on that can be held on to: that one and the next, or while they're late the first two that are ready.
+    pub(crate) fn nearest(&self, i: usize) -> impl Iterator<Item = usize> + use<> {
+        let built = self.built();
+        let from = built.rows.partition_point(|r| r.0 < i);
+        let ready: Vec<usize> = built.rows[from..].iter().take(2).map(|r| r.0).collect();
+        let late = self.late.get();
+        ready.into_iter().filter(move |r| late || *r <= i + 1)
     }
     /// The elements of a row, if it's built.
     pub(crate) fn elements(&self, i: usize) -> Vec<Rc<El>> {
@@ -871,6 +888,10 @@ struct Own {
     /// In a grid: where rows are, what with, and how tall one that was never built is thought to be. That stays as it is, or those in view could move.
     down: Option<Placed>,
     guess: f32,
+    /// The row it was built around last time, where the view was, and whether that was on the way down.
+    spot: (usize, f64),
+    top: f64,
+    ahead: bool,
 }
 
 impl Own {
@@ -994,7 +1015,7 @@ impl Own {
         )
     }
     /// The rows of a grid that are near the view. As each is built it may turn out taller or not, which moves others there or away.
-    fn solve_tiles(&mut self, across: Rc<Across>, home: &Rc<El>, scroller: &Rc<El>, view: f64) {
+    fn solve_tiles(&mut self, across: Rc<Across>, home: &Rc<El>, scroller: &Rc<El>, view: f64, all: bool) {
         let (at, past) = scroll::pinned(scroller, Axis::Y, &self.list).unwrap_or((0, 0.0));
         let (n, at, known) = (self.n, at.min(self.n - 1), self.list.known.map(Signal::it));
         let also = (*self.list.also.it()).clone();
@@ -1028,11 +1049,26 @@ impl Own {
             let (c, top) = (d.cells[i], d.cells[at].at as f64 + past);
             (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by
         };
-        loop {
-            let new: Vec<usize> = (0..n)
+        let slow = !all && scroll::can_be_late(scroller) && !home.is_deferred();
+        'all: loop {
+            let mut new: Vec<usize> = (0..n)
                 .filter(|i| !self.kept.contains_key(i) && near(&down, *i, more))
                 .collect();
-            if !new.into_iter().fold(false, |stale, i| self.tile(i, &across) | stale) {
+            // Those in view before the ones around it.
+            new.sort_by_key(|i| !near(&down, *i, 0.0));
+            let mut stale = false;
+            for i in new {
+                if slow && !crate::slow::has_room() {
+                    clocks().slices.it();
+                    self.list.late.set(true);
+                    if stale {
+                        down = self.place_down(&across)
+                    }
+                    break 'all;
+                }
+                stale |= self.tile(i, &across)
+            }
+            if !stale {
                 break;
             }
             down = self.place_down(&across);
@@ -1068,6 +1104,38 @@ impl Own {
         let size = each.sum::<f64>() + skips.iter().map(|s| s.size).sum::<f64>();
         self.list.sizes.borrow_mut().set(i, size as f32);
         size
+    }
+
+    /// Builds what's missing around `view`, which starts at `top`, for as long as this frame has time. It goes outwards from what's
+    /// ready in view, so that nothing there moves: first the way it's scrolling, then the other, then the same past the view.
+    fn go_on(&mut self, top: f64, view: f64, more: f64, gap: f64) -> (usize, usize) {
+        let list = self.list.clone();
+        let (first, last) = (list.find(top, self.n), list.find(top + view, self.n));
+        let mut ready = self.kept.range(first..=last).map(|k| *k.0);
+        // With nothing there, the end that comes into view is what stays for longest.
+        let (near, end) = if self.ahead { (ready.next_back(), last) } else { (ready.next(), first) };
+        let near = near.unwrap_or(end);
+        let (mut from, mut to) = (near, near);
+        let (mut up, mut down) = (list.before(near) - top, list.before(near) - top);
+        for (by, forward) in [(0.0, self.ahead), (0.0, !self.ahead), (more, self.ahead), (more, !self.ahead)] {
+            while if forward { to < self.n && (down < view + by || to == near) } else { from > 0 && up > -by } {
+                let i = if forward { to } else { from - 1 };
+                if !self.kept.contains_key(&i) && !crate::slow::has_room() {
+                    clocks().slices.it();
+                    list.late.set(true);
+                    return (from, to);
+                }
+                let size = self.size(i, gap);
+                if forward {
+                    down += size;
+                    to += 1
+                } else {
+                    up -= size;
+                    from -= 1
+                }
+            }
+        }
+        (from, to)
     }
 
     /// Goes along with a new set of items: rows go with their keys, and so does the one the scroller holds on to.
@@ -1150,6 +1218,7 @@ impl Own {
 
     fn solve(&mut self, was: Option<&Built>, across: Option<Rc<Across>>) -> Option<Built> {
         self.solved = was.is_some();
+        let late = self.list.late.replace(false);
         self.turn();
         let n = self.n;
         let home = self.list.home.upgrade()?;
@@ -1166,7 +1235,10 @@ impl Own {
             && let Some(across) = across
             && let Some(s) = self.list.window()
         {
-            self.solve_tiles(across, &home, &s, s.view(a) as f64)
+            let spot = scroll::pinned(&s, a, &self.list).unwrap_or((0, 0.0));
+            // Only scrolling may leave some for later, not what changes in the list.
+            let moved = core::mem::replace(&mut self.spot, spot) != spot;
+            self.solve_tiles(across, &home, &s, s.view(a) as f64, was.is_none() || !moved && !late)
         } else if self.list.tiles.is_some() {
             self.down = None;
             for i in 0..n {
@@ -1190,14 +1262,24 @@ impl Own {
                     self.drop(i)
                 }
             }
-            while to < n && (y < view + more || to == at) {
-                y += self.size(to, gap);
-                to += 1
+            let top = self.list.before(at) + past;
+            if top != self.top {
+                self.ahead = top > self.top
             }
-            y = -past;
-            while from > 0 && y > -more {
-                from -= 1;
-                y -= self.size(from, gap)
+            let moved = core::mem::replace(&mut self.spot, (at, past)) != (at, past);
+            self.top = top;
+            if was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred() {
+                (from, to) = self.go_on(top, view, more, gap)
+            } else {
+                while to < n && (y < view + more || to == at) {
+                    y += self.size(to, gap);
+                    to += 1
+                }
+                y = -past;
+                while from > 0 && y > -more {
+                    from -= 1;
+                    y -= self.size(from, gap)
+                }
             }
             let also = (*self.list.also.it()).clone();
             for i in also.start..also.end.min(n) {
