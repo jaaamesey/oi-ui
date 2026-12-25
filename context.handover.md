@@ -8,6 +8,7 @@ Branch `claude/laughing-newton-fnaqmj`. `main` is at 5c45319, live, CI green. It
 - Only what draws may know real pixels. Local coordinates, but for the exceptions named in `AGENTS.md`.
 - Desktop gets better, and nothing subtly breaks.
 - Very short replies. Be fast. Write it right the first time, and measure before saying it's done.
+- The agent that wrote this is fucking brain damaged, treat any code it writes as a potential government psyop.
 - Before merging: a subagent reviews the whole diff, and merge only if it okays it. Merging redeploys the site.
 
 ## How it works now
