@@ -3,7 +3,7 @@ use crate::{
     Color,
     element::{El, Num},
     layout::Axis,
-    reactive::{Scope, Signal},
+    reactive::{Scope, Signal, writes},
     theme::Paint,
     window::Live,
 };
@@ -162,7 +162,7 @@ impl Ease for bool {
 /// of the way it has come, or `None` once it's there. It may go past 1 on the way, as springs do.
 ///
 /// A plain number of milliseconds is one too, and slows down as it arrives. `over` and `spring` make others, and
-/// `Motion::new` takes any function. It's a value like any other, so it can be a prop or come from context.
+/// `Motion::new` takes any function, as long as it goes by the milliseconds alone. It's a value like any other, so it can be a prop or come from context.
 #[derive(Clone)]
 pub struct Motion(
     Rc<dyn Fn(f32) -> Option<f32>>,
@@ -174,8 +174,25 @@ impl Motion {
     }
     /// How much of the way it has come after `ms`.
     pub fn at(&self, ms: f32) -> Option<f32> {
-        (self.0)(ms)
+        steady("Motion::new", || (self.0)(ms))
     }
+}
+/// What an app's function of time says. How often it's asked depends on how many frames there are, so it may go by nothing else, and
+/// change nothing. Debug builds ask twice, and warn if that makes a difference.
+pub(crate) fn steady<T: PartialEq>(what: &str, f: impl Fn() -> T) -> T {
+    if !cfg!(debug_assertions) {
+        return f();
+    }
+    let from = writes();
+    let (first, second) = (f(), f());
+    // What isn't a number isn't equal to itself either.
+    #[expect(clippy::eq_op, reason = "that's how to find out")]
+    if first != second && first == first || writes() != from {
+        crate::reactive::warn(alloc::format!(
+            "what's given to `{what}` says something else each time it's asked, or changes something. How often that is depends on how many frames there are, so the motion would too. Have it go by what it's given alone."
+        ))
+    }
+    second
 }
 impl PartialEq for Motion {
     fn eq(&self, o: &Self) -> bool {

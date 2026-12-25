@@ -520,7 +520,7 @@ const OFF: f32 = 0.05;
 
 /// Plays `events`, each at its time in ms from now, to one app after another that all draw at other times: 30 to 144 times a second,
 /// now and then, and not at all for a while. At every frame of each, everything has to be where it is for one that draws every
-/// millisecond. Panics if it isn't. That goes for an app of your own too, but for effects that count frames.
+/// millisecond. Panics if it isn't. That goes for an app of your own too.
 #[track_caller]
 pub fn same_at_any_rate(app: impl Fn() -> Harness, events: impl Fn(&Harness) -> Vec<(f64, Event)>, ms: f64) {
     let steady = |fps: f64, from: f64| {

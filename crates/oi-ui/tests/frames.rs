@@ -296,6 +296,30 @@ fn it_gets_there_through_rows_that_grow() {
     let r = h.get(&format!("#{on}")).rect;
     assert!(&*h.get(&format!("#{on}")).label == "Row 59" && r.y >= 0.0 && (r.y + r.h - 100.0).abs() < 0.05, "{r:?}")
 }
+/// A function of time that goes by more than the time can't be the same at any rate, so whoever wrote it is told.
+#[test]
+fn a_motion_that_counts_is_told_on() {
+    use std::{cell::Cell, rc::Rc};
+    ui! {
+        Counts(asked: Rc<Cell<f32>>) =
+            on := false
+            n := 0
+            by := asked.clone()
+            seen := asked.clone()
+            <v>
+                <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
+                <v w=5 h=5 dx={ease(on, Motion::new(move |ms| { by.set(by.get() + 0.01); (ms < 300.0).then(|| by.get()) })) * 60.0} />
+                if on { <v w=5 h=5 enter={move |t| { seen.set(seen.get() + 1.0); Pose::new().scale(t).fade(seen.get()) }} /> }
+                if on { <v w=5 h=5 enter={move |t| { n += 1; Pose::new().scale(t) }} /> }
+            </>
+    }
+    let mut h = Harness::new(Window::default(), |_| component(Counts::props().asked(Rc::new(Cell::new(0.0)))));
+    let told = |what: &str| oi_ui::reactive::warnings().iter().filter(|w| w.contains(what)).count();
+    assert_eq!((told("Motion::new"), told("enter")), (0, 0));
+    h.click("Go");
+    h.wait(100.0);
+    assert_eq!((told("Motion::new"), told("enter")), (1, 1));
+}
 /// A chain of things that each ask for the next can't keep time from going on, nor does it make up for a night's sleep.
 #[test]
 fn time_goes_on() {

@@ -7,7 +7,7 @@
 //! has to wait.
 use crate::{
     Str,
-    animate::{Lerp, Motion, clocks},
+    animate::{Lerp, Motion, clocks, steady},
     element::*,
     layout::val,
     paint::*,
@@ -279,7 +279,7 @@ impl Form {
 pub struct Way(Rc<dyn Fn(Num) -> Pose>);
 impl Way {
     fn at(&self, t: f32) -> Pose {
-        (self.0)(Num(t))
+        steady("enter` or `leave", || (self.0)(Num(t)))
     }
 }
 /// Says what the closure is given.
@@ -462,7 +462,7 @@ impl Whence {
 }
 fn between(a: Rect, b: Rect, t: f32, path: &Option<Path>) -> Rect {
     if let Some(p) = path {
-        return p(Area::of(a), Area::of(b), Num(t)).rect();
+        return steady("flight", || p(Area::of(a), Area::of(b), Num(t))).rect();
     }
     let m = |a: f32, b: f32| a + (b - a) * t;
     Rect::new(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w).max(0.0), m(a.h, b.h).max(0.0))
