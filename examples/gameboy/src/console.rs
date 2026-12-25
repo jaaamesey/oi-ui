@@ -1,16 +1,34 @@
 //! What there is of a host: buttons in, rows of pixels out.
-use crate::{app::App, soft::{Pixel, Soft}};
-use oi_ui::{stage::{Event, Stage}, window::Window};
+use crate::{
+    app::App,
+    soft::{Pixel, Soft},
+};
+use oi_ui::{
+    stage::{Event, Stage},
+    window::Window,
+};
 
 pub const W: usize = 240;
 pub const H: usize = 160;
 
-pub struct Console { stage: Stage, soft: Soft }
+pub struct Console {
+    stage: Stage,
+    soft: Soft,
+}
 impl Console {
     pub fn new(soft: Soft) -> Self {
         oi_ui::font::install(oi_ui::font::ENGLISH);
-        let window = Window { w: W as f32, h: H as f32, ui_scale: 0.7, ahead: 0.0, ..Window::default() };
-        Console { stage: Stage::new(window, |window| oi_ui::__component(App::props().window(window))), soft }
+        let window = Window {
+            w: W as f32,
+            h: H as f32,
+            ui_scale: 0.7,
+            ahead: 0.0,
+            ..Window::default()
+        };
+        Console {
+            stage: Stage::new(window, |window| oi_ui::__component(App::props().window(window))),
+            soft,
+        }
     }
 
     /// The buttons by their letters: `<` `>` `^` `v`, A, B, L, R, and S for start.
@@ -18,30 +36,50 @@ impl Console {
         let typing = self.stage.typing();
         let (key, shift) = match button {
             // Away from a field, there's nothing to go sideways in but the order Tab has.
-            '^' if !typing => ("Tab", true), 'v' if !typing => ("Tab", false),
-            '<' if !typing => ("Tab", true), '>' if !typing => ("Tab", false),
-            '^' => ("ArrowUp", false), 'v' => ("ArrowDown", false), '<' => ("ArrowLeft", false), '>' => ("ArrowRight", false),
-            'L' => ("Tab", true), 'R' => ("Tab", false),
-            'A' => ("Enter", false), 'S' => ("Enter", true),
+            '^' if !typing => ("Tab", true),
+            'v' if !typing => ("Tab", false),
+            '<' if !typing => ("Tab", true),
+            '>' if !typing => ("Tab", false),
+            '^' => ("ArrowUp", false),
+            'v' => ("ArrowDown", false),
+            '<' => ("ArrowLeft", false),
+            '>' => ("ArrowRight", false),
+            'L' => ("Tab", true),
+            'R' => ("Tab", false),
+            'A' => ("Enter", false),
+            'S' => ("Enter", true),
             'B' => (if typing { "Backspace" } else { "Escape" }, false),
-            _ => return
+            _ => return,
         };
-        self.stage.event(Event::Key { key: key.into(), shift, word: false }, now);
+        self.stage.event(
+            Event::Key {
+                key: key.into(),
+                shift,
+                word: false,
+            },
+            now,
+        );
     }
 
     /// All that has been drawn, for the one in the ROM to start with.
     #[cfg(not(target_os = "none"))]
-    pub fn pack(&self) -> Vec<u8> { self.soft.pack() }
+    pub fn pack(&self) -> Vec<u8> {
+        self.soft.pack()
+    }
 
     /// Whether there was anything to draw.
     pub fn frame(&mut self, now: f64, put: impl FnMut(usize, usize, &[Pixel])) -> bool {
         let drawn = self.stage.draw(now);
-        if let Some(d) = &drawn { self.soft.draw(d, put) }
+        if let Some(d) = &drawn {
+            self.soft.draw(d, put)
+        }
         drawn.is_some()
     }
     #[cfg(target_os = "none")]
     /// Whether anything is going on, or is about to.
-    pub fn busy(&self, now: f64) -> bool { self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= now) }
+    pub fn busy(&self, now: f64) -> bool {
+        self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= now)
+    }
 }
 
 #[cfg(test)]
@@ -58,8 +96,15 @@ mod tests {
             for _ in 0..40 {
                 now += 16.0;
                 let Some(d) = c.stage.draw(now) else { continue };
-                c.soft.draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
-                let (mut anew, all) = (vec![0; W * H], Drawn { damage: vec![Rect::new(0.0, 0.0, W as f32, H as f32)], ..d });
+                c.soft
+                    .draw(&d, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
+                let (mut anew, all) = (
+                    vec![0; W * H],
+                    Drawn {
+                        damage: vec![Rect::new(0.0, 0.0, W as f32, H as f32)],
+                        ..d
+                    },
+                );
                 Soft::default().draw(&all, |x, y, row| anew[y * W + x..][..row.len()].copy_from_slice(row));
                 let off = px.iter().zip(&anew).position(|(a, b)| a != b);
                 assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}");

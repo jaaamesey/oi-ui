@@ -3,21 +3,53 @@
 use oi_ui::{font, headless::Harness, prelude::*, stage::Event, task, window::Window};
 use std::{cell::RefCell, rc::Rc};
 
-fn show_slowly(app: impl FnOnce() + 'static) -> Harness { Harness::slow(Window { w: 400.0, h: 300.0, ..Default::default() }, font::ENGLISH, |_| app()) }
+fn show_slowly(app: impl FnOnce() + 'static) -> Harness {
+    Harness::slow(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        font::ENGLISH,
+        |_| app(),
+    )
+}
 /// With its fonts.
-fn full(app: impl FnOnce() + 'static) -> Harness { Harness::new(Window { w: 400.0, h: 300.0, ..Default::default() }, |_| app()) }
-fn has(h: &Harness, what: &[&str]) -> Vec<bool> { what.iter().map(|w| h.find(w).is_some()).collect() }
+fn full(app: impl FnOnce() + 'static) -> Harness {
+    Harness::new(
+        Window {
+            w: 400.0,
+            h: 300.0,
+            ..Default::default()
+        },
+        |_| app(),
+    )
+}
+fn has(h: &Harness, what: &[&str]) -> Vec<bool> {
+    what.iter().map(|w| h.find(w).is_some()).collect()
+}
 
 struct Net(Vec<task::Want>);
 impl Net {
-    fn asked(&mut self) -> Vec<String> { self.0.extend(task::wanted()); let mut a: Vec<_> = self.0.iter().map(|w| w.from.to_string()).collect(); a.sort(); a }
+    fn asked(&mut self) -> Vec<String> {
+        self.0.extend(task::wanted());
+        let mut a: Vec<_> = self.0.iter().map(|w| w.from.to_string()).collect();
+        a.sort();
+        a
+    }
     fn say(&mut self, h: &mut Harness, from: &str, with: Option<&str>) {
         self.asked();
-        let i = self.0.iter().position(|w| *w.from == *from).unwrap_or_else(|| panic!("nobody asked for {from}"));
+        let i = self
+            .0
+            .iter()
+            .position(|w| *w.from == *from)
+            .unwrap_or_else(|| panic!("nobody asked for {from}"));
         self.0.remove(i).answer(with.map(Into::into));
         h.wait(40.0);
     }
-    fn answer(&mut self, h: &mut Harness, from: &str, with: &str) { self.say(h, from, Some(with)) }
+    fn answer(&mut self, h: &mut Harness, from: &str, with: &str) {
+        self.say(h, from, Some(with))
+    }
 }
 
 ui! {
@@ -27,7 +59,11 @@ ui! {
 
     Pages(at: i32, keep: bool, busy: bool) =
         <v keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
-            match at { 0 => <text>"Home"</>, 1 => <Page of=1 />, _ => <Page of=2 /> }
+            match at {
+                0 => <text>"Home"</>,
+                1 => <Page of=1 />,
+                _ => <Page of=2 />,
+            }
         </>
 }
 
@@ -74,7 +110,10 @@ fn or_the_old_one_stays_until_it_is_ready() {
 fn a_field_that_is_covered_loses_focus() {
     ui! {
         Form(at: i32, name: Str = "") =
-            <v fallback={<text>"One moment"</>}><input value={name} label="Name" />if at > 0 { <Page of=1 /> }</>
+            <v fallback={<text>"One moment"</>}>
+                <input value={name} label="Name" />
+                if at > 0 { <Page of=1 /> }
+            </>
     }
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Form::props().at(at)));
@@ -88,9 +127,12 @@ fn a_field_that_is_covered_loses_focus() {
 
 #[test]
 fn what_is_out_of_date_can_say_so() {
-    ui! { Who(id: i32) =
-        name := await fetch_text("name/{id}")
-        <text opacity={if loading(name) { 0.5 } else { 1.0 }}>{name.unwrap_or_default()}{if loading(name) { "..." } else { "." }}</>
+    ui! {
+        Who(id: i32) =
+            name := await fetch_text("name/{id}")
+            <text opacity={if loading(name) { 0.5 } else { 1.0 }}>
+                {name.unwrap_or_default()} {if loading(name) { "..." } else { "." }}
+            </>
     }
     let id = oi_ui::reactive::root(|| Signal::new(1));
     let mut h = show_slowly(move || oi_ui::element::component(Who::props().id(id)));
@@ -109,7 +151,15 @@ ui! {
         body := await fetch_text("part/{of}")?
         <text>{body}</>
     Parts(shown = true) =
-        <v failed={|why, retry| <h><text>"{why}!"</><v role=button label="Again" onClick={retry} w=20 h=10 /></>} fallback={<text>"One moment"</>}>
+        <v
+            failed={|why, retry|
+                <h>
+                    <text>"{why}!"</>
+                    <v role=button label="Again" onClick={retry} w=20 h=10 />
+                </>
+            }
+            fallback={<text>"One moment"</>}
+        >
             <text>"Heading"</>
             <Part of=1 />
             <v fallback={<text>"Inner"</>}>if shown { <Part of=2 /> }</>
@@ -123,7 +173,11 @@ fn failures_go_to_the_nearest_that_deals_with_them() {
     let mut net = Net(Vec::new());
     let look = ["Nothing came back!", "One moment", "Heading", "one", "two"];
     net.say(&mut h, "part/2", None);
-    assert_eq!(has(&h, &look), [true, false, false, false, false], "one that failed says so even while others load");
+    assert_eq!(
+        has(&h, &look),
+        [true, false, false, false, false],
+        "one that failed says so even while others load"
+    );
     net.answer(&mut h, "part/1", "one");
     assert_eq!(has(&h, &look), [true, false, false, false, false]);
     h.click("Again");
@@ -136,7 +190,11 @@ fn failures_go_to_the_nearest_that_deals_with_them() {
     shown.set(false);
     h.wait(40.0);
     assert_eq!(has(&h, &look), [false, false, true, true, false]);
-    assert!(oi_ui::reactive::warnings().is_empty(), "{:?}", oi_ui::reactive::warnings());
+    assert!(
+        oi_ui::reactive::warnings().is_empty(),
+        "{:?}",
+        oi_ui::reactive::warnings()
+    );
 }
 
 #[test]
@@ -170,21 +228,48 @@ ui! {
             for i in 0..of eager { <h><text>"line {i}"</></> }
             <text>{tail}</>
         </>
-    Below(of: usize, tail: Str, busy: bool, keep: bool) = <v><Report of tail busy keep /><text>"after"</></>
+    Below(of: usize, tail: Str, busy: bool, keep: bool) =
+        <v>
+            <Report of tail busy keep />
+            <text>"after"</>
+        </>
 }
-fn report(of: Signal<usize>, tail: Signal<Str>, busy: Signal<bool>, keep: bool) -> Harness { full(move || oi_ui::element::component(Below::props().of(of).tail(tail).busy(busy).keep(keep))) }
-fn state(of: usize) -> (Signal<usize>, Signal<Str>, Signal<bool>) { oi_ui::reactive::root(|| (Signal::new(of), Signal::new("end".into()), Signal::new(false))) }
+fn report(of: Signal<usize>, tail: Signal<Str>, busy: Signal<bool>, keep: bool) -> Harness {
+    full(move || oi_ui::element::component(Below::props().of(of).tail(tail).busy(busy).keep(keep)))
+}
+fn state(of: usize) -> (Signal<usize>, Signal<Str>, Signal<bool>) {
+    oi_ui::reactive::root(|| (Signal::new(of), Signal::new("end".into()), Signal::new(false)))
+}
 /// How many frames it takes until something is there.
-fn frames(h: &mut Harness, until: &str) -> usize { (0..200).find(|_| { let there = h.find(until).is_some(); if !there { h.wait(16.0) } there }).expect("it's done at some point") }
+fn frames(h: &mut Harness, until: &str) -> usize {
+    (0..200)
+        .find(|_| {
+            let there = h.find(until).is_some();
+            if !there {
+                h.wait(16.0)
+            }
+            there
+        })
+        .expect("it's done at some point")
+}
 
 #[test]
 fn little_shows_at_once() {
     let (of, tail, busy) = state(10);
     let told = Rc::new(RefCell::new(0));
     let t = told.clone();
-    oi_ui::reactive::root(|| effect(move || if busy.get() { *t.borrow_mut() += 1 }));
+    oi_ui::reactive::root(|| {
+        effect(move || {
+            if busy.get() {
+                *t.borrow_mut() += 1
+            }
+        })
+    });
     let h = report(of, tail, busy, false);
-    assert_eq!((has(&h, &["line 9", "One moment"]), *told.borrow()), (vec![true, false], 0));
+    assert_eq!(
+        (has(&h, &["line 9", "One moment"]), *told.borrow()),
+        (vec![true, false], 0)
+    );
 }
 
 #[test]
@@ -195,14 +280,27 @@ fn much_takes_a_few_frames_and_is_as_it_would_have_been() {
     let mut h = full(move || oi_ui::element::component(Later::props().on(on).of(of).tail(tail).busy(busy)));
     on.set(true);
     h.wait(16.0);
-    assert_eq!((has(&h, &["line 1", "One moment", "after"]), *busy.peek()), (vec![false, true, true], true));
+    assert_eq!(
+        (has(&h, &["line 1", "One moment", "after"]), *busy.peek()),
+        (vec![false, true, true], true)
+    );
     let took = frames(&mut h, "line 1");
     assert!(took > 3, "{took}");
     assert!(!*busy.peek() && h.find("One moment").is_none());
     let line = h.get("line 1").rect.h;
-    ui! { Plain() = <v>for i in 0..900 eager { <h><text>"line {i}"</></> }<text>"end"</><text>"after"</></> }
+    ui! {
+        Plain() =
+            <v>
+                for i in 0..900 eager { <h><text>"line {i}"</></> }
+                <text>"end"</>
+                <text>"after"</>
+            </>
+    }
     let plain = full(|| oi_ui::element::component(Plain::props()));
-    assert_eq!((h.get("after").rect, line), (plain.get("after").rect, plain.get("line 1").rect.h));
+    assert_eq!(
+        (h.get("after").rect, line),
+        (plain.get("after").rect, plain.get("line 1").rect.h)
+    );
 }
 
 #[test]
@@ -212,7 +310,10 @@ fn one_change_does_not_measure_everything_again() {
     frames(&mut h, "line 1");
     tail.set("fin".into());
     h.wait(16.0);
-    assert_eq!((has(&h, &["line 1", "One moment"]), *busy.peek()), (vec![true, false], false));
+    assert_eq!(
+        (has(&h, &["line 1", "One moment"]), *busy.peek()),
+        (vec![true, false], false)
+    );
 }
 
 #[test]
@@ -229,14 +330,28 @@ fn what_it_was_can_stay_meanwhile() {
     assert!(*busy.peek());
     let (w, _, now) = h.pixels();
     let line = |p: &[u8], w: usize| p[w * 4 * 5..w * 4 * 6 - 200].to_vec();
-    assert_eq!(line(&before, 400)[..800], line(&now, w as usize)[..800], "it looks as it did");
-    for _ in 0..200 { if *busy.peek() { h.wait(16.0) } }
+    assert_eq!(
+        line(&before, 400)[..800],
+        line(&now, w as usize)[..800],
+        "it looks as it did"
+    );
+    for _ in 0..200 {
+        if *busy.peek() {
+            h.wait(16.0)
+        }
+    }
     assert!(!*busy.peek() && h.find("line 1").is_some());
 }
 
 #[test]
 fn without_a_fallback_the_one_around_it_waits() {
-    ui! { Around(on: bool) = <v fallback={<text>"Outer"</>}><text>"Heading"</>if on { <v deferred>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! {
+        Around(on: bool) =
+            <v fallback={<text>"Outer"</>}>
+                <text>"Heading"</>
+                if on { <v deferred>for i in 0..900 eager { <text>"line {i}"</> }</> }
+            </>
+    }
     let on = oi_ui::reactive::root(|| Signal::new(false));
     let mut h = full(move || oi_ui::element::component(Around::props().on(on)));
     on.set(true);
@@ -249,12 +364,26 @@ fn without_a_fallback_the_one_around_it_waits() {
 /// The room it's in changing all the time doesn't have it start over. Every one it finishes shows.
 #[test]
 fn it_keeps_up_with_a_width_that_never_stops_changing() {
-    ui! { Moving(w: f32, busy: bool) = <v w={w}><v deferred busy={busy} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }</></> }
+    ui! {
+        Moving(w: f32, busy: bool) =
+            <v w={w}>
+                <v deferred busy={busy} fallback={<text>"One moment"</>}>
+                    for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }
+                </>
+            </>
+    }
     let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
     let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy)));
     frames(&mut h, "line 1");
     let mut seen = Vec::new();
-    for i in 0..60 { w.set(60.0 + (i % 20) as f32); h.wait(16.0); assert!(h.find("One moment").is_none()); if h.find("line 1").is_some() { seen.push(h.get("line 1").rect.w) } }
+    for i in 0..60 {
+        w.set(60.0 + (i % 20) as f32);
+        h.wait(16.0);
+        assert!(h.find("One moment").is_none());
+        if h.find("line 1").is_some() {
+            seen.push(h.get("line 1").rect.w)
+        }
+    }
     assert!(seen.len() >= 5, "{seen:?}");
     assert!(!oi_ui::reactive::warnings().iter().any(|w| w.contains("deferred")));
     // And it ends up as wide as there's room for.
@@ -264,9 +393,15 @@ fn it_keeps_up_with_a_width_that_never_stops_changing() {
 }
 
 ui! {
-    Words(tail: Str, deadline: f32 = 500) = <v deferred deadline={deadline} fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</>
+    Words(tail: Str, deadline: f32 = 500) =
+        <v deferred deadline={deadline} fallback={<text>"One moment"</>}>
+            for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
+        </>
     // None of it's what it was before.
-    Others(of: Vec<usize>) = <v deferred deadline=500 fallback={<text>"One moment"</>}>for i in of key=i eager { <text>"line {i} has some words"</> }</>
+    Others(of: Vec<usize>) =
+        <v deferred deadline=500 fallback={<text>"One moment"</>}>
+            for i in of key=i eager { <text>"line {i} has some words"</> }
+        </>
 }
 /// What it says changing in every frame does, so at some point that's done in one go.
 #[test]
@@ -274,7 +409,13 @@ fn what_undoes_it_in_every_frame_meets_a_deadline() {
     let after = |deadline: f32| {
         let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
         let mut h = full(move || oi_ui::element::component(Words::props().tail(tail).deadline(deadline)));
-        (0..60).position(|i| { tail.set(i.to_string().into()); h.wait(16.0); h.find("One moment").is_none() && h.find(&format!("line 1{i} has some words in it that may wrap")).is_some() })
+        (0..60).position(|i| {
+            tail.set(i.to_string().into());
+            h.wait(16.0);
+            h.find("One moment").is_none()
+                && h.find(&format!("line 1{i} has some words in it that may wrap"))
+                    .is_some()
+        })
     };
     let (soon, usual) = (after(100.0).unwrap(), after(500.0).unwrap());
     assert!((5..12).contains(&soon) && (28..40).contains(&usual), "{soon} {usual}");
@@ -286,10 +427,22 @@ fn what_undoes_it_in_every_frame_meets_a_deadline() {
 #[test]
 fn what_shows_already_is_given_longer() {
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
-    ui! { Usual(tail: Str) = <v deferred fallback={<text>"One moment"</>}>for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }</> }
+    ui! {
+        Usual(tail: Str) =
+            <v deferred fallback={<text>"One moment"</>}>
+                for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
+            </>
+    }
     let mut h = full(move || oi_ui::element::component(Usual::props().tail(tail)));
     frames(&mut h, "line 1 has");
-    let took = (0..400).position(|i| { tail.set(i.to_string().into()); h.wait(16.0); assert!(h.find("One moment").is_none()); h.find(&format!("line 1{i} has")).is_some() }).unwrap();
+    let took = (0..400)
+        .position(|i| {
+            tail.set(i.to_string().into());
+            h.wait(16.0);
+            assert!(h.find("One moment").is_none());
+            h.find(&format!("line 1{i} has")).is_some()
+        })
+        .unwrap();
     assert!((300..330).contains(&took), "{took}");
 }
 
@@ -298,22 +451,46 @@ fn what_shows_already_is_given_longer() {
 fn what_is_made_anew_in_every_frame_meets_it_too() {
     let of = oi_ui::reactive::root(|| Signal::new(Vec::new()));
     let mut h = full(move || oi_ui::element::component(Others::props().of(of)));
-    assert!((1..80).any(|i| { of.set((i * 1000..i * 1000 + 900).collect()); h.wait(16.0); h.find(&format!("line {} has some words", i * 1000 + 1)).is_some() }));
+    assert!((1..80).any(|i| {
+        of.set((i * 1000..i * 1000 + 900).collect());
+        h.wait(16.0);
+        h.find(&format!("line {} has some words", i * 1000 + 1)).is_some()
+    }));
 }
 
 /// Two at once both get there, even if the first is never done for long.
 #[test]
 fn one_does_not_keep_another_from_its_turn() {
-    ui! { Both(tail: Str) = <v><Words tail /><v deferred fallback={<text>"Second"</>}>for i in 0..400 eager { <text>"other {i}"</> }</></> }
+    ui! {
+        Both(tail: Str) =
+            <v>
+                <Words tail />
+                <v deferred fallback={<text>"Second"</>}>
+                    for i in 0..400 eager { <text>"other {i}"</> }
+                </>
+            </>
+    }
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     let mut h = full(move || oi_ui::element::component(Both::props().tail(tail)));
-    assert!((0..120).any(|i| { tail.set(i.to_string().into()); h.wait(16.0); h.find("other 1").is_some() }));
+    assert!((0..120).any(|i| {
+        tail.set(i.to_string().into());
+        h.wait(16.0);
+        h.find("other 1").is_some()
+    }));
 }
 
 /// Something else inside, which the last picture would be wrong about.
 #[test]
 fn another_thing_inside_brings_the_fallback_back() {
-    ui! { Tabs(at: i32, keep: bool, busy: bool) = <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>match at { 0 => <text>"Home"</>, _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</> }</> }
+    ui! {
+        Tabs(at: i32, keep: bool, busy: bool) =
+            <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
+                match at {
+                    0 => <text>"Home"</>,
+                    _ => <v>for i in 0..900 eager { <text>"line {i}"</> }</>,
+                }
+            </>
+    }
     for keep in [false, true] {
         let (at, busy) = oi_ui::reactive::root(|| (Signal::new(0), Signal::new(false)));
         let mut h = full(move || oi_ui::element::component(Tabs::props().at(at).keep(keep).busy(busy)));
@@ -332,13 +509,25 @@ fn another_thing_inside_brings_the_fallback_back() {
 fn what_grows_faster_than_it_is_measured_shows_too() {
     let of = oi_ui::reactive::root(|| Signal::new(vec![0]));
     let mut h = full(move || oi_ui::element::component(Others::props().of(of)));
-    assert!((1..200).any(|i| { of.set((0..i * 100).collect()); h.wait(16.0); i > 20 && h.find("line 1 has some words").is_some() }));
+    assert!((1..200).any(|i| {
+        of.set((0..i * 100).collect());
+        h.wait(16.0);
+        i > 20 && h.find("line 1 has some words").is_some()
+    }));
 }
 
 /// The old page doesn't wait for the size of the next one, as nothing's measured before it's in.
 #[test]
 fn a_page_with_something_deferred_in_it_takes_over() {
-    ui! { Go(at: i32) = <v keepOld>match at { 0 => <text>"Home"</>, _ => <v><v deferred>for i in 0..900 eager { <text>"line {i}"</> }</></> }</> }
+    ui! {
+        Go(at: i32) =
+            <v keepOld>
+                match at {
+                    0 => <text>"Home"</>,
+                    _ => <v><v deferred>for i in 0..900 eager { <text>"line {i}"</> }</></>,
+                }
+            </>
+    }
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Go::props().at(at)));
     at.set(1);
@@ -351,7 +540,13 @@ fn a_page_with_something_deferred_in_it_takes_over() {
 /// Presses that come between two frames all count, even if each changes what's inside.
 #[test]
 fn presses_between_frames_land() {
-    ui! { Count(n: i32) = <v deferred fallback={<text>"One moment"</>}><v role=button label="More" w=20 h=10 onClick={|| n += 1} /><text>"{n} so far"</></> }
+    ui! {
+        Count(n: i32) =
+            <v deferred fallback={<text>"One moment"</>}>
+                <v role=button label="More" w=20 h=10 onClick={|| n += 1} />
+                <text>"{n} so far"</>
+            </>
+    }
     let n = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = full(move || oi_ui::element::component(Count::props().n(n)));
     // A frame that takes all the time there is.
@@ -359,8 +554,19 @@ fn presses_between_frames_land() {
     let r = h.get("More").rect;
     let (x, y) = (r.x + 5.0, r.y + 5.0);
     for _ in 0..3 {
-        h.send(Event::Down { id: 1, x, y, touch: false, shift: false });
-        h.send(Event::Up { id: 1, x, y, touch: false });
+        h.send(Event::Down {
+            id: 1,
+            x,
+            y,
+            touch: false,
+            shift: false,
+        });
+        h.send(Event::Up {
+            id: 1,
+            x,
+            y,
+            touch: false,
+        });
     }
     assert_eq!(*n.peek(), 3);
 }
@@ -382,7 +588,17 @@ fn what_was_emptied_stays_gone() {
 /// More of it shows than did when the picture was taken: that's drawn too.
 #[test]
 fn a_picture_that_is_cut_off_less_shows_more() {
-    ui! { Cut(tall: f32, n: i32) = <v><v h={tall} clip><v deferred><v h=100 bg="#ff0000" />for i in 0..900 eager { <text>"line {i} {n}"</> }</></></> }
+    ui! {
+        Cut(tall: f32, n: i32) =
+            <v>
+                <v h={tall} clip>
+                    <v deferred>
+                        <v h=100 bg="#ff0000" />
+                        for i in 0..900 eager { <text>"line {i} {n}"</> }
+                    </>
+                </>
+            </>
+    }
     let (tall, n) = oi_ui::reactive::root(|| (Signal::new(10.0f32), Signal::new(0)));
     let mut h = full(move || oi_ui::element::component(Cut::props().tall(tall).n(n)));
     h.wait(1000.0);
@@ -399,11 +615,19 @@ fn a_picture_that_is_cut_off_less_shows_more() {
 ui! {
     Shown(show: bool, busy: bool) = <v>if show { <Report of=900 busy /> }</>
     Kept(at: i32, busy: bool) = <v keep>if at == 0 { <Report of=900 busy /> } else { <text>"other tab"</> }</>
-    Asks(show: bool, busy: bool) = <v>if show { <v busy={busy} fallback={<text>"One moment"</>}><Page of=1 /></> }</>
-    Two(a: i32, b: i32, busy: bool) = <v keepOld busy={busy}>
-        if a > 0 { <Page of={a} /> } else { <text>"a"</> }
-        if b > 0 { <Page of={b} /> } else { <text>"b"</> }
-    </>
+    Asks(show: bool, busy: bool) =
+        <v>
+            if show {
+                <v busy={busy} fallback={<text>"One moment"</>}>
+                    <Page of=1 />
+                </>
+            }
+        </>
+    Two(a: i32, b: i32, busy: bool) =
+        <v keepOld busy={busy}>
+            if a > 0 { <Page of={a} /> } else { <text>"a"</> }
+            if b > 0 { <Page of={b} /> } else { <text>"b"</> }
+        </>
 }
 /// Nothing's busy once it's gone.
 #[test]
@@ -449,7 +673,10 @@ fn it_is_busy_until_the_last_of_them_is_ready() {
     b.set(2);
     h.wait(40.0);
     net.answer(&mut h, "page/1", "First");
-    assert_eq!((has(&h, &["First", "Second", "b"]), *busy.peek()), (vec![true, false, true], true));
+    assert_eq!(
+        (has(&h, &["First", "Second", "b"]), *busy.peek()),
+        (vec![true, false, true], true)
+    );
     net.answer(&mut h, "page/2", "Second");
     assert_eq!((has(&h, &["First", "Second"]), *busy.peek()), (vec![true, true], false));
 }
@@ -457,7 +684,18 @@ fn it_is_busy_until_the_last_of_them_is_ready() {
 /// With `keep`, one that wasn't ready yet is still there for when it's asked for again.
 #[test]
 fn a_change_of_mind_loses_nothing() {
-    ui! { Mind(at: i32) = <v keep keepOld>match at { 0 => <text>"Home"</>, 1 => <v><Once />if true { <Page of=1 /> }</>, _ => <text>"Else"</> }</>
+    ui! {
+        Mind(at: i32) =
+            <v keep keepOld>
+                match at {
+                    0 => <text>"Home"</>,
+                    1 => <v>
+                        <Once />
+                        if true { <Page of=1 /> }
+                    </>,
+                    _ => <text>"Else"</>,
+                }
+            </>
         Once() =
             effect(|| MADE.with(|m| m.set(m.get() + 1)))
             <text>"once"</>
@@ -465,18 +703,31 @@ fn a_change_of_mind_loses_nothing() {
     thread_local!(static MADE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) });
     let at = oi_ui::reactive::root(|| Signal::new(0));
     let mut h = show_slowly(move || oi_ui::element::component(Mind::props().at(at)));
-    for to in [1, 0, 1, 2, 1] { at.set(to); h.wait(40.0); }
+    for to in [1, 0, 1, 2, 1] {
+        at.set(to);
+        h.wait(40.0);
+    }
     assert_eq!(MADE.with(|m| m.get()), 1);
 }
 
 /// A colour changes without anything having to go anywhere, which the picture that stays has to know of too.
 #[test]
 fn the_picture_that_stays_is_what_showed_last() {
-    ui! { Lit(on: bool, tail: Str) = <v deferred><v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />for i in 0..900 eager { <text>"line {i}{tail}"</> }</> }
+    ui! {
+        Lit(on: bool, tail: Str) =
+            <v deferred>
+                <v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />
+                for i in 0..900 eager { <text>"line {i}{tail}"</> }
+            </>
+    }
     let (on, tail) = oi_ui::reactive::root(|| (Signal::new(false), Signal::new(Str::from(""))));
     let mut h = full(move || oi_ui::element::component(Lit::props().on(on).tail(tail)));
     frames(&mut h, "line 1");
-    let red = |h: &mut Harness| { let (w, _, px) = h.pixels(); let i = (20 * w as usize + 20) * 4; (px[i], px[i + 2]) };
+    let red = |h: &mut Harness| {
+        let (w, _, px) = h.pixels();
+        let i = (20 * w as usize + 20) * 4;
+        (px[i], px[i + 2])
+    };
     assert_eq!(red(&mut h), (0, 255));
     on.set(true);
     h.wait(16.0);
@@ -490,10 +741,26 @@ fn the_picture_that_stays_is_what_showed_last() {
 /// What's out of view is asked how far it reaches, which mustn't have it measured all at once.
 #[test]
 fn out_of_view_it_takes_its_time_too() {
-    ui! { Below(tail: Str) = <v h=20 clip><v h=100 /><v><v deferred>for i in 0..900 eager { <text>"line {i}{tail}"</> }</></></> }
+    ui! {
+        Below(tail: Str) =
+            <v h=20 clip>
+                <v h=100 />
+                <v><v deferred>for i in 0..900 eager { <text>"line {i}{tail}"</> }</></>
+            </>
+    }
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     let mut h = full(move || oi_ui::element::component(Below::props().tail(tail)));
     tail.set("!".into());
-    let all: Vec<_> = (0..200).map(|_| { let from = oi_ui::reactive::computed(); h.wait(16.0); oi_ui::reactive::computed() - from }).collect();
-    assert!(all.iter().sum::<u64>() > 900 && *all.iter().max().unwrap() * 3 < all.iter().sum(), "{:?}", &all[..12]);
+    let all: Vec<_> = (0..200)
+        .map(|_| {
+            let from = oi_ui::reactive::computed();
+            h.wait(16.0);
+            oi_ui::reactive::computed() - from
+        })
+        .collect();
+    assert!(
+        all.iter().sum::<u64>() > 900 && *all.iter().max().unwrap() * 3 < all.iter().sum(),
+        "{:?}",
+        &all[..12]
+    );
 }

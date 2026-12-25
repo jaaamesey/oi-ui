@@ -1782,6 +1782,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oi-ui-fmt"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "oi-ui-kit"
 version = "0.1.0"
 dependencies = [

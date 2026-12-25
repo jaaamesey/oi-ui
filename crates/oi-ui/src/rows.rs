@@ -25,44 +25,118 @@
 //! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget { <v label="{i}" /> }</> }
 //! ```
 use crate::window::Live;
-use crate::{animate::clocks, element::*, grid::{Arrange, Ask as To, Cell as Tile, Kid, Room}, layout::{Axis, Skip, ends, px}, window::Window, list::{Each, Row}, reactive::*, scroll};
-use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::{Rc, Weak}, vec::Vec};
-use core::{cell::{Cell, OnceCell, RefCell}, cmp::Ordering, ops::Range};
+use crate::{
+    animate::clocks,
+    element::*,
+    grid::{Arrange, Ask as To, Cell as Tile, Kid, Room},
+    layout::{Axis, Skip, ends, px},
+    list::{Each, Row},
+    reactive::*,
+    scroll,
+    window::Window,
+};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    rc::{Rc, Weak},
+    vec::Vec,
+};
+use core::{
+    cell::{Cell, OnceCell, RefCell},
+    cmp::Ordering,
+    ops::Range,
+};
 
 /// Which row this is when it has no `key`: a list's own item, wherever it moves, or a plain value by its place.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Nth { Item(Id), At(usize) }
+pub enum Nth {
+    Item(Id),
+    At(usize),
+}
 
 /// The items of a loop.
-pub struct Source<T: 'static, K: 'static> { items: Signal<Items<T, K>>, set: Option<Set<T>> }
-impl<T, K> Clone for Source<T, K> { fn clone(&self) -> Self { *self } }
+pub struct Source<T: 'static, K: 'static> {
+    items: Signal<Items<T, K>>,
+    set: Option<Set<T>>,
+}
+impl<T, K> Clone for Source<T, K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 impl<T, K> Copy for Source<T, K> {}
-struct Items<T: 'static, K> { rows: Vec<Row<T>>, keys: Vec<K> }
+struct Items<T: 'static, K> {
+    rows: Vec<Row<T>>,
+    keys: Vec<K>,
+}
 
 /// A size the loop gives its rows, and where that puts them.
 type Of<T> = Rc<dyn Fn(&T) -> Len>;
-struct Set<T: 'static> { axis: Axis, of: Signal<Of<T>>, known: Signal<Known> }
-impl<T> Clone for Set<T> { fn clone(&self) -> Self { *self } }
+struct Set<T: 'static> {
+    axis: Axis,
+    of: Signal<Of<T>>,
+    known: Signal<Known>,
+}
+impl<T> Clone for Set<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 impl<T> Copy for Set<T> {}
 /// All the same, or where each one starts and the last ends.
 #[derive(PartialEq)]
-enum Known { Same(f64), Each(Vec<f64>) }
-impl Known { fn before(&self, i: usize, gap: f64) -> f64 { match self { Known::Same(s) => (s + gap) * i as f64, Known::Each(at) => at[i] + gap * i as f64 } } }
+enum Known {
+    Same(f64),
+    Each(Vec<f64>),
+}
+impl Known {
+    fn before(&self, i: usize, gap: f64) -> f64 {
+        match self {
+            Known::Same(s) => (s + gap) * i as f64,
+            Known::Each(at) => at[i] + gap * i as f64,
+        }
+    }
+}
 
-fn same<T: PartialEq>(a: &Row<T>, b: &Row<T>) -> bool { match (a, b) { (Row::Item(a), Row::Item(b)) => a == b, (Row::Value(a), Row::Value(b)) => a == b, _ => false } }
+fn same<T: PartialEq>(a: &Row<T>, b: &Row<T>) -> bool {
+    match (a, b) {
+        (Row::Item(a), Row::Item(b)) => a == b,
+        (Row::Value(a), Row::Value(b)) => a == b,
+        _ => false,
+    }
+}
 /// How much two lists share at the start, and then at the end.
 fn shared<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> (usize, usize) {
     let head = a.iter().zip(b).take_while(|(a, b)| same(a, b)).count();
-    (head, a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| same(a, b)).count())
+    (
+        head,
+        a[head..]
+            .iter()
+            .rev()
+            .zip(b[head..].iter().rev())
+            .take_while(|(a, b)| same(a, b))
+            .count(),
+    )
 }
 
 /// A list's own items keep the key they came with, so adding to a long list only asks the new ones.
-pub fn source<S: Each, K: Clone + 'static>(list: impl Fn() -> S + 'static, key: impl Fn(&S::Item, Nth) -> K + 'static) -> Source<S::Item, K> where S::Item: Clone + PartialEq {
+pub fn source<S: Each, K: Clone + 'static>(
+    list: impl Fn() -> S + 'static,
+    key: impl Fn(&S::Item, Nth) -> K + 'static,
+) -> Source<S::Item, K>
+where
+    S::Item: Clone + PartialEq,
+{
     let items = Signal::memo("each", move |old: Option<&Items<S::Item, K>>| {
         let rows = list().rows();
         let (head, tail) = old.map_or((0, 0), |o| shared(&o.rows, &rows, same));
-        if old.is_some_and(|o| head == o.rows.len() && head == rows.len()) { return None }
-        let of = |(i, r): (usize, &Row<S::Item>)| match r { Row::Item(s) => key(&s.peek(), Nth::Item(s.id)), Row::Value(v) => key(v, Nth::At(i)) };
+        if old.is_some_and(|o| head == o.rows.len() && head == rows.len()) {
+            return None;
+        }
+        let of = |(i, r): (usize, &Row<S::Item>)| match r {
+            Row::Item(s) => key(&s.peek(), Nth::Item(s.id)),
+            Row::Value(v) => key(v, Nth::At(i)),
+        };
         let keys = match old {
             Some(o) if matches!(rows.first(), Some(Row::Item(_))) => {
                 let mut keys = Vec::with_capacity(rows.len());
@@ -80,52 +154,154 @@ pub fn source<S: Each, K: Clone + 'static>(list: impl Fn() -> S + 'static, key: 
 
 impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     /// `h=` on the loop: every row is this tall. `each` if it depends on the item.
-    pub fn h(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self { self.set(Axis::Y, each, of) }
+    pub fn h(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
+        self.set(Axis::Y, each, of)
+    }
     /// `w=`, for rows side by side.
-    pub fn w(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self { self.set(Axis::X, each, of) }
+    pub fn w(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
+        self.set(Axis::X, each, of)
+    }
     fn set(self, axis: Axis, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
         let (items, of) = (self.items, Rc::new(of) as Of<T>);
         let size = of.clone();
         let known = Signal::named("set", move || {
             let (items, mut end) = (items.it(), 0.0);
-            let ask = |r: &Row<T>| px(match r { Row::Item(s) => size(&s.it()), Row::Value(v) => size(v) }) as f64;
-            if !each { return Known::Same(items.rows.first().map_or(0.0, ask)) }
-            let ends = items.rows.iter().map(|r| { end += ask(r); end });
+            let ask = |r: &Row<T>| {
+                px(match r {
+                    Row::Item(s) => size(&s.it()),
+                    Row::Value(v) => size(v),
+                }) as f64
+            };
+            if !each {
+                return Known::Same(items.rows.first().map_or(0.0, ask));
+            }
+            let ends = items.rows.iter().map(|r| {
+                end += ask(r);
+                end
+            });
             Known::Each(core::iter::once(0.0).chain(ends).collect())
-        }).rescaled();
-        Source { items, set: Some(Set { axis, of: Signal::new(of), known }) }
+        })
+        .rescaled();
+        Source {
+            items,
+            set: Some(Set {
+                axis,
+                of: Signal::new(of),
+                known,
+            }),
+        }
     }
 
     /// The loop itself. `eager` builds every row, and `forget` lets rows go whatever was written in them.
     /// A key put in `reveal` is scrolled to, and taken out again.
-    pub fn each(self, eager: impl Fn() -> bool + 'static, forget: impl Fn() -> bool + 'static, reveal: Option<Signal<Option<K>>>, build: impl Fn(Signal<T>) + 'static) {
+    pub fn each(
+        self,
+        eager: impl Fn() -> bool + 'static,
+        forget: impl Fn() -> bool + 'static,
+        reveal: Option<Signal<Option<K>>>,
+        build: impl Fn(Signal<T>) + 'static,
+    ) {
         let (home, place) = (Scope::current().unwrap(), place());
-        let parent = place.parent.upgrade().expect("oi-ui: a `for` needs an element around it");
+        let parent = place
+            .parent
+            .upgrade()
+            .expect("oi-ui: a `for` needs an element around it");
         let axis = parent.along();
         let (eager, forget) = (Box::new(eager), Box::new(forget));
         let set = self.set.filter(|s| s.axis == axis);
-        if self.set.is_some() && set.is_none() { warn(alloc::format!("a `for` in a {} sets how {} its rows are, but it's {} they go one after another", if axis == Axis::X { "row" } else { "column" }, if axis == Axis::X { "tall" } else { "wide" }, if axis == Axis::X { "sideways" } else { "down" })) }
-        let tiles = (parent.kind == Kind::Grid).then(|| Box::new(Tiles { turn: OnceCell::new(), across: OnceCell::new(), whole: Signal::new(false), odd: Cell::new(false), rows: RefCell::default() }));
-        let list = Rc::new(Rows { tiles, scope: home, home: place.parent.clone(), axis, eager, built: OnceCell::new(), sizes: RefCell::default(), known: set.map(|s| s.known), also: Signal::new(0..0), tried: Cell::new(0), fresh: Cell::new(0) });
-        let items = Box::new(Loop { source: self, build, seen: Rc::new(Items { rows: Vec::new(), keys: Vec::new() }) });
-        let own = Rc::new_cyclic(|me: &Weak<RefCell<Own>>| RefCell::new(Own { stays: { let me = me.clone(); Rc::new(move || me.upgrade().is_none_or(|o| o.borrow().items.is_current())) }, list: list.clone(), home, place: Place { set: None, ..place }, items, n: 0, kept: BTreeMap::new(), moved: true, forget, known: None, solved: false, middle: 0..0, stayed: BTreeSet::new(), down: None, guess: 0.0 }));
+        if self.set.is_some() && set.is_none() {
+            warn(alloc::format!(
+                "a `for` in a {} sets how {} its rows are, but it's {} they go one after another",
+                if axis == Axis::X { "row" } else { "column" },
+                if axis == Axis::X { "tall" } else { "wide" },
+                if axis == Axis::X { "sideways" } else { "down" }
+            ))
+        }
+        let tiles = (parent.kind == Kind::Grid).then(|| {
+            Box::new(Tiles {
+                turn: OnceCell::new(),
+                across: OnceCell::new(),
+                whole: Signal::new(false),
+                odd: Cell::new(false),
+                rows: RefCell::default(),
+            })
+        });
+        let list = Rc::new(Rows {
+            tiles,
+            scope: home,
+            home: place.parent.clone(),
+            axis,
+            eager,
+            built: OnceCell::new(),
+            sizes: RefCell::default(),
+            known: set.map(|s| s.known),
+            also: Signal::new(0..0),
+            tried: Cell::new(0),
+            fresh: Cell::new(0),
+        });
+        let items = Box::new(Loop {
+            source: self,
+            build,
+            seen: Rc::new(Items {
+                rows: Vec::new(),
+                keys: Vec::new(),
+            }),
+        });
+        let own = Rc::new_cyclic(|me: &Weak<RefCell<Own>>| {
+            RefCell::new(Own {
+                stays: {
+                    let me = me.clone();
+                    Rc::new(move || me.upgrade().is_none_or(|o| o.borrow().items.is_current()))
+                },
+                list: list.clone(),
+                home,
+                place: Place { set: None, ..place },
+                items,
+                n: 0,
+                kept: BTreeMap::new(),
+                moved: true,
+                forget,
+                known: None,
+                solved: false,
+                middle: 0..0,
+                stayed: BTreeSet::new(),
+                down: None,
+                guess: 0.0,
+            })
+        });
         if let Some(t) = &list.tiles {
             let (own, all) = (own.clone(), Rc::downgrade(&list));
             // Which item is in which row is settled before any of them is built, as their widths go by it.
-            let _ = t.turn.set(Signal::memo("turn", move |was: Option<&(u32, usize)>| { let mut o = own.borrow_mut(); (o.turn() || was.is_none()).then(|| (was.map_or(0, |w| w.0 + 1), o.n)) }));
-            let _ = t.across.set(Signal::memo("across", move |_| Some(all.upgrade().and_then(|l| l.place_across()).map(Rc::new))).rescaled());
+            let _ = t.turn.set(Signal::memo("turn", move |was: Option<&(u32, usize)>| {
+                let mut o = own.borrow_mut();
+                (o.turn() || was.is_none()).then(|| (was.map_or(0, |w| w.0 + 1), o.n))
+            }));
+            let _ = t.across.set(
+                Signal::memo("across", move |_| {
+                    Some(all.upgrade().and_then(|l| l.place_across()).map(Rc::new))
+                })
+                .rescaled(),
+            );
         }
         let all = list.clone();
         let built = Signal::memo("rows", move |was| {
-            let across = all.tiles.as_ref().and_then(|t| { t.turn.get().unwrap().it(); all.across() });
+            let across = all.tiles.as_ref().and_then(|t| {
+                t.turn.get().unwrap().it();
+                all.across()
+            });
             own.borrow_mut().solve(was, across)
-        }).rescaled();
+        })
+        .rescaled();
         let _ = list.built.set(built);
         if let Some(to) = reveal {
             let list = list.clone();
             effect(move || {
                 let Some(k) = to.get() else { return };
-                untrack(|| if let Some(i) = self.items.it().keys.iter().position(|x| x.cmp(&k) == Ordering::Equal) { list.reveal(i) });
+                untrack(|| {
+                    if let Some(i) = self.items.it().keys.iter().position(|x| x.cmp(&k) == Ordering::Equal) {
+                        list.reveal(i)
+                    }
+                });
                 to.set(None)
             })
         }
@@ -137,30 +313,69 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
 /// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
 /// drawn, and the rest is for screen readers.
 fn spare(view: f64, both: bool) -> (f64, f64) {
-    let (build, keep) = if both { (0.0, 0.5) } else { let ahead = Live::ahead() as f64; (ahead, ahead * 2.0) };
+    let (build, keep) = if both {
+        (0.0, 0.5)
+    } else {
+        let ahead = Live::ahead() as f64;
+        (ahead, ahead * 2.0)
+    };
     ((view * build).max(16.0), (view * keep).max(16.0))
 }
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
 #[derive(Default)]
-struct Sizes { all: Vec<f32>, /** What's known in each block, and how many are. */ blocks: Vec<(f64, u32)>, sum: f64, count: u32 }
+struct Sizes {
+    all: Vec<f32>,
+    /** What's known in each block, and how many are. */
+    blocks: Vec<(f64, u32)>,
+    sum: f64,
+    count: u32,
+}
 impl Sizes {
     const BLOCK: usize = 256;
     fn new(all: Vec<f32>) -> Self {
-        let blocks: Vec<_> = all.chunks(Self::BLOCK).map(|b| b.iter().filter(|s| !s.is_nan()).fold((0.0, 0), |(sum, n), s| (sum + *s as f64, n + 1))).collect();
+        let blocks: Vec<_> = all
+            .chunks(Self::BLOCK)
+            .map(|b| {
+                b.iter()
+                    .filter(|s| !s.is_nan())
+                    .fold((0.0, 0), |(sum, n), s| (sum + *s as f64, n + 1))
+            })
+            .collect();
         let (sum, count) = blocks.iter().fold((0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-        Sizes { all, blocks, sum, count }
+        Sizes {
+            all,
+            blocks,
+            sum,
+            count,
+        }
     }
     fn set(&mut self, i: usize, size: f32) {
         let old = core::mem::replace(&mut self.all[i], size);
-        let (by, n) = if old.is_nan() { (size as f64, 1) } else { (size as f64 - old as f64, 0) };
+        let (by, n) = if old.is_nan() {
+            (size as f64, 1)
+        } else {
+            (size as f64 - old as f64, 0)
+        };
         let b = &mut self.blocks[i / Self::BLOCK];
         (b.0, b.1, self.sum, self.count) = (b.0 + by, b.1 + n, self.sum + by, self.count + n);
     }
     /// What a row that was never built counts as.
-    fn usual(&self) -> f64 { if self.count == 0 { 0.0 } else { self.sum / self.count as f64 } }
-    fn block(&self, i: usize) -> f64 { let (sum, n) = self.blocks[i]; sum + (self.all.len().min((i + 1) * Self::BLOCK) - i * Self::BLOCK - n as usize) as f64 * self.usual() }
-    fn one(&self, i: usize) -> f64 { let s = self.all[i]; if s.is_nan() { self.usual() } else { s as f64 } }
+    fn usual(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.sum / self.count as f64
+        }
+    }
+    fn block(&self, i: usize) -> f64 {
+        let (sum, n) = self.blocks[i];
+        sum + (self.all.len().min((i + 1) * Self::BLOCK) - i * Self::BLOCK - n as usize) as f64 * self.usual()
+    }
+    fn one(&self, i: usize) -> f64 {
+        let s = self.all[i];
+        if s.is_nan() { self.usual() } else { s as f64 }
+    }
     fn before(&self, i: usize) -> f64 {
         let b = i / Self::BLOCK;
         (0..b).map(|b| self.block(b)).sum::<f64>() + (b * Self::BLOCK..i).map(|i| self.one(i)).sum::<f64>()
@@ -168,16 +383,32 @@ impl Sizes {
     /// The last row that starts at `y` or above.
     fn find(&self, y: f64) -> usize {
         let (mut at, mut b) = (0.0, 0);
-        while b + 1 < self.blocks.len() && at + self.block(b) <= y { at += self.block(b); b += 1 }
+        while b + 1 < self.blocks.len() && at + self.block(b) <= y {
+            at += self.block(b);
+            b += 1
+        }
         let mut i = b * Self::BLOCK;
-        while i + 1 < self.all.len() && at + self.one(i) <= y { at += self.one(i); i += 1 }
+        while i + 1 < self.all.len() && at + self.one(i) <= y {
+            at += self.one(i);
+            i += 1
+        }
         i
     }
 }
 
 /// The rows there are elements for, in order, and what the rest take up: before each, and after the last.
-pub(crate) struct Built { n: usize, rows: Vec<(usize, Vec<Child>)>, gaps: Vec<f64>, /** Where all of them are, in a grid. */ down: Option<Rc<Down>> }
-impl Built { pub fn iter(&self) -> impl Iterator<Item = &Child> { self.rows.iter().flat_map(|r| &r.1) } }
+pub(crate) struct Built {
+    n: usize,
+    rows: Vec<(usize, Vec<Child>)>,
+    gaps: Vec<f64>,
+    /** Where all of them are, in a grid. */
+    down: Option<Rc<Down>>,
+}
+impl Built {
+    pub fn iter(&self) -> impl Iterator<Item = &Child> {
+        self.rows.iter().flat_map(|r| &r.1)
+    }
+}
 
 /// What a loop needs to know when it's all there is in a grid. Every row has a cell, whether it's built or not.
 struct Tiles {
@@ -186,21 +417,46 @@ struct Tiles {
     /// None if every row has to be built after all.
     across: OnceCell<Signal<Option<Rc<Across>>>>,
     /// Whether some row was more than one element, or says itself where it goes. Then any might, so they're all built.
-    whole: Signal<bool>, odd: Cell<bool>,
+    whole: Signal<bool>,
+    odd: Cell<bool>,
     /// Which row an element is.
     rows: RefCell<BTreeMap<u32, usize>>,
 }
 /// Where rows are from left to right, and what that was made with. `ys` if the layout says without looking at them.
-pub(crate) struct Across { by: Rc<dyn Arrange>, gap: f32, w: f32, pub xs: Vec<Tile>, ys: Option<Rc<Down>> }
+pub(crate) struct Across {
+    by: Rc<dyn Arrange>,
+    gap: f32,
+    w: f32,
+    pub xs: Vec<Tile>,
+    ys: Option<Rc<Down>>,
+}
 /// Where they are from top to bottom, and where the last ends.
-pub(crate) struct Down { pub cells: Vec<Tile>, pub end: f32 }
+pub(crate) struct Down {
+    pub cells: Vec<Tile>,
+    pub end: f32,
+}
 fn sized(cells: Vec<Tile>, n: usize) -> Vec<Tile> {
     let unit = Window::unit();
-    let mut all: Vec<_> = cells.into_iter().map(|c| Tile { at: c.at * unit, size: (c.size * unit).max(0.0), x: c.x.map(|x| x * unit) }).collect();
+    let mut all: Vec<_> = cells
+        .into_iter()
+        .map(|c| Tile {
+            at: c.at * unit,
+            size: (c.size * unit).max(0.0),
+            x: c.x.map(|x| x * unit),
+        })
+        .collect();
     all.resize(n, Tile::default());
     all
 }
-impl Down { fn new(cells: Vec<Tile>, n: usize) -> Rc<Self> { let cells = sized(cells, n); Rc::new(Down { end: ends(&cells), cells }) } }
+impl Down {
+    fn new(cells: Vec<Tile>, n: usize) -> Rc<Self> {
+        let cells = sized(cells, n);
+        Rc::new(Down {
+            end: ends(&cells),
+            cells,
+        })
+    }
+}
 
 /// What one loop has built, whatever it's of.
 pub struct Rows {
@@ -221,16 +477,37 @@ pub struct Rows {
 }
 
 impl Rows {
-    pub(crate) fn built(&self) -> Rc<Built> { self.built.get().unwrap().it() }
+    pub(crate) fn built(&self) -> Rc<Built> {
+        self.built.get().unwrap().it()
+    }
     /// Whether it's still in the scroller `of`. A list in a row goes when the list around it drops the row.
-    pub(crate) fn is_in(&self, of: &Rc<El>) -> bool { self.scope.is_live() && self.home.upgrade().is_some_and(|h| scroll::is_in(&h, of)) && self.scope.is_live() }
-    pub(crate) fn len(&self) -> usize { self.built().n }
+    pub(crate) fn is_in(&self, of: &Rc<El>) -> bool {
+        self.scope.is_live() && self.home.upgrade().is_some_and(|h| scroll::is_in(&h, of)) && self.scope.is_live()
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.built().n
+    }
     /// The scroller to build only the near rows for, if there's one and nothing needs them all.
-    pub(crate) fn window(&self) -> Option<Rc<El>> { if (self.eager)() { None } else { self.home.upgrade()?.window() } }
-    pub(crate) fn axis(&self) -> Axis { self.axis }
+    pub(crate) fn window(&self) -> Option<Rc<El>> {
+        if (self.eager)() {
+            None
+        } else {
+            self.home.upgrade()?.window()
+        }
+    }
+    pub(crate) fn axis(&self) -> Axis {
+        self.axis
+    }
     pub(crate) fn flatten(self: &Rc<Self>, out: &mut Vec<Rc<El>>, skips: &mut Vec<Skip>) {
         let (built, mut next) = (self.built(), 0);
-        let skip = |rows: Range<usize>, size: f64, before: usize| (!rows.is_empty()).then(|| Skip { before, size, list: self.clone(), rows });
+        let skip = |rows: Range<usize>, size: f64, before: usize| {
+            (!rows.is_empty()).then(|| Skip {
+                before,
+                size,
+                list: self.clone(),
+                rows,
+            })
+        };
         for ((i, kids), gap) in built.rows.iter().zip(&built.gaps) {
             skips.extend(skip(next..*i, *gap, out.len()));
             next = i + 1;
@@ -241,67 +518,120 @@ impl Rows {
     }
 
     /// Where all rows of a grid go from left to right, if not all of them have to be built.
-    pub(crate) fn across(&self) -> Option<Rc<Across>> { (*self.tiles.as_ref()?.across.get()?.it()).clone() }
-    pub(crate) fn down(&self) -> Option<Rc<Down>> { self.built().down.clone() }
+    pub(crate) fn across(&self) -> Option<Rc<Across>> {
+        (*self.tiles.as_ref()?.across.get()?.it()).clone()
+    }
+    pub(crate) fn down(&self) -> Option<Rc<Down>> {
+        self.built().down.clone()
+    }
     /// Which row of a grid this is.
-    pub(crate) fn row(&self, e: &El) -> Option<usize> { let t = self.tiles.as_ref()?; t.turn.get()?.it(); t.rows.borrow().get(&e.id).copied() }
+    pub(crate) fn row(&self, e: &El) -> Option<usize> {
+        let t = self.tiles.as_ref()?;
+        t.turn.get()?.it();
+        t.rows.borrow().get(&e.id).copied()
+    }
     /// Whether one of its rows turned out to need them all.
-    pub(crate) fn is_odd(&self) -> bool { self.scope.is_live() && self.tiles.as_ref().is_some_and(|t| t.odd.get() && !*t.whole.peek()) }
+    pub(crate) fn is_odd(&self) -> bool {
+        self.scope.is_live() && self.tiles.as_ref().is_some_and(|t| t.odd.get() && !*t.whole.peek())
+    }
     pub(crate) fn give_in(&self) {
         let Some(t) = &self.tiles else { return };
-        if self.len() > 200 { warn("every row of a `for` in a grid is built, as one of them says its own `col`, `row` or span, or isn't a single element".into()) }
+        if self.len() > 200 {
+            warn("every row of a `for` in a grid is built, as one of them says its own `col`, `row` or span, or isn't a single element".into())
+        }
         t.whole.set(true)
     }
     fn place_across(&self) -> Option<Across> {
         let (t, home) = (self.tiles.as_ref()?, self.home.upgrade()?);
         let n = t.turn.get()?.it().1;
-        if n == 0 || *t.whole.it() || self.window().is_none() || !home.is_only(self) { return None }
+        if n == 0 || *t.whole.it() || self.window().is_none() || !home.is_only(self) {
+            return None;
+        }
         let (by, unit, asked) = (home.arranger(), Window::unit(), Cell::new(false));
         let (gap, w) = (home.gap() / unit, home.inner_w() / unit);
-        let place = |axis, room| by.place(&To { axis, room, width: w, gap, kids: &(0..n).map(|_| Kid::far(axis, 0.0, 0.0, &asked)).collect::<Vec<_>>() });
+        let place = |axis, room| {
+            by.place(&To {
+                axis,
+                room,
+                width: w,
+                gap,
+                kids: &(0..n).map(|_| Kid::far(axis, 0.0, 0.0, &asked)).collect::<Vec<_>>(),
+            })
+        };
         let xs = sized(place(Axis::X, Room::Of(w)), n);
-        if asked.get() { return None }
-        let ys = by.settled(Axis::Y, false).then(|| Down::new(place(Axis::Y, Room::Most), n));
+        if asked.get() {
+            return None;
+        }
+        let ys = by
+            .settled(Axis::Y, false)
+            .then(|| Down::new(place(Axis::Y, Room::Most), n));
         Some(Across { by, gap, w, xs, ys })
     }
     /// Where the first row of a grid would start in the scroller `of`.
-    fn origin(&self, of: &Rc<El>) -> Option<f64> { let home = self.home.upgrade()?; Some(scroll::place_in(&home, of, self.axis)? + home.pad()[1] as f64) }
+    fn origin(&self, of: &Rc<El>) -> Option<f64> {
+        let home = self.home.upgrade()?;
+        Some(scroll::place_in(&home, of, self.axis)? + home.pad()[1] as f64)
+    }
     /// Whether another row starts further down than this one, but still above `y`.
     pub(crate) fn passed(&self, i: usize, y: f64, of: &Rc<El>) -> bool {
-        if let Some(d) = self.down() { return self.origin(of).is_some_and(|zero| d.cells.iter().any(|c| c.at > d.cells[i].at && zero + (c.at as f64) < y)) }
+        if let Some(d) = self.down() {
+            return self
+                .origin(of)
+                .is_some_and(|zero| d.cells.iter().any(|c| c.at > d.cells[i].at && zero + (c.at as f64) < y));
+        }
         i + 1 < self.len() && self.top(i + 1, of).is_some_and(|n| n < y)
     }
 
     /// Where row `i` starts, counted from the first one's start.
     fn before(&self, i: usize) -> f64 {
         let gap = || self.home.upgrade().map_or(0.0, |h| h.gap() as f64);
-        self.known.map_or_else(|| self.sizes.borrow().before(i), |k| k.it().before(i, gap()))
+        self.known
+            .map_or_else(|| self.sizes.borrow().before(i), |k| k.it().before(i, gap()))
     }
     fn find(&self, y: f64, n: usize) -> usize {
-        if self.known.is_none() { return self.sizes.borrow().find(y) }
+        if self.known.is_none() {
+            return self.sizes.borrow().find(y);
+        }
         let (mut from, mut to) = (0, n);
-        while to - from > 1 { let mid = (from + to) / 2; if self.before(mid) <= y { from = mid } else { to = mid } }
+        while to - from > 1 {
+            let mid = (from + to) / 2;
+            if self.before(mid) <= y { from = mid } else { to = mid }
+        }
         from
     }
     /// Where a row starts in the scroller `of`. One with nothing in it, by the nearest that has.
     pub(crate) fn top(&self, i: usize, of: &Rc<El>) -> Option<f64> {
         let built = self.built();
-        if let Some(d) = &built.down { return Some(self.origin(of)? + d.cells.get(i)?.at as f64) }
+        if let Some(d) = &built.down {
+            return Some(self.origin(of)? + d.cells.get(i)?.at as f64);
+        }
         let at = built.rows.partition_point(|r| r.0 <= i);
         let mut near = built.rows[..at].iter().rev().chain(&built.rows[at..]);
         let (from, top) = near.find_map(|r| Some((r.0, self.start(&r.1, of)?)))?;
-        Some(if from == i { top } else { top + self.before(i) - self.before(from) })
+        Some(if from == i {
+            top
+        } else {
+            top + self.before(i) - self.before(from)
+        })
     }
     fn start(&self, kids: &[Child], of: &Rc<El>) -> Option<f64> {
         let (mut els, mut skips) = (Vec::new(), Vec::new());
         kids.iter().for_each(|c| c.flatten(&mut els, &mut skips));
         let i = els.iter().position(|e| e.in_flow())?;
-        Some(scroll::place_in(&els[i], of, self.axis)? - skips.iter().take_while(|s| s.before <= i).map(|s| s.size).sum::<f64>())
+        Some(
+            scroll::place_in(&els[i], of, self.axis)?
+                - skips.iter().take_while(|s| s.before <= i).map(|s| s.size).sum::<f64>(),
+        )
     }
     /// The elements of a row, if it's built.
     pub(crate) fn elements(&self, i: usize) -> Vec<Rc<El>> {
         let (built, mut els) = (self.built(), Vec::new());
-        if let Ok(at) = built.rows.binary_search_by_key(&i, |r| r.0) { built.rows[at].1.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new())) }
+        if let Ok(at) = built.rows.binary_search_by_key(&i, |r| r.0) {
+            built.rows[at]
+                .1
+                .iter()
+                .for_each(|c| c.flatten(&mut els, &mut Vec::new()))
+        }
         els
     }
     /// The last row that starts at `y` in the scroller `of` or above, and where it does.
@@ -310,37 +640,86 @@ impl Rows {
         if let Some(d) = &built.down {
             let zero = self.origin(of)?;
             // They needn't be in order: the one that starts last, and the first of those.
-            let tops = d.cells.iter().enumerate().map(|(i, c)| (i, zero + c.at as f64)).filter(|c| c.1 <= y);
-            return tops.reduce(|a, b| if b.1 > a.1 { b } else { a })
+            let tops = d
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i, zero + c.at as f64))
+                .filter(|c| c.1 <= y);
+            return tops.reduce(|a, b| if b.1 > a.1 { b } else { a });
         }
         let near = built.rows.iter().filter_map(|r| Some((r.0, self.start(&r.1, of)?)));
         // From the nearest that's built, by what the others are thought to be.
-        let (from, top) = if self.known.is_some() { near.take(1).next() } else { let mut near = near.peekable(); let first = near.peek().copied(); near.take_while(|r| r.1 <= y).last().or(first) }?;
+        let (from, top) = if self.known.is_some() {
+            near.take(1).next()
+        } else {
+            let mut near = near.peekable();
+            let first = near.peek().copied();
+            near.take_while(|r| r.1 <= y).last().or(first)
+        }?;
         let zero = top - self.before(from);
         let i = self.find(y - zero, built.n);
         // What's built is where it is, not where it was thought to be.
-        let i = if self.known.is_some() || top > y { i } else { i.clamp(from, built.rows.iter().map(|r| r.0).find(|r| *r > from).map_or(built.n - 1, |next| next - 1)) };
+        let i = if self.known.is_some() || top > y {
+            i
+        } else {
+            i.clamp(
+                from,
+                built
+                    .rows
+                    .iter()
+                    .map(|r| r.0)
+                    .find(|r| *r > from)
+                    .map_or(built.n - 1, |next| next - 1),
+            )
+        };
         let top = if i == from { top } else { zero + self.before(i) };
         (top <= y).then_some((i, top))
     }
     /// Builds some rows too, wherever they are.
-    pub(crate) fn want(&self, rows: Range<usize>) { self.also.set(rows) }
-    pub(crate) fn wanted(&self) -> Range<usize> { (*self.also.peek()).clone() }
+    pub(crate) fn want(&self, rows: Range<usize>) {
+        self.also.set(rows)
+    }
+    pub(crate) fn wanted(&self) -> Range<usize> {
+        (*self.also.peek()).clone()
+    }
     fn reveal(&self, i: usize) {
         self.want(i..i + 1);
         // Rows between here and there are only guessed at until they're built, so the first go can miss.
-        if let Some(e) = self.elements(i).iter().find(|e| e.in_flow()) { for _ in 0..3 { scroll::reveal(e) } }
+        if let Some(e) = self.elements(i).iter().find(|e| e.in_flow()) {
+            for _ in 0..3 {
+                scroll::reveal(e)
+            }
+        }
         self.want(0..0)
     }
 }
 
-struct Kept { scope: Scope, kids: Vec<Child>, /** The signal that says what the item is. */ item: Id, owned: bool }
+struct Kept {
+    scope: Scope,
+    kids: Vec<Child>,
+    /** The signal that says what the item is. */
+    item: Id,
+    owned: bool,
+}
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
-    fn end(self) { self.scope.dispose(); for c in &self.kids { if let Child::El(e) = c { e.empty() } } }
+    fn end(self) {
+        self.scope.dispose();
+        for c in &self.kids {
+            if let Child::El(e) = c {
+                e.empty()
+            }
+        }
+    }
 }
 /// What became of the rows there were: how many there are now, how many are as they were at the start and the end, and where the others went.
-struct Moves { new: usize, head: usize, tail: usize, to: BTreeMap<usize, usize> }
+struct Moves {
+    new: usize,
+    head: usize,
+    tail: usize,
+    to: BTreeMap<usize, usize>,
+}
 /// All that depends on what the items are. An app has many loops, and whatever isn't in here is only compiled once for all of them.
 trait Ask {
     /// Takes up a new set of items, if there's one.
@@ -352,36 +731,90 @@ trait Ask {
     /// Brings a row up to date with item `i`. False if it can't be.
     fn keep(&self, i: usize, row: &Kept) -> bool;
 }
-struct Loop<T: 'static, K: 'static, B> { source: Source<T, K>, build: B, seen: Rc<Items<T, K>> }
+struct Loop<T: 'static, K: 'static, B> {
+    source: Source<T, K>,
+    build: B,
+    seen: Rc<Items<T, K>>,
+}
 impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) + 'static> Ask for Loop<T, K, B> {
     fn next(&mut self) -> Option<Moves> {
         let items = self.source.items.it();
-        if Rc::ptr_eq(&self.seen, &items) { return None }
+        if Rc::ptr_eq(&self.seen, &items) {
+            return None;
+        }
         let old = core::mem::replace(&mut self.seen, items);
         let (old, new) = (&old.keys, &self.seen.keys);
         let (head, tail) = shared(old, new, |a, b| a.cmp(b) == Ordering::Equal);
-        Some(Moves { new: new.len(), head, tail, to: matching(head..old.len() - tail, head..new.len() - tail, &|a, b| old[a].cmp(&old[b]), &|a, b| old[a].cmp(&new[b])) })
+        Some(Moves {
+            new: new.len(),
+            head,
+            tail,
+            to: matching(
+                head..old.len() - tail,
+                head..new.len() - tail,
+                &|a, b| old[a].cmp(&old[b]),
+                &|a, b| old[a].cmp(&new[b]),
+            ),
+        })
     }
-    fn share_a_key(&self, i: usize, j: usize) -> bool { self.seen.keys[i].cmp(&self.seen.keys[j]) == Ordering::Equal }
-    fn is_current(&self) -> bool { Rc::ptr_eq(&self.seen, &self.source.items.it()) }
+    fn share_a_key(&self, i: usize, j: usize) -> bool {
+        self.seen.keys[i].cmp(&self.seen.keys[j]) == Ordering::Equal
+    }
+    fn is_current(&self) -> bool {
+        Rc::ptr_eq(&self.seen, &self.source.items.it())
+    }
     fn make(&self, i: usize, home: &Scope, mut place: Place) -> Kept {
         let scope = home.run(Scope::row);
-        let (item, owned) = match &self.seen.rows[i] { Row::Item(s) => { scope.shows(*s); (*s, false) } Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true) };
-        place.set = self.source.set.map(|s| (s.axis, s.of.peek())).map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
+        let (item, owned) = match &self.seen.rows[i] {
+            Row::Item(s) => {
+                scope.shows(*s);
+                (*s, false)
+            }
+            Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true),
+        };
+        place.set = self
+            .source
+            .set
+            .map(|s| (s.axis, s.of.peek()))
+            .map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
         let kids = collect(place, || scope.run(|| (self.build)(item)));
-        Kept { scope, kids, item: item.id, owned }
+        Kept {
+            scope,
+            kids,
+            item: item.id,
+            owned,
+        }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
-        match &self.seen.rows[i] { Row::Item(s) => !row.owned && s.id == row.item, Row::Value(v) => { if row.owned { Signal::from_id(row.item).sync(v.clone()) } row.owned } }
+        match &self.seen.rows[i] {
+            Row::Item(s) => !row.owned && s.id == row.item,
+            Row::Value(v) => {
+                if row.owned {
+                    Signal::from_id(row.item).sync(v.clone())
+                }
+                row.owned
+            }
+        }
     }
 }
 /// Where each of the rows `was` went among the rows `now`, if anywhere. Of any that share a key, only the first can be found.
-fn matching(was: Range<usize>, now: Range<usize>, order: &dyn Fn(usize, usize) -> Ordering, find: &dyn Fn(usize, usize) -> Ordering) -> BTreeMap<usize, usize> {
+fn matching(
+    was: Range<usize>,
+    now: Range<usize>,
+    order: &dyn Fn(usize, usize) -> Ordering,
+    find: &dyn Fn(usize, usize) -> Ordering,
+) -> BTreeMap<usize, usize> {
     let mut to = BTreeMap::new();
-    if was.is_empty() || now.is_empty() { return to }
+    if was.is_empty() || now.is_empty() {
+        return to;
+    }
     let mut was = sorted(was.collect(), order);
     was.dedup_by(|b, a| order(*a, *b) == Ordering::Equal);
-    for i in now { if let Ok(at) = was.binary_search_by(|a| find(*a, i)) { to.entry(was[at]).or_insert(i); } }
+    for i in now {
+        if let Ok(at) = was.binary_search_by(|a| find(*a, i)) {
+            to.entry(was[at]).or_insert(i);
+        }
+    }
     to
 }
 
@@ -392,7 +825,15 @@ fn sorted(mut all: Vec<usize>, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<
         let mut next = Vec::with_capacity(n);
         for pair in all.chunks(run * 2) {
             let (mut a, mut b) = pair.split_at(run.min(pair.len()));
-            while let (Some(x), Some(y)) = (a.first(), b.first()) { let from = if order(*y, *x) == Ordering::Less { &mut b } else { &mut a }; next.push(from[0]); *from = &from[1..] }
+            while let (Some(x), Some(y)) = (a.first(), b.first()) {
+                let from = if order(*y, *x) == Ordering::Less {
+                    &mut b
+                } else {
+                    &mut a
+                };
+                next.push(from[0]);
+                *from = &from[1..]
+            }
             next.extend_from_slice(a);
             next.extend_from_slice(b);
         }
@@ -406,31 +847,56 @@ type Placed = (Rc<Across>, Option<Rc<Known>>, Rc<Down>);
 struct Own {
     /// Given to each row: whether they're all sure to stay.
     stays: Rc<dyn Fn() -> bool>,
-    list: Rc<Rows>, home: Scope, place: Place, items: Box<dyn Ask>, /** How many rows there are. */ n: usize,
-    kept: BTreeMap<usize, Kept>, /** Whether that's other rows than last time. */ moved: bool, forget: Box<dyn Fn() -> bool>, /** As it was last time. */ known: Option<Rc<Known>>,
+    list: Rc<Rows>,
+    home: Scope,
+    place: Place,
+    items: Box<dyn Ask>,
+    /** How many rows there are. */
+    n: usize,
+    kept: BTreeMap<usize, Kept>,
+    /** Whether that's other rows than last time. */
+    moved: bool,
+    forget: Box<dyn Fn() -> bool>,
+    /** As it was last time. */
+    known: Option<Rc<Known>>,
     /// Whether there have been rows before. Those in the middle weren't there until now, but for some that stayed.
-    solved: bool, middle: Range<usize>, stayed: BTreeSet<usize>,
+    solved: bool,
+    middle: Range<usize>,
+    stayed: BTreeSet<usize>,
     /// In a grid: where rows are, what with, and how tall one that was never built is thought to be. That stays as it is, or those in view could move.
-    down: Option<Placed>, guess: f32,
+    down: Option<Placed>,
+    guess: f32,
 }
 
 impl Own {
     fn build(&mut self, i: usize) {
         if !self.kept.contains_key(&i) {
             // Only looked for among a screenful or so, or it would be most of the work.
-            if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) { warn("two rows of a `for` share a key, so either may end up with the other's state".into()) }
+            if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) {
+                warn("two rows of a `for` share a key, so either may end up with the other's state".into())
+            }
             let row = self.items.make(i, &self.home, self.place.clone());
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
-            if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) { for c in &row.kids { if let Child::El(e) = c { e.quiet.set(true) } } }
+            if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
+                for c in &row.kids {
+                    if let Child::El(e) = c {
+                        e.quiet.set(true)
+                    }
+                }
+            }
             if let Some(t) = &self.list.tiles {
                 // Whatever isn't in the flow takes no cell. Anything that can change which element it is could be more of them.
                 let mut cells = row.kids.iter().filter(|c| !matches!(c, Child::El(e) if !e.in_flow()));
                 if let (Some(Child::El(e)), None) = (cells.next(), cells.next()) {
                     t.rows.borrow_mut().insert(e.id, i);
                     let s = &e.style;
-                    if s.col().is_some() || s.row().is_some() || s.col_span().is_some() || s.row_span().is_some() { t.odd.set(true) }
-                } else { t.odd.set(true) }
+                    if s.col().is_some() || s.row().is_some() || s.col_span().is_some() || s.row_span().is_some() {
+                        t.odd.set(true)
+                    }
+                } else {
+                    t.odd.set(true)
+                }
             }
             self.kept.insert(i, row);
             self.moved = true;
@@ -438,33 +904,90 @@ impl Own {
     }
     fn drop(&mut self, i: usize) {
         let row = self.kept.remove(&i).unwrap();
-        if let Some(t) = &self.list.tiles { for c in &row.kids { if let Child::El(e) = c { t.rows.borrow_mut().remove(&e.id); } } }
+        if let Some(t) = &self.list.tiles {
+            for c in &row.kids {
+                if let Child::El(e) = c {
+                    t.rows.borrow_mut().remove(&e.id);
+                }
+            }
+        }
         row.end();
         self.moved = true;
     }
     /// Takes up new items, if there are any.
-    fn turn(&mut self) -> bool { let Some(moves) = self.items.next() else { return false }; self.follow(moves); release(); true }
+    fn turn(&mut self) -> bool {
+        let Some(moves) = self.items.next() else { return false };
+        self.follow(moves);
+        release();
+        true
+    }
     /// Builds a row of a grid if need be. True if it's not as tall as it was taken to be.
     fn tile(&mut self, i: usize, across: &Across) -> bool {
         self.build(i);
-        if across.ys.is_some() || self.list.known.is_some() { return false }
-        let Some(h) = self.kept[&i].kids.iter().find_map(|c| if let Child::El(e) = c { e.in_flow().then(|| e.nat_h()) } else { None }) else { return false };
+        if across.ys.is_some() || self.list.known.is_some() {
+            return false;
+        }
+        let Some(h) = self.kept[&i].kids.iter().find_map(|c| {
+            if let Child::El(e) = c {
+                e.in_flow().then(|| e.nat_h())
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
         let sizes = &mut *self.list.sizes.borrow_mut();
-        let was = if sizes.all[i].is_nan() { self.guess } else { sizes.all[i] };
+        let was = if sizes.all[i].is_nan() {
+            self.guess
+        } else {
+            sizes.all[i]
+        };
         sizes.set(i, h);
         (h - was).abs() > 0.01
     }
     /// Where all rows of a grid are, with those that aren't built as they were or probably are.
     fn place_down(&self, across: &Across) -> Rc<Down> {
-        if let Some(d) = &across.ys { return d.clone() }
-        let (unit, asked, known, sizes) = (Window::unit(), Cell::new(false), self.list.known.map(Signal::it), self.list.sizes.borrow());
-        let kids: Vec<_> = (0..self.n).map(|i| {
-            let el = self.kept.get(&i).and_then(|k| k.kids.iter().find_map(|c| if let Child::El(e) = c { e.in_flow().then_some(e) } else { None }));
-            if let Some(e) = el { return Kid::new(e, Axis::Y) }
-            let h = match known.as_deref() { Some(k) => (k.before(i + 1, 0.0) - k.before(i, 0.0)) as f32, None if sizes.all[i].is_nan() => self.guess, None => sizes.all[i] };
-            Kid::far(Axis::Y, across.xs[i].size / unit, h / unit, &asked)
-        }).collect();
-        Down::new(across.by.place(&To { axis: Axis::Y, room: Room::Most, width: across.w, gap: across.gap, kids: &kids }), self.n)
+        if let Some(d) = &across.ys {
+            return d.clone();
+        }
+        let (unit, asked, known, sizes) = (
+            Window::unit(),
+            Cell::new(false),
+            self.list.known.map(Signal::it),
+            self.list.sizes.borrow(),
+        );
+        let kids: Vec<_> = (0..self.n)
+            .map(|i| {
+                let el = self.kept.get(&i).and_then(|k| {
+                    k.kids.iter().find_map(|c| {
+                        if let Child::El(e) = c {
+                            e.in_flow().then_some(e)
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some(e) = el {
+                    return Kid::new(e, Axis::Y);
+                }
+                let h = match known.as_deref() {
+                    Some(k) => (k.before(i + 1, 0.0) - k.before(i, 0.0)) as f32,
+                    None if sizes.all[i].is_nan() => self.guess,
+                    None => sizes.all[i],
+                };
+                Kid::far(Axis::Y, across.xs[i].size / unit, h / unit, &asked)
+            })
+            .collect();
+        Down::new(
+            across.by.place(&To {
+                axis: Axis::Y,
+                room: Room::Most,
+                width: across.w,
+                gap: across.gap,
+                kids: &kids,
+            }),
+            self.n,
+        )
     }
     /// The rows of a grid that are near the view. As each is built it may turn out taller or not, which moves others there or away.
     fn solve_tiles(&mut self, across: Rc<Across>, home: &Rc<El>, scroller: &Rc<El>, view: f64) {
@@ -472,33 +995,69 @@ impl Own {
         let (n, at, known) = (self.n, at.min(self.n - 1), self.list.known.map(Signal::it));
         let also = (*self.list.also.it()).clone();
         let was = self.down.take();
-        if self.list.sizes.borrow().count == 0 { for i in at..n.min(at + 8) { self.tile(i, &across); } }
+        if self.list.sizes.borrow().count == 0 {
+            for i in at..n.min(at + 8) {
+                self.tile(i, &across);
+            }
+        }
         // Another width is another height.
-        if was.as_ref().is_none_or(|w| w.0.w != across.w) || self.guess == 0.0 { self.guess = self.list.sizes.borrow().usual().max(1.0) as f32 }
+        if was.as_ref().is_none_or(|w| w.0.w != across.w) || self.guess == 0.0 {
+            self.guess = self.list.sizes.borrow().usual().max(1.0) as f32
+        }
         let mut stale = false;
         let had: Vec<usize> = self.kept.keys().copied().chain(also.start..also.end.min(n)).collect();
-        for i in had { stale |= self.tile(i, &across) }
-        let same = |w: &Placed| Rc::ptr_eq(&w.0, &across) && match (&w.1, &known) { (Some(a), Some(b)) => Rc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() };
-        let mut down = was.filter(|w| !stale && same(w)).map_or_else(|| self.place_down(&across), |w| w.2);
+        for i in had {
+            stale |= self.tile(i, &across)
+        }
+        let same = |w: &Placed| {
+            Rc::ptr_eq(&w.0, &across)
+                && match (&w.1, &known) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                }
+        };
+        let mut down = was
+            .filter(|w| !stale && same(w))
+            .map_or_else(|| self.place_down(&across), |w| w.2);
         let (more, keep) = spare(view, scroller.scrolls(Axis::X));
-        let near = |d: &Down, i: usize, by: f64| { let (c, top) = (d.cells[i], d.cells[at].at as f64 + past); (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by };
+        let near = |d: &Down, i: usize, by: f64| {
+            let (c, top) = (d.cells[i], d.cells[at].at as f64 + past);
+            (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by
+        };
         loop {
-            let new: Vec<usize> = (0..n).filter(|i| !self.kept.contains_key(i) && near(&down, *i, more)).collect();
-            if !new.into_iter().fold(false, |stale, i| self.tile(i, &across) | stale) { break }
+            let new: Vec<usize> = (0..n)
+                .filter(|i| !self.kept.contains_key(i) && near(&down, *i, more))
+                .collect();
+            if !new.into_iter().fold(false, |stale, i| self.tile(i, &across) | stale) {
+                break;
+            }
             down = self.place_down(&across);
         }
         let mut held = None;
-        for i in self.kept.keys().copied().collect::<Vec<_>>() { if !near(&down, i, keep) && !also.contains(&i) && self.can_go(i, home, &mut held) { self.drop(i) } }
+        for i in self.kept.keys().copied().collect::<Vec<_>>() {
+            if !near(&down, i, keep) && !also.contains(&i) && self.can_go(i, home, &mut held) {
+                self.drop(i)
+            }
+        }
         self.down = Some((across, known, down));
     }
     fn can_go(&self, i: usize, home: &Rc<El>, held: &mut Option<Vec<Rc<El>>>) -> bool {
         let row = &self.kept[&i];
-        ((self.forget)() || !row.scope.touched()) && !held.get_or_insert_with(|| holding(home)).iter().any(|e| row.kids.iter().any(|c| { let mut els = Vec::new(); c.flatten(&mut els, &mut Vec::new()); els.iter().any(|x| Rc::ptr_eq(x, e)) }))
+        ((self.forget)() || !row.scope.touched())
+            && !held.get_or_insert_with(|| holding(home)).iter().any(|e| {
+                row.kids.iter().any(|c| {
+                    let mut els = Vec::new();
+                    c.flatten(&mut els, &mut Vec::new());
+                    els.iter().any(|x| Rc::ptr_eq(x, e))
+                })
+            })
     }
     /// Builds a row if need be, and says what it takes up with the gap that follows.
     fn size(&mut self, i: usize, gap: f64) -> f64 {
         self.build(i);
-        if self.list.known.is_some() { return self.list.before(i + 1) - self.list.before(i) }
+        if self.list.known.is_some() {
+            return self.list.before(i + 1) - self.list.before(i);
+        }
         let (mut els, mut skips) = (Vec::new(), Vec::new());
         self.kept[&i].kids.iter().for_each(|c| c.flatten(&mut els, &mut skips));
         let each = els.iter().filter(|e| e.in_flow()).map(|e| if self.list.axis == Axis::X { e.max_w() } else { e.nat_h() } as f64 + gap);
@@ -512,16 +1071,38 @@ impl Own {
         let Moves { new, head, tail, to } = moves;
         let old = core::mem::replace(&mut self.n, new);
         let was = head..old - tail;
-        if new != old || new > head + tail + to.len() { self.list.fresh.set(writes()) }
-        let shift = |i: usize| if i < head { Some(i) } else if i >= was.end { Some(i + new - old) } else { to.get(&i).copied() };
+        if new != old || new > head + tail + to.len() {
+            self.list.fresh.set(writes())
+        }
+        let shift = |i: usize| {
+            if i < head {
+                Some(i)
+            } else if i >= was.end {
+                Some(i + new - old)
+            } else {
+                to.get(&i).copied()
+            }
+        };
         // A row that's gone leaves its place to the next that isn't, which stays where it was.
         let gap = self.list.home.upgrade().map_or(0.0, |h| h.gap() as f64);
         if let Some(s) = scroll::around(&self.list.home, self.list.axis) {
             let cells = self.down.as_ref().map(|d| &d.2.cells);
-            let before = |i: usize| if let Some(c) = cells { c[i].at as f64 } else { self.known.as_ref().map_or_else(|| self.list.sizes.borrow().before(i), |k| k.before(i, gap)) };
+            let before = |i: usize| {
+                if let Some(c) = cells {
+                    c[i].at as f64
+                } else {
+                    self.known
+                        .as_ref()
+                        .map_or_else(|| self.list.sizes.borrow().before(i), |k| k.before(i, gap))
+                }
+            };
             scroll::repin(&s, &self.list, |i| {
-                let next = (i..old).find_map(|j| Some((j, shift(j)?))).or_else(|| (0..i).rev().find_map(|j| Some((j, shift(j)?))));
-                next.map_or((0, 0.0), |(j, to)| (to, if j == i { 0.0 } else { before(j) - before(i) }))
+                let next = (i..old)
+                    .find_map(|j| Some((j, shift(j)?)))
+                    .or_else(|| (0..i).rev().find_map(|j| Some((j, shift(j)?))));
+                next.map_or((0, 0.0), |(j, to)| {
+                    (to, if j == i { 0.0 } else { before(j) - before(i) })
+                })
             })
         }
         (self.middle, self.stayed) = (head..new - tail, to.values().copied().collect());
@@ -529,16 +1110,34 @@ impl Own {
         if self.list.known.is_none() {
             let sizes = &mut *self.list.sizes.borrow_mut();
             let mut middle = alloc::vec![f32::NAN; new - tail - head];
-            for (from, i) in &to { middle[i - head] = sizes.all[*from] }
+            for (from, i) in &to {
+                middle[i - head] = sizes.all[*from]
+            }
             let mut all = core::mem::take(&mut sizes.all);
             all.splice(was.clone(), middle);
             *sizes = Sizes::new(all);
         }
         for (i, k) in core::mem::take(&mut self.kept) {
-            if let Some(i) = shift(i).filter(|i| self.items.keep(*i, &k)) { self.kept.insert(i, k); } else { k.end() }
+            if let Some(i) = shift(i).filter(|i| self.items.keep(*i, &k)) {
+                self.kept.insert(i, k);
+            } else {
+                k.end()
+            }
         }
         if let Some(t) = &self.list.tiles {
-            let els = |(i, k): (&usize, &Kept)| k.kids.iter().filter_map(|c| if let Child::El(e) = c { e.in_flow().then_some(e.id) } else { None }).map(|id| (id, *i)).collect::<Vec<_>>();
+            let els = |(i, k): (&usize, &Kept)| {
+                k.kids
+                    .iter()
+                    .filter_map(|c| {
+                        if let Child::El(e) = c {
+                            e.in_flow().then_some(e.id)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|id| (id, *i))
+                    .collect::<Vec<_>>()
+            };
             *t.rows.borrow_mut() = self.kept.iter().flat_map(els).collect();
         }
         self.down = None;
@@ -551,43 +1150,116 @@ impl Own {
         let n = self.n;
         let home = self.list.home.upgrade()?;
         let (a, gap) = (self.list.axis, home.gap() as f64);
-        if let Some(s) = scroll::around(&self.list.home, a) { scroll::enlist(&s, &self.list) }
-        let window = self.list.window().map(|s| (s.view(a) as f64, s)).filter(|w| w.0.is_finite());
-        if n > 0 && let Some(across) = across && let Some(s) = self.list.window() { self.solve_tiles(across, &home, &s, s.view(a) as f64) }
-        else if self.list.tiles.is_some() { self.down = None; for i in 0..n { self.build(i) } }
-        else if n > 0 && let Some((view, scroller)) = window {
+        if let Some(s) = scroll::around(&self.list.home, a) {
+            scroll::enlist(&s, &self.list)
+        }
+        let window = self
+            .list
+            .window()
+            .map(|s| (s.view(a) as f64, s))
+            .filter(|w| w.0.is_finite());
+        if n > 0
+            && let Some(across) = across
+            && let Some(s) = self.list.window()
+        {
+            self.solve_tiles(across, &home, &s, s.view(a) as f64)
+        } else if self.list.tiles.is_some() {
+            self.down = None;
+            for i in 0..n {
+                self.build(i)
+            }
+        } else if n > 0
+            && let Some((view, scroller)) = window
+        {
             let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or((0, 0.0));
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
             let (more, keep) = spare(view, scroller.scrolls(a.other()));
             // What's far off goes first, so that there are never the old rows and the new ones at once.
-            let far = |list: &Rows, i: usize| { let zero = list.before(at) + past; list.before(i + 1) - zero < -keep || list.before(i) - zero > view + keep };
+            let far = |list: &Rows, i: usize| {
+                let zero = list.before(at) + past;
+                list.before(i + 1) - zero < -keep || list.before(i) - zero > view + keep
+            };
             let mut held = None;
-            for i in self.kept.keys().copied().collect::<Vec<_>>() { if i != at && far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } }
-            while to < n && (y < view + more || to == at) { y += self.size(to, gap); to += 1 }
+            for i in self.kept.keys().copied().collect::<Vec<_>>() {
+                if i != at && far(&self.list, i) && self.can_go(i, &home, &mut held) {
+                    self.drop(i)
+                }
+            }
+            while to < n && (y < view + more || to == at) {
+                y += self.size(to, gap);
+                to += 1
+            }
             y = -past;
-            while from > 0 && y > -more { from -= 1; y -= self.size(from, gap) }
+            while from > 0 && y > -more {
+                from -= 1;
+                y -= self.size(from, gap)
+            }
             let also = (*self.list.also.it()).clone();
-            for i in also.start..also.end.min(n) { self.size(i, gap); }
-            let others: Vec<usize> = self.kept.keys().copied().filter(|i| !(from..to).contains(i) && !also.contains(i)).collect();
-            for i in others { if far(&self.list, i) && self.can_go(i, &home, &mut held) { self.drop(i) } else { self.size(i, gap); } }
-        } else { for i in 0..n { self.build(i) } }
+            for i in also.start..also.end.min(n) {
+                self.size(i, gap);
+            }
+            let others: Vec<usize> = self
+                .kept
+                .keys()
+                .copied()
+                .filter(|i| !(from..to).contains(i) && !also.contains(i))
+                .collect();
+            for i in others {
+                if far(&self.list, i) && self.can_go(i, &home, &mut held) {
+                    self.drop(i)
+                } else {
+                    self.size(i, gap);
+                }
+            }
+        } else {
+            for i in 0..n {
+                self.build(i)
+            }
+        }
 
         let mut gaps = Vec::with_capacity(self.kept.len() + 1);
         let mut next = 0;
         (self.middle, self.stayed) = (0..0, BTreeSet::new());
         let down = self.down.as_ref().map(|d| d.2.clone());
-        let between = |from: usize, to: usize| if from == to || self.list.tiles.is_some() { 0.0 } else { self.list.before(to) - self.list.before(from) };
-        for i in self.kept.keys() { gaps.push(between(next, *i)); next = i + 1 }
+        let between = |from: usize, to: usize| {
+            if from == to || self.list.tiles.is_some() {
+                0.0
+            } else {
+                self.list.before(to) - self.list.before(from)
+            }
+        };
+        for i in self.kept.keys() {
+            gaps.push(between(next, *i));
+            next = i + 1
+        }
         gaps.push(between(next, n));
-        if !core::mem::take(&mut self.moved) && was.is_some_and(|w| w.gaps == gaps && match (&w.down, &down) { (Some(a), Some(b)) => Rc::ptr_eq(a, b), (a, b) => a.is_none() && b.is_none() }) { return None }
-        Some(Built { n, rows: self.kept.iter().map(|(i, k)| (*i, k.kids.clone())).collect(), gaps, down })
+        if !core::mem::take(&mut self.moved)
+            && was.is_some_and(|w| {
+                w.gaps == gaps
+                    && match (&w.down, &down) {
+                        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    }
+            })
+        {
+            return None;
+        }
+        Some(Built {
+            n,
+            rows: self.kept.iter().map(|(i, k)| (*i, k.kids.clone())).collect(),
+            gaps,
+            down,
+        })
     }
 }
 
 /// The children of `home` that have the focus, a finger or the pointer somewhere in them.
 fn holding(home: &Rc<El>) -> Vec<Rc<El>> {
-    let up = |e: &Rc<El>| core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).find(|e| e.parent.upgrade().is_some_and(|p| Rc::ptr_eq(&p, home)));
+    let up = |e: &Rc<El>| {
+        core::iter::successors(Some(e.clone()), |e| e.parent.upgrade())
+            .find(|e| e.parent.upgrade().is_some_and(|p| Rc::ptr_eq(&p, home)))
+    };
     clocks().held.borrow().iter().filter_map(up).collect()
 }
 
@@ -601,7 +1273,11 @@ mod tests {
             let new: Vec<usize> = (0..n + 3).map(|i| i * 104_729 % 307).collect();
             let got = matching(0..n, 0..n + 3, &|a, b| old[a].cmp(&old[b]), &|a, b| old[a].cmp(&new[b]));
             let mut want = BTreeMap::new();
-            for (i, k) in new.iter().enumerate() { if let Some(at) = old.iter().position(|o| o == k) { want.entry(at).or_insert(i); } }
+            for (i, k) in new.iter().enumerate() {
+                if let Some(at) = old.iter().position(|o| o == k) {
+                    want.entry(at).or_insert(i);
+                }
+            }
             assert_eq!(got, want, "{n}");
         }
     }

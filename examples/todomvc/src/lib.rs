@@ -5,14 +5,27 @@ use alloc::{format, string::String, vec::Vec};
 use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Todo { pub title: Str, pub done: bool }
+pub struct Todo {
+    pub title: Str,
+    pub done: bool,
+}
 
 fn load() -> List<Todo> {
     let saved = storage::load("todos").unwrap_or_default();
-    saved.lines().filter_map(|l| l.split_at_checked(1)).map(|(done, title)| Todo { title: title.into(), done: done == "x" }).collect()
+    saved
+        .lines()
+        .filter_map(|l| l.split_at_checked(1))
+        .map(|(done, title)| Todo {
+            title: title.into(),
+            done: done == "x",
+        })
+        .collect()
 }
 fn save(todos: &[Todo]) {
-    let lines: Vec<String> = todos.iter().map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title)).collect();
+    let lines: Vec<String> = todos
+        .iter()
+        .map(|t| format!("{}{}", if t.done { 'x' } else { '-' }, t.title))
+        .collect();
     storage::save("todos", lines.join("\n"))
 }
 
@@ -31,7 +44,9 @@ ui! {
         <page>
             <text role=heading style=display color=primary place=center>"todos"</>
             <Card todos window />
-            <text style=caption color=on_surface_faint place=center>"Double-" {if window.touch { "tap" } else { "click" }} " a todo to edit it"</>
+            <text style=caption color=on_surface_faint place=center>
+                "Double-" {if window.touch { "tap" } else { "click" }} " a todo to edit it"
+            </>
         </>
 
     Card(todos: List<Todo>, window: Window) =
@@ -48,7 +63,9 @@ ui! {
             }
             if visible.is_empty() && !todos.is_empty() {
                 <divider />
-                <text py=8 place=center color=on_surface_faint>{if active { "Nothing left to do" } else { "Nothing completed yet" }}</>
+                <text py=8 place=center color=on_surface_faint>
+                    {if active { "Nothing left to do" } else { "Nothing completed yet" }}
+                </>
             }
             if !todos.is_empty() {
                 <divider />
@@ -61,7 +78,10 @@ ui! {
         focused := true
         add := || {
             if !draft.trim().is_empty() {
-                todos.push(Todo { title: draft.trim().into(), done: false });
+                todos.push(Todo {
+                    title: draft.trim().into(),
+                    done: false,
+                });
                 draft = ""
             }
         }
@@ -72,15 +92,30 @@ ui! {
             } else {
                 <ToggleAll todos left />
             }
-            <input value={draft} placeholder="What needs to be done?" style=title weight=regular w=fill py=2.5
-                focus={focused} onEnter={add} />
+            <input
+                value={draft}
+                placeholder="What needs to be done?"
+                style=title
+                weight=regular
+                w=fill
+                py=2.5
+                focus={focused}
+                onEnter={add}
+            />
         </>
 
     ToggleAll(todos: List<Todo>, left: usize) =
         pal := ctx(Palette)
         all_done := left == 0
-        <IconBtn path={CHECK_ALL} label="Mark all as complete" ink={if all_done { pal.primary } else { pal.on_surface_faint }}
-            onClick={|| { let done = !all_done; todos.each(|t| t.done = done) }} />
+        <IconBtn
+            path={CHECK_ALL}
+            label="Mark all as complete"
+            ink={if all_done { pal.primary } else { pal.on_surface_faint }}
+            onClick={|| {
+                let done = !all_done;
+                todos.each(|t| t.done = done)
+            }}
+        />
 
     Row(t: Todo, on_remove: On) =
         pal := ctx(Palette)
@@ -91,17 +126,41 @@ ui! {
         commit := || {
             if editing {
                 editing = false;
-                if draft.trim().is_empty() { on_remove() } else { t.title = draft.trim().into() }
+                if draft.trim().is_empty() {
+                    on_remove()
+                } else {
+                    t.title = draft.trim().into()
+                }
             }
         }
 
         <h role=listitem px=3 py=2 gap=2 bg={if hovered { pal.surface_low } else { pal.surface }} hover={hovered}>
             <Check value={t.done} label={t.title} />
             if editing {
-                <input value={draft} label="Edit todo" w=fill py=2 px=3 r=md bg=surface border=0.5 border_color=primary
-                    focus={editing} onEnter={commit} onBlur={commit} onEscape={|| editing = false} />
+                <input
+                    value={draft}
+                    label="Edit todo"
+                    w=fill
+                    py=2
+                    px=3
+                    r=md
+                    bg=surface
+                    border=0.5
+                    border_color=primary
+                    focus={editing}
+                    onEnter={commit}
+                    onBlur={commit}
+                    onEscape={|| editing = false}
+                />
             } else {
-                <v w=fill py=2 onDoubleClick={|| { draft = t.title; editing = true }}>
+                <v
+                    w=fill
+                    py=2
+                    onDoubleClick={|| {
+                        draft = t.title;
+                        editing = true
+                    }}
+                >
                     <text strike={gone} color={pal.on_surface.mix(pal.on_surface_faint, gone)}>{t.title}</>
                 </>
             }
@@ -120,10 +179,14 @@ ui! {
         <v px=4 py=3 gap=3>
             <h justify=between gap=2>
                 // Equal fills either side keep the filters in the middle.
-                <text w=fill style=label weight=regular color=on_surface_dim>{if roomy { "{left} {noun} left" } else { "{left} left" }}</>
+                <text w=fill style=label weight=regular color=on_surface_dim>
+                    {if roomy { "{left} {noun} left" } else { "{left} left" }}
+                </>
                 if roomy { <Filters window /> }
                 <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
-                    <btn look=plain disabled={!any_done} onClick={clear}>{if roomy { "Clear completed" } else { "Clear done" }}</>
+                    <btn look=plain disabled={!any_done} onClick={clear}>
+                        {if roomy { "Clear completed" } else { "Clear done" }}
+                    </>
                 </>
             </>
             if !roomy { <v place=center><Filters window /></> }

@@ -1,28 +1,76 @@
 //! Elements and how they get built. Structure is lazy too: branches and loops are nodes in the graph.
-use crate::{Str, grid::{Layout, Tracks}, image::{Fit, Src}, morph::{Acts, Flight, Is, Pose, Way}, animate::Motion, layout::{Axis, Kids, Skip, Slots}, reactive::*, slow::Slow, rows::Rows, scroll::Scroller, paint::{Inks, Marks}, text::Wrap, theme::{Color, Paint, TextStyle}, window::Window};
-use alloc::{boxed::Box, rc::{Rc, Weak}, vec::Vec};
+use crate::{
+    Str,
+    animate::Motion,
+    grid::{Layout, Tracks},
+    image::{Fit, Src},
+    layout::{Axis, Kids, Skip, Slots},
+    morph::{Acts, Flight, Is, Pose, Way},
+    paint::{Inks, Marks},
+    reactive::*,
+    rows::Rows,
+    scroll::Scroller,
+    slow::Slow,
+    text::Wrap,
+    theme::{Color, Paint, TextStyle},
+    window::Window,
+};
+use alloc::{
+    boxed::Box,
+    rc::{Rc, Weak},
+    vec::Vec,
+};
 use core::cell::{Cell, OnceCell, RefCell};
 
 /// A prop: fixed, or read from the graph whenever its element needs it.
 #[derive(Clone)]
-pub enum Val<T: 'static> { Is(T), Of(Rc<dyn Fn() -> T>) }
+pub enum Val<T: 'static> {
+    Is(T),
+    Of(Rc<dyn Fn() -> T>),
+}
 
 impl<T: Clone> Val<T> {
-    pub fn of(f: impl Fn() -> T + 'static) -> Self { Val::Of(Rc::new(f)) }
-    pub fn get(&self) -> T { match self { Val::Is(v) => v.clone(), Val::Of(f) => f() } }
+    pub fn of(f: impl Fn() -> T + 'static) -> Self {
+        Val::Of(Rc::new(f))
+    }
+    pub fn get(&self) -> T {
+        match self {
+            Val::Is(v) => v.clone(),
+            Val::Of(f) => f(),
+        }
+    }
 }
 
 /// A length. Bare numbers are units of a quarter rem.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Len { #[default] Fit, U(f32), Pct(f32), Fill(f32), Hairline }
-impl From<Num> for Len { fn from(v: Num) -> Self { Len::U(v.0) } }
+pub enum Len {
+    #[default]
+    Fit,
+    U(f32),
+    Pct(f32),
+    Fill(f32),
+    Hairline,
+}
+impl From<Num> for Len {
+    fn from(v: Num) -> Self {
+        Len::U(v.0)
+    }
+}
 
 /// A plain number, written as an integer or a float.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub struct Num(pub f32);
-impl core::fmt::Display for Num { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.fmt(f) } }
+impl core::fmt::Display for Num {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 /// A bare prop: all the way.
-impl From<bool> for Num { fn from(v: bool) -> Self { Num(v as u8 as f32) } }
+impl From<bool> for Num {
+    fn from(v: bool) -> Self {
+        Num(v as u8 as f32)
+    }
+}
 macro_rules! numbers {
     ($($t:ident)*) => { $(
         impl From<$t> for Len { fn from(v: $t) -> Self { Len::U(v as f32) } }
@@ -42,51 +90,160 @@ macro_rules! arithmetic {
 }
 numbers! { f32 f64 i32 u32 usize }
 left! { f64 i32: (Add add, Sub sub, Mul mul, Div div, Rem rem) }
-impl core::iter::Sum for Num { fn sum<I: Iterator<Item = Num>>(all: I) -> Num { Num(all.map(|n| n.0).sum()) } }
-impl Num {
-    pub fn max(self, o: impl Into<Num>) -> Num { Num(self.0.max(o.into().0)) }
-    pub fn min(self, o: impl Into<Num>) -> Num { Num(self.0.min(o.into().0)) }
-    pub fn clamp(self, from: impl Into<Num>, to: impl Into<Num>) -> Num { self.max(from).min(to) }
-    pub fn abs(self) -> Num { Num(self.0.abs()) }
+impl core::iter::Sum for Num {
+    fn sum<I: Iterator<Item = Num>>(all: I) -> Num {
+        Num(all.map(|n| n.0).sum())
+    }
 }
-impl From<Num> for f32 { fn from(n: Num) -> f32 { n.0 } }
-impl core::ops::Neg for Num { type Output = Num; fn neg(self) -> Num { Num(-self.0) } }
+impl Num {
+    pub fn max(self, o: impl Into<Num>) -> Num {
+        Num(self.0.max(o.into().0))
+    }
+    pub fn min(self, o: impl Into<Num>) -> Num {
+        Num(self.0.min(o.into().0))
+    }
+    pub fn clamp(self, from: impl Into<Num>, to: impl Into<Num>) -> Num {
+        self.max(from).min(to)
+    }
+    pub fn abs(self) -> Num {
+        Num(self.0.abs())
+    }
+}
+impl From<Num> for f32 {
+    fn from(n: Num) -> f32 {
+        n.0
+    }
+}
+impl core::ops::Neg for Num {
+    type Output = Num;
+    fn neg(self) -> Num {
+        Num(-self.0)
+    }
+}
 arithmetic! { Add add + AddAssign add_assign, Sub sub - SubAssign sub_assign, Mul mul * MulAssign mul_assign, Div div / DivAssign div_assign, Rem rem % RemAssign rem_assign }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Align { Start, Center, End, Stretch, Between }
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Stretch,
+    Between,
+}
 /// Where something that takes up no room lies in what it's in: from left to right, and from top to bottom.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Pin { pub x: Align, pub y: Align }
-impl Pin { pub(crate) fn on(self, a: Axis) -> Align { if a == Axis::X { self.x } else { self.y } } }
-impl From<Align> for Pin { fn from(a: Align) -> Self { Pin { x: a, y: a } } }
-impl From<(Align, Align)> for Pin { fn from((x, y): (Align, Align)) -> Self { Pin { x, y } } }
+pub struct Pin {
+    pub x: Align,
+    pub y: Align,
+}
+impl Pin {
+    pub(crate) fn on(self, a: Axis) -> Align {
+        if a == Axis::X { self.x } else { self.y }
+    }
+}
+impl From<Align> for Pin {
+    fn from(a: Align) -> Self {
+        Pin { x: a, y: a }
+    }
+}
+impl From<(Align, Align)> for Pin {
+    fn from((x, y): (Align, Align)) -> Self {
+        Pin { x, y }
+    }
+}
 /// Whether what's inside can move: the way the container grows, one way, or any.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scroll { Off, Along, Only(Axis), Both }
-impl From<Axis> for Scroll { fn from(a: Axis) -> Self { Scroll::Only(a) } }
-impl From<bool> for Scroll { fn from(on: bool) -> Self { if on { Scroll::Along } else { Scroll::Off } } }
+pub enum Scroll {
+    Off,
+    Along,
+    Only(Axis),
+    Both,
+}
+impl From<Axis> for Scroll {
+    fn from(a: Axis) -> Self {
+        Scroll::Only(a)
+    }
+}
+impl From<bool> for Scroll {
+    fn from(on: bool) -> Self {
+        if on { Scroll::Along } else { Scroll::Off }
+    }
+}
 /// Which side of the edge a stroke sits on.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Edge { Inside, Center, Outside }
-#[derive(Clone, Copy, PartialEq, Debug)]
-#[non_exhaustive]
-pub enum Role { None, Text, Button, Checkbox, Radio, Switch, Slider, TextField, Heading, List, ListItem, Image, Tab, Menu, MenuItem, Dialog, Tooltip, Progress, Link, /** Says itself when it appears or changes. */ Status }
-impl Role {
-    /// Speaks for everything inside.
-    pub(crate) fn is_whole(self) -> bool { !matches!(self, Role::None | Role::TextField | Role::List | Role::ListItem | Role::Menu | Role::Dialog) }
+pub enum Edge {
+    Inside,
+    Center,
+    Outside,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cursor { Default, Pointer, Text, /** For something between two columns that moves sideways. */ Columns }
+#[non_exhaustive]
+pub enum Role {
+    None,
+    Text,
+    Button,
+    Checkbox,
+    Radio,
+    Switch,
+    Slider,
+    TextField,
+    Heading,
+    List,
+    ListItem,
+    Image,
+    Tab,
+    Menu,
+    MenuItem,
+    Dialog,
+    Tooltip,
+    Progress,
+    Link,
+    /** Says itself when it appears or changes. */
+    Status,
+}
+impl Role {
+    /// Speaks for everything inside.
+    pub(crate) fn is_whole(self) -> bool {
+        !matches!(
+            self,
+            Role::None | Role::TextField | Role::List | Role::ListItem | Role::Menu | Role::Dialog
+        )
+    }
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+    /** For something between two columns that moves sideways. */
+    Columns,
+}
 
 /// Which side of its container a `<layer>` opens on. It goes to the other if there's no room.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Side { Above, Below, Before, After }
+pub enum Side {
+    Above,
+    Below,
+    Before,
+    After,
+}
 
 /// How far along something is: `range={(value, 0, 100)}`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Range { pub at: f32, pub from: f32, pub to: f32 }
-impl<A: Into<Num>, B: Into<Num>, C: Into<Num>> From<(A, B, C)> for Range { fn from((at, from, to): (A, B, C)) -> Self { Range { at: at.into().0, from: from.into().0, to: to.into().0 } } }
+pub struct Range {
+    pub at: f32,
+    pub from: f32,
+    pub to: f32,
+}
+impl<A: Into<Num>, B: Into<Num>, C: Into<Num>> From<(A, B, C)> for Range {
+    fn from((at, from, to): (A, B, C)) -> Self {
+        Range {
+            at: at.into().0,
+            from: from.into().0,
+            to: to.into().0,
+        }
+    }
+}
 
 /// A pointer dragging an element, in units. A mouse says so as soon as it's down. A finger waits until it's clear that
 /// it isn't scrolling, or until it lifts.
@@ -94,9 +251,15 @@ impl<A: Into<Num>, B: Into<Num>, C: Into<Num>> From<(A, B, C)> for Range { fn fr
 #[non_exhaustive]
 pub struct Drag {
     /// Where it is in the element, and how big that is.
-    pub x: Num, pub y: Num, pub w: Num, pub h: Num,
+    pub x: Num,
+    pub y: Num,
+    pub w: Num,
+    pub h: Num,
     /// How far it has come since it started moving, and how far it'd go in a second.
-    pub dx: Num, pub dy: Num, pub vx: Num, pub vy: Num,
+    pub dx: Num,
+    pub dy: Num,
+    pub vx: Num,
+    pub vy: Num,
     /// Whether it has moved at all. If not, it may be a click.
     pub moved: bool,
     /// Whether this is the last of it.
@@ -113,29 +276,57 @@ pub struct Drag {
 #[non_exhaustive]
 pub struct Pull {
     /// How far it has come since the last time, down or to the right, and how far it'd go in a second. In units.
-    pub by: Num, pub speed: Num,
+    pub by: Num,
+    pub speed: Num,
     /// How much further what's under the finger can scroll that way.
     pub room: Num,
     /// Whether the finger has lifted. Taking anything then keeps the list from gliding on.
     pub done: bool,
     pub(crate) taken: Rc<Cell<f32>>,
 }
-impl Pull { pub fn take(&self, by: impl Into<Num>) { self.taken.set(self.taken.get() + by.into().0) } }
+impl Pull {
+    pub fn take(&self, by: impl Into<Num>) {
+        self.taken.set(self.taken.get() + by.into().0)
+    }
+}
 
 /// Where in an element something happened, and how big that is, in units.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
-pub struct Spot { pub x: Num, pub y: Num, pub w: Num, pub h: Num, pub touch: bool }
+pub struct Spot {
+    pub x: Num,
+    pub y: Num,
+    pub w: Num,
+    pub h: Num,
+    pub touch: bool,
+}
 
 /// A key someone pressed, by its DOM name. It goes to what has focus and then to what's around that, until one takes it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct Key { pub key: Str, pub shift: bool, /** Ctrl, Alt or Cmd. */ pub word: bool, taken: Rc<Cell<bool>> }
+pub struct Key {
+    pub key: Str,
+    pub shift: bool,
+    /** Ctrl, Alt or Cmd. */
+    pub word: bool,
+    taken: Rc<Cell<bool>>,
+}
 impl Key {
-    pub(crate) fn new(key: &str, shift: bool, word: bool) -> Self { Key { key: key.into(), shift, word, taken: Rc::default() } }
+    pub(crate) fn new(key: &str, shift: bool, word: bool) -> Self {
+        Key {
+            key: key.into(),
+            shift,
+            word,
+            taken: Rc::default(),
+        }
+    }
     /// Keeps it from doing what it otherwise would.
-    pub fn take(&self) { self.taken.set(true) }
-    pub(crate) fn taken(&self) -> bool { self.taken.get() }
+    pub fn take(&self) {
+        self.taken.set(true)
+    }
+    pub(crate) fn taken(&self) -> bool {
+        self.taken.get()
+    }
 }
 
 /// Bare words in props: `w=fill`, `align=center`.
@@ -194,30 +385,55 @@ pub mod kw {
 
 /// A callback prop. Copy, like everything else a component touches.
 pub struct On<T: 'static = ()>(Signal<Rc<dyn Fn(T)>>);
-impl<T> Clone for On<T> { fn clone(&self) -> Self { *self } }
+impl<T> Clone for On<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 impl<T> Copy for On<T> {}
 impl<T> On<T> {
-    pub fn with(f: impl Fn(T) + 'static) -> Self { On(Signal::new(Rc::new(f))) }
-    pub fn call_with(self, v: impl Into<T>) { let (f, v) = (self.0.peek(), v.into()); self.0.at_home(|| batch(|| untrack(|| f(v)))) }
+    pub fn with(f: impl Fn(T) + 'static) -> Self {
+        On(Signal::new(Rc::new(f)))
+    }
+    pub fn call_with(self, v: impl Into<T>) {
+        let (f, v) = (self.0.peek(), v.into());
+        self.0.at_home(|| batch(|| untrack(|| f(v))))
+    }
 }
 impl On {
-    pub fn new(f: impl Fn() + 'static) -> Self { Self::with(move |()| f()) }
-    pub fn call(self) { self.call_with(()) }
+    pub fn new(f: impl Fn() + 'static) -> Self {
+        Self::with(move |()| f())
+    }
+    pub fn call(self) {
+        self.call_with(())
+    }
 }
 
 /// A piece of interface that hasn't been placed yet: children, slots, hook results.
 #[derive(Clone, Copy)]
 pub struct Ui(Signal<Rc<dyn Fn()>>);
-impl Ui { pub fn new(f: impl Fn() + 'static) -> Self { Ui(Signal::new(Rc::new(f))) } }
+impl Ui {
+    pub fn new(f: impl Fn() + 'static) -> Self {
+        Ui(Signal::new(Rc::new(f)))
+    }
+}
 
 /// What shows where something failed. It's told why, and how to try again.
 #[derive(Clone, Copy)]
 pub struct Failed(Signal<Rc<Broken>>);
 type Broken = dyn Fn(Signal<Str>, On);
 impl Failed {
-    pub fn new(f: impl Fn(Signal<Str>, On) + 'static) -> Self { Failed(Signal::new(Rc::new(f))) }
+    pub fn new(f: impl Fn(Signal<Str>, On) + 'static) -> Self {
+        Failed(Signal::new(Rc::new(f)))
+    }
     fn place(self, of: Weak<El>) {
-        let all = move || { let mut all = Vec::new(); if let Some(e) = of.upgrade() { e.failures(&mut all) } all };
+        let all = move || {
+            let mut all = Vec::new();
+            if let Some(e) = of.upgrade() {
+                e.failures(&mut all)
+            }
+            all
+        };
         let first = all.clone();
         let why = bind(move || first().first().and_then(|f| f.0.get()));
         (self.0.peek())(why, On::new(move || untrack(&all).into_iter().for_each(|f| f.1.call())))
@@ -225,7 +441,23 @@ impl Failed {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { V, H, Grid, /** A column drawn over everything else, in the window or next to its container. */ Layer, Text, Input, Icon, Img, Fill, Stroke, /** Covers its container, which then only shows where this does. */ Mask, /** Lies where part of a text is, so that can be pressed. */ Part }
+pub enum Kind {
+    V,
+    H,
+    Grid,
+    /** A column drawn over everything else, in the window or next to its container. */
+    Layer,
+    Text,
+    Input,
+    Icon,
+    Img,
+    Fill,
+    Stroke,
+    /** Covers its container, which then only shows where this does. */
+    Mask,
+    /** Lies where part of a text is, so that can be pressed. */
+    Part,
+}
 
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
@@ -249,11 +481,30 @@ macro_rules! props {
 }
 /// How far something is blurred: the same all over, or more at one end than the other. See `fade`.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub struct Blur { pub from: Len, pub to: Len, pub degrees: f32 }
-impl<T: Into<Len>> From<T> for Blur { fn from(v: T) -> Self { let v = v.into(); Blur { from: v, to: v, degrees: 0.0 } } }
+pub struct Blur {
+    pub from: Len,
+    pub to: Len,
+    pub degrees: f32,
+}
+impl<T: Into<Len>> From<T> for Blur {
+    fn from(v: T) -> Self {
+        let v = v.into();
+        Blur {
+            from: v,
+            to: v,
+            degrees: 0.0,
+        }
+    }
+}
 /// Blur that changes on the way: `backdropBlur={fade(180, 4, 0)}` is strongest at the top, and none at the bottom.
 /// Which way is as it is for `linear`.
-pub fn fade(degrees: impl Into<Num>, from: impl Into<Len>, to: impl Into<Len>) -> Blur { Blur { from: from.into(), to: to.into(), degrees: degrees.into().0 } }
+pub fn fade(degrees: impl Into<Num>, from: impl Into<Len>, to: impl Into<Len>) -> Blur {
+    Blur {
+        from: from.into(),
+        to: to.into(),
+        degrees: degrees.into().0,
+    }
+}
 #[derive(Default)]
 pub struct Props(Vec<Prop>);
 /// The props an element was given. Most have a handful out of dozens, so only those are stored.
@@ -261,7 +512,9 @@ pub struct Props(Vec<Prop>);
 pub struct Style(Box<[Prop]>, u128);
 impl Style {
     /// How far its corners are from round to square, as `squircle` says.
-    pub(crate) fn smooth(&self) -> f32 { self.squircle().map_or(0.0, |v| v.get().0.clamp(0.0, 1.0)) }
+    pub(crate) fn smooth(&self) -> f32 {
+        self.squircle().map_or(0.0, |v| v.get().0.clamp(0.0, 1.0))
+    }
 }
 props! { {
     w: Len, h: Len, min_w: Len, max_w: Len, min_h: Len, max_h: Len,
@@ -325,21 +578,45 @@ props! { {
     busy: Signal<bool>,
 } }
 
-pub enum Child { El(Rc<El>), Slot(Signal<Rc<Vec<Child>>>), Rows(Rc<Rows>), /** Something that still waits for an async value. */ Late, /** Why one didn't come, once it hasn't, and how to try again. */ Fails(Signal<Option<Str>>, On) }
+pub enum Child {
+    El(Rc<El>),
+    Slot(Signal<Rc<Vec<Child>>>),
+    Rows(Rc<Rows>),
+    /** Something that still waits for an async value. */
+    Late,
+    /** Why one didn't come, once it hasn't, and how to try again. */
+    Fails(Signal<Option<Str>>, On),
+}
 impl Clone for Child {
-    fn clone(&self) -> Self { match self { Child::El(e) => Child::El(e.clone()), Child::Slot(s) => Child::Slot(*s), Child::Rows(r) => Child::Rows(r.clone()), Child::Late => Child::Late, Child::Fails(why, retry) => Child::Fails(*why, *retry) } }
+    fn clone(&self) -> Self {
+        match self {
+            Child::El(e) => Child::El(e.clone()),
+            Child::Slot(s) => Child::Slot(*s),
+            Child::Rows(r) => Child::Rows(r.clone()),
+            Child::Late => Child::Late,
+            Child::Fails(why, retry) => Child::Fails(*why, *retry),
+        }
+    }
 }
 
 impl Child {
     /// The elements this comes to, in order, and the rows between them that aren't built.
     pub(crate) fn flatten(&self, out: &mut Vec<Rc<El>>, skips: &mut Vec<Skip>) {
-        match self { Child::El(e) => out.push(e.clone()), Child::Slot(s) => s.it().iter().for_each(|c| c.flatten(out, skips)), Child::Rows(r) => r.flatten(out, skips), Child::Late | Child::Fails(..) => {} }
+        match self {
+            Child::El(e) => out.push(e.clone()),
+            Child::Slot(s) => s.it().iter().for_each(|c| c.flatten(out, skips)),
+            Child::Rows(r) => r.flatten(out, skips),
+            Child::Late | Child::Fails(..) => {}
+        }
     }
 }
 
 /// What's inside an element. Only branches and loops can change it.
 #[derive(Clone)]
-pub(crate) enum Content { Fixed(Kids), Live(Rc<[Child]>) }
+pub(crate) enum Content {
+    Fixed(Kids),
+    Live(Rc<[Child]>),
+}
 
 pub struct El {
     pub kind: Kind,
@@ -361,54 +638,119 @@ pub struct El {
     /// The same for `failed`.
     broken: OnceCell<Rc<El>>,
     /// How far measuring it is, if that may take more than one frame, and why it's `busy`.
-    pub(crate) slow: Option<Box<Slow>>, pub(crate) why: Cell<u8>, /** When it was last measured that way, and how far. */ pub(crate) turn: Cell<u32>, /** How many branches in it show what's out of date. */ pub(crate) held: Cell<u32>,
+    pub(crate) slow: Option<Box<Slow>>,
+    pub(crate) why: Cell<u8>,
+    /** When it was last measured that way, and how far. */
+    pub(crate) turn: Cell<u32>,
+    /** How many branches in it show what's out of date. */
+    pub(crate) held: Cell<u32>,
     pub(crate) settled: Cell<bool>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
     /// Whether it's a `<layer>`.
     pub(crate) layer: bool,
     /// Whether what it's in only shows where this does, and whether it has one of these in it.
-    pub(crate) mask: bool, pub(crate) masked: Cell<bool>,
+    pub(crate) mask: bool,
+    pub(crate) masked: Cell<bool>,
     /// Where it's scrolled to, if it can be.
     pub(crate) scroll: Option<Box<Scroller>>,
     /// What's going on with it, whether it has been seen, whether that was by coming into view, and whether it's put away.
-    pub(crate) acts: RefCell<Option<Box<Acts>>>, pub(crate) met: Cell<bool>, pub(crate) quiet: Cell<bool>, pub(crate) away: Cell<bool>,
+    pub(crate) acts: RefCell<Option<Box<Acts>>>,
+    pub(crate) met: Cell<bool>,
+    pub(crate) quiet: Cell<bool>,
+    pub(crate) away: Cell<bool>,
 }
 
 /// Where new elements go while a component builds.
 #[derive(Default)]
-struct Cursor_ { at: Place, out: Vec<Child>, next: u32 }
+struct Cursor_ {
+    at: Place,
+    out: Vec<Child>,
+    next: u32,
+}
 /// The container elements go in, and the size a `for` around them sets.
 #[derive(Default, Clone)]
-pub(crate) struct Place { pub parent: Weak<El>, pub set: Option<(Axis, Rc<dyn Fn() -> Len>)> }
+pub(crate) struct Place {
+    pub parent: Weak<El>,
+    pub set: Option<(Axis, Rc<dyn Fn() -> Len>)>,
+}
 local!(static CURSOR: RefCell<Cursor_> = RefCell::new(Cursor_::default()));
 
-pub(crate) fn place() -> Place { CURSOR.with(|k| k.borrow().at.clone()) }
-pub(crate) fn push(c: Child) { CURSOR.with(|k| k.borrow_mut().out.push(c)) }
+pub(crate) fn place() -> Place {
+    CURSOR.with(|k| k.borrow().at.clone())
+}
+pub(crate) fn push(c: Child) {
+    CURSOR.with(|k| k.borrow_mut().out.push(c))
+}
 
 pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
     // Whatever is being collected around this waits at the start of the same list.
-    let (saved, from) = CURSOR.with(|k| { let mut k = k.borrow_mut(); (core::mem::replace(&mut k.at, at), k.out.len()) });
+    let (saved, from) = CURSOR.with(|k| {
+        let mut k = k.borrow_mut();
+        (core::mem::replace(&mut k.at, at), k.out.len())
+    });
     untrack(f);
-    CURSOR.with(|k| { let mut k = k.borrow_mut(); k.at = saved; k.out.split_off(from) })
+    CURSOR.with(|k| {
+        let mut k = k.borrow_mut();
+        k.at = saved;
+        k.out.split_off(from)
+    })
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
-    let id = CURSOR.with(|k| { let mut k = k.borrow_mut(); k.next += 1; k.next });
+    let id = CURSOR.with(|k| {
+        let mut k = k.borrow_mut();
+        k.next += 1;
+        k.next
+    });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| Box::new(crate::input::Edit::new(style.selection())));
     let scroll = style.scroll().is_some().then(Box::default);
-    let slow = style.deferred().is_some_and(|g| untrack(|| g.get())).then(|| Box::new(Slow::new()));
+    let slow = style
+        .deferred()
+        .is_some_and(|g| untrack(|| g.get()))
+        .then(|| Box::new(Slow::new()));
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
     let kind = if layer || mask { Kind::V } else { kind };
-    if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
+    if mask && let Some(p) = parent.upgrade() {
+        p.masked.set(true)
+    }
     let el = Rc::new(El {
-        kind, id, style, parent, content: RefCell::default(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), held: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
+        kind,
+        id,
+        style,
+        parent,
+        content: RefCell::default(),
+        build: Cell::new(Some(kids)),
+        index: Cell::new(0),
+        scope,
+        slots: Slots::default(),
+        edit,
+        scroll,
+        cover: OnceCell::new(),
+        broken: OnceCell::new(),
+        slow,
+        why: Cell::new(0),
+        turn: Cell::new(0),
+        held: Cell::new(0),
+        settled: Cell::new(false),
+        covers: covers || mask,
+        layer,
+        mask,
+        masked: Cell::new(false),
+        acts: RefCell::default(),
+        met: Cell::new(false),
+        quiet: Cell::new(false),
+        away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
-        effect(move || if focus.get() { crate::input::request_focus(&el) });
+        effect(move || {
+            if focus.get() {
+                crate::input::request_focus(&el)
+            }
+        });
     }
     el
 }
@@ -416,18 +758,43 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
 impl El {
     pub(crate) fn content(self: &Rc<Self>) -> Content {
         if let Some(build) = self.build.take() {
-            let kids = collect(Place { parent: Rc::downgrade(self), set: None }, || self.scope.run(build));
-            let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
-            *self.content.borrow_mut() = Some(match fixed { Some(k) => Content::Fixed(Kids::new(k, Vec::new())), None => Content::Live(kids.into()) });
+            let kids = collect(
+                Place {
+                    parent: Rc::downgrade(self),
+                    set: None,
+                },
+                || self.scope.run(build),
+            );
+            let fixed = kids
+                .iter()
+                .map(|c| match c {
+                    Child::El(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            *self.content.borrow_mut() = Some(match fixed {
+                Some(k) => Content::Fixed(Kids::new(k, Vec::new())),
+                None => Content::Live(kids.into()),
+            });
         }
-        self.content.borrow().clone().expect("oi-ui: content read its own container while being built")
+        self.content
+            .borrow()
+            .clone()
+            .expect("oi-ui: content read its own container while being built")
     }
     /// Lets go of all that's in it, now that it's gone. The last frame may still point at some of it, which would keep the rest.
     pub(crate) fn empty(&self) {
         self.build.take();
-        match self.content.replace(Some(Content::Fixed(Kids::new(Vec::new(), Vec::new())))) {
+        match self
+            .content
+            .replace(Some(Content::Fixed(Kids::new(Vec::new(), Vec::new()))))
+        {
             Some(Content::Fixed(k)) => k.0.iter().for_each(|e| e.empty()),
-            Some(Content::Live(c)) => c.iter().for_each(|c| if let Child::El(e) = c { e.empty() }),
+            Some(Content::Live(c)) => c.iter().for_each(|c| {
+                if let Child::El(e) = c {
+                    e.empty()
+                }
+            }),
             None => {}
         }
     }
@@ -435,75 +802,170 @@ impl El {
 
 impl El {
     /// What it's in, as far as pointers, keys and scrolling go. A layer isn't in anything.
-    pub(crate) fn around(self: &Rc<Self>) -> Option<Rc<El>> { self.parent.upgrade().filter(|_| !self.layer) }
+    pub(crate) fn around(self: &Rc<Self>) -> Option<Rc<El>> {
+        self.parent.upgrade().filter(|_| !self.layer)
+    }
     /// The layer it's on, if it's on one.
-    pub(crate) fn top(self: &Rc<Self>) -> Option<Rc<El>> { core::iter::successors(Some(self.clone()), El::around).find(|e| e.layer) }
+    pub(crate) fn top(self: &Rc<Self>) -> Option<Rc<El>> {
+        core::iter::successors(Some(self.clone()), El::around).find(|e| e.layer)
+    }
     /// Whether something else, or nothing, shows instead of what's inside.
-    pub(crate) fn is_covered(self: &Rc<Self>) -> bool { (self.slow.is_some() || self.style.fallback().is_some() || self.style.failed().is_some()) && self.suspended() > 0.0 }
+    pub(crate) fn is_covered(self: &Rc<Self>) -> bool {
+        (self.slow.is_some() || self.style.fallback().is_some() || self.style.failed().is_some())
+            && self.suspended() > 0.0
+    }
     /// Whether that's because it's gone for now. What's only being measured keeps focus.
-    pub(crate) fn is_hidden(self: &Rc<Self>) -> bool { self.is_covered() && self.is_ready() }
+    pub(crate) fn is_hidden(self: &Rc<Self>) -> bool {
+        self.is_covered() && self.is_ready()
+    }
     /// The fallback, while it's what shows, or what says that something failed.
     pub(crate) fn cover(self: &Rc<Self>) -> Option<Rc<El>> {
-        if !self.is_covered() || self.keeps() { return None }
-        let (of, build): (_, Box<dyn FnOnce()>) = if self.suspended() > 1.0 { (&self.broken, { let (el, f) = (Rc::downgrade(self), self.style.failed()?); Box::new(move || f.place(el)) }) }
-            else { (&self.cover, { let f = self.style.fallback()?; Box::new(move || f.place()) }) };
-        Some(of.get_or_init(|| {
-            let props = Props::default().align(Val::Is(Align::Center)).justify(Val::Is(Align::Center));
-            self.scope.run(|| make(Kind::V, true, props, Rc::downgrade(self), build))
-        }).clone())
+        if !self.is_covered() || self.keeps() {
+            return None;
+        }
+        let (of, build): (_, Box<dyn FnOnce()>) = if self.suspended() > 1.0 {
+            (&self.broken, {
+                let (el, f) = (Rc::downgrade(self), self.style.failed()?);
+                Box::new(move || f.place(el))
+            })
+        } else {
+            (&self.cover, {
+                let f = self.style.fallback()?;
+                Box::new(move || f.place())
+            })
+        };
+        Some(
+            of.get_or_init(|| {
+                let props = Props::default()
+                    .align(Val::Is(Align::Center))
+                    .justify(Val::Is(Align::Center));
+                self.scope
+                    .run(|| make(Kind::V, true, props, Rc::downgrade(self), build))
+            })
+            .clone(),
+        )
     }
     /// What there is to see inside: the children, or what stands in for them.
-    pub(crate) fn shown(self: &Rc<Self>) -> Kids { if self.is_covered() { Kids(Rc::new(self.cover().into_iter().collect()), None) } else { self.children() } }
+    pub(crate) fn shown(self: &Rc<Self>) -> Kids {
+        if self.is_covered() {
+            Kids(Rc::new(self.cover().into_iter().collect()), None)
+        } else {
+            self.children()
+        }
+    }
 }
 
 /// Adds an element where the current component is building.
-pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) { add(kind, props, Box::new(kids)) }
+pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
+    add(kind, props, Box::new(kids))
+}
 /// Not generic, or there'd be a copy of it for every tag in an app.
 fn add(kind: Kind, mut props: Props, kids: Box<dyn FnOnce()>) {
     let Place { parent, set } = place();
     // Said last, so it goes ahead of what the element says itself.
     if let Some((a, len)) = set {
         let len = Val::Of(len);
-        props = if a == Axis::X { props.w(len.clone()).min_w(len.clone()).max_w(len) } else { props.h(len.clone()).min_h(len.clone()).max_h(len) }
+        props = if a == Axis::X {
+            props.w(len.clone()).min_w(len.clone()).max_w(len)
+        } else {
+            props.h(len.clone()).min_h(len.clone()).max_h(len)
+        }
     }
     push(Child::El(make(kind, false, props, parent, kids)));
 }
 
-pub trait Component { fn build(self); }
+pub trait Component {
+    fn build(self);
+}
 /// What type a component's prop has, by a hash of the prop's name, so that `look=soft` finds `Look::Soft`.
 #[doc(hidden)]
-pub trait Takes<const PROP: u64, T> { type Prop; }
+pub trait Takes<const PROP: u64, T> {
+    type Prop;
+}
 /// FNV-1a. `ui!` has the same.
-const fn hash(s: &str) -> u64 { let (s, mut i, mut h) = (s.as_bytes(), 0, 0xcbf29ce484222325u64); while i < s.len() { h = (h ^ s[i] as u64).wrapping_mul(0x100000001b3); i += 1 } h }
+const fn hash(s: &str) -> u64 {
+    let (s, mut i, mut h) = (s.as_bytes(), 0, 0xcbf29ce484222325u64);
+    while i < s.len() {
+        h = (h ^ s[i] as u64).wrapping_mul(0x100000001b3);
+        i += 1
+    }
+    h
+}
 /// Lets an app that has no use for the window leave it out. One that has it as a prop uses that instead.
-pub trait NoWindow: Sized { fn window(self, _: Signal<crate::prelude::Window>) -> Self { self } }
+pub trait NoWindow: Sized {
+    fn window(self, _: Signal<crate::prelude::Window>) -> Self {
+        self
+    }
+}
 impl<T: Component> NoWindow for T {}
-pub fn component(c: impl Component) { Scope::new().run(|| c.build()) }
+pub fn component(c: impl Component) {
+    Scope::new().run(|| c.build())
+}
 
 /// Part of a text, and how it differs from the rest.
-pub struct Span { pub text: Val<Str>, pub style: Style }
+pub struct Span {
+    pub text: Val<Str>,
+    pub style: Style,
+}
 pub type Spans = Rc<[Span]>;
-pub fn span(text: Val<Str>, props: Props) -> Span { Span { text, style: props.done() } }
+pub fn span(text: Val<Str>, props: Props) -> Span {
+    Span {
+        text,
+        style: props.done(),
+    }
+}
 impl Props {
-    fn done(self) -> Style { let bits = self.0.iter().fold(0, |b, p| b | p.bit()); Style(self.0.into_boxed_slice(), bits) }
+    fn done(self) -> Style {
+        let bits = self.0.iter().fold(0, |b, p| b | p.bit());
+        Style(self.0.into_boxed_slice(), bits)
+    }
     /// What a text says, in parts.
     pub fn parts<const N: usize>(self, parts: [Span; N]) -> Self {
         let parts: Spans = Rc::from(parts);
         let all = parts.clone();
-        self.label(Val::of(move || all.iter().map(|p| p.text.get()).fold(alloc::string::String::new(), |s, t| s + &t).into())).spans(Val::Is(parts))
+        self.label(Val::of(move || {
+            all.iter()
+                .map(|p| p.text.get())
+                .fold(alloc::string::String::new(), |s, t| s + &t)
+                .into()
+        }))
+        .spans(Val::Is(parts))
     }
 }
 
-pub fn text(f: Val<Str>) { el(Kind::Text, Props::default().label(f), || ()) }
+pub fn text(f: Val<Str>) {
+    el(Kind::Text, Props::default().label(f), || ())
+}
 
 /// Anything that can stand in braces between tags.
-pub trait IntoChild { fn place(self); }
-impl IntoChild for Ui { fn place(self) { (self.0.peek())() } }
-impl IntoChild for Option<Ui> { fn place(self) { if let Some(u) = self { u.place() } } }
-impl<T: core::fmt::Display> IntoChild for Signal<T> { fn place(self) { text(Val::of(move || format_args!("{}", self.it()).into())) } }
+pub trait IntoChild {
+    fn place(self);
+}
+impl IntoChild for Ui {
+    fn place(self) {
+        (self.0.peek())()
+    }
+}
+impl IntoChild for Option<Ui> {
+    fn place(self) {
+        if let Some(u) = self {
+            u.place()
+        }
+    }
+}
+impl<T: core::fmt::Display> IntoChild for Signal<T> {
+    fn place(self) {
+        text(Val::of(move || format_args!("{}", self.it()).into()))
+    }
+}
 
 /// Runs `kids` with `T` provided to everything inside.
-pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) { Scope::new().run(|| { values(); kids() }) }
+pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) {
+    Scope::new().run(|| {
+        values();
+        kids()
+    })
+}
 
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
@@ -511,48 +973,122 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     let key: Rc<dyn Fn() -> usize> = Rc::new(key);
     let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
     // Those that aren't shown, where they're kept.
-    struct Arm { key: usize, scope: Scope, kids: Rc<Vec<Child>> }
+    struct Arm {
+        key: usize,
+        scope: Scope,
+        kids: Rc<Vec<Child>>,
+    }
     let kept: RefCell<Vec<Arm>> = RefCell::default();
     // One that isn't ready to take over yet.
     let next: RefCell<Option<Arm>> = RefCell::default();
     // Whether it's this that has its container show what's out of date.
     let held = Rc::new(Cell::new(false));
-    let hold = { let (held, of) = (held.clone(), at.parent.clone()); move |on: bool| if held.replace(on) != on && let Some(p) = of.upgrade() { p.holds(on) } };
-    { let hold = hold.clone(); on_cleanup(move || hold(false)) }
-    push(Child::Slot(Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
-        let k = key();
-        release();
-        let keeps = || at.parent.upgrade().is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get())));
-        let ahead = next.take().and_then(|a| { if a.key == k { return Some(a) } hold(false); if keeps() { put(&a.kids, true); kept.borrow_mut().push(a) } else { a.scope.dispose() } None });
-        if shown.get().is_some_and(|s| s.0 == k) { return None }
-        let again = ahead.or_else(|| { let mut kept = kept.borrow_mut(); kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i)) }.inspect(|a| put(&a.kids, false)));
-        let Arm { scope, kids, .. } = again.unwrap_or_else(|| { let scope = home.run(Scope::new);
-            // One that's kept waits until it's shown again, as what the condition promises doesn't hold in there until then.
-            let key = key.clone();
-            scope.stays(Rc::new(move || key() == k));
-            Arm { key: k, scope, kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))) } });
-        if shown.get().is_some() && at.parent.upgrade().is_some_and(|p| p.style.keep_old().is_some_and(Val::get)) {
-            let mut failed = Vec::new();
-            crate::slow::failures(kids.iter(), &mut failed);
-            if failed.is_empty() && El::any_waits(&kids) { hold(true); *next.borrow_mut() = Some(Arm { key: k, scope, kids }); return None }
-            hold(false)
+    let hold = {
+        let (held, of) = (held.clone(), at.parent.clone());
+        move |on: bool| {
+            if held.replace(on) != on
+                && let Some(p) = of.upgrade()
+            {
+                p.holds(on)
+            }
         }
-        if let Some((of, old)) = shown.take() {
-            if let Some(p) = at.parent.upgrade() && let Some(s) = &p.slow && !p.style.keep_old().is_some_and(|k| untrack(|| k.get())) { s.swapped.set(true) }
-            if let Some(was) = was && keeps() {
-                put(was, true);
-                kept.borrow_mut().push(Arm { key: of, scope: old, kids: was.clone() })
-            } else { old.dispose() }
-        }
-        shown.set(Some((k, scope)));
-        Some(kids)
-    })))
+    };
+    {
+        let hold = hold.clone();
+        on_cleanup(move || hold(false))
+    }
+    push(Child::Slot(Signal::memo(
+        "branch",
+        move |was: Option<&Rc<Vec<Child>>>| {
+            let k = key();
+            release();
+            let keeps = || {
+                at.parent
+                    .upgrade()
+                    .is_some_and(|p| p.style.keep().is_some_and(|k| untrack(|| k.get())))
+            };
+            let ahead = next.take().and_then(|a| {
+                if a.key == k {
+                    return Some(a);
+                }
+                hold(false);
+                if keeps() {
+                    put(&a.kids, true);
+                    kept.borrow_mut().push(a)
+                } else {
+                    a.scope.dispose()
+                }
+                None
+            });
+            if shown.get().is_some_and(|s| s.0 == k) {
+                return None;
+            }
+            let again = ahead.or_else(|| {
+                {
+                    let mut kept = kept.borrow_mut();
+                    kept.iter().position(|a| a.key == k).map(|i| kept.swap_remove(i))
+                }
+                .inspect(|a| put(&a.kids, false))
+            });
+            let Arm { scope, kids, .. } = again.unwrap_or_else(|| {
+                let scope = home.run(Scope::new);
+                // One that's kept waits until it's shown again, as what the condition promises doesn't hold in there until then.
+                let key = key.clone();
+                scope.stays(Rc::new(move || key() == k));
+                Arm {
+                    key: k,
+                    scope,
+                    kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))),
+                }
+            });
+            if shown.get().is_some()
+                && at
+                    .parent
+                    .upgrade()
+                    .is_some_and(|p| p.style.keep_old().is_some_and(Val::get))
+            {
+                let mut failed = Vec::new();
+                crate::slow::failures(kids.iter(), &mut failed);
+                if failed.is_empty() && El::any_waits(&kids) {
+                    hold(true);
+                    *next.borrow_mut() = Some(Arm { key: k, scope, kids });
+                    return None;
+                }
+                hold(false)
+            }
+            if let Some((of, old)) = shown.take() {
+                if let Some(p) = at.parent.upgrade()
+                    && let Some(s) = &p.slow
+                    && !p.style.keep_old().is_some_and(|k| untrack(|| k.get()))
+                {
+                    s.swapped.set(true)
+                }
+                if let Some(was) = was
+                    && keeps()
+                {
+                    put(was, true);
+                    kept.borrow_mut().push(Arm {
+                        key: of,
+                        scope: old,
+                        kids: was.clone(),
+                    })
+                } else {
+                    old.dispose()
+                }
+            }
+            shown.set(Some((k, scope)));
+            Some(kids)
+        },
+    )))
 }
 /// Puts things away, or gets them back out.
 fn put(kids: &[Child], away: bool) {
     let mut els = Vec::new();
     untrack(|| kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new())));
-    for e in els { e.away.set(away); e.met.set(false) }
+    for e in els {
+        e.away.set(away);
+        e.met.set(false)
+    }
 }
 
 /// The rest of a component, once what it awaits is there.
@@ -560,7 +1096,10 @@ pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
     let (home, at, build) = (Scope::current().unwrap(), place(), Cell::new(Some(build)));
     push(Child::Slot(Signal::memo("await", move |was| {
         let b = build.take()?;
-        if !is() { build.set(Some(b)); return was.is_none().then(|| Rc::new(alloc::vec![Child::Late])) }
+        if !is() {
+            build.set(Some(b));
+            return was.is_none().then(|| Rc::new(alloc::vec![Child::Late]));
+        }
         let scope = home.run(Scope::new);
         Some(Rc::new(collect(at.clone(), || scope.run(b))))
     })))
@@ -577,10 +1116,17 @@ pub fn bind<T: PartialEq + Clone + 'static>(f: impl Fn() -> Option<T> + 'static)
 /// The room the container offers here: all of it, whatever else is inside. Never this content's own
 /// size, so asking can't feed back into itself. See `layout.rs`.
 #[derive(Clone, Copy)]
-pub struct Space { w: Signal<f32>, h: Signal<f32> }
+pub struct Space {
+    w: Signal<f32>,
+    h: Signal<f32>,
+}
 impl Space {
-    pub fn w(self) -> Num { Num(self.w.get()) }
-    pub fn h(self) -> Num { Num(self.h.get()) }
+    pub fn w(self) -> Num {
+        Num(self.w.get())
+    }
+    pub fn h(self) -> Num {
+        Num(self.h.get())
+    }
 }
 pub fn space() -> Space {
     let at = place().parent;
@@ -588,5 +1134,8 @@ pub fn space() -> Space {
         let at = at.clone();
         Signal::scaled(name, move || at.upgrade().map_or(0.0, |p| f(&p) / Window::unit()))
     };
-    Space { w: ask("space.w", |p| p.offer_w()), h: ask("space.h", |p| p.offer_h()) }
+    Space {
+        w: ask("space.w", |p| p.offer_w()),
+        h: ask("space.h", |p| p.offer_h()),
+    }
 }

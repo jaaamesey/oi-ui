@@ -3,24 +3,53 @@ use crate::parse::{Tokens, fail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use syn::{Expr, ExprLit, Lit, LitStr, Member, Pat, Type, parse_quote, parse_quote_spanned, spanned::Spanned, visit_mut::{self, VisitMut}};
+use syn::{
+    Expr, ExprLit, Lit, LitStr, Member, Pat, Type, parse_quote, parse_quote_spanned,
+    spanned::Spanned,
+    visit_mut::{self, VisitMut},
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Signal, Callback, Ui, Space, /** A row's item, by reference. */ Item }
+pub enum Kind {
+    Signal,
+    Callback,
+    Ui,
+    Space,
+    /** A row's item, by reference. */
+    Item,
+}
 impl Kind {
     pub fn of(ty: &Type) -> Self {
         let Type::Path(p) = ty else { return Kind::Signal };
-        match p.path.segments.last().map(|s| s.ident.to_string()).as_deref() { Some("On") => Kind::Callback, Some("Ui") => Kind::Ui, _ => Kind::Signal }
+        match p.path.segments.last().map(|s| s.ident.to_string()).as_deref() {
+            Some("On") => Kind::Callback,
+            Some("Ui") => Kind::Ui,
+            _ => Kind::Signal,
+        }
     }
 }
 
 /// Names in scope that stand for something reactive.
 #[derive(Clone, Default)]
-pub struct Scope { names: HashMap<String, (Kind, usize)>, /** How many loops this is in. */ depth: usize, /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */ ahead: Rc<RefCell<Vec<Vec<TokenStream>>>> }
+pub struct Scope {
+    names: HashMap<String, (Kind, usize)>,
+    /** How many loops this is in. */
+    depth: usize,
+    /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */
+    ahead: Rc<RefCell<Vec<Vec<TokenStream>>>>,
+}
 impl Scope {
-    pub fn add(&mut self, name: &Ident, kind: Kind) { self.names.insert(name.to_string(), (kind, self.depth)); }
-    pub fn forget(&mut self, names: &[Ident]) { for n in names { self.names.remove(&n.to_string()); } }
-    pub fn get(&self, name: &Ident) -> Option<Kind> { self.names.get(&name.to_string()).map(|n| n.0) }
+    pub fn add(&mut self, name: &Ident, kind: Kind) {
+        self.names.insert(name.to_string(), (kind, self.depth));
+    }
+    pub fn forget(&mut self, names: &[Ident]) {
+        for n in names {
+            self.names.remove(&n.to_string());
+        }
+    }
+    pub fn get(&self, name: &Ident) -> Option<Kind> {
+        self.names.get(&name.to_string()).map(|n| n.0)
+    }
 
     /// The scope inside a loop.
     pub fn row(&self, item: &Ident) -> Self {
@@ -31,11 +60,21 @@ impl Scope {
         s
     }
     /// What has to go ahead of the loop whose rows this is the scope of.
-    pub fn leave(&self) -> Vec<TokenStream> { self.ahead.borrow_mut().pop().unwrap() }
+    pub fn leave(&self) -> Vec<TokenStream> {
+        self.ahead.borrow_mut().pop().unwrap()
+    }
     /// Moves a list out of as many loops as don't matter to it, and returns the name it has there. `None` if it's fine where it is.
     pub fn hoist(&self, uses: &Tokens, made: &TokenStream) -> Option<Ident> {
-        let needs = self.names.iter().filter(|(n, _)| uses.mentions(n)).map(|(_, (_, depth))| *depth).max().unwrap_or(0);
-        if needs >= self.depth { return None }
+        let needs = self
+            .names
+            .iter()
+            .filter(|(n, _)| uses.mentions(n))
+            .map(|(_, (_, depth))| *depth)
+            .max()
+            .unwrap_or(0);
+        if needs >= self.depth {
+            return None;
+        }
         let mut ahead = self.ahead.borrow_mut();
         let name = quote::format_ident!("__list_{needs}_{}", ahead[needs].len());
         ahead[needs].push(quote!(let #name = #made;));
@@ -43,7 +82,14 @@ impl Scope {
     }
 }
 
-struct Rewriter { scope: Scope, /** Inside an `async` block. */ waits: bool, reads: bool, calls: bool, error: Option<syn::Error> }
+struct Rewriter {
+    scope: Scope,
+    /** Inside an `async` block. */
+    waits: bool,
+    reads: bool,
+    calls: bool,
+    error: Option<syn::Error>,
+}
 
 /// The names a pattern introduces.
 pub fn bindings(pat: &Pat) -> Vec<Ident> {
@@ -51,7 +97,9 @@ pub fn bindings(pat: &Pat) -> Vec<Ident> {
     impl VisitMut for Find {
         fn visit_pat_ident_mut(&mut self, p: &mut syn::PatIdent) {
             // A bare capitalized name is a constant or variant, not a binding.
-            if !p.ident.to_string().starts_with(char::is_uppercase) { self.0.push(p.ident.clone()) }
+            if !p.ident.to_string().starts_with(char::is_uppercase) {
+                self.0.push(p.ident.clone())
+            }
             visit_mut::visit_pat_ident_mut(self, p)
         }
     }
@@ -61,12 +109,32 @@ pub fn bindings(pat: &Pat) -> Vec<Ident> {
 }
 
 /// What's taken out of a list is a copy: `names[i]`.
-pub fn item(e: Expr) -> Expr { if matches!(&e, Expr::Index(i) if !matches!(*i.index, Expr::Range(_))) { parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#e)) } else { e } }
+pub fn item(e: Expr) -> Expr {
+    if matches!(&e, Expr::Index(i) if !matches!(*i.index, Expr::Range(_))) {
+        parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#e))
+    } else {
+        e
+    }
+}
 
-fn name(e: &Expr) -> Option<&Ident> { if let Expr::Path(p) = e { p.path.get_ident() } else { None } }
+fn name(e: &Expr) -> Option<&Ident> {
+    if let Expr::Path(p) = e {
+        p.path.get_ident()
+    } else {
+        None
+    }
+}
 
 impl Rewriter {
-    fn new(scope: &Scope) -> Self { Rewriter { scope: scope.clone(), waits: false, reads: false, calls: false, error: None } }
+    fn new(scope: &Scope) -> Self {
+        Rewriter {
+            scope: scope.clone(),
+            waits: false,
+            reads: false,
+            calls: false,
+            error: None,
+        }
+    }
 
     /// The signal behind `x` or `x.a.b`, if `x` is one.
     fn place(&self, e: &Expr) -> Option<TokenStream> {
@@ -74,25 +142,44 @@ impl Rewriter {
         let mut at = e;
         loop {
             match at {
-                Expr::Field(f) => { path.push(&f.member); at = &f.base }
+                Expr::Field(f) => {
+                    path.push(&f.member);
+                    at = &f.base
+                }
                 Expr::Paren(p) => at = &p.expr,
                 _ => break,
             }
         }
         let root = name(at)?;
-        if self.scope.get(root)? != Kind::Signal { return None }
-        if path.is_empty() { return Some(quote!(#root)) }
+        if self.scope.get(root)? != Kind::Signal {
+            return None;
+        }
+        if path.is_empty() {
+            return Some(quote!(#root));
+        }
         path.reverse();
-        let key = path.iter().map(|m| match m { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }).collect::<Vec<_>>().join(".");
+        let key = path
+            .iter()
+            .map(|m| match m {
+                Member::Named(i) => i.to_string(),
+                Member::Unnamed(i) => i.index.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(".");
         let span = e.span();
         Some(quote_spanned!(span=> #root.at(#key, |v| &v #(.#path)*, |v| &mut v #(.#path)*)))
     }
     /// `x` or `x.a.b`, if `x` is a row's item.
     fn part(&self, e: &Expr) -> Option<TokenStream> {
         match e {
-            Expr::Field(f) => { let (base, m) = (self.part(&f.base)?, &f.member); Some(quote_spanned!(e.span()=> #base.#m)) }
+            Expr::Field(f) => {
+                let (base, m) = (self.part(&f.base)?, &f.member);
+                Some(quote_spanned!(e.span()=> #base.#m))
+            }
             Expr::Paren(p) => self.part(&p.expr),
-            _ => name(e).filter(|n| self.scope.get(n) == Some(Kind::Item)).map(|n| quote!((*#n))),
+            _ => name(e)
+                .filter(|n| self.scope.get(n) == Some(Kind::Item))
+                .map(|n| quote!((*#n))),
         }
     }
     fn shadowed(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
@@ -111,7 +198,10 @@ impl VisitMut for Rewriter {
             *e = parse_quote_spanned!(span=> #s.get());
             return;
         }
-        if let Some(p) = self.part(e) { *e = parse_quote!(::core::clone::Clone::clone(&#p)); return }
+        if let Some(p) = self.part(e) {
+            *e = parse_quote!(::core::clone::Clone::clone(&#p));
+            return;
+        }
         match e {
             Expr::Field(f) if name(&f.base).is_some_and(|n| self.scope.get(n) == Some(Kind::Space)) => {
                 self.reads = true;
@@ -123,7 +213,11 @@ impl VisitMut for Rewriter {
                 let typed = is_typed(&a.right);
                 self.visit_expr_mut(&mut a.right);
                 let right = item((*a.right).clone());
-                let right = if typed { quote!(::core::convert::Into::into(#right)) } else { quote!(#right) };
+                let right = if typed {
+                    quote!(::core::convert::Into::into(#right))
+                } else {
+                    quote!(#right)
+                };
                 match self.place(&a.left) {
                     Some(s) => *e = parse_quote_spanned!(a.left.span()=> { let __v = #right; #s.set(__v) }),
                     None => self.visit_expr_mut(&mut a.left),
@@ -133,37 +227,65 @@ impl VisitMut for Rewriter {
                 self.visit_expr_mut(&mut b.right);
                 let (op, right) = (&b.op, &b.right);
                 match self.place(&b.left) {
-                    Some(s) => *e = parse_quote_spanned!(b.left.span()=> { let __r = #right; #s.update(|__v| *__v #op __r) }),
+                    Some(s) => {
+                        *e = parse_quote_spanned!(b.left.span()=> { let __r = #right; #s.update(|__v| *__v #op __r) })
+                    }
                     None => self.visit_expr_mut(&mut b.left),
                 }
             }
             Expr::MethodCall(m) => {
                 self.calls = true;
                 // Lists take out the item itself, not whatever equals it.
-                let whole = m.method == "remove" && self.place(&m.receiver).is_some() && m.args.len() == 1 && name(&m.args[0]).is_some_and(|n| self.scope.get(n) == Some(Kind::Signal));
-                if !whole { m.args.iter_mut().for_each(|a| { filled(a); self.visit_expr_mut(a) }) }
+                let whole = m.method == "remove"
+                    && self.place(&m.receiver).is_some()
+                    && m.args.len() == 1
+                    && name(&m.args[0]).is_some_and(|n| self.scope.get(n) == Some(Kind::Signal));
+                if !whole {
+                    m.args.iter_mut().for_each(|a| {
+                        filled(a);
+                        self.visit_expr_mut(a)
+                    })
+                }
                 match self.place(&m.receiver) {
                     Some(s) => {
                         self.reads = true;
                         let direct = m.method == "peek" || m.method == "update";
-                        *m.receiver = if direct { parse_quote!(#s) } else { parse_quote_spanned!(m.receiver.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #s.look() }) };
+                        *m.receiver = if direct {
+                            parse_quote!(#s)
+                        } else {
+                            parse_quote_spanned!(m.receiver.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #s.look() })
+                        };
                     }
-                    None => match self.part(&m.receiver) { Some(p) => *m.receiver = parse_quote!(#p), None => self.visit_expr_mut(&mut m.receiver) },
+                    None => match self.part(&m.receiver) {
+                        Some(p) => *m.receiver = parse_quote!(#p),
+                        None => self.visit_expr_mut(&mut m.receiver),
+                    },
                 }
             }
             // About the signal, not what it is now.
-            Expr::Call(c) if c.args.len() == 1 && name(&c.func).is_some_and(|n| n == "loading" && self.scope.get(n).is_none()) && self.place(&c.args[0]).is_some() => {
+            Expr::Call(c)
+                if c.args.len() == 1
+                    && name(&c.func).is_some_and(|n| n == "loading" && self.scope.get(n).is_none())
+                    && self.place(&c.args[0]).is_some() =>
+            {
                 self.reads = true;
                 let of = self.place(&c.args[0]).unwrap();
                 *e = parse_quote_spanned!(c.span()=> ::oi_ui::task::loading(#of));
             }
             Expr::Call(c) => {
                 self.calls = true;
-                c.args.iter_mut().for_each(|a| { filled(a); self.visit_expr_mut(a) });
+                c.args.iter_mut().for_each(|a| {
+                    filled(a);
+                    self.visit_expr_mut(a)
+                });
                 match name(&c.func).filter(|n| self.scope.get(n) == Some(Kind::Callback)) {
                     Some(f) => {
                         let args = &c.args;
-                        *e = if args.is_empty() { parse_quote!(#f.call()) } else { parse_quote!(#f.call_with(#args)) };
+                        *e = if args.is_empty() {
+                            parse_quote!(#f.call())
+                        } else {
+                            parse_quote!(#f.call_with(#args))
+                        };
                     }
                     None => self.visit_expr_mut(&mut c.func),
                 }
@@ -180,14 +302,19 @@ impl VisitMut for Rewriter {
                 let names = lets(&i.cond);
                 self.visit_expr_mut(&mut i.cond);
                 self.shadowed(names, |s| s.visit_block_mut(&mut i.then_branch));
-                if let Some((_, other)) = &mut i.else_branch { self.visit_expr_mut(other) }
+                if let Some((_, other)) = &mut i.else_branch {
+                    self.visit_expr_mut(other)
+                }
             }
             Expr::ForLoop(l) => {
                 self.visit_expr_mut(&mut l.expr);
                 self.shadowed(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body));
             }
             Expr::Struct(s) => {
-                for f in &mut s.fields { f.colon_token = Some(Default::default()); strings(&mut f.expr) }
+                for f in &mut s.fields {
+                    f.colon_token = Some(Default::default());
+                    strings(&mut f.expr)
+                }
                 visit_mut::visit_expr_struct_mut(self, s)
             }
             Expr::Async(a) => {
@@ -196,7 +323,9 @@ impl VisitMut for Rewriter {
                 self.visit_block_mut(&mut a.block);
                 self.waits = outer;
             }
-            Expr::Await(a) if !self.waits => self.error = Some(fail(a.span(), "give it a name first: `value := await ..`")),
+            Expr::Await(a) if !self.waits => {
+                self.error = Some(fail(a.span(), "give it a name first: `value := await ..`"))
+            }
             _ => visit_mut::visit_expr_mut(self, e),
         }
     }
@@ -209,32 +338,70 @@ impl VisitMut for Rewriter {
             m.tokens = args.into_token_stream();
         }
     }
-    fn visit_arm_mut(&mut self, a: &mut syn::Arm) { self.shadowed(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a)) }
+    fn visit_arm_mut(&mut self, a: &mut syn::Arm) {
+        self.shadowed(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a))
+    }
     fn visit_block_mut(&mut self, b: &mut syn::Block) {
-        self.shadowed(Vec::new(), |s| for stmt in &mut b.stmts {
-            s.visit_stmt_mut(stmt);
-            if let syn::Stmt::Local(l) = stmt { s.scope.forget(&bindings(&l.pat)) }
+        self.shadowed(Vec::new(), |s| {
+            for stmt in &mut b.stmts {
+                s.visit_stmt_mut(stmt);
+                if let syn::Stmt::Local(l) = stmt {
+                    s.scope.forget(&bindings(&l.pat))
+                }
+            }
         })
     }
 }
 
 fn lets(cond: &Expr) -> Vec<Ident> {
-    match cond { Expr::Let(l) => bindings(&l.pat), Expr::Binary(b) => { let mut v = lets(&b.left); v.extend(lets(&b.right)); v } _ => Vec::new() }
+    match cond {
+        Expr::Let(l) => bindings(&l.pat),
+        Expr::Binary(b) => {
+            let mut v = lets(&b.left);
+            v.extend(lets(&b.right));
+            v
+        }
+        _ => Vec::new(),
+    }
 }
 fn is_assign(op: &syn::BinOp) -> bool {
     use syn::BinOp::*;
-    matches!(op, AddAssign(_) | SubAssign(_) | MulAssign(_) | DivAssign(_) | RemAssign(_) | BitXorAssign(_) | BitAndAssign(_) | BitOrAssign(_) | ShlAssign(_) | ShrAssign(_))
+    matches!(
+        op,
+        AddAssign(_)
+            | SubAssign(_)
+            | MulAssign(_)
+            | DivAssign(_)
+            | RemAssign(_)
+            | BitXorAssign(_)
+            | BitAndAssign(_)
+            | BitOrAssign(_)
+            | ShlAssign(_)
+            | ShrAssign(_)
+    )
 }
 
 /// String literals in value position become `Str`, with `{}` filled in.
 fn strings(e: &mut Expr) {
     match e {
-        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => if let Ok(t) = interpolate(&[Part::Text(s.clone())]) { *e = t },
-        Expr::If(i) => {
-            if let Some(syn::Stmt::Expr(e, None)) = i.then_branch.stmts.last_mut() { strings(e) }
-            if let Some((_, e)) = &mut i.else_branch { strings(e) }
+        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => {
+            if let Ok(t) = interpolate(&[Part::Text(s.clone())]) {
+                *e = t
+            }
         }
-        Expr::Block(b) => if let Some(syn::Stmt::Expr(e, None)) = b.block.stmts.last_mut() { strings(e) },
+        Expr::If(i) => {
+            if let Some(syn::Stmt::Expr(e, None)) = i.then_branch.stmts.last_mut() {
+                strings(e)
+            }
+            if let Some((_, e)) = &mut i.else_branch {
+                strings(e)
+            }
+        }
+        Expr::Block(b) => {
+            if let Some(syn::Stmt::Expr(e, None)) = b.block.stmts.last_mut() {
+                strings(e)
+            }
+        }
         Expr::Match(m) => m.arms.iter_mut().for_each(|a| strings(&mut a.body)),
         Expr::Paren(p) => strings(&mut p.expr),
         Expr::Array(a) => a.elems.iter_mut().for_each(strings),
@@ -246,9 +413,18 @@ fn strings(e: &mut Expr) {
 /// Whether something has a type of its own, so it can be turned into the one that's wanted: a constant, a
 /// variable, or what a plain function returns. Not `None` or `Vec::new()`, which wait to be told.
 fn is_typed(e: &Expr) -> bool {
-    let path = match e { Expr::Path(p) => p, Expr::Call(c) => match &*c.func { Expr::Path(p) => p, _ => return false }, _ => return false };
+    let path = match e {
+        Expr::Path(p) => p,
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => p,
+            _ => return false,
+        },
+        _ => return false,
+    };
     let names: Vec<_> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
-    let constant = names.last().is_some_and(|n| n.len() > 1 && !n.contains(char::is_lowercase));
+    let constant = names
+        .last()
+        .is_some_and(|n| n.len() > 1 && !n.contains(char::is_lowercase));
     constant && matches!(e, Expr::Path(_)) || names.iter().all(|n| n.starts_with(char::is_lowercase))
 }
 
@@ -258,7 +434,12 @@ fn filled(e: &mut Expr) {
     match e {
         Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => {
             let raw = s.token().to_string().starts_with('r');
-            if !raw && interpolate(&[Part::Text(s.clone())]).is_ok_and(|e| matches!(e, Expr::Call(c) if matches!(c.args[0], Expr::Macro(_)))) { strings(e) }
+            if !raw
+                && interpolate(&[Part::Text(s.clone())])
+                    .is_ok_and(|e| matches!(e, Expr::Call(c) if matches!(c.args[0], Expr::Macro(_))))
+            {
+                strings(e)
+            }
         }
         Expr::Reference(r) => filled(&mut r.expr),
         _ => {}
@@ -267,20 +448,39 @@ fn filled(e: &mut Expr) {
 
 /// Bare words at the ends of an `if` or `match`, and in tuples: `look={if on { soft } else { plain }}`, `cols={(fill, fit)}`.
 pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
-    let last = |b: &mut syn::Block, scope: &Scope| if let [syn::Stmt::Expr(e, None)] = &mut b.stmts[..] { ends(e, scope, word) };
+    let last = |b: &mut syn::Block, scope: &Scope| {
+        if let [syn::Stmt::Expr(e, None)] = &mut b.stmts[..] {
+            ends(e, scope, word)
+        }
+    };
     fn ends(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
         match name(e) {
-            Some(n) => if scope.get(n).is_none() && n.to_string().starts_with(char::is_lowercase) { *e = word(n) },
+            Some(n) => {
+                if scope.get(n).is_none() && n.to_string().starts_with(char::is_lowercase) {
+                    *e = word(n)
+                }
+            }
             None => words(e, scope, word),
         }
     }
-    let without = |names: Vec<Ident>| { let mut s = scope.clone(); names.iter().for_each(|n| s.add(n, Kind::Signal)); s };
+    let without = |names: Vec<Ident>| {
+        let mut s = scope.clone();
+        names.iter().for_each(|n| s.add(n, Kind::Signal));
+        s
+    };
     match e {
         Expr::If(i) => {
             last(&mut i.then_branch, &without(lets(&i.cond)));
-            match i.else_branch.as_mut().map(|e| &mut *e.1) { Some(Expr::Block(b)) => last(&mut b.block, scope), Some(e) => words(e, scope, word), None => {} }
+            match i.else_branch.as_mut().map(|e| &mut *e.1) {
+                Some(Expr::Block(b)) => last(&mut b.block, scope),
+                Some(e) => words(e, scope, word),
+                None => {}
+            }
         }
-        Expr::Match(m) => m.arms.iter_mut().for_each(|a| ends(&mut a.body, &without(bindings(&a.pat)), word)),
+        Expr::Match(m) => m
+            .arms
+            .iter_mut()
+            .for_each(|a| ends(&mut a.body, &without(bindings(&a.pat)), word)),
         Expr::Tuple(t) => t.elems.iter_mut().for_each(|e| ends(e, scope, word)),
         _ => {}
     }
@@ -290,21 +490,30 @@ pub fn words(e: &mut Expr, scope: &Scope, word: &dyn Fn(&Ident) -> Expr) {
 pub fn hex(s: &LitStr) -> Option<u32> {
     let s = s.value();
     let d = s.strip_prefix('#').filter(|d| matches!(d.len(), 6 | 8))?;
-    u32::from_str_radix(d, 16).ok().map(|v| if d.len() == 6 { v << 8 | 255 } else { v })
+    u32::from_str_radix(d, 16)
+        .ok()
+        .map(|v| if d.len() == 6 { v << 8 | 255 } else { v })
 }
 /// Makes colours of all strings that look like one: `linear(90, ["#ff0000", "#0000ff"])`.
 pub fn hexes(e: &mut Expr) {
     struct Hexes;
     impl VisitMut for Hexes {
         fn visit_expr_mut(&mut self, e: &mut Expr) {
-            if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e && let Some(v) = hex(s) { *e = parse_quote_spanned!(s.span()=> ::oi_ui::Color::hex(#v)) }
+            if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e
+                && let Some(v) = hex(s)
+            {
+                *e = parse_quote_spanned!(s.span()=> ::oi_ui::Color::hex(#v))
+            }
             visit_mut::visit_expr_mut(self, e);
         }
     }
     Hexes.visit_expr_mut(e);
 }
 
-pub enum Part { Text(LitStr), Expr(Expr) }
+pub enum Part {
+    Text(LitStr),
+    Expr(Expr),
+}
 
 /// Joins text and `{expressions}` into one `Str` expression, before signals are rewritten.
 pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
@@ -312,7 +521,12 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
     let mut span = None;
     for p in parts {
         match p {
-            Part::Expr(e) => { let mut e = e.clone(); strings(&mut e); format.push_str("{}"); args.push(e) }
+            Part::Expr(e) => {
+                let mut e = e.clone();
+                strings(&mut e);
+                format.push_str("{}");
+                args.push(e)
+            }
             Part::Text(lit) => {
                 span.get_or_insert(lit.span());
                 let text = lit.value();
@@ -320,17 +534,37 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
                 while let Some(c) = chars.next() {
                     match c {
                         '{' if chars.next_if_eq(&'{').is_some() => format.push_str("{{"),
-                        '}' => { chars.next_if_eq(&'}'); format.push_str("}}") }
+                        '}' => {
+                            chars.next_if_eq(&'}');
+                            format.push_str("}}")
+                        }
                         '{' => {
                             let (mut depth, mut code) = (1, String::new());
                             for c in chars.by_ref() {
-                                depth += match c { '{' => 1, '}' => -1, _ => 0 };
-                                if depth == 0 { break }
+                                depth += match c {
+                                    '{' => 1,
+                                    '}' => -1,
+                                    _ => 0,
+                                };
+                                if depth == 0 {
+                                    break;
+                                }
                                 code.push(c);
                             }
-                            if depth != 0 { return Err(fail(lit.span(), "this `{` is never closed; write `{{` for a plain brace")) }
+                            if depth != 0 {
+                                return Err(fail(
+                                    lit.span(),
+                                    "this `{` is never closed; write `{{` for a plain brace",
+                                ));
+                            }
                             // `{size:.1}` says how to write it, as in `format!`.
-                            let how = code.rfind(':').filter(|i| !code[..*i].ends_with(':') && code.len() > i + 1 && code[i + 1..].chars().all(|c| c.is_ascii_digit() || ".<>^+#?xX".contains(c)));
+                            let how = code.rfind(':').filter(|i| {
+                                !code[..*i].ends_with(':')
+                                    && code.len() > i + 1
+                                    && code[i + 1..]
+                                        .chars()
+                                        .all(|c| c.is_ascii_digit() || ".<>^+#?xX".contains(c))
+                            });
                             let (code, how) = how.map_or((&*code, ""), |i| code.split_at(i));
                             format.push_str(&format!("{{{how}}}"));
                             args.push(LitStr::new(code, lit.span()).parse()?);
@@ -352,7 +586,9 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
 
 /// Whether calling this makes something that lasts, and takes signals rather than their values. Macros can't
 /// look a function up, so other people's say so in their names.
-pub fn is_hook(name: &str) -> bool { matches!(name, "ease" | "ease_from" | "storage" | "ctx") || name.starts_with("use_") }
+pub fn is_hook(name: &str) -> bool {
+    matches!(name, "ease" | "ease_from" | "storage" | "ctx") || name.starts_with("use_")
+}
 
 /// The call to a hook, if that's what `e` is.
 fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
@@ -360,22 +596,49 @@ fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
     let Expr::Path(p) = &*c.func else { return None };
     let last = &p.path.segments.last()?.ident;
     // Ours have plain names, so an app's own `ease(t)` is told apart by what it takes.
-    let ours = p.path.get_ident().is_some_and(|n| scope.get(n).is_none()) && match &*last.to_string() {
-        "ease" | "storage" => c.args.len() == 2,
-        "ease_from" => c.args.len() == 3,
-        "ctx" => c.args.len() == 1 && matches!(&c.args[0], Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase))),
-        _ => false,
-    };
-    if !ours && !last.to_string().starts_with("use_") { return None }
-    if last == "ctx" { let ty = &c.args; return Some(quote_spanned!(last.span()=> ::oi_ui::reactive::ctx::<#ty>())) }
+    let ours = p.path.get_ident().is_some_and(|n| scope.get(n).is_none())
+        && match &*last.to_string() {
+            "ease" | "storage" => c.args.len() == 2,
+            "ease_from" => c.args.len() == 3,
+            "ctx" => {
+                c.args.len() == 1
+                    && matches!(&c.args[0], Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase)))
+            }
+            _ => false,
+        };
+    if !ours && !last.to_string().starts_with("use_") {
+        return None;
+    }
+    if last == "ctx" {
+        let ty = &c.args;
+        return Some(quote_spanned!(last.span()=> ::oi_ui::reactive::ctx::<#ty>()));
+    }
     // How to move is the last thing they take. What's ahead of that may be fixed, but still has to be a signal.
-    let values = if last.to_string().starts_with("ease") { c.args.len() - 1 } else { 0 };
-    let (f, args) = (&c.func, c.args.iter().enumerate().map(|(i, a)| pass(a.clone(), scope, i < values)));
+    let values = if last.to_string().starts_with("ease") {
+        c.args.len() - 1
+    } else {
+        0
+    };
+    let (f, args) = (
+        &c.func,
+        c.args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| pass(a.clone(), scope, i < values)),
+    );
     Some(quote_spanned!(f.span()=> #f(#(#args),*)))
 }
 
 /// Takes the hooks out of an expression, which may run many times, to be called once ahead of it.
-struct Hoist { scope: Scope, /** Names that only exist inside the expression. */ inner: Vec<Ident>, /** Inside a closure or `async`. */ later: bool, hooks: TokenStream, error: Option<syn::Error> }
+struct Hoist {
+    scope: Scope,
+    /** Names that only exist inside the expression. */
+    inner: Vec<Ident>,
+    /** Inside a closure or `async`. */
+    later: bool,
+    hooks: TokenStream,
+    error: Option<syn::Error>,
+}
 impl Hoist {
     fn within(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
         let had = self.inner.len();
@@ -392,15 +655,33 @@ impl Hoist {
 impl VisitMut for Hoist {
     fn visit_expr_mut(&mut self, e: &mut Expr) {
         // `on.ease(0, 60, 300)` is short for `ease(on, 300).between(0, 60)`.
-        if let Expr::MethodCall(m) = e && m.method == "ease" && m.args.len() == 3 {
-            let on = if let Expr::Paren(p) = &*m.receiver { &p.expr } else { &m.receiver };
+        if let Expr::MethodCall(m) = e
+            && m.method == "ease"
+            && m.args.len() == 3
+        {
+            let on = if let Expr::Paren(p) = &*m.receiver {
+                &p.expr
+            } else {
+                &m.receiver
+            };
             let (name, from, to, motion) = (&m.method, &m.args[0], &m.args[1], &m.args[2]);
             *e = parse_quote_spanned!(name.span()=> #name(#on, #motion).between(#from, #to))
         }
         if let Some(call) = hook(e, &self.scope) {
             let args = crate::parse::Tokens::new(e.to_token_stream());
-            if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) { self.error = Some(fail(e.span(), &format!("hooks are called once, before the rest of the expression, so this one can't use `{n}`; put it in a component that takes `{n}`"))) }
-            else if self.later { self.error = Some(fail(e.span(), "hooks can't be called in here, because it runs later; give it a name first: `x := ..`")) }
+            if let Some(n) = self.inner.iter().find(|n| args.mentions(&n.to_string())) {
+                self.error = Some(fail(
+                    e.span(),
+                    &format!(
+                        "hooks are called once, before the rest of the expression, so this one can't use `{n}`; put it in a component that takes `{n}`"
+                    ),
+                ))
+            } else if self.later {
+                self.error = Some(fail(
+                    e.span(),
+                    "hooks can't be called in here, because it runs later; give it a name first: `x := ..`",
+                ))
+            }
             thread_local!(static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
             let n = MADE.with(|m| m.replace(m.get() + 1));
             let name = Ident::new(&format!("__hook{n}"), e.span());
@@ -410,67 +691,115 @@ impl VisitMut for Hoist {
             return;
         }
         match e {
-            Expr::Closure(c) => { let names = c.inputs.iter().flat_map(bindings).collect(); self.within(names, |s| s.later(|s| s.visit_expr_mut(&mut c.body))) }
+            Expr::Closure(c) => {
+                let names = c.inputs.iter().flat_map(bindings).collect();
+                self.within(names, |s| s.later(|s| s.visit_expr_mut(&mut c.body)))
+            }
             Expr::Async(a) => self.later(|s| s.visit_block_mut(&mut a.block)),
             Expr::If(i) => {
                 self.visit_expr_mut(&mut i.cond);
                 self.within(lets(&i.cond), |s| s.visit_block_mut(&mut i.then_branch));
-                if let Some((_, other)) = &mut i.else_branch { self.visit_expr_mut(other) }
+                if let Some((_, other)) = &mut i.else_branch {
+                    self.visit_expr_mut(other)
+                }
             }
             Expr::ForLoop(l) => {
                 self.visit_expr_mut(&mut l.expr);
                 self.within(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body));
             }
-            Expr::Macro(m) => if let Ok(mut args) = m.mac.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated) {
-                args.iter_mut().for_each(|a| self.visit_expr_mut(a));
-                m.mac.tokens = args.into_token_stream();
-            },
+            Expr::Macro(m) => {
+                if let Ok(mut args) = m
+                    .mac
+                    .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+                {
+                    args.iter_mut().for_each(|a| self.visit_expr_mut(a));
+                    m.mac.tokens = args.into_token_stream();
+                }
+            }
             _ => {
                 match e {
                     Expr::Call(c) => c.args.iter_mut().for_each(filled),
                     Expr::MethodCall(m) => m.args.iter_mut().for_each(filled),
-                    Expr::Struct(s) => s.fields.iter_mut().for_each(|f| { f.colon_token = Some(Default::default()); strings(&mut f.expr) }),
+                    Expr::Struct(s) => s.fields.iter_mut().for_each(|f| {
+                        f.colon_token = Some(Default::default());
+                        strings(&mut f.expr)
+                    }),
                     _ => {}
                 }
                 visit_mut::visit_expr_mut(self, e)
             }
         }
     }
-    fn visit_arm_mut(&mut self, a: &mut syn::Arm) { self.within(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a)) }
+    fn visit_arm_mut(&mut self, a: &mut syn::Arm) {
+        self.within(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a))
+    }
     fn visit_block_mut(&mut self, b: &mut syn::Block) {
-        self.within(Vec::new(), |s| for stmt in &mut b.stmts {
-            s.visit_stmt_mut(stmt);
-            if let syn::Stmt::Local(l) = stmt { s.inner.extend(bindings(&l.pat)) }
+        self.within(Vec::new(), |s| {
+            for stmt in &mut b.stmts {
+                s.visit_stmt_mut(stmt);
+                if let syn::Stmt::Local(l) = stmt {
+                    s.inner.extend(bindings(&l.pat))
+                }
+            }
         })
     }
 }
 
-pub struct Uses { pub reads: bool, pub calls: bool, /** Hooks it needs, to go ahead of whatever holds it. */ pub hooks: TokenStream }
+pub struct Uses {
+    pub reads: bool,
+    pub calls: bool,
+    /** Hooks it needs, to go ahead of whatever holds it. */
+    pub hooks: TokenStream,
+}
 impl Uses {
     /// Puts the hooks ahead of `v`.
-    pub fn before(&self, v: TokenStream) -> TokenStream { let h = &self.hooks; if h.is_empty() { v } else { quote!({ #h #v }) } }
+    pub fn before(&self, v: TokenStream) -> TokenStream {
+        let h = &self.hooks;
+        if h.is_empty() { v } else { quote!({ #h #v }) }
+    }
 }
 
 pub fn expression(mut e: Expr, scope: &Scope) -> (Expr, Uses) {
     strings(&mut e);
-    let mut h = Hoist { scope: scope.clone(), inner: Vec::new(), later: false, hooks: TokenStream::new(), error: None };
+    let mut h = Hoist {
+        scope: scope.clone(),
+        inner: Vec::new(),
+        later: false,
+        hooks: TokenStream::new(),
+        error: None,
+    };
     h.visit_expr_mut(&mut e);
     let mut r = Rewriter::new(&h.scope);
     r.visit_expr_mut(&mut e);
-    if let Some(err) = h.error.or(r.error) { e = Expr::Verbatim(err.to_compile_error()) }
-    (e, Uses { reads: r.reads, calls: r.calls, hooks: h.hooks })
+    if let Some(err) = h.error.or(r.error) {
+        e = Expr::Verbatim(err.to_compile_error())
+    }
+    (
+        e,
+        Uses {
+            reads: r.reads,
+            calls: r.calls,
+            hooks: h.hooks,
+        },
+    )
 }
 
 /// An expression with nowhere ahead of it for hooks to go.
 pub fn alone(e: Expr, scope: &Scope) -> Expr {
     let span = e.span();
     let (e, uses) = expression(e, scope);
-    if uses.hooks.is_empty() { e } else { Expr::Verbatim(fail(span, "hooks can't be called in here; give it a name first: `x := ..`").to_compile_error()) }
+    if uses.hooks.is_empty() {
+        e
+    } else {
+        Expr::Verbatim(fail(span, "hooks can't be called in here; give it a name first: `x := ..`").to_compile_error())
+    }
 }
 
 /// Something done once, for its own sake.
 pub fn statement(e: Expr, scope: &Scope) -> TokenStream {
-    if let Some(h) = hook(&e, scope) { return h }
+    if let Some(h) = hook(&e, scope) {
+        return h;
+    }
     let (e, uses) = expression(e, scope);
     uses.before(e.into_token_stream())
 }
@@ -478,43 +807,77 @@ pub fn statement(e: Expr, scope: &Scope) -> TokenStream {
 /// A hook's result: names stay handles.
 pub fn returned(e: Expr, scope: &Scope) -> TokenStream {
     match e {
-        Expr::Tuple(t) => { let parts = t.elems.into_iter().map(|e| returned(e, scope)); quote!((#(#parts),*)) }
+        Expr::Tuple(t) => {
+            let parts = t.elems.into_iter().map(|e| returned(e, scope));
+            quote!((#(#parts),*))
+        }
         e if name(&e).is_some_and(|n| scope.get(n).is_some()) => e.into_token_stream(),
         e => statement(e, scope),
     }
 }
 
 /// Something to hand to a component or hook: an existing signal by reference, or a derived one.
-pub fn handle(e: Expr, scope: &Scope) -> TokenStream { pass(e, scope, false) }
+pub fn handle(e: Expr, scope: &Scope) -> TokenStream {
+    pass(e, scope, false)
+}
 /// Like `handle`, but fixed values are wrapped in a signal too.
-pub fn signal(e: Expr, scope: &Scope) -> TokenStream { pass(e, scope, true) }
+pub fn signal(e: Expr, scope: &Scope) -> TokenStream {
+    pass(e, scope, true)
+}
 fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
     let r = Rewriter::new(scope);
-    if let Some(s) = r.place(&e) { return s }
-    if name(&e).is_some_and(|n| scope.get(n).is_some()) { return e.into_token_stream() }
-    if let Some(h) = hook(&e, scope) { return h }
+    if let Some(s) = r.place(&e) {
+        return s;
+    }
+    if name(&e).is_some_and(|n| scope.get(n).is_some()) {
+        return e.into_token_stream();
+    }
+    if let Some(h) = hook(&e, scope) {
+        return h;
+    }
     if let Expr::Closure(c) = &e {
-        let (make, c) = (if c.inputs.is_empty() { quote!(new) } else { quote!(with) }, expression(e.clone(), scope).0);
+        let (make, c) = (
+            if c.inputs.is_empty() { quote!(new) } else { quote!(with) },
+            expression(e.clone(), scope).0,
+        );
         return quote!(::oi_ui::element::On::#make(#c));
     }
     let (e, uses) = expression(e, scope);
     let e = item(e);
-    uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else if wrap { quote!(::oi_ui::Signal::new(#e)) } else { e.into_token_stream() })
+    uses.before(if uses.reads {
+        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e))
+    } else if wrap {
+        quote!(::oi_ui::Signal::new(#e))
+    } else {
+        e.into_token_stream()
+    })
 }
 
 /// Like `handle`, for a prop of `of` by the name that hashes to `prop`. A closure learns what it's given from that.
 pub fn prop(e: Expr, scope: &Scope, of: &TokenStream, prop: u64) -> TokenStream {
-    if !matches!(&e, Expr::Closure(c) if c.inputs.len() == 1) { return handle(e, scope) }
+    if !matches!(&e, Expr::Closure(c) if c.inputs.len() == 1) {
+        return handle(e, scope);
+    }
     let c = expression(e, scope).0;
     quote!(<<#of as ::oi_ui::element::Takes<#prop, _>>::Prop>::with(#c))
 }
 
 /// The right side of `:=`.
 pub fn declaration(e: Expr, scope: &Scope) -> TokenStream {
-    if let Some(h) = hook(&e, scope) { return h }
+    if let Some(h) = hook(&e, scope) {
+        return h;
+    }
     let list = matches!(e, Expr::Array(_));
     let (e, uses) = expression(e, scope);
     let e = item(e);
-    let e = if list { quote!(::oi_ui::List::from(#e)) } else { e.into_token_stream() };
-    uses.before(if uses.reads { quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e)) } else { quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e)) })
+    let e = if list {
+        quote!(::oi_ui::List::from(#e))
+    } else {
+        e.into_token_stream()
+    };
+    uses.before(if uses.reads {
+        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e))
+    } else {
+        quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e))
+    })
 }

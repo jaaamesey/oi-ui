@@ -1,10 +1,18 @@
 //! The machine itself: starting up, memory, the screen, the buttons, the clock and the save chip.
-#![expect(unsafe_code, reason = "all of it is at fixed addresses, and there's nothing underneath to ask")]
+#![expect(
+    unsafe_code,
+    reason = "all of it is at fixed addresses, and there's nothing underneath to ask"
+)]
 use crate::console::{Console, W};
-use alloc::{format, string::String};
-use core::{alloc::{GlobalAlloc, Layout}, arch::{asm, global_asm}, fmt::Write, ptr};
 use crate::soft::{Ink, Loops, Pixel, Soft};
-use oi_ui::{bare::Host, Str};
+use alloc::{format, string::String};
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    arch::{asm, global_asm},
+    fmt::Write,
+    ptr,
+};
+use oi_ui::{Str, bare::Host};
 
 // The cartridge's header first. Where Nintendo's logo goes there's nothing: emulators start without it.
 global_asm!(r#"
@@ -57,8 +65,12 @@ _start:
 
 struct Reg(usize);
 impl Reg {
-    fn get(self) -> u16 { unsafe { ptr::read_volatile(self.0 as *const u16) } }
-    fn set(self, v: u16) { unsafe { ptr::write_volatile(self.0 as *mut u16, v) } }
+    fn get(self) -> u16 {
+        unsafe { ptr::read_volatile(self.0 as *const u16) }
+    }
+    fn set(self, v: u16) {
+        unsafe { ptr::write_volatile(self.0 as *mut u16, v) }
+    }
 }
 const DISPCNT: usize = 0x0400_0000;
 const VCOUNT: usize = 0x0400_0006;
@@ -66,7 +78,14 @@ const TIMERS: usize = 0x0400_0100;
 const KEYS: usize = 0x0400_0130;
 const VRAM: usize = 0x0600_0000;
 
-unsafe extern "C" { static mut __deep: u8; static mut __bottom: u8; static mut __spare: u8; static mut __spare_end: u8; static mut __heap: u8; static mut __heap_end: u8; }
+unsafe extern "C" {
+    static mut __deep: u8;
+    static mut __bottom: u8;
+    static mut __spare: u8;
+    static mut __spare_end: u8;
+    static mut __heap: u8;
+    static mut __heap_end: u8;
+}
 
 /// What's left of either memory, the smaller, faster one first. Whoever gives some back says how much it was, so nothing is kept
 /// next to it: with thousands of a few dozen bytes each, that takes as much as half again. What's free is a list in the free memory itself.
@@ -75,33 +94,89 @@ static mut ROOM: [linked_list_allocator::Heap; 2] = [const { linked_list_allocat
 static mut FREE: [*mut u8; 33] = [ptr::null_mut(); 33];
 /// How much is in use, and the most there has been.
 static mut USED: (usize, usize) = (0, 0);
-fn class(l: Layout) -> Option<usize> { (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1)) }
-fn whole(c: usize) -> Layout { Layout::from_size_align(c * 4, 4).unwrap() }
+fn class(l: Layout) -> Option<usize> {
+    (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1))
+}
+fn whole(c: usize) -> Layout {
+    Layout::from_size_align(c * 4, 4).unwrap()
+}
 struct Heap;
 // SAFETY: there's one thread, and no interrupts are on.
 #[allow(static_mut_refs)]
 impl Heap {
-    unsafe fn install() { unsafe { for (r, (from, end)) in ROOM.iter_mut().zip([(&raw mut __spare, &raw mut __spare_end), (&raw mut __heap, &raw mut __heap_end)]) { r.init(from, end as usize - from as usize) } } }
-    unsafe fn take(l: Layout) -> Option<*mut u8> { unsafe { ROOM.iter_mut().find_map(|r| r.allocate_first_fit(l).ok()).map(|p| p.as_ptr()) } }
-    unsafe fn give(p: *mut u8, l: Layout) { unsafe { ROOM[(p as usize >> 24 == 2) as usize].deallocate(ptr::NonNull::new_unchecked(p), l) } }
+    unsafe fn install() {
+        unsafe {
+            for (r, (from, end)) in ROOM.iter_mut().zip([
+                (&raw mut __spare, &raw mut __spare_end),
+                (&raw mut __heap, &raw mut __heap_end),
+            ]) {
+                r.init(from, end as usize - from as usize)
+            }
+        }
+    }
+    unsafe fn take(l: Layout) -> Option<*mut u8> {
+        unsafe {
+            ROOM.iter_mut()
+                .find_map(|r| r.allocate_first_fit(l).ok())
+                .map(|p| p.as_ptr())
+        }
+    }
+    unsafe fn give(p: *mut u8, l: Layout) {
+        unsafe { ROOM[(p as usize >> 24 == 2) as usize].deallocate(ptr::NonNull::new_unchecked(p), l) }
+    }
     /// Out of room: all that waits goes back, and becomes one with what's free around it.
-    unsafe fn tidy() { unsafe { for c in 1..33 { while !FREE[c].is_null() { let p = FREE[c]; FREE[c] = p.cast::<*mut u8>().read(); Self::give(p, whole(c)) } } } }
+    unsafe fn tidy() {
+        unsafe {
+            for c in 1..33 {
+                while !FREE[c].is_null() {
+                    let p = FREE[c];
+                    FREE[c] = p.cast::<*mut u8>().read();
+                    Self::give(p, whole(c))
+                }
+            }
+        }
+    }
 }
 #[allow(static_mut_refs)]
 unsafe impl GlobalAlloc for Heap {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe {
-        let c = class(l);
-        let p = match c {
-            Some(c) if !FREE[c].is_null() => { let p = FREE[c]; FREE[c] = p.cast::<*mut u8>().read(); p }
-            _ => { let l = c.map_or(l, whole); Self::take(l).or_else(|| { Self::tidy(); Self::take(l) }).unwrap_or(ptr::null_mut()) }
-        };
-        if !p.is_null() { USED.0 += l.size(); USED.1 = USED.1.max(USED.0) }
-        p
-    } }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { unsafe {
-        USED.0 -= l.size();
-        match class(l) { Some(c) => { p.cast::<*mut u8>().write(FREE[c]); FREE[c] = p } None => Self::give(p, l) }
-    } }
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        unsafe {
+            let c = class(l);
+            let p = match c {
+                Some(c) if !FREE[c].is_null() => {
+                    let p = FREE[c];
+                    FREE[c] = p.cast::<*mut u8>().read();
+                    p
+                }
+                _ => {
+                    let l = c.map_or(l, whole);
+                    Self::take(l)
+                        .or_else(|| {
+                            Self::tidy();
+                            Self::take(l)
+                        })
+                        .unwrap_or(ptr::null_mut())
+                }
+            };
+            if !p.is_null() {
+                USED.0 += l.size();
+                USED.1 = USED.1.max(USED.0)
+            }
+            p
+        }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe {
+            USED.0 -= l.size();
+            match class(l) {
+                Some(c) => {
+                    p.cast::<*mut u8>().write(FREE[c]);
+                    FREE[c] = p
+                }
+                None => Self::give(p, l),
+            }
+        }
+    }
 }
 #[global_allocator]
 static HEAP: Heap = Heap;
@@ -109,23 +184,39 @@ static HEAP: Heap = Heap;
 #[panic_handler]
 fn panic(why: &core::panic::PanicInfo) -> ! {
     // A red screen, and what happened for emulators to log. Nothing here needs memory of its own.
-    for i in 0..W * 160 { Reg(VRAM + i * 2).set(0x001f) }
+    for i in 0..W * 160 {
+        Reg(VRAM + i * 2).set(0x001f)
+    }
     let _ = write!(Log(0), "{why}, with {:?} bytes in use", unsafe { USED });
     Log(0).send(0);
-    loop { halt() }
+    loop {
+        halt()
+    }
 }
 
 /// mGBA prints what's written here. Other machines have nothing there.
 struct Log(usize);
-impl Log { fn send(&mut self, level: u16) { Reg(0x04ff_f700).set(0x100 | level); self.0 = 0 } }
+impl Log {
+    fn send(&mut self, level: u16) {
+        Reg(0x04ff_f700).set(0x100 | level);
+        self.0 = 0
+    }
+}
 impl Write for Log {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         Reg(0x04ff_f780).set(0xc0de);
-        for b in s.bytes() { unsafe { ptr::write_volatile((0x04ff_f600 + self.0) as *mut u8, b) } self.0 += 1; if self.0 == 255 { self.send(3) } }
+        for b in s.bytes() {
+            unsafe { ptr::write_volatile((0x04ff_f600 + self.0) as *mut u8, b) }
+            self.0 += 1;
+            if self.0 == 255 {
+                self.send(3)
+            }
+        }
         Ok(())
     }
 }
-global_asm!(r#"
+global_asm!(
+    r#"
 .arm
 gba_deep:
     push {{r4, lr}}
@@ -137,42 +228,79 @@ gba_deep:
     pop {{r4, lr}}
     bx lr
 .pool
-"#);
-unsafe extern "C" { safe fn gba_deep(f: &mut &mut dyn FnMut(), run: extern "C" fn(&mut &mut dyn FnMut())); }
+"#
+);
+unsafe extern "C" {
+    safe fn gba_deep(f: &mut &mut dyn FnMut(), run: extern "C" fn(&mut &mut dyn FnMut()));
+}
 /// The larger and smaller of two numbers, as whole numbers in the same order: a few steps, where the usual ones compare as
 /// floating point, in software, four times over. Neither is ever NaN here.
-fn order(v: f32) -> i32 { let b = v.to_bits() as i32; b ^ (b >> 31 & 0x7fff_ffff) }
+fn order(v: f32) -> i32 {
+    let b = v.to_bits() as i32;
+    b ^ (b >> 31 & 0x7fff_ffff)
+}
 #[unsafe(no_mangle)]
-extern "C" fn fmaximum_numf(a: f32, b: f32) -> f32 { if order(a) >= order(b) { a } else { b } }
+extern "C" fn fmaximum_numf(a: f32, b: f32) -> f32 {
+    if order(a) >= order(b) { a } else { b }
+}
 #[unsafe(no_mangle)]
-extern "C" fn fminimum_numf(a: f32, b: f32) -> f32 { if order(a) <= order(b) { a } else { b } }
+extern "C" fn fminimum_numf(a: f32, b: f32) -> f32 {
+    if order(a) <= order(b) { a } else { b }
+}
 
-fn order2(v: f64) -> i64 { let b = v.to_bits() as i64; b ^ (b >> 63 & i64::MAX) }
+fn order2(v: f64) -> i64 {
+    let b = v.to_bits() as i64;
+    b ^ (b >> 63 & i64::MAX)
+}
 #[unsafe(no_mangle)]
-extern "C" fn fmaximum_num(a: f64, b: f64) -> f64 { if order2(a) >= order2(b) { a } else { b } }
+extern "C" fn fmaximum_num(a: f64, b: f64) -> f64 {
+    if order2(a) >= order2(b) { a } else { b }
+}
 #[unsafe(no_mangle)]
-extern "C" fn fminimum_num(a: f64, b: f64) -> f64 { if order2(a) <= order2(b) { a } else { b } }
+extern "C" fn fminimum_num(a: f64, b: f64) -> f64 {
+    if order2(a) <= order2(b) { a } else { b }
+}
 
 /// Goes on with the other stack once the fast one is nearly full.
 fn deep(mut f: &mut dyn FnMut()) {
-    extern "C" fn run(f: &mut &mut dyn FnMut()) { f() }
+    extern "C" fn run(f: &mut &mut dyn FnMut()) {
+        f()
+    }
     let here = &raw const f as usize;
-    if here >> 24 == 3 && here < 0x0300_0000 + (6 << 10) { gba_deep(&mut f, run) } else { f() }
+    if here >> 24 == 3 && here < 0x0300_0000 + (6 << 10) {
+        gba_deep(&mut f, run)
+    } else {
+        f()
+    }
 }
 /// How far into its other stack it has ever gone, by what's still as it was filled.
 fn deepest() -> usize {
     let (mut at, end) = (&raw const __bottom as usize, &raw const __deep as usize);
-    while at < end && unsafe { ptr::read_volatile(at as *const u32) } == 0xaaaa_aaaa { at += 4 }
+    while at < end && unsafe { ptr::read_volatile(at as *const u32) } == 0xaaaa_aaaa {
+        at += 4
+    }
     end - at
 }
-fn log(s: &str) { let mut l = Log(0); let _ = l.write_str(s); l.send(3) }
+fn log(s: &str) {
+    let mut l = Log(0);
+    let _ = l.write_str(s);
+    l.send(3)
+}
 
-fn halt() { unsafe { asm!("swi 0x02", out("r0") _, out("r1") _, out("r2") _, out("r3") _, options(nostack)) } }
+fn halt() {
+    unsafe { asm!("swi 0x02", out("r0") _, out("r1") _, out("r2") _, out("r3") _, options(nostack)) }
+}
 
 /// Milliseconds since it was turned on, by two timers that count 16384ths of a second.
 fn now() -> f64 {
     let at = || Reg(TIMERS + 4).get() as u32;
-    let (high, low) = loop { let h = at(); let l = Reg(TIMERS).get(); if h == at() { break (h, l) } };
+    let (high, low) = loop {
+        let h = at();
+        let l = Reg(TIMERS).get();
+        if h == at() {
+            break (h, l);
+        }
+    };
     (high << 16 | low as u32) as f64 * (1000.0 / 16384.0)
 }
 
@@ -181,26 +309,49 @@ mod saved {
     use super::*;
     const AT: usize = 0x0e00_0000;
     const MARK: [u8; 4] = *b"oi01";
-    fn get(i: usize) -> u8 { unsafe { ptr::read_volatile((AT + i) as *const u8) } }
-    fn put(i: usize, v: u8) { unsafe { ptr::write_volatile((AT + i) as *mut u8, v) } }
+    fn get(i: usize) -> u8 {
+        unsafe { ptr::read_volatile((AT + i) as *const u8) }
+    }
+    fn put(i: usize, v: u8) {
+        unsafe { ptr::write_volatile((AT + i) as *mut u8, v) }
+    }
     fn all() -> String {
-        if (0..4).any(|i| get(i) != MARK[i]) { return String::new() }
+        if (0..4).any(|i| get(i) != MARK[i]) {
+            return String::new();
+        }
         let n = (get(4) as usize | (get(5) as usize) << 8).min(0x7ff0);
         String::from_utf8((0..n).map(|i| get(6 + i)).collect()).unwrap_or_default()
     }
-    fn pairs(all: &str) -> impl Iterator<Item = (&str, &str)> { let mut parts = all.split('\0'); core::iter::from_fn(move || Some((parts.next()?, parts.next()?))) }
-    pub fn load(key: &str) -> Option<Str> { pairs(&all()).find(|p| p.0 == key).map(|p| p.1.into()) }
+    fn pairs(all: &str) -> impl Iterator<Item = (&str, &str)> {
+        let mut parts = all.split('\0');
+        core::iter::from_fn(move || Some((parts.next()?, parts.next()?)))
+    }
+    pub fn load(key: &str) -> Option<Str> {
+        pairs(&all()).find(|p| p.0 == key).map(|p| p.1.into())
+    }
     fn write(key: &str, value: Option<&str>) {
         let old = all();
         let mut new = String::new();
-        for (k, v) in pairs(&old).filter(|p| p.0 != key).chain(value.map(|v| (key, v))) { let _ = write!(new, "{k}\0{v}\0"); }
-        if new == old || new.len() > 0x7ff0 { return }
-        for (i, b) in new.bytes().enumerate() { put(6 + i, b) }
+        for (k, v) in pairs(&old).filter(|p| p.0 != key).chain(value.map(|v| (key, v))) {
+            let _ = write!(new, "{k}\0{v}\0");
+        }
+        if new == old || new.len() > 0x7ff0 {
+            return;
+        }
+        for (i, b) in new.bytes().enumerate() {
+            put(6 + i, b)
+        }
         (put(4, new.len() as u8), put(5, (new.len() >> 8) as u8));
-        for i in 0..4 { put(i, MARK[i]) }
+        for i in 0..4 {
+            put(i, MARK[i])
+        }
     }
-    pub fn save(key: &str, value: &str) { write(key, Some(value)) }
-    pub fn forget(key: &str) { write(key, None) }
+    pub fn save(key: &str, value: &str) {
+        write(key, Some(value))
+    }
+    pub fn forget(key: &str) {
+        write(key, None)
+    }
     // Emulators look for this to know what kind of chip there is.
     #[used]
     static KIND: [u8; 12] = *b"SRAM_V113\0\0\0";
@@ -208,7 +359,8 @@ mod saved {
 
 // In the fast memory, where whole instructions arrive at once rather than in halves. By hand, as nothing from `core` can be
 // inlined there: it's compiled for the short instructions the cartridge is better at.
-global_asm!(r#"
+global_asm!(
+    r#"
 .section .iwram.loops, "ax"
 .arm
 @ (to: *mut u16, count, pixel)
@@ -328,7 +480,8 @@ gba_copy:
     bne 5b
     bx lr
 .pool
-"#);
+"#
+);
 unsafe extern "C" {
     fn gba_set(to: *mut u16, count: usize, pixel: u32);
     fn gba_blend(to: *mut u16, count: usize, ink: u32, much: u32);
@@ -337,12 +490,40 @@ unsafe extern "C" {
 }
 fn fill(under: &mut [Pixel], ink: Ink, much: u32) {
     let (at, n) = (under.as_mut_ptr(), under.len());
-    unsafe { if much >= 32 { gba_set(at, n, ink.pixel() as u32) } else { gba_blend(at, n, ink.0, much) } }
+    unsafe {
+        if much >= 32 {
+            gba_set(at, n, ink.pixel() as u32)
+        } else {
+            gba_blend(at, n, ink.0, much)
+        }
+    }
 }
-fn mask(under: &mut [Pixel], mask: &[u8], ink: Ink, much: u32) { unsafe { gba_mask(under.as_mut_ptr(), under.len().min(mask.len()), ink.0, much, mask.as_ptr()) } }
-fn show(x: usize, y: usize, row: &[Pixel]) { unsafe { gba_copy((VRAM + (y * W + x) * 2) as *mut u16, row.len(), row.as_ptr()) } }
+fn mask(under: &mut [Pixel], mask: &[u8], ink: Ink, much: u32) {
+    unsafe {
+        gba_mask(
+            under.as_mut_ptr(),
+            under.len().min(mask.len()),
+            ink.0,
+            much,
+            mask.as_ptr(),
+        )
+    }
+}
+fn show(x: usize, y: usize, row: &[Pixel]) {
+    unsafe { gba_copy((VRAM + (y * W + x) * 2) as *mut u16, row.len(), row.as_ptr()) }
+}
 
-const BUTTONS: [(u16, char); 9] = [(0, 'A'), (1, 'B'), (3, 'S'), (4, '>'), (5, '<'), (6, '^'), (7, 'v'), (8, 'R'), (9, 'L')];
+const BUTTONS: [(u16, char); 9] = [
+    (0, 'A'),
+    (1, 'B'),
+    (3, 'S'),
+    (4, '>'),
+    (5, '<'),
+    (6, '^'),
+    (7, 'v'),
+    (8, 'R'),
+    (9, 'L'),
+];
 
 /// In the processor's own memory, as all of `.bss` is.
 static mut ROW: [Pixel; W] = [0; W];
@@ -353,22 +534,57 @@ extern "C" fn main() -> ! {
     Reg(DISPCNT).set(0x0403);
     // A 1024th of the processor's speed, and one that counts how often that has gone around.
     (Reg(TIMERS + 2).set(0x83), Reg(TIMERS + 6).set(0x84));
-    oi_ui::bare::install(Host { load: saved::load, save: saved::save, forget: saved::forget, warn: log, clock: now, deep });
-    let mut c = Console::new(Soft::with(Loops { fill, mask }, include_bytes!("../../../target/gameboy.pack"), unsafe { &mut *(&raw mut ROW) }));
+    oi_ui::bare::install(Host {
+        load: saved::load,
+        save: saved::save,
+        forget: saved::forget,
+        warn: log,
+        clock: now,
+        deep,
+    });
+    let mut c = Console::new(Soft::with(
+        Loops { fill, mask },
+        include_bytes!("../../../target/gameboy.pack"),
+        unsafe { &mut *(&raw mut ROW) },
+    ));
     log(&format!("built at {} ms, {:?} bytes", now() as u32, unsafe { USED }));
     // Held-down arrows go on after a while.
     let (mut held, mut again) = (0, 0.0);
     loop {
         let (down, at) = (!Reg(KEYS).get() & 0x3ff, now());
         let new = down & !held;
-        let repeats = if new != 0 { again = at + 400.0; new } else if down & 0xf0 != 0 && at >= again { again = at + 120.0; down & 0xf0 } else { 0 };
+        let repeats = if new != 0 {
+            again = at + 400.0;
+            new
+        } else if down & 0xf0 != 0 && at >= again {
+            again = at + 120.0;
+            down & 0xf0
+        } else {
+            0
+        };
         held = down;
-        for (_, b) in BUTTONS.iter().filter(|b| repeats >> b.0 & 1 == 1) { c.press(*b, at) }
+        for (_, b) in BUTTONS.iter().filter(|b| repeats >> b.0 & 1 == 1) {
+            c.press(*b, at)
+        }
         if new != 0 || c.busy(now()) {
             let from = now();
             // Whatever is below that stack would have been written over.
-            assert!(unsafe { ptr::read_volatile(&raw const __bottom as *const u32) } == 0xaaaa_aaaa, "out of stack");
-            if c.frame(from, show) && cfg!(feature = "times") { log(&format!("T{} {:.1} {} {}", if repeats != 0 { '!' } else { ' ' }, now() - at, unsafe { USED }.0, deepest())) }
-        } else { while Reg(VCOUNT).get() != 160 {} while Reg(VCOUNT).get() == 160 {} }
+            assert!(
+                unsafe { ptr::read_volatile(&raw const __bottom as *const u32) } == 0xaaaa_aaaa,
+                "out of stack"
+            );
+            if c.frame(from, show) && cfg!(feature = "times") {
+                log(&format!(
+                    "T{} {:.1} {} {}",
+                    if repeats != 0 { '!' } else { ' ' },
+                    now() - at,
+                    unsafe { USED }.0,
+                    deepest()
+                ))
+            }
+        } else {
+            while Reg(VCOUNT).get() != 160 {}
+            while Reg(VCOUNT).get() == 160 {}
+        }
     }
 }

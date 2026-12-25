@@ -2,45 +2,133 @@
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use syn::Type;
 
-pub fn fail(span: Span, message: &str) -> syn::Error { syn::Error::new(span, message) }
+pub fn fail(span: Span, message: &str) -> syn::Error {
+    syn::Error::new(span, message)
+}
 
-pub struct Tokens { all: Vec<TokenTree>, at: usize, end: Span }
+pub struct Tokens {
+    all: Vec<TokenTree>,
+    at: usize,
+    end: Span,
+}
 
 impl Tokens {
-    pub fn new(t: TokenStream) -> Self { Tokens { all: t.into_iter().collect(), at: 0, end: Span::call_site() } }
-    pub fn of(g: Group) -> Self { Tokens { end: g.span_close(), ..Self::new(g.stream()) } }
-    pub fn empty(end: Span) -> Self { Tokens { all: Vec::new(), at: 0, end } }
-    pub fn push(&mut self, t: TokenTree) { self.end = t.span(); self.all.push(t) }
-    pub fn done(&self) -> bool { self.at >= self.all.len() }
-    pub fn peek(&self, n: usize) -> Option<&TokenTree> { self.all.get(self.at + n) }
+    pub fn new(t: TokenStream) -> Self {
+        Tokens {
+            all: t.into_iter().collect(),
+            at: 0,
+            end: Span::call_site(),
+        }
+    }
+    pub fn of(g: Group) -> Self {
+        Tokens {
+            end: g.span_close(),
+            ..Self::new(g.stream())
+        }
+    }
+    pub fn empty(end: Span) -> Self {
+        Tokens {
+            all: Vec::new(),
+            at: 0,
+            end,
+        }
+    }
+    pub fn push(&mut self, t: TokenTree) {
+        self.end = t.span();
+        self.all.push(t)
+    }
+    pub fn done(&self) -> bool {
+        self.at >= self.all.len()
+    }
+    pub fn peek(&self, n: usize) -> Option<&TokenTree> {
+        self.all.get(self.at + n)
+    }
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<TokenTree> { let t = self.all.get(self.at).cloned(); self.at += 1; t }
-    pub fn span(&self) -> Span { self.peek(0).map_or(self.end, TokenTree::span) }
-    pub fn rest(&mut self) -> TokenStream { let r = self.all[self.at.min(self.all.len())..].iter().cloned().collect(); self.at = self.all.len(); r }
+    pub fn next(&mut self) -> Option<TokenTree> {
+        let t = self.all.get(self.at).cloned();
+        self.at += 1;
+        t
+    }
+    pub fn span(&self) -> Span {
+        self.peek(0).map_or(self.end, TokenTree::span)
+    }
+    pub fn rest(&mut self) -> TokenStream {
+        let r = self.all[self.at.min(self.all.len())..].iter().cloned().collect();
+        self.at = self.all.len();
+        r
+    }
 
     /// Whether the tokens from here spell `p`, one character per token.
     pub fn punct_at(&self, n: usize, p: &str) -> bool {
-        p.chars().enumerate().all(|(i, c)| matches!(self.peek(n + i), Some(TokenTree::Punct(q)) if q.as_char() == c))
+        p.chars()
+            .enumerate()
+            .all(|(i, c)| matches!(self.peek(n + i), Some(TokenTree::Punct(q)) if q.as_char() == c))
     }
-    pub fn punct(&self, p: &str) -> bool { self.punct_at(0, p) }
-    pub fn eat(&mut self, p: &str) -> bool { let yes = self.punct(p); if yes { self.at += p.len() } yes }
-    pub fn expect(&mut self, p: &str) -> syn::Result<()> { if self.eat(p) { Ok(()) } else { Err(fail(self.span(), &format!("expected `{p}`"))) } }
-    pub fn word(&self, w: &str) -> bool { matches!(self.peek(0), Some(TokenTree::Ident(i)) if i == w) }
-    pub fn eat_word(&mut self, w: &str) -> bool { let yes = self.word(w); if yes { self.at += 1 } yes }
+    pub fn punct(&self, p: &str) -> bool {
+        self.punct_at(0, p)
+    }
+    pub fn eat(&mut self, p: &str) -> bool {
+        let yes = self.punct(p);
+        if yes {
+            self.at += p.len()
+        }
+        yes
+    }
+    pub fn expect(&mut self, p: &str) -> syn::Result<()> {
+        if self.eat(p) {
+            Ok(())
+        } else {
+            Err(fail(self.span(), &format!("expected `{p}`")))
+        }
+    }
+    pub fn word(&self, w: &str) -> bool {
+        matches!(self.peek(0), Some(TokenTree::Ident(i)) if i == w)
+    }
+    pub fn eat_word(&mut self, w: &str) -> bool {
+        let yes = self.word(w);
+        if yes {
+            self.at += 1
+        }
+        yes
+    }
     pub fn ident(&mut self) -> syn::Result<Ident> {
-        match self.peek(0) { Some(TokenTree::Ident(i)) => { let i = i.clone(); self.at += 1; Ok(i) } _ => Err(fail(self.span(), "expected a name")) }
+        match self.peek(0) {
+            Some(TokenTree::Ident(i)) => {
+                let i = i.clone();
+                self.at += 1;
+                Ok(i)
+            }
+            _ => Err(fail(self.span(), "expected a name")),
+        }
     }
     pub fn group(&mut self, open: char) -> Option<Tokens> {
-        let d = match open { '(' => Delimiter::Parenthesis, '{' => Delimiter::Brace, _ => Delimiter::Bracket };
-        match self.peek(0) { Some(TokenTree::Group(g)) if g.delimiter() == d => { let g = g.clone(); self.at += 1; Some(Tokens::of(g)) } _ => None }
+        let d = match open {
+            '(' => Delimiter::Parenthesis,
+            '{' => Delimiter::Brace,
+            _ => Delimiter::Bracket,
+        };
+        match self.peek(0) {
+            Some(TokenTree::Group(g)) if g.delimiter() == d => {
+                let g = g.clone();
+                self.at += 1;
+                Some(Tokens::of(g))
+            }
+            _ => None,
+        }
     }
     /// `a::b::c`, stopping before the first prop.
     pub fn path(&mut self) -> TokenStream {
         let mut out = Vec::new();
-        for _ in 0..2 { if self.punct("::") { out.extend(self.next()) } }
+        for _ in 0..2 {
+            if self.punct("::") {
+                out.extend(self.next())
+            }
+        }
         while let Some(TokenTree::Ident(_)) = self.peek(0) {
             out.extend(self.next());
-            if !self.punct("::") { break }
+            if !self.punct("::") {
+                break;
+            }
             out.extend([self.next(), self.next()].into_iter().flatten());
         }
         out.into_iter().collect()
@@ -49,24 +137,34 @@ impl Tokens {
     pub fn after_value(&self) -> bool {
         match self.at.checked_sub(1).and_then(|i| self.all.get(i)) {
             Some(TokenTree::Punct(p)) => p.as_char() == '?',
-            Some(TokenTree::Ident(i)) => !["in", "as", "if", "else", "match", "move", "mut", "return"].contains(&i.to_string().as_str()),
+            Some(TokenTree::Ident(i)) => {
+                !["in", "as", "if", "else", "match", "move", "mut", "return"].contains(&i.to_string().as_str())
+            }
             Some(_) => true,
             None => false,
         }
     }
-    pub fn at_brace(&self) -> bool { matches!(self.peek(0), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) }
+    pub fn at_brace(&self) -> bool {
+        matches!(self.peek(0), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+    }
     pub fn until(&mut self, stop: impl Fn(&Self) -> bool) -> TokenStream {
         let mut out = Vec::new();
-        while !self.done() && !stop(self) { out.extend(self.next()) }
+        while !self.done() && !stop(self) {
+            out.extend(self.next())
+        }
         out.into_iter().collect()
     }
     /// A type in a parameter list, whose generics may contain commas.
     pub fn until_type_end(&mut self) -> TokenStream {
         let (mut depth, mut out) = (0, Vec::new());
         while !self.done() && !(depth == 0 && (self.punct(",") || self.punct("="))) {
-            if self.punct("->") { out.extend(self.next()) }
-            else if self.punct("<") { depth += 1 }
-            else if self.punct(">") { depth -= 1 }
+            if self.punct("->") {
+                out.extend(self.next())
+            } else if self.punct("<") {
+                depth += 1
+            } else if self.punct(">") {
+                depth -= 1
+            }
             out.extend(self.next());
         }
         out.into_iter().collect()
@@ -75,7 +173,13 @@ impl Tokens {
         /// Whether a text has the name between braces, as in `{name}`, `{name.len()}`, `{first + name}` or `{name:?}`.
         fn in_braces(text: &str, name: &str) -> bool {
             let is_part = |c: char| c.is_alphanumeric() || c == '_';
-            text.split('{').skip(1).any(|t| t.split('}').next().unwrap_or(t).split(|c| !is_part(c)).any(|word| word == name))
+            text.split('{').skip(1).any(|t| {
+                t.split('}')
+                    .next()
+                    .unwrap_or(t)
+                    .split(|c| !is_part(c))
+                    .any(|word| word == name)
+            })
         }
         fn any(t: &TokenTree, name: &str) -> bool {
             match t {
@@ -89,16 +193,26 @@ impl Tokens {
     }
 
     pub fn first_on_line(&self) -> bool {
-        self.at == 0 || self.at >= self.all.len() || self.all[self.at].span().start().line > self.all[self.at - 1].span().end().line
+        self.at == 0
+            || self.at >= self.all.len()
+            || self.all[self.at].span().start().line > self.all[self.at - 1].span().end().line
     }
     /// `Name =`, `Name(..) =` or `name(..) [-> Type] =` at the start of a line.
     pub fn at_definition(&self) -> bool {
-        let Some(TokenTree::Ident(name)) = self.peek(0) else { return false };
-        if !self.first_on_line() { return false }
+        let Some(TokenTree::Ident(name)) = self.peek(0) else {
+            return false;
+        };
+        if !self.first_on_line() {
+            return false;
+        }
         let args = matches!(self.peek(1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
         let n = if args { 2 } else { 1 };
         let assigns = self.punct_at(n, "=") && !self.punct_at(n, "==") && !self.punct_at(n, "=>");
-        if name.to_string().starts_with(char::is_uppercase) { assigns } else { args && (assigns || self.punct_at(n, "->")) }
+        if name.to_string().starts_with(char::is_uppercase) {
+            assigns
+        } else {
+            args && (assigns || self.punct_at(n, "->"))
+        }
     }
     /// `name :=`, `name: Type :=` or `(a, b) :=`.
     pub fn declares(&self) -> bool {
@@ -110,7 +224,9 @@ impl Tokens {
     }
     /// The declaration that comes next, without taking it, and whether it calls a hook or is markup.
     pub fn declaration(&mut self) -> Option<(Tokens, bool)> {
-        if !self.declares() { return None }
+        if !self.declares() {
+            return None;
+        }
         let start = self.at;
         let mut all = Tokens::new(self.until(|t| t.punct(":=")));
         self.expect(":=").ok();
@@ -131,14 +247,19 @@ impl Tokens {
     pub fn expression(&mut self) -> TokenStream {
         let mut out: Vec<TokenTree> = Vec::new();
         while let Some(next) = self.peek(0) {
-            if let Some(last) = out.last() && self.first_on_line() {
-                let open = matches!(last, TokenTree::Punct(p) if !matches!(p.as_char(), '?' | '>')) || matches!(last, TokenTree::Ident(i) if i == "else" || i == "in" || i == "as");
+            if let Some(last) = out.last()
+                && self.first_on_line()
+            {
+                let open = matches!(last, TokenTree::Punct(p) if !matches!(p.as_char(), '?' | '>'))
+                    || matches!(last, TokenTree::Ident(i) if i == "else" || i == "in" || i == "as");
                 let carries = match next {
                     TokenTree::Punct(p) => !matches!(p.as_char(), '<' | '#' | '!'),
                     TokenTree::Ident(i) => i == "else" || i == "as",
                     _ => false,
                 };
-                if !open && !carries { break }
+                if !open && !carries {
+                    break;
+                }
             }
             out.extend(self.next());
         }
@@ -147,8 +268,15 @@ impl Tokens {
     /// The type of a prop that only has a default.
     pub fn literal_type(&self) -> Option<Type> {
         let t = self.peek(if self.punct("-") { 1 } else { 0 })?.to_string();
-        let name = if t == "true" || t == "false" { "bool" } else if t.starts_with('"') { "::oi_ui::Str" }
-            else if t.starts_with(|c: char| c.is_ascii_digit()) { if t.contains('.') { "f32" } else { "i32" } } else { return None };
+        let name = if t == "true" || t == "false" {
+            "bool"
+        } else if t.starts_with('"') {
+            "::oi_ui::Str"
+        } else if t.starts_with(|c: char| c.is_ascii_digit()) {
+            if t.contains('.') { "f32" } else { "i32" }
+        } else {
+            return None;
+        };
         syn::parse_str(name).ok()
     }
 }

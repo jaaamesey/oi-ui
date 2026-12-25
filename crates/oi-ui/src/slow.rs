@@ -19,8 +19,17 @@
 //! What was there stays in the meantime. The `fallback` is for the first time, and for when an `if` or `match` right
 //! inside shows something else, which the old picture would be wrong about rather than late.
 //! Until then the container is as large as it last was, or as its `fallback`.
-use crate::{element::{Child, Content, El}, layout::Slot, morph::Picture, reactive::{Signal, untrack}, scroll};
-use alloc::{rc::{Rc, Weak}, vec::Vec};
+use crate::{
+    element::{Child, Content, El},
+    layout::Slot,
+    morph::Picture,
+    reactive::{Signal, untrack},
+    scroll,
+};
+use alloc::{
+    rc::{Rc, Weak},
+    vec::Vec,
+};
 use core::cell::{Cell, RefCell};
 
 /// Milliseconds of a frame this may take.
@@ -39,7 +48,11 @@ const QUIET: f64 = 200.0;
 
 /// How far along it is: nothing is known for sure, how wide everything wants to be is, or all of it.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-pub(crate) enum Phase { Unknown, Widths, Done }
+pub(crate) enum Phase {
+    Unknown,
+    Widths,
+    Done,
+}
 
 pub(crate) struct Slow {
     pub phase: Signal<Phase>,
@@ -52,28 +65,53 @@ pub(crate) struct Slow {
     /// Whether that's settled for this time.
     fixed: Cell<bool>,
     /// Whether something else is inside now, so that the old picture is wrong. And whether that has to go.
-    pub swapped: Cell<bool>, pub wrong: Signal<bool>,
+    pub swapped: Cell<bool>,
+    pub wrong: Signal<bool>,
     listed: Cell<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
     done: Cell<u32>,
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
-    turn: Cell<u32>, since: Cell<f64>,
+    turn: Cell<u32>,
+    since: Cell<f64>,
     /// What it has spent, and how much of that was for nothing. What each element took, to know that when it's gone.
-    spent: Cell<f64>, vain: Cell<f64>, took: RefCell<Vec<(Weak<El>, f64)>>, most: Cell<usize>,
+    spent: Cell<f64>,
+    vain: Cell<f64>,
+    took: RefCell<Vec<(Weak<El>, f64)>>,
+    most: Cell<usize>,
     warned: Cell<bool>,
 }
 impl Slow {
     pub fn new() -> Self {
         Slow {
-            phase: Signal::new(Phase::Unknown), known: Cell::new(None), old: RefCell::default(), room: Signal::new(None), fixed: Cell::new(false), swapped: Cell::new(false), wrong: Signal::new(false),
-            listed: Cell::new(false), done: Cell::new(0), turn: Cell::new(0), since: Cell::new(0.0), spent: Cell::new(0.0), vain: Cell::new(0.0), took: RefCell::default(), most: Cell::new(MANY), warned: Cell::new(false),
+            phase: Signal::new(Phase::Unknown),
+            known: Cell::new(None),
+            old: RefCell::default(),
+            room: Signal::new(None),
+            fixed: Cell::new(false),
+            swapped: Cell::new(false),
+            wrong: Signal::new(false),
+            listed: Cell::new(false),
+            done: Cell::new(0),
+            turn: Cell::new(0),
+            since: Cell::new(0.0),
+            spent: Cell::new(0.0),
+            vain: Cell::new(0.0),
+            took: RefCell::default(),
+            most: Cell::new(MANY),
+            warned: Cell::new(false),
         }
     }
     /// Whether it has been at this for too long, mostly for nothing.
     fn is_stuck(&self, waited: f64) -> bool {
         let mut took = self.took.borrow_mut();
         if waited >= 0.0 || took.len() > self.most.get() {
-            took.retain(|(e, ms)| { let there = e.upgrade().is_some_and(|e| e.scope.is_live()); if !there { self.vain.set(self.vain.get() + ms) } there });
+            took.retain(|(e, ms)| {
+                let there = e.upgrade().is_some_and(|e| e.scope.is_live());
+                if !there {
+                    self.vain.set(self.vain.get() + ms)
+                }
+                there
+            });
             self.most.set(took.len() * 2 + MANY);
         }
         waited >= 0.0 && self.vain.get() * 2.0 >= self.spent.get() && self.vain.get() > 0.0
@@ -81,12 +119,30 @@ impl Slow {
 }
 
 #[derive(Default)]
-struct All { list: Vec<Weak<El>>, /** Whether one was added since they were last gone through. */ fresh: bool, /** When this frame is, which one, and when there's no more time in it, from when it first gets here. */ now: f64, frame: u32, until: Option<f64>, /** Whether this is for something that happened between frames. */ between: bool, /** How many waits there have been. */ turns: u32, /** Without a clock, every element takes as long. */ steps: Option<f64> }
+struct All {
+    list: Vec<Weak<El>>,
+    /** Whether one was added since they were last gone through. */
+    fresh: bool,
+    /** When this frame is, which one, and when there's no more time in it, from when it first gets here. */
+    now: f64,
+    frame: u32,
+    until: Option<f64>,
+    /** Whether this is for something that happened between frames. */
+    between: bool,
+    /** How many waits there have been. */
+    turns: u32,
+    /** Without a clock, every element takes as long. */
+    steps: Option<f64>,
+}
 crate::local!(static ALL: RefCell<All> = RefCell::new(All::default()));
-fn all<R>(f: impl FnOnce(&mut All) -> R) -> R { ALL.with(|a| f(&mut a.borrow_mut())) }
+fn all<R>(f: impl FnOnce(&mut All) -> R) -> R {
+    ALL.with(|a| f(&mut a.borrow_mut()))
+}
 
 fn clock() -> f64 {
-    if let Some(at) = all(|a| a.steps) { return at }
+    if let Some(at) = all(|a| a.steps) {
+        return at;
+    }
     #[cfg(target_family = "wasm")]
     return crate::web::now();
     #[cfg(bare)]
@@ -96,24 +152,48 @@ fn clock() -> f64 {
 }
 /// Counts elements rather than time, so that tests go the same way on any machine.
 #[cfg(feature = "headless")]
-pub(crate) fn count() { all(|a| a.steps = Some(0.0)) }
+pub(crate) fn count() {
+    all(|a| a.steps = Some(0.0))
+}
 /// Starts over, for a new stage.
-pub(crate) fn forget() { drop(all(|a| core::mem::take(&mut a.list))) }
+pub(crate) fn forget() {
+    drop(all(|a| core::mem::take(&mut a.list)))
+}
 
 /// A new frame has time for more.
-pub(crate) fn begin(now: f64) { all(|a| (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false)) }
+pub(crate) fn begin(now: f64) {
+    all(|a| (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false))
+}
 /// Something happened between frames, and what it changes a little has to be there for the next: a press lands on what's
 /// under it. What isn't done waits for the frame, or each of a hundred moves of a mouse would take a slice.
-pub(crate) fn between(now: f64) { begin(now); all(|a| a.between = true) }
-fn spent() -> bool { let now = clock(); all(|a| a.until.is_some_and(|u| now >= u)) }
+pub(crate) fn between(now: f64) {
+    begin(now);
+    all(|a| a.between = true)
+}
+fn spent() -> bool {
+    let now = clock();
+    all(|a| a.until.is_some_and(|u| now >= u))
+}
 
 impl El {
     /// Whether its last picture shows, while it's being measured again.
-    pub(crate) fn keeps(self: &Rc<Self>) -> bool { !self.is_ready() && self.slow.as_ref().is_some_and(|s| !*s.wrong.it() && s.old.borrow().is_some()) }
+    pub(crate) fn keeps(self: &Rc<Self>) -> bool {
+        !self.is_ready()
+            && self
+                .slow
+                .as_ref()
+                .is_some_and(|s| !*s.wrong.it() && s.old.borrow().is_some())
+    }
     /// Whether everything in here has its size, or gets that as usual. One that doesn't is seen to from the next frame on.
     pub(crate) fn is_ready(self: &Rc<Self>) -> bool {
         let Some(s) = &self.slow else { return true };
-        if !s.listed.replace(true) { let el = Rc::downgrade(self); all(|a| { a.list.push(el); a.fresh = true }) }
+        if !s.listed.replace(true) {
+            let el = Rc::downgrade(self);
+            all(|a| {
+                a.list.push(el);
+                a.fresh = true
+            })
+        }
         *s.phase.it() == Phase::Done
     }
 }
@@ -121,41 +201,92 @@ impl El {
 /// Those that matter to what's in `root`, the one that has waited longest first.
 fn seen_to(root: &Rc<El>) -> Vec<Rc<El>> {
     // Asked from the outside in, as whatever it's in may be what has changed.
-    let mut list: Vec<_> = all(|a| a.list.clone()).iter().filter_map(Weak::upgrade).filter(|e| e.is_kept_up() && scroll::is_in(e, root)).collect();
-    list.sort_by(|a, b| { let since = |e: &Rc<El>| { let s = e.slow.as_ref().unwrap(); if s.turn.get() == 0 { f64::INFINITY } else { s.since.get() } }; since(a).total_cmp(&since(b)) });
+    let mut list: Vec<_> = all(|a| a.list.clone())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|e| e.is_kept_up() && scroll::is_in(e, root))
+        .collect();
+    list.sort_by(|a, b| {
+        let since = |e: &Rc<El>| {
+            let s = e.slow.as_ref().unwrap();
+            if s.turn.get() == 0 {
+                f64::INFINITY
+            } else {
+                s.since.get()
+            }
+        };
+        since(a).total_cmp(&since(b))
+    });
     list
 }
 /// Whether it's laid out for other room than there is.
-fn is_behind(el: &Rc<El>, s: &Slow) -> bool { untrack(|| *s.room.peek() != Some(el.free_room())) }
+fn is_behind(el: &Rc<El>, s: &Slow) -> bool {
+    untrack(|| *s.room.peek() != Some(el.free_room()))
+}
 
 /// Goes on with all that aren't done, and with those where something has changed.
 pub(crate) fn run(root: &Rc<El>) {
-    all(|a| { a.fresh = false; a.list.retain(|e| e.upgrade().is_some_and(|e| e.scope.is_live())) });
+    all(|a| {
+        a.fresh = false;
+        a.list.retain(|e| e.upgrade().is_some_and(|e| e.scope.is_live()))
+    });
     for el in seen_to(root) {
         let s = el.slow.as_ref().unwrap();
         let (was, (now, frame, between)) = (*s.phase.peek(), all(|a| (a.now, a.frame, a.between)));
-        if between && was != Phase::Done { continue }
-        if was == Phase::Done && (s.done.get() == frame || !is_behind(&el, s) && !stale(&el, Slot::solved) && !stale(&el, Slot::measured)) { continue }
+        if between && was != Phase::Done {
+            continue;
+        }
+        if was == Phase::Done
+            && (s.done.get() == frame || !is_behind(&el, s) && !stale(&el, Slot::solved) && !stale(&el, Slot::measured))
+        {
+            continue;
+        }
         if s.turn.get() == 0 {
-            s.turn.set(all(|a| { a.turns += 1; a.turns }));
+            s.turn.set(all(|a| {
+                a.turns += 1;
+                a.turns
+            }));
             s.since.set(now);
             s.fixed.set(false);
         }
-        let waited = now - s.since.get() - el.style.deadline().map_or(if untrack(|| el.keeps()) { LATE } else { PATIENCE }, |d| untrack(|| d.get()).0 as f64);
-        let slice = clock() + SLICE + if s.vain.get() > 0.0 { waited.max(0.0) * MORE } else { 0.0 };
-        all(|a| { a.until.get_or_insert(slice); });
+        let waited = now
+            - s.since.get()
+            - el.style
+                .deadline()
+                .map_or(if untrack(|| el.keeps()) { LATE } else { PATIENCE }, |d| {
+                    untrack(|| d.get()).0 as f64
+                });
+        let slice = clock()
+            + SLICE
+            + if s.vain.get() > 0.0 {
+                waited.max(0.0) * MORE
+            } else {
+                0.0
+            };
+        all(|a| {
+            a.until.get_or_insert(slice);
+        });
         let stuck = s.is_stuck(waited);
         // The others get what's left of it.
         let until = stuck.then(|| all(|a| a.until.replace(f64::INFINITY)));
         if stuck && !s.warned.replace(true) {
-            crate::reactive::warn(alloc::format!("`deferred` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.", el.id))
+            crate::reactive::warn(alloc::format!(
+                "`deferred` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.",
+                el.id
+            ))
         }
         let done = solve(&el, Slot::measured, s) && {
-            if was == Phase::Unknown { s.phase.sync(Phase::Widths) }
-            if !s.fixed.replace(true) { s.room.sync(untrack(|| Some(el.free_room()))) }
+            if was == Phase::Unknown {
+                s.phase.sync(Phase::Widths)
+            }
+            if !s.fixed.replace(true) {
+                s.room.sync(untrack(|| Some(el.free_room())))
+            }
             solve(&el, Slot::solved, s)
         };
-        if let Some(u) = until { all(|a| a.until = u) }
+        if let Some(u) = until {
+            all(|a| a.until = u)
+        }
         if done {
             s.phase.sync(Phase::Done);
             s.done.set(frame);
@@ -164,61 +295,119 @@ pub(crate) fn run(root: &Rc<El>) {
             s.vain.set(0.0);
             s.took.take();
             s.swapped.set(false);
-        } else if was == Phase::Done { s.phase.sync(Phase::Unknown) }
+        } else if was == Phase::Done {
+            s.phase.sync(Phase::Unknown)
+        }
         s.wrong.sync(s.swapped.get());
     }
 }
-fn stale(el: &El, slot: Slot) -> bool { el.slots.get(slot).is_none_or(|id| Signal::<f32>::from_id(id).is_stale()) }
+fn stale(el: &El, slot: Slot) -> bool {
+    el.slots
+        .get(slot)
+        .is_none_or(|id| Signal::<f32>::from_id(id).is_stale())
+}
 /// Solves one thing about everything in an element and then about itself, for as long as there's time. Whether that's all of it.
 fn solve(el: &Rc<El>, slot: Slot, s: &Slow) -> bool {
-    if !stale(el, slot) { return true }
-    if spent() { return false }
+    if !stale(el, slot) {
+        return true;
+    }
+    if spent() {
+        return false;
+    }
     let from = clock();
     let kids = el.children();
     // Building them is part of it, but what they take themselves isn't.
     let mut took = clock() - from;
     // One of its own sees to itself.
-    for k in kids.0.iter().filter(|k| k.slow.is_none()) { if !solve(k, slot, s) { s.spent.set(s.spent.get() + took); return false } }
+    for k in kids.0.iter().filter(|k| k.slow.is_none()) {
+        if !solve(k, slot, s) {
+            s.spent.set(s.spent.get() + took);
+            return false;
+        }
+    }
     let from = clock();
     let last = matches!(slot, Slot::solved);
-    if last { el.solved() } else { el.measured() };
-    all(|a| if let Some(n) = &mut a.steps { *n += SLICE / 160.0 });
+    if last {
+        el.solved()
+    } else {
+        el.measured()
+    };
+    all(|a| {
+        if let Some(n) = &mut a.steps {
+            *n += SLICE / 160.0
+        }
+    });
     took += clock() - from;
     s.spent.set(s.spent.get() + took);
     // Whether it was done before, this time round.
     let (turn, bit) = (s.turn.get() << 2, 1 + last as u32);
     let was = el.turn.get();
-    if was & !3 == turn && was & bit != 0 { s.vain.set(s.vain.get() + took) } else { s.took.borrow_mut().push((Rc::downgrade(el), took)) }
+    if was & !3 == turn && was & bit != 0 {
+        s.vain.set(s.vain.get() + took)
+    } else {
+        s.took.borrow_mut().push((Rc::downgrade(el), took))
+    }
     el.turn.set(if was & !3 == turn { was | bit } else { turn | bit });
     !spent() || !stale(el, slot)
 }
 /// Whether some of them aren't done, and so another frame is needed.
-pub(crate) fn waits(root: &Rc<El>) -> bool { seen_to(root).iter().any(|e| { let s = e.slow.as_ref().unwrap(); *s.phase.peek() != Phase::Done || is_behind(e, s) }) }
+pub(crate) fn waits(root: &Rc<El>) -> bool {
+    seen_to(root).iter().any(|e| {
+        let s = e.slow.as_ref().unwrap();
+        *s.phase.peek() != Phase::Done || is_behind(e, s)
+    })
+}
 /// Whether the last picture of any still shows. What a screen reader was told stays with it, or it'd lose its place.
 #[cfg(target_family = "wasm")]
-pub(crate) fn keeps(root: &Rc<El>) -> bool { untrack(|| seen_to(root).iter().any(|e| e.keeps())) }
+pub(crate) fn keeps(root: &Rc<El>) -> bool {
+    untrack(|| seen_to(root).iter().any(|e| e.keeps()))
+}
 /// The same, but not for so long that the rest of what's there goes unsaid.
 #[cfg(target_os = "linux")]
-pub(crate) fn keeps_briefly(root: &Rc<El>) -> bool { let now = all(|a| a.now); untrack(|| seen_to(root).iter().any(|e| e.keeps() && now - e.slow.as_ref().unwrap().since.get() < 1000.0)) }
+pub(crate) fn keeps_briefly(root: &Rc<El>) -> bool {
+    let now = all(|a| a.now);
+    untrack(|| {
+        seen_to(root)
+            .iter()
+            .any(|e| e.keeps() && now - e.slow.as_ref().unwrap().since.get() < 1000.0)
+    })
+}
 /// Whether there's one that hasn't had a go in this frame, and time for it.
-pub(crate) fn again() -> bool { all(|a| a.fresh) && !spent() }
+pub(crate) fn again() -> bool {
+    all(|a| a.fresh) && !spent()
+}
 
 /// Something that has `busy`, while there's a reason for that or it was told so. The signal outlives it.
-struct Busy { of: Weak<El>, signal: Signal<bool> }
+struct Busy {
+    of: Weak<El>,
+    signal: Signal<bool>,
+}
 crate::local!(static BUSY: RefCell<Vec<Busy>> = RefCell::default());
 /// Why a container waits: it shows something else instead, what it shows is out of date, or it's being measured.
 #[derive(Clone, Copy)]
-pub(crate) enum Why { Hidden = 1, Old = 2, Slow = 4 }
+pub(crate) enum Why {
+    Hidden = 1,
+    Old = 2,
+    Slow = 4,
+}
 impl El {
     pub(crate) fn waits_for(self: &Rc<Self>, why: Why, on: bool) {
         let Some(signal) = self.style.busy() else { return };
         let (was, bit) = (self.why.get(), why as u8);
         self.why.set(if on { was | bit } else { was & !bit });
-        if was == 0 && on { BUSY.with(|b| b.borrow_mut().push(Busy { of: Rc::downgrade(self), signal })) }
+        if was == 0 && on {
+            BUSY.with(|b| {
+                b.borrow_mut().push(Busy {
+                    of: Rc::downgrade(self),
+                    signal,
+                })
+            })
+        }
     }
     /// An `if` or `match` right inside starts or stops showing what's out of date. There may be several.
     pub(crate) fn holds(self: &Rc<Self>, on: bool) {
-        self.held.set(if on { self.held.get() + 1 } else { self.held.get() - 1 });
+        self.held
+            .set(if on { self.held.get() + 1 } else { self.held.get() - 1 });
         self.waits_for(Why::Old, self.held.get() > 0);
     }
 }
@@ -227,13 +416,21 @@ pub(crate) fn tell() {
     let now = all(|a| a.now);
     let mut list = BUSY.with(|b| b.take());
     list.retain(|b| {
-        if !b.signal.is_live() { return false }
+        if !b.signal.is_live() {
+            return false;
+        }
         let of = b.of.upgrade().filter(|e| e.scope.is_live());
         // What's gone or put away isn't busy. The latter may be again.
         let why = of.as_ref().filter(|e| e.is_kept_up()).map_or(0, |e| e.why.get());
         // There's another frame soon, as it isn't done.
-        let early = why == Why::Slow as u8 && of.as_ref().and_then(|e| e.slow.as_ref()).is_some_and(|s| now - s.since.get() < QUIET);
-        if !early { b.signal.sync(why != 0) }
+        let early = why == Why::Slow as u8
+            && of
+                .as_ref()
+                .and_then(|e| e.slow.as_ref())
+                .is_some_and(|s| now - s.since.get() < QUIET);
+        if !early {
+            b.signal.sync(why != 0)
+        }
         of.is_some_and(|e| e.why.get() != 0)
     });
     BUSY.with(|b| b.borrow_mut().extend(list));
@@ -247,8 +444,16 @@ pub(crate) type Failure = (Signal<Option<crate::Str>>, crate::element::On);
 pub(crate) fn failures<'a>(kids: impl Iterator<Item = &'a Child>, out: &mut Vec<Failure>) {
     for c in kids {
         match c {
-            Child::Fails(why, retry) => if why.it().is_some() { out.push((*why, *retry)) },
-            Child::El(e) => if e.style.failed().is_none() { e.failures(out) },
+            Child::Fails(why, retry) => {
+                if why.it().is_some() {
+                    out.push((*why, *retry))
+                }
+            }
+            Child::El(e) => {
+                if e.style.failed().is_none() {
+                    e.failures(out)
+                }
+            }
             Child::Slot(s) => failures(s.it().iter(), out),
             Child::Rows(r) => failures(r.built().iter(), out),
             Child::Late => {}
@@ -257,10 +462,27 @@ pub(crate) fn failures<'a>(kids: impl Iterator<Item = &'a Child>, out: &mut Vec<
 }
 impl El {
     pub(crate) fn failures(self: &Rc<Self>, out: &mut Vec<Failure>) {
-        if !self.is_ready() { return }
-        match self.content() { Content::Fixed(k) => for e in k.0.iter() { if e.style.failed().is_none() { e.failures(out) } }, Content::Live(c) => failures(c.iter(), out) }
+        if !self.is_ready() {
+            return;
+        }
+        match self.content() {
+            Content::Fixed(k) => {
+                for e in k.0.iter() {
+                    if e.style.failed().is_none() {
+                        e.failures(out)
+                    }
+                }
+            }
+            Content::Live(c) => failures(c.iter(), out),
+        }
     }
-    pub(crate) fn has_failed(self: &Rc<Self>) -> bool { self.style.failed().is_some() && { let mut all = Vec::new(); self.failures(&mut all); !all.is_empty() } }
+    pub(crate) fn has_failed(self: &Rc<Self>) -> bool {
+        self.style.failed().is_some() && {
+            let mut all = Vec::new();
+            self.failures(&mut all);
+            !all.is_empty()
+        }
+    }
 }
 /// Whether an async value in here is still to come, now that there has been something to show. Fonts and pictures
 /// only leave a gap by then, and so does a row that scrolls into view: hiding everything for those would be worse.
@@ -273,10 +495,15 @@ pub(crate) fn late(kids: &[Child]) -> bool {
 impl El {
     fn is_late(self: &Rc<Self>) -> bool {
         let own = self.style.fallback().is_some();
-        if !self.is_ready() { return !own }
+        if !self.is_ready() {
+            return !own;
+        }
         self.has_late() && !own && !self.has_failed()
     }
     pub(crate) fn has_late(self: &Rc<Self>) -> bool {
-        match self.content() { Content::Fixed(k) => k.0.iter().fold(false, |any, e| e.is_late() | any), Content::Live(c) => late(&c) }
+        match self.content() {
+            Content::Fixed(k) => k.0.iter().fold(false, |any, e| e.is_late() | any),
+            Content::Live(c) => late(&c),
+        }
     }
 }

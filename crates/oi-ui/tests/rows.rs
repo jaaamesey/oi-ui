@@ -1,23 +1,50 @@
 //! Long lists: which rows exist, that it can't be told from what's on screen, and what they remember.
 #![cfg(feature = "headless")]
-use oi_ui::{element::{Role, component}, headless::Harness, paint::{Item as Paint, Rect}, reactive::{effect, warnings}, semantics::{Node, semantics}, stage::Event};
+use oi_ui::{
+    element::{Role, component},
+    headless::Harness,
+    paint::{Item as Paint, Rect},
+    reactive::{effect, warnings},
+    semantics::{Node, semantics},
+    stage::Event,
+};
 use oi_ui_kit::prelude::*;
 use std::{cell::RefCell, collections::BTreeMap};
 
 struct Random(u64);
-impl Random { fn below(&mut self, n: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % n as u64) as usize } }
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % n as u64) as usize
+    }
+}
 
 #[derive(Clone, PartialEq)]
-struct Item { id: usize, words: usize }
-fn items(ids: std::ops::Range<usize>) -> Vec<Item> { ids.map(|id| Item { id, words: 1 + (id * 7919) % if id % 20 == 0 { 200 } else { 30 } }).collect() }
+struct Item {
+    id: usize,
+    words: usize,
+}
+fn items(ids: std::ops::Range<usize>) -> Vec<Item> {
+    ids.map(|id| Item {
+        id,
+        words: 1 + (id * 7919) % if id % 20 == 0 { 200 } else { 30 },
+    })
+    .collect()
+}
 thread_local!(static BUILT: RefCell<BTreeMap<usize, usize>> = RefCell::default());
-fn built(id: usize) -> usize { BUILT.with(|b| b.borrow().get(&id).copied().unwrap_or(0)) }
+fn built(id: usize) -> usize {
+    BUILT.with(|b| b.borrow().get(&id).copied().unwrap_or(0))
+}
 
 ui! {
     Feed(items: List<Item>, to: Option<usize> = None, eager = false, forget = false, more: On = || {}) =
         <v scroll h=fill onNearEnd={more}>
             <text>"Above"</>
-            <v pad=2 gap=2>for item in items key=item.id eager={eager} forget={forget} reveal={to} { <Row item /> }</>
+            <v pad=2 gap=2>
+                for item in items key=item.id eager={eager} forget={forget} reveal={to} { <Row item /> }
+            </>
             <text>"Below"</>
         </>
     Row(item: Item) =
@@ -29,7 +56,10 @@ ui! {
             <text>{"word ".repeat(item.words)}</>
             if open { <v h=20 /> }
         </>
-    Fields(n: usize) = <v scroll h=fill>for i in 0..n { <Field i /> }</>
+    Fields(n: usize) =
+        <v scroll h=fill>
+            for i in 0..n { <Field i /> }
+        </>
     Field(i: usize) =
         said := Str::from(i.to_string())
         <input value={said} label="Field {i}" />
@@ -41,43 +71,120 @@ ui! {
         </>
     Sections(n: usize) =
         <v scroll h=fill>
-            for s in 0..n { <v><text role=heading>"Part {s}"</> for i in 0..40 { <v role=listitem label="{s}.{i}" h={5 + i % 3} /> }</> }
+            for s in 0..n {
+                <v>
+                    <text role=heading>"Part {s}"</>
+                    for i in 0..40 { <v role=listitem label="{s}.{i}" h={5 + i % 3} /> }
+                </>
+            }
         </>
-    Strip(n: usize) = <h scroll h=30 w=fill align=stretch>for i in 0..n w={10 + i % 3 * 5} { <v role=listitem label="{i}" /> }</>
-    Loose(n: usize) = <h scroll h=30 w=fill>for i in 0..n { <v role=listitem label="{i}" w={10 + i % 3 * 5} h=10 /> }</>
-    Menu(n: usize) = <v h=fill align=start><v scroll max_h=50>for i in 0..n { <v role=listitem label="{i}" w=30 h=10 /> }</></>
-    Centred(n: usize) = <v scroll h=fill justify=center>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
-    Widest(n: usize) = <v scroll h=fill align=start><v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</></>
+    Strip(n: usize) =
+        <h scroll h=30 w=fill align=stretch>
+            for i in 0..n w={10 + i % 3 * 5} { <v role=listitem label="{i}" /> }
+        </>
+    Loose(n: usize) =
+        <h scroll h=30 w=fill>
+            for i in 0..n { <v role=listitem label="{i}" w={10 + i % 3 * 5} h=10 /> }
+        </>
+    Menu(n: usize) =
+        <v h=fill align=start>
+            <v scroll max_h=50>
+                for i in 0..n { <v role=listitem label="{i}" w=30 h=10 /> }
+            </>
+        </>
+    Centred(n: usize) =
+        <v scroll h=fill justify=center>
+            for i in 0..n { <v role=listitem label="{i}" h=10 /> }
+        </>
+    Widest(n: usize) =
+        <v scroll h=fill align=start>
+            <v>for i in 0..n { <text role=listitem label="{i}">{"wide ".repeat(i % 7)}</> }</>
+        </>
     Everything(n: usize) = <v h=fill>for i in 0..n { <v role=listitem label="{i}" h=10 /> }</>
-    Twice() = <v scroll h=fill>for i in [1, 2, 2] key=i { <text>"Number {i}"</> }</>
+    Twice() =
+        <v scroll h=fill>
+            for i in [1, 2, 2] key=i { <text>"Number {i}"</> }
+        </>
 }
 
-fn window(w: f32, h: f32) -> Window { Window { w, h, ..Default::default() } }
+fn window(w: f32, h: f32) -> Window {
+    Window {
+        w,
+        h,
+        ..Default::default()
+    }
+}
 fn feed(list: List<Item>, eager: bool) -> (Harness, Signal<Option<usize>>) {
     let to = Signal::new(None);
-    (Harness::new(window(300.0, 400.0), move |_| component(Feed::props().items(list).to(to).eager(eager))), to)
+    (
+        Harness::new(window(300.0, 400.0), move |_| {
+            component(Feed::props().items(list).to(to).eager(eager))
+        }),
+        to,
+    )
 }
-fn wheel(h: &mut Harness, dx: f32, dy: f32) { h.send(Event::Wheel { x: 100.0, y: 60.0, dx, dy }) }
-fn rows(h: &Harness) -> Vec<Node> { semantics(&h.stage).into_iter().filter(|n| n.role == Role::ListItem).collect() }
-fn row(h: &Harness, name: &str) -> Option<Node> { rows(h).into_iter().find(|n| *n.label == *name) }
+fn wheel(h: &mut Harness, dx: f32, dy: f32) {
+    h.send(Event::Wheel {
+        x: 100.0,
+        y: 60.0,
+        dx,
+        dy,
+    })
+}
+fn rows(h: &Harness) -> Vec<Node> {
+    semantics(&h.stage)
+        .into_iter()
+        .filter(|n| n.role == Role::ListItem)
+        .collect()
+}
+fn row(h: &Harness, name: &str) -> Option<Node> {
+    rows(h).into_iter().find(|n| *n.label == *name)
+}
 /// What can be seen: names and where they are.
 fn seen(h: &Harness) -> Vec<(String, Rect)> {
     let w = h.stage.window.peek();
-    semantics(&h.stage).into_iter().filter(|n| n.role != Role::None && n.rect.x < w.w && n.rect.y < w.h && n.rect.x + n.rect.w > 0.0 && n.rect.y + n.rect.h > 0.0).map(|n| (n.label.to_string(), n.rect)).collect()
+    semantics(&h.stage)
+        .into_iter()
+        .filter(|n| {
+            n.role != Role::None
+                && n.rect.x < w.w
+                && n.rect.y < w.h
+                && n.rect.x + n.rect.w > 0.0
+                && n.rect.y + n.rect.h > 0.0
+        })
+        .map(|n| (n.label.to_string(), n.rect))
+        .collect()
 }
 #[track_caller]
 fn same(late: &Harness, all: &Harness, what: &str) {
     let (a, b) = (seen(late), seen(all));
-    let near = |a: &Rect, b: &Rect| [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() < 0.1);
-    let names = |s: &[(String, Rect)]| s.iter().map(|(n, r)| format!("{:.12} {:.1},{:.1} {:.1}x{:.1}\n", n, r.x, r.y, r.w, r.h)).collect::<String>();
-    assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && near(&a.1, &b.1)), "{what}\nbuilt late:\n{}\nall built:\n{}", names(&a), names(&b));
+    let near = |a: &Rect, b: &Rect| {
+        [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
+            .iter()
+            .all(|d| d.abs() < 0.1)
+    };
+    let names = |s: &[(String, Rect)]| {
+        s.iter()
+            .map(|(n, r)| format!("{:.12} {:.1},{:.1} {:.1}x{:.1}\n", n, r.x, r.y, r.w, r.h))
+            .collect::<String>()
+    };
+    assert!(
+        a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && near(&a.1, &b.1)),
+        "{what}\nbuilt late:\n{}\nall built:\n{}",
+        names(&a),
+        names(&b)
+    );
 }
 /// Puts `all` where `late` is: the same row at the same place.
 fn align(late: &Harness, all: &mut Harness) {
     for _ in 0..2 {
-        let Some(at) = rows(late).into_iter().find(|n| n.rect.y + n.rect.h > 0.0) else { return };
+        let Some(at) = rows(late).into_iter().find(|n| n.rect.y + n.rect.h > 0.0) else {
+            return;
+        };
         let by = row(all, &at.label).expect("a row that shouldn't be there").rect.y - at.rect.y;
-        if by != 0.0 { wheel(all, 0.0, by) }
+        if by != 0.0 {
+            wheel(all, 0.0, by)
+        }
     }
 }
 
@@ -85,43 +192,135 @@ fn align(late: &Harness, all: &mut Harness) {
 fn building_late_looks_the_same() {
     // Each half on its own thread's graph, and both lists edited alike.
     let first = std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64);
-    std::thread::scope(|s| for seed in first..first + 4 { s.spawn(move || {
-        let mut r = Random(seed * 7919);
-        let (mine, theirs) = (List::from(items(0..700)), List::from(items(0..700)));
-        let ((mut late, to), (mut all, _)) = (feed(mine, false), feed(theirs, true));
-        let mut next = 10_000;
-        for step in 0..70 {
-            let n = mine.len();
-            let before = seen(&late).into_iter().find(|(l, b)| b.y >= 0.0 && l.parse::<usize>().is_ok());
-            let top = row(&late, "0").is_none_or(|r| r.rect.y < -100.0);
-            let mut held = false;
-            let what = match r.below(10) {
-                0..=2 => { let by = r.below(1600) as f32 - 800.0; wheel(&mut late, 0.0, by); format!("wheel {by}") }
-                3 => { let k = mine.signals()[r.below(n)].peek().id; to.set(Some(k)); late.wait(16.0); assert!(row(&late, &k.to_string()).is_some_and(|n| n.rect.y > -n.rect.h && n.rect.y < 400.0), "{k} should show"); format!("reveal {k}") }
-                4 => { let y = if r.below(2) == 0 { 300.0 } else { -300.0 }; late.swipe(100.0, if y > 0.0 { 50.0 } else { 350.0 }, 0.0, y); late.wait(r.below(2000) as f64); late.click_at(-5.0, -5.0); late.wait(700.0); format!("fling {y}") }
-                5 => { let w = 200.0 + 50.0 * r.below(5) as f32; for h in [&mut late, &mut all] { h.resize(w, 400.0) } late.wait(16.0); format!("resize {w}") }
-                6 => { held = true; let (at, count) = (r.below(n), 1 + r.below(60)); for l in [mine, theirs] { l.splice(at, items(next..next + count)) } next += count; late.wait(16.0); all.wait(16.0); format!("insert {count} at {at}") }
-                7 => { held = true; let (m, k) = (3 + r.below(9), r.below(3)); let seen = before.as_ref().map(|b| b.0.clone()); for l in [mine, theirs] { l.retain(|i| i.id % m != k || Some(i.id.to_string()) == seen) } late.wait(16.0); all.wait(16.0); format!("remove {k} mod {m}") }
-                8 => { let (at, words) = (r.below(n), r.below(200)); held = seen(&late).iter().all(|s| s.0 != mine.signals()[at].peek().id.to_string()); for l in [mine, theirs] { l.signals()[at].update(|i| i.words = words) } late.wait(16.0); all.wait(16.0); format!("edit {at}") }
-                // Opens or closes one that's in full view.
-                _ => { align(&late, &mut all); if let Some((_, b)) = seen(&late).into_iter().find(|(l, b)| l.parse::<usize>().is_ok() && b.y >= 0.0 && b.y + 8.0 < 400.0) { for h in [&mut late, &mut all] { h.click_at(100.0, b.y + 5.0) } } "open".into() }
-            };
-            let what = format!("seed {seed}, step {step}: {what}");
-            late.wait(16.0);
-            // Nothing that happens elsewhere moves what's being looked at. The end may have to.
-            if held && top && let Some((name, was)) = before && seen(&late).iter().all(|s| s.0 != "Above" && s.0 != "Below") && let Some(now) = row(&late, &name) { assert!((now.rect.y - was.y).abs() < 0.1, "{what}: {name} moved from {} to {}", was.y, now.rect.y) }
-            align(&late, &mut all);
-            same(&late, &all, &what);
-            if step % 23 == 0 {
-                // All but the scroll bar, which can only guess.
-                let ((w, _, a), (_, _, b)) = (late.pixels(), all.pixels());
-                let far = a.iter().zip(&b).enumerate().filter(|(i, (a, b))| (i / 4) % (w as usize) < w as usize - 14 && a.abs_diff(**b) > 24).count();
-                assert!(far < 40, "{what}: {far} values look different");
-            }
+    std::thread::scope(|s| {
+        for seed in first..first + 4 {
+            s.spawn(move || {
+                let mut r = Random(seed * 7919);
+                let (mine, theirs) = (List::from(items(0..700)), List::from(items(0..700)));
+                let ((mut late, to), (mut all, _)) = (feed(mine, false), feed(theirs, true));
+                let mut next = 10_000;
+                for step in 0..70 {
+                    let n = mine.len();
+                    let before = seen(&late)
+                        .into_iter()
+                        .find(|(l, b)| b.y >= 0.0 && l.parse::<usize>().is_ok());
+                    let top = row(&late, "0").is_none_or(|r| r.rect.y < -100.0);
+                    let mut held = false;
+                    let what = match r.below(10) {
+                        0..=2 => {
+                            let by = r.below(1600) as f32 - 800.0;
+                            wheel(&mut late, 0.0, by);
+                            format!("wheel {by}")
+                        }
+                        3 => {
+                            let k = mine.signals()[r.below(n)].peek().id;
+                            to.set(Some(k));
+                            late.wait(16.0);
+                            assert!(
+                                row(&late, &k.to_string()).is_some_and(|n| n.rect.y > -n.rect.h && n.rect.y < 400.0),
+                                "{k} should show"
+                            );
+                            format!("reveal {k}")
+                        }
+                        4 => {
+                            let y = if r.below(2) == 0 { 300.0 } else { -300.0 };
+                            late.swipe(100.0, if y > 0.0 { 50.0 } else { 350.0 }, 0.0, y);
+                            late.wait(r.below(2000) as f64);
+                            late.click_at(-5.0, -5.0);
+                            late.wait(700.0);
+                            format!("fling {y}")
+                        }
+                        5 => {
+                            let w = 200.0 + 50.0 * r.below(5) as f32;
+                            for h in [&mut late, &mut all] {
+                                h.resize(w, 400.0)
+                            }
+                            late.wait(16.0);
+                            format!("resize {w}")
+                        }
+                        6 => {
+                            held = true;
+                            let (at, count) = (r.below(n), 1 + r.below(60));
+                            for l in [mine, theirs] {
+                                l.splice(at, items(next..next + count))
+                            }
+                            next += count;
+                            late.wait(16.0);
+                            all.wait(16.0);
+                            format!("insert {count} at {at}")
+                        }
+                        7 => {
+                            held = true;
+                            let (m, k) = (3 + r.below(9), r.below(3));
+                            let seen = before.as_ref().map(|b| b.0.clone());
+                            for l in [mine, theirs] {
+                                l.retain(|i| i.id % m != k || Some(i.id.to_string()) == seen)
+                            }
+                            late.wait(16.0);
+                            all.wait(16.0);
+                            format!("remove {k} mod {m}")
+                        }
+                        8 => {
+                            let (at, words) = (r.below(n), r.below(200));
+                            held = seen(&late)
+                                .iter()
+                                .all(|s| s.0 != mine.signals()[at].peek().id.to_string());
+                            for l in [mine, theirs] {
+                                l.signals()[at].update(|i| i.words = words)
+                            }
+                            late.wait(16.0);
+                            all.wait(16.0);
+                            format!("edit {at}")
+                        }
+                        // Opens or closes one that's in full view.
+                        _ => {
+                            align(&late, &mut all);
+                            if let Some((_, b)) = seen(&late)
+                                .into_iter()
+                                .find(|(l, b)| l.parse::<usize>().is_ok() && b.y >= 0.0 && b.y + 8.0 < 400.0)
+                            {
+                                for h in [&mut late, &mut all] {
+                                    h.click_at(100.0, b.y + 5.0)
+                                }
+                            }
+                            "open".into()
+                        }
+                    };
+                    let what = format!("seed {seed}, step {step}: {what}");
+                    late.wait(16.0);
+                    // Nothing that happens elsewhere moves what's being looked at. The end may have to.
+                    if held
+                        && top
+                        && let Some((name, was)) = before
+                        && seen(&late).iter().all(|s| s.0 != "Above" && s.0 != "Below")
+                        && let Some(now) = row(&late, &name)
+                    {
+                        assert!(
+                            (now.rect.y - was.y).abs() < 0.1,
+                            "{what}: {name} moved from {} to {}",
+                            was.y,
+                            now.rect.y
+                        )
+                    }
+                    align(&late, &mut all);
+                    same(&late, &all, &what);
+                    if step % 23 == 0 {
+                        // All but the scroll bar, which can only guess.
+                        let ((w, _, a), (_, _, b)) = (late.pixels(), all.pixels());
+                        let far = a
+                            .iter()
+                            .zip(&b)
+                            .enumerate()
+                            .filter(|(i, (a, b))| (i / 4) % (w as usize) < w as usize - 14 && a.abs_diff(**b) > 24)
+                            .count();
+                        assert!(far < 40, "{what}: {far} values look different");
+                    }
+                }
+                assert!(rows(&late).len() < rows(&all).len() / 2);
+                assert!(warnings().is_empty(), "{:?}", warnings());
+            });
         }
-        assert!(rows(&late).len() < rows(&all).len() / 2);
-        assert!(warnings().is_empty(), "{:?}", warnings());
-    }); })
+    })
 }
 
 #[test]
@@ -129,14 +328,26 @@ fn only_what_is_near_gets_built_and_what_nobody_touched_goes() {
     let (mut h, _) = feed(List::from(items(0..100_000)), false);
     let few = rows(&h).len();
     assert!(few < 40, "{few} rows");
-    for _ in 0..40 { wheel(&mut h, 0.0, 900.0) }
+    for _ in 0..40 {
+        wheel(&mut h, 0.0, 900.0)
+    }
     assert!(rows(&h).len() < 100);
     assert!(row(&h, "0").is_none() && h.command("tree").contains("more rows"));
     wheel(&mut h, 0.0, -1e9);
-    assert_eq!((built(0), row(&h, "0").unwrap().rect.y.round()), (2, seen(&h)[1].1.y.round()));
+    assert_eq!(
+        (built(0), row(&h, "0").unwrap().rect.y.round()),
+        (2, seen(&h)[1].1.y.round())
+    );
     // A pointer passing over isn't a reason to keep one.
     h.hover("ListItem:1");
-    wheel(&mut h, 0.0, 1e5); h.send(Event::Move { id: 0, x: 299.0, y: 399.0, touch: false }); wheel(&mut h, 0.0, 1e5);
+    wheel(&mut h, 0.0, 1e5);
+    h.send(Event::Move {
+        id: 0,
+        x: 299.0,
+        y: 399.0,
+        touch: false,
+    });
+    wheel(&mut h, 0.0, 1e5);
     assert!(row(&h, "1").is_none());
 }
 
@@ -144,16 +355,23 @@ fn only_what_is_near_gets_built_and_what_nobody_touched_goes() {
 fn a_row_with_something_changed_in_it_stays_unless_told_to_forget() {
     for forget in [false, true] {
         let list = List::from(items(0..5000));
-        let mut h = Harness::new(window(300.0, 400.0), move |_| component(Feed::props().items(list).forget(forget)));
+        let mut h = Harness::new(window(300.0, 400.0), move |_| {
+            component(Feed::props().items(list).forget(forget))
+        });
         let small = h.get("ListItem:1").rect.h;
         h.click("ListItem:1");
         assert!(h.get("ListItem:1").rect.h > small + 50.0);
         let count = built(1);
         // The pointer and the focus have to be somewhere else, or it would be held.
-        wheel(&mut h, 0.0, 1e5); h.click_at(100.0, 200.0); wheel(&mut h, 0.0, 1e4);
+        wheel(&mut h, 0.0, 1e5);
+        h.click_at(100.0, 200.0);
+        wheel(&mut h, 0.0, 1e4);
         assert_eq!(row(&h, "1").is_none(), forget);
         wheel(&mut h, 0.0, -1e9);
-        assert_eq!((h.get("ListItem:1").rect.h > small + 50.0, built(1) - count), if forget { (false, 1) } else { (true, 0) });
+        assert_eq!(
+            (h.get("ListItem:1").rect.h > small + 50.0, built(1) - count),
+            if forget { (false, 1) } else { (true, 0) }
+        );
     }
 }
 
@@ -164,14 +382,22 @@ fn a_row_with_the_focus_stays() {
     wheel(&mut h, 0.0, 5e4);
     h.text("!");
     assert_eq!(h.stage.focused().map(|_| ()), Some(()));
-    let field = semantics(&h.stage).into_iter().find(|n| &*n.label == "Field 2").unwrap();
+    let field = semantics(&h.stage)
+        .into_iter()
+        .find(|n| &*n.label == "Field 2")
+        .unwrap();
     assert_eq!(field.value.as_deref(), Some("2!"));
 }
 
 #[test]
 fn the_keyboard_reaches_every_row() {
     let mut h = Harness::new(window(300.0, 400.0), |_| component(Buttons::props().n(300)));
-    let on = |h: &Harness| semantics(&h.stage).into_iter().find(|n| n.focused).map(|n| (n.label.to_string(), n.rect));
+    let on = |h: &Harness| {
+        semantics(&h.stage)
+            .into_iter()
+            .find(|n| n.focused)
+            .map(|n| (n.label.to_string(), n.rect))
+    };
     h.key("Tab");
     assert_eq!(on(&h).unwrap().0, "First");
     for i in 0..300 {
@@ -182,7 +408,9 @@ fn the_keyboard_reaches_every_row() {
     }
     h.key("Tab");
     assert_eq!(on(&h).unwrap().0, "Last");
-    h.key("Tab"); h.key("Shift+Tab"); h.key("Shift+Tab");
+    h.key("Tab");
+    h.key("Shift+Tab");
+    h.key("Shift+Tab");
     assert_eq!(on(&h).unwrap().0, "Row 299");
 }
 
@@ -190,10 +418,19 @@ fn the_keyboard_reaches_every_row() {
 fn the_end_asks_for_more_once() {
     let list = List::from(items(0..100));
     let asked = Signal::new(0);
-    let mut h = Harness::new(window(300.0, 400.0), move |_| component(Feed::props().items(list).more(On::new(move || asked.set(*asked.peek() + 1)))));
+    let mut h = Harness::new(window(300.0, 400.0), move |_| {
+        component(
+            Feed::props()
+                .items(list)
+                .more(On::new(move || asked.set(*asked.peek() + 1))),
+        )
+    });
     assert_eq!(*asked.peek(), 0);
     wheel(&mut h, 0.0, 1e9);
-    for _ in 0..5 { h.wait(50.0); wheel(&mut h, 0.0, -30.0); }
+    for _ in 0..5 {
+        h.wait(50.0);
+        wheel(&mut h, 0.0, -30.0);
+    }
     assert_eq!(*asked.peek(), 1);
     list.extend(items(101..103));
     h.wait(50.0);
@@ -208,12 +445,47 @@ fn the_end_asks_for_more_once() {
 #[test]
 fn a_dragged_scroll_bar_stays_with_the_pointer() {
     let (mut h, _) = feed(List::from(items(0..5000)), false);
-    let thumb = |h: &Harness| h.last.as_ref().unwrap().frame.cmds.iter().flat_map(|c| c.items.iter().map(move |i| (c.y, i))).filter_map(|(y, i)| match i { Paint::Box { rect, .. } if rect.x > 280.0 && rect.w <= 8.0 => Some(y + rect.y), _ => None }).next_back().unwrap();
+    let thumb = |h: &Harness| {
+        h.last
+            .as_ref()
+            .unwrap()
+            .frame
+            .cmds
+            .iter()
+            .flat_map(|c| c.items.iter().map(move |i| (c.y, i)))
+            .filter_map(|(y, i)| match i {
+                Paint::Box { rect, .. } if rect.x > 280.0 && rect.w <= 8.0 => Some(y + rect.y),
+                _ => None,
+            })
+            .next_back()
+            .unwrap()
+    };
     let start = thumb(&h);
-    let at = |y: f32| Event::Move { id: 0, x: 295.0, y, touch: false };
+    let at = |y: f32| Event::Move {
+        id: 0,
+        x: 295.0,
+        y,
+        touch: false,
+    };
     h.send(at(10.0));
-    h.send(Event::Down { id: 0, x: 295.0, y: 10.0, touch: false, shift: false });
-    for i in 1..=80 { let y = 10.0 + i as f32 * 4.0; h.now += 16.0; h.send(at(y)); assert!((thumb(&h) - start - i as f32 * 4.0).abs() < 1.0, "the pointer went {}, the bar {}", i * 4, thumb(&h) - start) }
+    h.send(Event::Down {
+        id: 0,
+        x: 295.0,
+        y: 10.0,
+        touch: false,
+        shift: false,
+    });
+    for i in 1..=80 {
+        let y = 10.0 + i as f32 * 4.0;
+        h.now += 16.0;
+        h.send(at(y));
+        assert!(
+            (thumb(&h) - start - i as f32 * 4.0).abs() < 1.0,
+            "the pointer went {}, the bar {}",
+            i * 4,
+            thumb(&h) - start
+        )
+    }
     h.send(at(500.0));
     assert!(seen(&h).iter().any(|s| s.0 == "Below"));
 }
@@ -226,7 +498,14 @@ fn loops_in_loops_are_both_built_late() {
         wheel(&mut h, 0.0, by);
         assert!(rows(&h).len() < 300, "{}", rows(&h).len());
         // Whatever is in view follows on, with nothing missing.
-        let all: Vec<_> = seen(&h).into_iter().filter(|s| s.0.contains('.')).map(|s| { let (a, b) = s.0.split_once('.').unwrap(); a.parse::<usize>().unwrap() * 40 + b.parse::<usize>().unwrap() }).collect();
+        let all: Vec<_> = seen(&h)
+            .into_iter()
+            .filter(|s| s.0.contains('.'))
+            .map(|s| {
+                let (a, b) = s.0.split_once('.').unwrap();
+                a.parse::<usize>().unwrap() * 40 + b.parse::<usize>().unwrap()
+            })
+            .collect();
         assert!(all.len() > 8 && all.windows(2).all(|w| w[1] == w[0] + 1), "{all:?}");
     }
 }
@@ -240,11 +519,19 @@ fn rows_go_sideways_too() {
             wheel(h, by, 0.0);
             assert!(rows(h).len() < 60);
             let all: Vec<_> = seen(h).into_iter().filter(|s| !s.0.is_empty()).collect();
-            assert!(all.windows(2).all(|w| (w[0].1.x + w[0].1.w - w[1].1.x).abs() < 0.1) && all[0].1.x <= 0.0 && all.last().unwrap().1.x + all.last().unwrap().1.w >= 300.0, "{all:?}");
+            assert!(
+                all.windows(2).all(|w| (w[0].1.x + w[0].1.w - w[1].1.x).abs() < 0.1)
+                    && all[0].1.x <= 0.0
+                    && all.last().unwrap().1.x + all.last().unwrap().1.w >= 300.0,
+                "{all:?}"
+            );
         }
     }
     // With the sizes known, so is where everything is: three rows to every 180 pixels.
-    assert_eq!(row(&known, &(10850 / 180 * 3).to_string()).unwrap().rect.x, -(10850 % 180) as f32);
+    assert_eq!(
+        row(&known, &(10850 / 180 * 3).to_string()).unwrap().rect.x,
+        -(10850 % 180) as f32
+    );
     wheel(&mut known, 1e9, 0.0);
     assert_eq!(seen(&known).last().unwrap().0, "9999");
 }
@@ -253,9 +540,21 @@ fn rows_go_sideways_too() {
 fn every_row_is_built_when_something_needs_them_all() {
     let count = |h: Harness| rows(&h).len();
     let w = || window(300.0, 200.0);
-    assert_eq!(count(Harness::new(w(), |_| component(Everything::props().n(500)))), 500, "nothing scrolls");
-    assert_eq!(count(Harness::new(w(), |_| component(Centred::props().n(500)))), 500, "centred by their height");
-    assert_eq!(count(Harness::new(w(), |_| component(Widest::props().n(500)))), 500, "as wide as the widest");
+    assert_eq!(
+        count(Harness::new(w(), |_| component(Everything::props().n(500)))),
+        500,
+        "nothing scrolls"
+    );
+    assert_eq!(
+        count(Harness::new(w(), |_| component(Centred::props().n(500)))),
+        500,
+        "centred by their height"
+    );
+    assert_eq!(
+        count(Harness::new(w(), |_| component(Widest::props().n(500)))),
+        500,
+        "as wide as the widest"
+    );
 }
 
 #[test]
@@ -272,6 +571,9 @@ fn a_menu_fits_its_rows_until_there_are_too_many() {
 #[test]
 fn rows_that_share_a_key_all_show() {
     let h = Harness::new(window(300.0, 400.0), |_| component(Twice::props()));
-    assert_eq!(semantics(&h.stage).iter().filter(|n| &*n.label == "Number 2").count(), 2);
+    assert_eq!(
+        semantics(&h.stage).iter().filter(|n| &*n.label == "Number 2").count(),
+        2
+    );
     assert!(warnings().iter().any(|w| w.contains("share a key")));
 }

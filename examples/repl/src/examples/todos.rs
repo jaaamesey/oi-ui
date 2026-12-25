@@ -6,7 +6,12 @@ ui! {
     App() =
         todos := ["Buy milk", "Walk the dog", "Water the plants"]
         draft := ""
-        add := || if !draft.is_empty() { todos.push(draft); draft = "" }
+        add := || {
+            if !draft.is_empty() {
+                todos.push(draft);
+                draft = ""
+            }
+        }
 
         <page width=100>
             <text role=heading style=headline>"Todos"</>

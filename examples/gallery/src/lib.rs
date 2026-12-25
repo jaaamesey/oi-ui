@@ -3,7 +3,11 @@
 extern crate alloc;
 use oi_ui_kit::prelude::*;
 
-const PHOTOS: [(&str, &str); 3] = [("Dawn", "pictures/dawn.jpg"), ("Noon", "pictures/noon.jpg"), ("Dusk", "pictures/dusk.jpg")];
+const PHOTOS: [(&str, &str); 3] = [
+    ("Dawn", "pictures/dawn.jpg"),
+    ("Noon", "pictures/noon.jpg"),
+    ("Dusk", "pictures/dusk.jpg"),
+];
 
 oi_ui::launch!(App);
 
@@ -15,16 +19,22 @@ ui! {
                 <img src="pictures/compass.svg" w=12 h=12 />
                 <text role=heading style=title>"Pictures"</>
             </>
-            <v gap=3 fallback={<Dots />}><Photo name={PHOTOS[open].0} src={PHOTOS[open].1} /></>
+            <v gap=3 fallback={<Dots />}>
+                <Photo name={PHOTOS[open].0} src={PHOTOS[open].1} />
+            </>
             <h gap=3>
                 for i in 0..PHOTOS.len() {
                     <Thumb name={PHOTOS[i].0} src={PHOTOS[i].1} on={open == i} onClick={|| open = i} />
                 }
             </>
             <h wrap gap=3>
-                <Tile name="PNG with transparency"><img src="pictures/glass.png" alt="A glass ball" h=32 fit=contain /></>
+                <Tile name="PNG with transparency">
+                    <img src="pictures/glass.png" alt="A glass ball" h=32 fit=contain />
+                </>
                 <Tile name="SVG"><img src="pictures/compass.svg" alt="A compass" h=32 fit=contain /></>
-                <Tile name="JPEG, cropped to a circle"><img src="pictures/dusk.jpg" alt="Dusk, cropped" h=32 w=32 r=full place=center /></>
+                <Tile name="JPEG, cropped to a circle">
+                    <img src="pictures/dusk.jpg" alt="Dusk, cropped" h=32 w=32 r=full place=center />
+                </>
             </>
         </>
 

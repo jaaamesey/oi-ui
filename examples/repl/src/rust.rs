@@ -4,7 +4,17 @@ use core::ops::Range;
 use oi_ui::{Color, Inks, Str};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Other, Comment, Text, Number, Keyword, Type, Tag, Prop, Call }
+pub enum Kind {
+    Other,
+    Comment,
+    Text,
+    Number,
+    Keyword,
+    Type,
+    Tag,
+    Prop,
+    Call,
+}
 
 const KEYWORDS: &str = " as async await break const continue crate else enum extern false fn for if impl in key let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while ";
 
@@ -16,36 +26,70 @@ pub fn tokens(source: &str) -> Vec<(Range<usize>, Kind)> {
         let rest = &source[at..];
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let first = rest.chars().next().unwrap();
-        let (len, kind) = if rest.starts_with("//") { (rest.find('\n').unwrap_or(rest.len()), Kind::Comment) }
-            else if rest.starts_with("/*") { (rest.find("*/").map_or(rest.len(), |i| i + 2), Kind::Comment) }
-            else if first == '"' { (string(rest), Kind::Text) }
-            else if first == '\'' && let Some(n) = character(rest) { (n, Kind::Text) }
-            else if word(first) {
-                let n = rest.find(|c| !word(c)).unwrap_or(rest.len());
-                let (name, after, before) = (&rest[..n], &rest[n..], &source[..at]);
-                let tag = before.ends_with('<') && before[..before.len() - 1].chars().next_back().is_none_or(|c| !word(c) && c != ':');
-                (n, if first.is_ascii_digit() { Kind::Number }
-                    else if KEYWORDS.split(' ').any(|k| k == name) { Kind::Keyword }
-                    else if first.is_uppercase() { Kind::Type }
-                    else if tag { Kind::Tag }
-                    else if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") { Kind::Prop }
-                    else if after.starts_with(['(', '!']) && !after.starts_with("!=") { Kind::Call }
-                    else { Kind::Other })
-            }
-            else { (first.len_utf8(), Kind::Other) };
-        match out.last_mut() { Some(l) if l.1 == kind => l.0.end = at + len, _ => out.push((at..at + len, kind)) }
+        let (len, kind) = if rest.starts_with("//") {
+            (rest.find('\n').unwrap_or(rest.len()), Kind::Comment)
+        } else if rest.starts_with("/*") {
+            (rest.find("*/").map_or(rest.len(), |i| i + 2), Kind::Comment)
+        } else if first == '"' {
+            (string(rest), Kind::Text)
+        } else if first == '\''
+            && let Some(n) = character(rest)
+        {
+            (n, Kind::Text)
+        } else if word(first) {
+            let n = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let (name, after, before) = (&rest[..n], &rest[n..], &source[..at]);
+            let tag = before.ends_with('<')
+                && before[..before.len() - 1]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !word(c) && c != ':');
+            (
+                n,
+                if first.is_ascii_digit() {
+                    Kind::Number
+                } else if KEYWORDS.split(' ').any(|k| k == name) {
+                    Kind::Keyword
+                } else if first.is_uppercase() {
+                    Kind::Type
+                } else if tag {
+                    Kind::Tag
+                } else if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
+                    Kind::Prop
+                } else if after.starts_with(['(', '!']) && !after.starts_with("!=") {
+                    Kind::Call
+                } else {
+                    Kind::Other
+                },
+            )
+        } else {
+            (first.len_utf8(), Kind::Other)
+        };
+        match out.last_mut() {
+            Some(l) if l.1 == kind => l.0.end = at + len,
+            _ => out.push((at..at + len, kind)),
+        }
         at += len;
     }
     out
 }
 pub(crate) fn string(s: &str) -> usize {
     let mut escaped = false;
-    s.char_indices().skip(1).find(|(_, c)| { let end = *c == '"' && !escaped; escaped = *c == '\\' && !escaped; end }).map_or(s.len(), |c| c.0 + 1)
+    s.char_indices()
+        .skip(1)
+        .find(|(_, c)| {
+            let end = *c == '"' && !escaped;
+            escaped = *c == '\\' && !escaped;
+            end
+        })
+        .map_or(s.len(), |c| c.0 + 1)
 }
 /// A letter in quotes, rather than a lifetime.
 pub(crate) fn character(s: &str) -> Option<usize> {
     let mut cs = s.char_indices().skip(1);
-    if cs.next()?.1 == '\\' { return s.char_indices().skip(3).find(|c| c.1 == '\'').map(|c| c.0 + 1) }
+    if cs.next()?.1 == '\\' {
+        return s.char_indices().skip(3).find(|c| c.1 == '\'').map(|c| c.0 + 1);
+    }
     cs.next().filter(|c| c.1 == '\'').map(|c| c.0 + 1)
 }
 

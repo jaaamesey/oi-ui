@@ -1,2 +1,4 @@
 //! `cargo run -p repl` opens it in a window.
-fn main() { repl::main() }
+fn main() {
+    repl::main()
+}

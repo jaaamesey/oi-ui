@@ -3,9 +3,23 @@
 //! Values are pulled: writing only marks dependents stale, reading recomputes what's needed, once.
 //! The graph has no loops: `layout.rs` explains why sizes can't make one.
 
-use crate::{Str, element::{El, Num}};
-use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet, VecDeque}, format, rc::{Rc, Weak}, string::String, vec::Vec};
-use core::{any::{Any, TypeId}, cell::RefCell, marker::PhantomData};
+use crate::{
+    Str,
+    element::{El, Num},
+};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    format,
+    rc::{Rc, Weak},
+    string::String,
+    vec::Vec,
+};
+use core::{
+    any::{Any, TypeId},
+    cell::RefCell,
+    marker::PhantomData,
+};
 use smallvec::SmallVec;
 
 /// Half of what tells nodes apart, of which each node has about ten. Without an operating system memory is short, and 65,535
@@ -16,16 +30,32 @@ type Half = u32;
 type Half = u16;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
-pub struct Id { ix: Half, generation: Half }
-impl Id { pub(crate) const NONE: Id = Id { ix: Half::MAX, generation: 0 }; }
+pub struct Id {
+    ix: Half,
+    generation: Half,
+}
+impl Id {
+    pub(crate) const NONE: Id = Id {
+        ix: Half::MAX,
+        generation: 0,
+    };
+}
 
 type Shared = Rc<dyn Any>;
 
 /// Sizes are most of the graph, so they're stored in place.
 #[derive(Clone)]
-pub(crate) enum Value { Size(f32), Shared(Shared) }
+pub(crate) enum Value {
+    Size(f32),
+    Shared(Shared),
+}
 impl Value {
-    fn shared(self) -> Shared { match self { Value::Shared(v) => v, Value::Size(v) => Rc::new(v) } }
+    fn shared(self) -> Shared {
+        match self {
+            Value::Shared(v) => v,
+            Value::Size(v) => Rc::new(v),
+        }
+    }
 }
 
 /// How a node gets its value. It's handed the previous one, and returns `None` when nothing changed.
@@ -40,19 +70,33 @@ enum Compute {
 pub(crate) type Solve = fn(&Rc<El>, Option<Value>) -> Option<Value>;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-enum State { Clean, Check, Dirty, /** Taken apart, and its place free for another. */ Gone }
+enum State {
+    Clean,
+    Check,
+    Dirty,
+    /** Taken apart, and its place free for another. */
+    Gone,
+}
 
 /// Who reads a node, in order. Most have a reader or two; a colour can have thousands.
 #[derive(Default)]
 struct Subs(SmallVec<[Id; 2]>);
 impl Subs {
     /// Whether it wasn't one yet.
-    fn insert(&mut self, id: Id) -> bool { self.0.binary_search(&id).map_err(|i| self.0.insert(i, id)).is_err() }
-    fn remove(&mut self, id: Id) {
-        if let Ok(i) = self.0.binary_search(&id) { self.0.remove(i); }
+    fn insert(&mut self, id: Id) -> bool {
+        self.0.binary_search(&id).map_err(|i| self.0.insert(i, id)).is_err()
     }
-    fn is_empty(&self) -> bool { self.0.is_empty() }
-    fn mark(&self, state: State, out: &mut Vec<(Id, State)>) { out.extend(self.0.iter().map(|s| (*s, state))) }
+    fn remove(&mut self, id: Id) {
+        if let Ok(i) = self.0.binary_search(&id) {
+            self.0.remove(i);
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn mark(&self, state: State, out: &mut Vec<(Id, State)>) {
+        out.extend(self.0.iter().map(|s| (*s, state)))
+    }
 }
 
 struct Node {
@@ -63,7 +107,8 @@ struct Node {
     /// Being evaluated right now.
     running: bool,
     /// Owns what's in one row of a `for`, and whether the app has written to any of that since. On an effect, whether it ever ran.
-    row: bool, touched: bool,
+    row: bool,
+    touched: bool,
     /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
     /// differs from last time. Layout and the frame are, and it hardly ever does.
     steady: bool,
@@ -75,9 +120,12 @@ struct Node {
     compute: Compute,
     sources: SmallVec<[Id; 2]>,
     subs: Subs,
-    /** `NONE` if nothing does. */ owner: Id,
+    /** `NONE` if nothing does. */
+    owner: Id,
     /// What it owns is a chain through the nodes themselves: the newest of them, and on each the ones made after and before it.
-    newest: Half, after: Half, before: Half,
+    newest: Half,
+    after: Half,
+    before: Half,
     rare: Option<Box<Rare>>,
     /// Runs since `watch_repeats` was last called, and which call that was.
     #[cfg(feature = "headless")]
@@ -97,26 +145,51 @@ struct Rare {
 }
 impl Node {
     /// Whether it's still what an id was given to.
-    fn is(&self, id: Id) -> bool { self.is_live() && self.generation == id.generation }
-    fn is_live(&self) -> bool { self.state != State::Gone }
-    fn owner(&self) -> Option<Id> { Some(self.owner).filter(|o| *o != Id::NONE) }
-    fn rare(&mut self) -> &mut Rare { self.rare.get_or_insert_default() }
-    fn paths(&self) -> &[(&'static str, Id)] { self.rare.as_ref().map_or(&[], |r| &r.paths) }
+    fn is(&self, id: Id) -> bool {
+        self.is_live() && self.generation == id.generation
+    }
+    fn is_live(&self) -> bool {
+        self.state != State::Gone
+    }
+    fn owner(&self) -> Option<Id> {
+        Some(self.owner).filter(|o| *o != Id::NONE)
+    }
+    fn rare(&mut self) -> &mut Rare {
+        self.rare.get_or_insert_default()
+    }
+    fn paths(&self) -> &[(&'static str, Id)] {
+        self.rare.as_ref().map_or(&[], |r| &r.paths)
+    }
 }
 
 /// Nodes live in fixed blocks, so growing never copies them or leaves a hole behind.
 #[derive(Default)]
-struct Arena { blocks: Vec<Vec<Node>>, len: usize }
+struct Arena {
+    blocks: Vec<Vec<Node>>,
+    len: usize,
+}
 impl Arena {
     const BLOCK: usize = 32;
-    fn get_mut(&mut self, ix: Half) -> Option<&mut Node> { self.blocks.get_mut(ix as usize / Self::BLOCK)?.get_mut(ix as usize % Self::BLOCK) }
-    fn get(&self, ix: Half) -> Option<&Node> { self.blocks.get(ix as usize / Self::BLOCK)?.get(ix as usize % Self::BLOCK) }
+    fn get_mut(&mut self, ix: Half) -> Option<&mut Node> {
+        self.blocks
+            .get_mut(ix as usize / Self::BLOCK)?
+            .get_mut(ix as usize % Self::BLOCK)
+    }
+    fn get(&self, ix: Half) -> Option<&Node> {
+        self.blocks
+            .get(ix as usize / Self::BLOCK)?
+            .get(ix as usize % Self::BLOCK)
+    }
     fn push(&mut self, n: Node) {
-        if self.len % Self::BLOCK == 0 { self.blocks.push(Vec::with_capacity(Self::BLOCK)) }
+        if self.len % Self::BLOCK == 0 {
+            self.blocks.push(Vec::with_capacity(Self::BLOCK))
+        }
         self.blocks.last_mut().unwrap().push(n);
         self.len += 1;
     }
-    fn iter(&self) -> impl Iterator<Item = &Node> { self.blocks.iter().flatten() }
+    fn iter(&self) -> impl Iterator<Item = &Node> {
+        self.blocks.iter().flatten()
+    }
 }
 
 #[derive(Default)]
@@ -137,7 +210,8 @@ struct Runtime {
     /// In the order they were made, so it's always the same, and what an effect made comes after it.
     effects: VecDeque<(u32, Id)>,
     /// How many effects had been made before each. Few nodes are one, so it isn't kept in those.
-    ages: BTreeMap<Id, u32>, made: u32,
+    ages: BTreeMap<Id, u32>,
+    made: u32,
     /// Effects in something that may be about to go, until layout has seen to that.
     held: Vec<Id>,
     flushing: bool,
@@ -157,43 +231,90 @@ struct Runtime {
 
 local!(static RT: RefCell<Runtime> = RefCell::new(Runtime::default()));
 
-fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R { RT.with(|r| f(&mut r.borrow_mut())) }
+fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+    RT.with(|r| f(&mut r.borrow_mut()))
+}
 
 impl Runtime {
-    fn try_node(&mut self, id: Id) -> Option<&mut Node> { self.nodes.get_mut(id.ix).filter(|n| n.is(id)) }
+    fn try_node(&mut self, id: Id) -> Option<&mut Node> {
+        self.nodes.get_mut(id.ix).filter(|n| n.is(id))
+    }
     #[track_caller]
     fn node(&mut self, id: Id) -> &mut Node {
-        self.try_node(id).expect("oi-ui: used a signal after the component that owns it was removed")
+        self.try_node(id)
+            .expect("oi-ui: used a signal after the component that owns it was removed")
     }
     fn create(&mut self, name: &'static str, value: Option<Value>, compute: Compute) -> Id {
-        let state = if matches!(compute, Compute::Held) { State::Clean } else { State::Dirty };
+        let state = if matches!(compute, Compute::Held) {
+            State::Clean
+        } else {
+            State::Dirty
+        };
         let owner = self.owner.filter(|o| self.try_node(*o).is_some());
         let ix = self.free.pop().unwrap_or(self.nodes.len as Half);
         let before = owner.map_or(Half::MAX, |o| core::mem::replace(&mut self.node(o).newest, ix));
-        if let Some(b) = self.nodes.get_mut(before) { b.after = ix }
+        if let Some(b) = self.nodes.get_mut(before) {
+            b.after = ix
+        }
         let old = self.nodes.get_mut(ix);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
-            generation, effect: false, scaled: matches!(compute, Compute::Of(..)), running: false, row: false, touched: false, steady: matches!(compute, Compute::Of(..)), kept: false, state, name, value, compute,
-            sources: SmallVec::new(), subs: Subs::default(), owner: owner.unwrap_or(Id::NONE), newest: Half::MAX, after: Half::MAX, before, rare: None,
+            generation,
+            effect: false,
+            scaled: matches!(compute, Compute::Of(..)),
+            running: false,
+            row: false,
+            touched: false,
+            steady: matches!(compute, Compute::Of(..)),
+            kept: false,
+            state,
+            name,
+            value,
+            compute,
+            sources: SmallVec::new(),
+            subs: Subs::default(),
+            owner: owner.unwrap_or(Id::NONE),
+            newest: Half::MAX,
+            after: Half::MAX,
+            before,
+            rare: None,
             #[cfg(feature = "headless")]
             runs: (0, 0),
         };
-        match old { Some(n) => *n = node, None => self.nodes.push(node) }
+        match old {
+            Some(n) => *n = node,
+            None => self.nodes.push(node),
+        }
         Id { ix, generation }
     }
     /// Takes a node out of the chain it's in.
     fn disown(&mut self, id: Id) {
         let n = self.node(id);
         let (owner, after, before) = (core::mem::replace(&mut n.owner, Id::NONE), n.after, n.before);
-        if let Some(b) = self.nodes.get_mut(before) { b.after = after }
-        if let Some(a) = self.nodes.get_mut(after) { a.before = before } else if let Some(o) = self.try_node(owner) { o.newest = before }
+        if let Some(b) = self.nodes.get_mut(before) {
+            b.after = after
+        }
+        if let Some(a) = self.nodes.get_mut(after) {
+            a.before = before
+        } else if let Some(o) = self.try_node(owner) {
+            o.newest = before
+        }
     }
-    fn was_late(&mut self, id: Id) -> bool { self.late.iter().position(|l| *l == id).map(|i| self.late.swap_remove(i)).is_some() }
+    fn was_late(&mut self, id: Id) -> bool {
+        self.late
+            .iter()
+            .position(|l| *l == id)
+            .map(|i| self.late.swap_remove(i))
+            .is_some()
+    }
     fn queue(&mut self, id: Id) {
         let Some(age) = self.ages.get(&id).copied() else { return };
         // Nearly always the last.
-        let at = if self.effects.back().is_none_or(|e| e.0 <= age) { self.effects.len() } else { self.effects.partition_point(|e| e.0 <= age) };
+        let at = if self.effects.back().is_none_or(|e| e.0 <= age) {
+            self.effects.len()
+        } else {
+            self.effects.partition_point(|e| e.0 <= age)
+        };
         self.effects.insert(at, (age, id))
     }
     fn stale(&mut self, mut todo: Vec<(Id, State)>) {
@@ -206,15 +327,21 @@ impl Runtime {
             if n.running && n.state != State::Clean && !self.late.contains(&id) {
                 self.late.push(id);
                 let n = self.node(id);
-                if state == State::Check || n.state == State::Dirty { n.subs.mark(State::Check, todo) }
+                if state == State::Check || n.state == State::Dirty {
+                    n.subs.mark(State::Check, todo)
+                }
             }
             let n = self.node(id);
-            if n.state >= state { continue }
+            if n.state >= state {
+                continue;
+            }
             let was_clean = n.state == State::Clean;
             n.state = state;
             if was_clean {
                 n.subs.mark(State::Check, todo);
-                if n.effect { self.queue(id) }
+                if n.effect {
+                    self.queue(id)
+                }
             }
         }
     }
@@ -226,48 +353,87 @@ impl Runtime {
     /// Remembers that the rows around a node have state worth keeping.
     fn touch(&mut self, id: Id) {
         let mut at = Some(id);
-        while let Some(n) = at.and_then(|id| self.try_node(id)) { n.touched |= n.row; at = Some(n.owner) }
+        while let Some(n) = at.and_then(|id| self.try_node(id)) {
+            n.touched |= n.row;
+            at = Some(n.owner)
+        }
     }
     /// What keeps the parts of a signal that are asked for: the row that shows it if that's where, so that they go along with it
     /// however long the list is. Or else the signal.
     fn keeper(&mut self, id: Id) -> Id {
         let mut at = self.owner;
-        while let Some(o) = at && let Some(n) = self.try_node(o) {
-            if n.row && matches!(&n.value, Some(Value::Shared(v)) if v.downcast_ref() == Some(&id)) { return o }
+        while let Some(o) = at
+            && let Some(n) = self.try_node(o)
+        {
+            if n.row && matches!(&n.value, Some(Value::Shared(v)) if v.downcast_ref() == Some(&id)) {
+                return o;
+            }
             at = n.owner()
         }
         id
     }
     fn unsubscribe(&mut self, id: Id) {
         for s in core::mem::take(&mut self.node(id).sources) {
-            if let Some(n) = self.try_node(s) { n.subs.remove(id); }
+            if let Some(n) = self.try_node(s) {
+                n.subs.remove(id);
+            }
         }
     }
     fn track(&mut self, id: Id) {
         let Some(o) = self.observer else { return };
         if let Some(from) = self.steady {
             // The same thing is often asked for a few times in a row.
-            if !self.reads[from..].iter().rev().take(4).any(|r| *r == id) { self.reads.push(id) }
-            return
+            if !self.reads[from..].iter().rev().take(4).any(|r| *r == id) {
+                self.reads.push(id)
+            }
+            return;
         }
-        if o != id && self.node(id).subs.insert(o) { self.node(o).sources.push(id) }
+        if o != id && self.node(id).subs.insert(o) {
+            self.node(o).sources.push(id)
+        }
     }
     /// Subscribes a steady node to what it read since `from`, and to nothing else.
     fn subscribe(&mut self, id: Id, from: usize) {
-        let Some(old) = self.try_node(id).map(|n| core::mem::take(&mut n.sources)) else { return self.reads.truncate(from) };
-        if old[..] == self.reads[from..] { self.node(id).sources = old; return self.reads.truncate(from) }
+        let Some(old) = self.try_node(id).map(|n| core::mem::take(&mut n.sources)) else {
+            return self.reads.truncate(from);
+        };
+        if old[..] == self.reads[from..] {
+            self.node(id).sources = old;
+            return self.reads.truncate(from);
+        }
         // Only as much room as it takes, which `collect` would double.
         let new = SmallVec::<[Id; 2]>::from_slice(&self.reads[from..]);
         self.reads.truncate(from);
         // Mostly something came or went in one place.
         let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-        for s in &new[start..new.len() - end] { if let Some(n) = self.try_node(*s) { n.subs.insert(id); } }
+        let end = old[start..]
+            .iter()
+            .rev()
+            .zip(new[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        for s in &new[start..new.len() - end] {
+            if let Some(n) = self.try_node(*s) {
+                n.subs.insert(id);
+            }
+        }
         let gone = &old[start..old.len() - end];
         if !gone.is_empty() {
-            for s in &new { if let Some(n) = self.try_node(*s) { n.kept = true } }
-            for s in gone { if let Some(n) = self.try_node(*s).filter(|n| !n.kept) { n.subs.remove(id) } }
-            for s in &new { if let Some(n) = self.try_node(*s) { n.kept = false } }
+            for s in &new {
+                if let Some(n) = self.try_node(*s) {
+                    n.kept = true
+                }
+            }
+            for s in gone {
+                if let Some(n) = self.try_node(*s).filter(|n| !n.kept) {
+                    n.subs.remove(id)
+                }
+            }
+            for s in &new {
+                if let Some(n) = self.try_node(*s) {
+                    n.kept = false
+                }
+            }
         }
         self.node(id).sources = new;
     }
@@ -276,47 +442,121 @@ impl Runtime {
 /// Subscribes the running computation to `id` and brings it up to date.
 #[track_caller]
 fn read(id: Id) -> Value {
-    let ready = rt(|r| { if !r.recalled.is_empty() && r.try_node(id).is_none() && let Some((_, v)) = r.recalled.iter().find(|k| k.0 == id) { return Some(v.clone()) } let n = r.node(id); if n.state != State::Clean || n.running { return None } let v = n.value.clone(); r.track(id); v });
-    if let Some(v) = ready { return v }
+    let ready = rt(|r| {
+        if !r.recalled.is_empty()
+            && r.try_node(id).is_none()
+            && let Some((_, v)) = r.recalled.iter().find(|k| k.0 == id)
+        {
+            return Some(v.clone());
+        }
+        let n = r.node(id);
+        if n.state != State::Clean || n.running {
+            return None;
+        }
+        let v = n.value.clone();
+        r.track(id);
+        v
+    });
+    if let Some(v) = ready {
+        return v;
+    }
     refresh(id);
-    rt(|r| { r.track(id); r.node(id).value.clone().expect("oi-ui: signal depends on itself") })
+    rt(|r| {
+        r.track(id);
+        r.node(id).value.clone().expect("oi-ui: signal depends on itself")
+    })
 }
 
 fn refresh(id: Id) {
-    let (state, running) = rt(|r| { let n = r.node(id); (n.state, n.running) });
-    if running { rt(|r| { let from = r.stack.iter().position(|s| *s == id).unwrap_or(0); let on = r.stack[from..].to_vec(); panic!("oi-ui: a value depends on itself: {}", r.describe(&on)) }) }
-    if state == State::Clean { return }
+    let (state, running) = rt(|r| {
+        let n = r.node(id);
+        (n.state, n.running)
+    });
+    if running {
+        rt(|r| {
+            let from = r.stack.iter().position(|s| *s == id).unwrap_or(0);
+            let on = r.stack[from..].to_vec();
+            panic!("oi-ui: a value depends on itself: {}", r.describe(&on))
+        })
+    }
+    if state == State::Clean {
+        return;
+    }
     if state == State::Check {
-        rt(|r| { r.stack.push(id); r.node(id).running = true });
+        rt(|r| {
+            r.stack.push(id);
+            r.node(id).running = true
+        });
         let mut at = 0;
         // Nearly all of them are up to date, so those are passed over in one go.
         while let Some((i, s, live)) = rt(|r| {
             let of = &r.nodes.get(id.ix)?.sources;
-            of.iter().enumerate().skip(at).find_map(|(i, s)| match r.nodes.get(s.ix).filter(|n| n.is(*s)) { Some(n) if n.state == State::Clean => None, n => Some((i, *s, n.is_some())) })
+            of.iter()
+                .enumerate()
+                .skip(at)
+                .find_map(|(i, s)| match r.nodes.get(s.ix).filter(|n| n.is(*s)) {
+                    Some(n) if n.state == State::Clean => None,
+                    n => Some((i, *s, n.is_some())),
+                })
         }) {
             at = i + 1;
-            if live { refresh(s) } else { rt(|r| r.node(id).state = State::Dirty) }
-            if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Dirty)) { break }
+            if live {
+                refresh(s)
+            } else {
+                rt(|r| r.node(id).state = State::Dirty)
+            }
+            if rt(|r| r.try_node(id).is_none_or(|n| n.state == State::Dirty)) {
+                break;
+            }
         }
-        rt(|r| { r.stack.pop(); let late = r.was_late(id); if let Some(n) = r.try_node(id) { n.running = false; if n.state == State::Check && !late { n.state = State::Clean } else if n.state == State::Check && n.effect { r.queue(id) } } });
-        if rt(|r| r.try_node(id).is_none_or(|n| n.state != State::Dirty)) { return }
+        rt(|r| {
+            r.stack.pop();
+            let late = r.was_late(id);
+            if let Some(n) = r.try_node(id) {
+                n.running = false;
+                if n.state == State::Check && !late {
+                    n.state = State::Clean
+                } else if n.state == State::Check && n.effect {
+                    r.queue(id)
+                }
+            }
+        });
+        if rt(|r| r.try_node(id).is_none_or(|n| n.state != State::Dirty)) {
+            return;
+        }
     }
     run(id);
 }
 
 fn run(id: Id) {
-    let steady = rt(|r| { let steady = r.node(id).steady; if !steady { r.unsubscribe(id) } steady });
+    let steady = rt(|r| {
+        let steady = r.node(id).steady;
+        if !steady {
+            r.unsubscribe(id)
+        }
+        steady
+    });
     clear(id);
     let (compute, prev, saved) = rt(|r| {
-        let saved = (r.observer.replace(id), r.owner.replace(id), core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())));
+        let saved = (
+            r.observer.replace(id),
+            r.owner.replace(id),
+            core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
+        );
         r.stack.push(id);
         r.computed += 1;
         #[cfg(feature = "headless")]
         {
             let (epoch, most, _) = r.repeats;
             let n = r.node(id);
-            n.runs = if n.runs.0 == epoch { (epoch, n.runs.1 + 1) } else { (epoch, 1) };
-            if n.runs.1 > most { r.repeats = (epoch, r.node(id).runs.1, r.node(id).name) }
+            n.runs = if n.runs.0 == epoch {
+                (epoch, n.runs.1 + 1)
+            } else {
+                (epoch, 1)
+            };
+            if n.runs.1 > most {
+                r.repeats = (epoch, r.node(id).runs.1, r.node(id).name)
+            }
         }
         let n = r.node(id);
         let first = n.effect && !core::mem::replace(&mut n.touched, true);
@@ -339,8 +579,13 @@ fn run(id: Id) {
         (r.observer, r.owner) = (observer, owner);
         if let Some(from) = from {
             // Read for the first time, and out of date since: it wasn't there to be told.
-            let late = (from..r.reads.len()).any(|i| { let s = r.reads[i]; r.try_node(s).is_some_and(|n| n.state != State::Clean) });
-            if late && !r.late.contains(&id) { r.late.push(id) }
+            let late = (from..r.reads.len()).any(|i| {
+                let s = r.reads[i];
+                r.try_node(s).is_some_and(|n| n.state != State::Clean)
+            });
+            if late && !r.late.contains(&id) {
+                r.late.push(id)
+            }
             r.subscribe(id, from)
         }
         r.starting -= first as u32;
@@ -348,55 +593,104 @@ fn run(id: Id) {
         let late = r.was_late(id);
         let Some(n) = r.try_node(id) else { return };
         n.running = false;
-        if steady { n.state = if late { State::Check } else { State::Clean } }
-        if let Some(v) = new { n.value = Some(v); r.changed(id) }
+        if steady {
+            n.state = if late { State::Check } else { State::Clean }
+        }
+        if let Some(v) = new {
+            n.value = Some(v);
+            r.changed(id)
+        }
     });
 }
 
 impl Runtime {
     /// The node at `ix`, if there's one.
-    fn at(&mut self, ix: Half) -> Option<Id> { self.nodes.get_mut(ix).map(|n| Id { ix, generation: n.generation }) }
+    fn at(&mut self, ix: Half) -> Option<Id> {
+        self.nodes.get_mut(ix).map(|n| Id {
+            ix,
+            generation: n.generation,
+        })
+    }
 }
 /// Has everything in there clean up, the innermost and newest first, while all of it's still there to be read.
 fn farewell(id: Id) {
-    let mut at = rt(|r| { let ix = r.try_node(id)?.newest; r.at(ix) });
+    let mut at = rt(|r| {
+        let ix = r.try_node(id)?.newest;
+        r.at(ix)
+    });
     while let Some(o) = at {
         farewell(o);
         // A cleanup may have taken some of it away itself, and then it starts over. Those that are done have nothing left to do.
-        at = rt(|r| { let ix = match r.try_node(o) { Some(n) => n.before, None => r.try_node(id)?.newest }; r.at(ix) })
+        at = rt(|r| {
+            let ix = match r.try_node(o) {
+                Some(n) => n.before,
+                None => r.try_node(id)?.newest,
+            };
+            r.at(ix)
+        })
     }
     // The last to be asked for goes first, as it may need what was there before it.
-    while let Some(f) = rt(|r| r.try_node(id)?.rare.as_mut()?.cleanups.pop()) { f() }
+    while let Some(f) = rt(|r| r.try_node(id)?.rare.as_mut()?.cleanups.pop()) {
+        f()
+    }
 }
 /// Takes apart everything a node created on its last run, newest first.
 fn clear(id: Id) {
     // Most own nothing.
-    if rt(|r| { let n = r.node(id); n.newest == Half::MAX && n.rare.as_ref().is_none_or(|r| r.cleanups.is_empty()) }) { return }
+    if rt(|r| {
+        let n = r.node(id);
+        n.newest == Half::MAX && n.rare.as_ref().is_none_or(|r| r.cleanups.is_empty())
+    }) {
+        return;
+    }
     rt(|r| r.batch += 1);
     untrack(|| farewell(id));
     rt(|r| r.batch -= 1);
     empty(id)
 }
-fn empty(id: Id) { while let Some(last) = rt(|r| { let ix = r.try_node(id)?.newest; r.at(ix) }) { remove(last) } }
+fn empty(id: Id) {
+    while let Some(last) = rt(|r| {
+        let ix = r.try_node(id)?.newest;
+        r.at(ix)
+    }) {
+        remove(last)
+    }
+}
 
 pub(crate) fn dispose(id: Id) {
-    if rt(|r| r.try_node(id).is_none()) { return }
+    if rt(|r| r.try_node(id).is_none()) {
+        return;
+    }
     clear(id);
     remove(id)
 }
 /// Takes a node apart, with what it owns.
 fn remove(id: Id) {
-    if rt(|r| r.try_node(id).is_none()) { return }
-    rt(|r| { r.unsubscribe(id); r.disown(id); if r.node(id).effect { r.ages.remove(&id); } });
+    if rt(|r| r.try_node(id).is_none()) {
+        return;
+    }
+    rt(|r| {
+        r.unsubscribe(id);
+        r.disown(id);
+        if r.node(id).effect {
+            r.ages.remove(&id);
+        }
+    });
     empty(id);
-    if let Some(mut rare) = rt(|r| r.node(id).rare.take()) { for (_, p) in core::mem::take(&mut rare.paths) { remove(p) } }
+    if let Some(mut rare) = rt(|r| r.node(id).rare.take()) {
+        for (_, p) in core::mem::take(&mut rare.paths) {
+            remove(p)
+        }
+    }
     let dead = rt(|r| {
         let n = r.node(id);
         n.state = State::Gone;
         let dead = (n.value.take(), core::mem::replace(&mut n.compute, Compute::Held));
         n.subs = Subs::default();
         // Used up once it would start over, as something could still hold the first id it had.
-        if id.generation < Half::MAX { r.free.push(id.ix) }
+        if id.generation < Half::MAX {
+            r.free.push(id.ix)
+        }
         dead
     });
     drop(dead);
@@ -404,74 +698,122 @@ fn remove(id: Id) {
 
 impl Runtime {
     fn describe(&mut self, ids: &[Id]) -> String {
-        let names: Vec<_> = ids.iter().map(|i| match self.node(*i) {
-            Node { name, compute: Compute::Of(el, _), .. } => el.upgrade().map_or(String::new(), |e| format!("#{}.{}", e.id, name)),
-            n => n.name.into(),
-        }).collect();
+        let names: Vec<_> = ids
+            .iter()
+            .map(|i| match self.node(*i) {
+                Node {
+                    name,
+                    compute: Compute::Of(el, _),
+                    ..
+                } => el.upgrade().map_or(String::new(), |e| format!("#{}.{}", e.id, name)),
+                n => n.name.into(),
+            })
+            .collect();
         names.join(" → ")
     }
 }
 
 pub(crate) fn warn(message: String) {
-    if rt(|r| r.warnings.contains(&message)) { return }
+    if rt(|r| r.warnings.contains(&message)) {
+        return;
+    }
     crate::log(&message);
     rt(|r| r.warnings.push(message));
 }
 
 /// Every distinct warning so far. Tests and agents read this.
-pub fn warnings() -> Vec<String> { rt(|r| r.warnings.clone()) }
+pub fn warnings() -> Vec<String> {
+    rt(|r| r.warnings.clone())
+}
 
 /// How many computations have ever run. Tests use it to prove work isn't repeated.
-pub fn computed() -> u64 { rt(|r| r.computed) }
+pub fn computed() -> u64 {
+    rt(|r| r.computed)
+}
 
 /// The nodes behind a value, as an indented tree.
 pub(crate) fn explain(id: Id, depth: usize) -> String {
     fn go(r: &mut Runtime, id: Id, left: usize, indent: usize, out: &mut String) {
         let Some(n) = r.try_node(id) else { return };
         let value = n.value.as_ref().map_or("…".into(), |v| {
-            let v = match v { Value::Size(f) => return format!("{f}"), Value::Shared(v) => v };
-            if let Some(f) = v.downcast_ref::<f32>() { format!("{f}") }
-            else if let Some(b) = v.downcast_ref::<bool>() { format!("{b}") }
-            else if let Some(s) = v.downcast_ref::<crate::Str>() { format!("{s:?}") }
-            else { "(…)".into() }
+            let v = match v {
+                Value::Size(f) => return format!("{f}"),
+                Value::Shared(v) => v,
+            };
+            if let Some(f) = v.downcast_ref::<f32>() {
+                format!("{f}")
+            } else if let Some(b) = v.downcast_ref::<bool>() {
+                format!("{b}")
+            } else if let Some(s) = v.downcast_ref::<crate::Str>() {
+                format!("{s:?}")
+            } else {
+                "(…)".into()
+            }
         });
         out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name));
-        if left > 0 { let mut said = BTreeSet::new(); for s in n.sources.clone().into_iter().filter(|s| said.insert(*s)) { go(r, s, left - 1, indent + 2, out) } }
+        if left > 0 {
+            let mut said = BTreeSet::new();
+            for s in n.sources.clone().into_iter().filter(|s| said.insert(*s)) {
+                go(r, s, left - 1, indent + 2, out)
+            }
+        }
     }
     let mut out = String::new();
     rt(|r| go(r, id, depth, 0, &mut out));
     out
 }
 
-pub(crate) fn dispose_later(id: Id) { rt(|r| r.garbage.push(id)) }
-pub(crate) fn collect_garbage() { for id in rt(|r| core::mem::take(&mut r.garbage)) { dispose(id) } }
+pub(crate) fn dispose_later(id: Id) {
+    rt(|r| r.garbage.push(id))
+}
+pub(crate) fn collect_garbage() {
+    for id in rt(|r| core::mem::take(&mut r.garbage)) {
+        dispose(id)
+    }
+}
 
 /// The node that ran most since the last call, and how often. One means nothing was ever solved twice.
 #[cfg(feature = "headless")]
 pub fn watch_repeats() -> (u32, &'static str) {
-    rt(|r| { let (epoch, most, name) = r.repeats; r.repeats = (epoch + 1, 0, ""); (most, name) })
+    rt(|r| {
+        let (epoch, most, name) = r.repeats;
+        r.repeats = (epoch + 1, 0, "");
+        (most, name)
+    })
 }
 
 /// How many live nodes there are of each kind, most first.
 #[cfg(feature = "headless")]
 pub fn census() -> Vec<(&'static str, usize)> {
     let mut count = alloc::collections::BTreeMap::new();
-    rt(|r| for n in r.nodes.iter().filter(|n| n.is_live()) { *count.entry(n.name).or_insert(0) += 1 });
+    rt(|r| {
+        for n in r.nodes.iter().filter(|n| n.is_live()) {
+            *count.entry(n.name).or_insert(0) += 1
+        }
+    });
     let mut out: Vec<_> = count.into_iter().collect();
     out.sort_by_key(|c| core::cmp::Reverse(c.1));
     out
 }
 
 /// Leaves `f`'s writes out of `writes`.
-pub(crate) fn quietly(f: impl FnOnce()) { let n = rt(|r| r.writes); f(); rt(|r| r.writes = n) }
+pub(crate) fn quietly(f: impl FnOnce()) {
+    let n = rt(|r| r.writes);
+    f();
+    rt(|r| r.writes = n)
+}
 
 /// How many writes there have been. Unchanged means nothing on screen can have moved.
-pub(crate) fn writes() -> u64 { rt(|r| r.writes) }
+pub(crate) fn writes() -> u64 {
+    rt(|r| r.writes)
+}
 
 /// A property of an element, as a node. `slot` remembers it.
 pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<El>, f: Solve) -> Value {
     if slot.get() == Id::NONE {
-        let id = el.scope.run(|| rt(|r| r.create(name, None, Compute::Of(Rc::downgrade(el), f))));
+        let id = el
+            .scope
+            .run(|| rt(|r| r.create(name, None, Compute::Of(Rc::downgrade(el), f))));
         slot.set(id);
     }
     read(slot.get())
@@ -480,38 +822,69 @@ pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<
 pub(crate) fn invalidate_layout() {
     rt(|r| {
         let all = r.nodes.iter().enumerate().filter(|(_, n)| n.is_live() && n.scaled);
-        let all = all.map(|(ix, n)| (Id { ix: ix as Half, generation: n.generation }, State::Dirty)).collect();
+        let all = all
+            .map(|(ix, n)| {
+                (
+                    Id {
+                        ix: ix as Half,
+                        generation: n.generation,
+                    },
+                    State::Dirty,
+                )
+            })
+            .collect();
         r.stale(all)
     })
 }
 
-pub(crate) fn live_nodes() -> usize { rt(|r| r.nodes.len - r.free.len()) }
+pub(crate) fn live_nodes() -> usize {
+    rt(|r| r.nodes.len - r.free.len())
+}
 
 /// Whether effects are queued, for when it's safe to run them.
-pub(crate) fn effects_waiting() -> bool { rt(|r| !r.effects.is_empty()) }
+pub(crate) fn effects_waiting() -> bool {
+    rt(|r| !r.effects.is_empty())
+}
 
 /// Whether effect `e` may run. What it's in comes first, from the outside in: an effect around it may take it away
 /// when it runs again, and what the condition of an `if` rules out must never be seen inside.
 fn may_run(e: Id) -> bool {
     let around = rt(|r| {
         let (mut around, mut at) = (SmallVec::<[_; 4]>::new(), r.try_node(e).and_then(|n| n.owner()));
-        while let Some(id) = at && let Some(n) = r.try_node(id) {
+        while let Some(id) = at
+            && let Some(n) = r.try_node(id)
+        {
             let stays = n.rare.as_ref().and_then(|r| r.stays.clone());
-            if stays.is_some() || n.effect && n.state != State::Clean { around.push((id, stays)) }
+            if stays.is_some() || n.effect && n.state != State::Clean {
+                around.push((id, stays))
+            }
             at = n.owner();
         }
         around
     });
     around.into_iter().rev().all(|(id, stays)| match stays {
         Some(stays) => untrack(|| stays()),
-        None => { if rt(|r| r.try_node(id).is_some()) { refresh(id) } true }
+        None => {
+            if rt(|r| r.try_node(id).is_some()) {
+                refresh(id)
+            }
+            true
+        }
     })
 }
 /// Layout has caught up with an `if`, a `match` or a `for`, so what was held in there has gone or may run.
-pub(crate) fn release() { rt(|r| { for id in core::mem::take(&mut r.held) { r.queue(id) } }) }
+pub(crate) fn release() {
+    rt(|r| {
+        for id in core::mem::take(&mut r.held) {
+            r.queue(id)
+        }
+    })
+}
 
 fn flush() {
-    if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) { return }
+    if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) {
+        return;
+    }
     let (mut ran, mut runs) = (0, alloc::collections::BTreeMap::new());
     while let Some((_, e)) = rt(|r| r.effects.pop_front()) {
         ran += 1;
@@ -520,14 +893,25 @@ fn flush() {
             let n: &mut u32 = runs.entry(e).or_default();
             *n += 1;
             if *n > 100 {
-                rt(|r| if let Some(n) = r.try_node(e) { n.state = State::Clean });
+                rt(|r| {
+                    if let Some(n) = r.try_node(e) {
+                        n.state = State::Clean
+                    }
+                });
                 warn("infinite effect loop stopped: an effect writes to a signal that it, or another effect in the loop, reads. Signals keep their latest values.".into());
-                continue
+                continue;
             }
         }
-        if rt(|r| r.try_node(e).is_none_or(|n| n.state == State::Clean)) { continue }
-        if !may_run(e) { rt(|r| r.held.push(e)); continue }
-        if rt(|r| r.try_node(e).is_some()) { refresh(e) }
+        if rt(|r| r.try_node(e).is_none_or(|n| n.state == State::Clean)) {
+            continue;
+        }
+        if !may_run(e) {
+            rt(|r| r.held.push(e));
+            continue;
+        }
+        if rt(|r| r.try_node(e).is_some()) {
+            refresh(e)
+        }
     }
     rt(|r| r.flushing = false);
 }
@@ -554,8 +938,20 @@ pub(crate) type Known = Vec<(Id, Value)>;
 /// Everything `f` reads, and what that is now.
 pub(crate) fn known(f: impl Fn() + 'static) -> Known {
     let scope = Scope::new();
-    let s = scope.run(|| { let s = Signal::memo("known", move |_| { f(); Some(()) }); s.peek(); s.id });
-    let known = rt(|r| { let ids = r.node(s).sources.clone(); ids.iter().filter_map(|i| Some((*i, r.try_node(*i)?.value.clone()?))).collect() });
+    let s = scope.run(|| {
+        let s = Signal::memo("known", move |_| {
+            f();
+            Some(())
+        });
+        s.peek();
+        s.id
+    });
+    let known = rt(|r| {
+        let ids = r.node(s).sources.clone();
+        ids.iter()
+            .filter_map(|i| Some((*i, r.try_node(*i)?.value.clone()?)))
+            .collect()
+    });
     scope.dispose();
     known
 }
@@ -570,7 +966,14 @@ pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
 /// Runs now, and again whenever something it read changes.
 pub fn effect(f: impl Fn() + 'static) {
     rt(|r| {
-        let id = r.create("effect", None, Compute::By(Rc::new(move |_| { f(); None })));
+        let id = r.create(
+            "effect",
+            None,
+            Compute::By(Rc::new(move |_| {
+                f();
+                None
+            })),
+        );
         r.node(id).effect = true;
         r.ages.insert(id, r.made);
         r.made = r.made.wrapping_add(1);
@@ -581,7 +984,11 @@ pub fn effect(f: impl Fn() + 'static) {
 
 /// Runs when the surrounding component, branch or effect goes away.
 pub fn on_cleanup(f: impl FnOnce() + 'static) {
-    rt(|r| if let Some(o) = r.owner { r.node(o).rare().cleanups.push(Box::new(f)) })
+    rt(|r| {
+        if let Some(o) = r.owner {
+            r.node(o).rare().cleanups.push(Box::new(f))
+        }
+    })
 }
 
 /// Owns signals; dropping what's inside is explicit via `dispose`.
@@ -589,34 +996,69 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
 pub struct Scope(Id);
 
 impl Scope {
-    pub fn new() -> Self { Scope(rt(|r| r.create("scope", None, Compute::Held))) }
+    pub fn new() -> Self {
+        Scope(rt(|r| r.create("scope", None, Compute::Held)))
+    }
     pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
         let saved = rt(|r| (r.owner.replace(self.0), r.observer.take()));
         let out = f();
         rt(|r| (r.owner, r.observer) = saved);
         out
     }
-    pub fn dispose(self) { dispose(self.0); flush() }
+    pub fn dispose(self) {
+        dispose(self.0);
+        flush()
+    }
     /// Whether `s` was made right in here.
-    pub(crate) fn made<T>(self, s: Signal<T>) -> bool { rt(|r| r.try_node(s.id).is_some_and(|n| n.owner == self.0)) }
+    pub(crate) fn made<T>(self, s: Signal<T>) -> bool {
+        rt(|r| r.try_node(s.id).is_some_and(|n| n.owner == self.0))
+    }
     /// One for a row of a `for`, which notices whether the app writes to anything in it.
-    pub(crate) fn row() -> Self { let s = Self::new(); rt(|r| r.node(s.0).row = true); s }
+    pub(crate) fn row() -> Self {
+        let s = Self::new();
+        rt(|r| r.node(s.0).row = true);
+        s
+    }
     /// Effects inside only run while `f` says it's going to stay.
-    pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) { rt(|r| r.node(self.0).rare().stays = Some(f)) }
+    pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) {
+        rt(|r| r.node(self.0).rare().stays = Some(f))
+    }
     /// Which item of a list the row is for.
-    pub(crate) fn shows<T>(self, item: Signal<T>) { rt(|r| r.node(self.0).value = Some(Value::Shared(Rc::new(item.id)))) }
-    pub(crate) fn touched(self) -> bool { rt(|r| r.try_node(self.0).is_some_and(|n| n.touched)) }
-    pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.0).is_some()) }
+    pub(crate) fn shows<T>(self, item: Signal<T>) {
+        rt(|r| r.node(self.0).value = Some(Value::Shared(Rc::new(item.id))))
+    }
+    pub(crate) fn touched(self) -> bool {
+        rt(|r| r.try_node(self.0).is_some_and(|n| n.touched))
+    }
+    pub(crate) fn is_live(self) -> bool {
+        rt(|r| r.try_node(self.0).is_some())
+    }
     /// The one around everything, where nothing's ever held up. What's made there has to be disposed.
-    pub(crate) fn outermost() -> Option<Self> { rt(|r| { let mut at = r.owner?; while let Some(o) = r.node(at).owner() { at = o } Some(Scope(at)) }) }
-    pub(crate) fn current() -> Option<Self> { rt(|r| r.owner).map(Scope) }
+    pub(crate) fn outermost() -> Option<Self> {
+        rt(|r| {
+            let mut at = r.owner?;
+            while let Some(o) = r.node(at).owner() {
+                at = o
+            }
+            Some(Scope(at))
+        })
+    }
+    pub(crate) fn current() -> Option<Self> {
+        rt(|r| r.owner).map(Scope)
+    }
 }
 
 /// Runs `f` with an owner, for using signals outside a component (tests, non-UI code).
-pub fn root<R>(f: impl FnOnce() -> R) -> R { Scope::new().run(f) }
+pub fn root<R>(f: impl FnOnce() -> R) -> R {
+    Scope::new().run(f)
+}
 
 pub fn provide<T: 'static>(value: Signal<T>) {
-    rt(|r| if let Some(o) = r.owner { r.node(o).rare().context.push((TypeId::of::<T>(), Rc::new(value))) })
+    rt(|r| {
+        if let Some(o) = r.owner {
+            r.node(o).rare().context.push((TypeId::of::<T>(), Rc::new(value)))
+        }
+    })
 }
 
 /// The nearest provided `T`. With none, its default, which is then the same one for everything that asks.
@@ -627,7 +1069,13 @@ pub fn ctx<T: Default + 'static>() -> Signal<T> {
         while let Some(id) = at {
             last = at;
             let n = r.node(id);
-            if let Some((_, v)) = n.rare.as_ref().and_then(|r| r.context.iter().rev().find(|(t, _)| *t == TypeId::of::<T>())) { return Some(v.clone()) }
+            if let Some((_, v)) = n
+                .rare
+                .as_ref()
+                .and_then(|r| r.context.iter().rev().find(|(t, _)| *t == TypeId::of::<T>()))
+            {
+                return Some(v.clone());
+            }
             at = n.owner();
         }
         None
@@ -635,94 +1083,220 @@ pub fn ctx<T: Default + 'static>() -> Signal<T> {
     match found {
         Some(v) => *v.downcast::<Signal<T>>().unwrap(),
         // Held by the outermost there is, so that it lasts as long as any of them.
-        None => last.map_or_else(|| Signal::new(T::default()), |id| Scope(id).run(|| { let v = Signal::new(T::default()); provide(v); v })),
+        None => last.map_or_else(
+            || Signal::new(T::default()),
+            |id| {
+                Scope(id).run(|| {
+                    let v = Signal::new(T::default());
+                    provide(v);
+                    v
+                })
+            },
+        ),
     }
 }
 
 /// A tracked value. Copy, so closures just capture it. Derived signals are the same type.
-pub struct Signal<T: 'static> { pub(crate) id: Id, t: PhantomData<fn() -> T> }
+pub struct Signal<T: 'static> {
+    pub(crate) id: Id,
+    t: PhantomData<fn() -> T>,
+}
 
-impl<T> Clone for Signal<T> { fn clone(&self) -> Self { *self } }
+impl<T> Clone for Signal<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 impl<T> Copy for Signal<T> {}
-impl<T> PartialEq for Signal<T> { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
+impl<T> PartialEq for Signal<T> {
+    fn eq(&self, o: &Self) -> bool {
+        self.id == o.id
+    }
+}
 
-impl<T> From<T> for Signal<T> { fn from(v: T) -> Self { Signal::new(v) } }
-impl From<i32> for Signal<f32> { fn from(v: i32) -> Self { Signal::new(v as f32) } }
-impl From<i32> for Signal<Num> { fn from(v: i32) -> Self { Signal::new(v.into()) } }
-impl From<f64> for Signal<Num> { fn from(v: f64) -> Self { Signal::new(v.into()) } }
-impl From<&str> for Signal<Str> { fn from(v: &str) -> Self { Signal::new(v.into()) } }
-impl<T, const N: usize> From<[T; N]> for Signal<Vec<T>> { fn from(v: [T; N]) -> Self { Signal::new(v.into()) } }
-impl From<Signal<&'static str>> for Signal<Str> { fn from(v: Signal<&'static str>) -> Self { Signal::named("text", move || (*v.it()).into()) } }
+impl<T> From<T> for Signal<T> {
+    fn from(v: T) -> Self {
+        Signal::new(v)
+    }
+}
+impl From<i32> for Signal<f32> {
+    fn from(v: i32) -> Self {
+        Signal::new(v as f32)
+    }
+}
+impl From<i32> for Signal<Num> {
+    fn from(v: i32) -> Self {
+        Signal::new(v.into())
+    }
+}
+impl From<f64> for Signal<Num> {
+    fn from(v: f64) -> Self {
+        Signal::new(v.into())
+    }
+}
+impl From<&str> for Signal<Str> {
+    fn from(v: &str) -> Self {
+        Signal::new(v.into())
+    }
+}
+impl<T, const N: usize> From<[T; N]> for Signal<Vec<T>> {
+    fn from(v: [T; N]) -> Self {
+        Signal::new(v.into())
+    }
+}
+impl From<Signal<&'static str>> for Signal<Str> {
+    fn from(v: Signal<&'static str>) -> Self {
+        Signal::named("text", move || (*v.it()).into())
+    }
+}
 
 /// What `ui!` calls a method on when it's written on a signal. Options and results are mostly used up by their
 /// methods, as in `name.unwrap_or_default()`, so those come as a copy; anything else is only looked at.
 #[doc(hidden)]
-pub trait Look<T: 'static>: Sized { fn look(self) -> Seen<T>; }
+pub trait Look<T: 'static>: Sized {
+    fn look(self) -> Seen<T>;
+}
 impl<T: 'static> Look<T> for Signal<T> {
     #[track_caller]
-    fn look(self) -> Seen<T> { Seen(self.it()) }
+    fn look(self) -> Seen<T> {
+        Seen(self.it())
+    }
 }
 // Rust prefers these to the trait's.
 impl<T: Clone + 'static> Signal<Option<T>> {
-    #[doc(hidden)] #[track_caller]
-    pub fn look(self) -> Option<T> { self.get() }
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn look(self) -> Option<T> {
+        self.get()
+    }
 }
 impl<T: Clone + 'static, E: Clone + 'static> Signal<Result<T, E>> {
-    #[doc(hidden)] #[track_caller]
-    pub fn look(self) -> Result<T, E> { self.get() }
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn look(self) -> Result<T, E> {
+        self.get()
+    }
 }
 /// Has no methods of its own that could stand in front of the value's, as `Rc` does with `min` or `cmp`.
 #[doc(hidden)]
 pub struct Seen<T>(Rc<T>);
-impl<T> core::ops::Deref for Seen<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
+impl<T> core::ops::Deref for Seen<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 impl<T: 'static> Signal<T> {
-    pub(crate) fn from_id(id: Id) -> Self { Signal { id, t: PhantomData } }
+    pub(crate) fn from_id(id: Id) -> Self {
+        Signal { id, t: PhantomData }
+    }
 
-    pub fn new(value: T) -> Self { Self::from_id(rt(|r| r.create("signal", Some(Value::Shared(Rc::new(value))), Compute::Held))) }
+    pub fn new(value: T) -> Self {
+        Self::from_id(rt(|r| {
+            r.create("signal", Some(Value::Shared(Rc::new(value))), Compute::Held)
+        }))
+    }
 
     /// Lazy and memoized: dependents only wake when the result differs.
-    pub fn derive(f: impl Fn() -> T + 'static) -> Self where T: PartialEq { Self::named("derived", f) }
+    pub fn derive(f: impl Fn() -> T + 'static) -> Self
+    where
+        T: PartialEq,
+    {
+        Self::named("derived", f)
+    }
 
-    pub(crate) fn named(name: &'static str, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
-        Self::memo(name, move |prev| { let new = f(); (prev != Some(&new)).then_some(new) })
+    pub(crate) fn named(name: &'static str, f: impl Fn() -> T + 'static) -> Self
+    where
+        T: PartialEq,
+    {
+        Self::memo(name, move |prev| {
+            let new = f();
+            (prev != Some(&new)).then_some(new)
+        })
     }
 
     pub(crate) fn memo(name: &'static str, f: impl Fn(Option<&T>) -> Option<T> + 'static) -> Self {
-        let compute = Compute::By(Rc::new(move |prev| f(prev.as_ref().and_then(|p| p.downcast_ref())).map(|v| Rc::new(v) as Shared)));
+        let compute = Compute::By(Rc::new(move |prev| {
+            f(prev.as_ref().and_then(|p| p.downcast_ref())).map(|v| Rc::new(v) as Shared)
+        }));
         Self::from_id(rt(|r| r.create(name, None, compute)))
     }
 
     /// A derived signal that turns pixels into units.
-    pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self where T: PartialEq {
+    pub(crate) fn scaled(name: &'static str, f: impl Fn() -> T + 'static) -> Self
+    where
+        T: PartialEq,
+    {
         Self::named(name, f).rescaled()
     }
     /// Signs up for what it read only once it's done. For what never writes to what it reads.
-    pub(crate) fn steady(self) -> Self { rt(|r| r.node(self.id).steady = true); self }
+    pub(crate) fn steady(self) -> Self {
+        rt(|r| r.node(self.id).steady = true);
+        self
+    }
     /// Solved again whenever what a unit is worth changes.
-    pub(crate) fn rescaled(self) -> Self { rt(|r| r.node(self.id).scaled = true); self }
+    pub(crate) fn rescaled(self) -> Self {
+        rt(|r| r.node(self.id).scaled = true);
+        self
+    }
 
     /// The value by shared pointer: no copy, and nothing stays locked.
     #[track_caller]
-    pub fn it(self) -> Rc<T> { read(self.id).shared().downcast().unwrap() }
+    pub fn it(self) -> Rc<T> {
+        read(self.id).shared().downcast().unwrap()
+    }
     #[track_caller]
-    pub fn get(self) -> T where T: Clone { (*self.it()).clone() }
-    pub fn peek(self) -> Rc<T> { untrack(|| self.it()) }
+    pub fn get(self) -> T
+    where
+        T: Clone,
+    {
+        (*self.it()).clone()
+    }
+    pub fn peek(self) -> Rc<T> {
+        untrack(|| self.it())
+    }
 
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
     /// Writing what's already there does nothing.
-    pub fn set(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), true) } }
-    pub(crate) fn is_live(self) -> bool { rt(|r| r.try_node(self.id).is_some()) }
+    pub fn set(self, value: T)
+    where
+        T: PartialEq,
+    {
+        if *self.peek() != value {
+            self.put(Rc::new(value), true)
+        }
+    }
+    pub(crate) fn is_live(self) -> bool {
+        rt(|r| r.try_node(self.id).is_some())
+    }
     /// Like `set`, for what isn't state of the app's own: it comes again by itself.
-    pub(crate) fn sync(self, value: T) where T: PartialEq { if *self.peek() != value { self.put(Rc::new(value), false) } }
+    pub(crate) fn sync(self, value: T)
+    where
+        T: PartialEq,
+    {
+        if *self.peek() != value {
+            self.put(Rc::new(value), false)
+        }
+    }
 
     fn put(self, value: Shared, ours: bool) {
-        if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) { return w(value) }
-        if rt(|r| r.node(self.id).state != State::Clean) { refresh(self.id) }
+        if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) {
+            return w(value);
+        }
+        if rt(|r| r.node(self.id).state != State::Clean) {
+            refresh(self.id)
+        }
         rt(|r| {
             r.writes += 1;
-            debug_assert!(!r.reads.contains(&self.id), "written to by layout or paint that read it: {}", r.node(self.id).name);
-            if ours && r.starting == 0 { r.touch(self.id) }
+            debug_assert!(
+                !r.reads.contains(&self.id),
+                "written to by layout or paint that read it: {}",
+                r.node(self.id).name
+            );
+            if ours && r.starting == 0 {
+                r.touch(self.id)
+            }
             r.node(self.id).value = Some(Value::Shared(value));
             r.changed(self.id);
             // Everything focused inside this value may differ now.
@@ -735,24 +1309,51 @@ impl<T: 'static> Signal<T> {
     }
 
     /// Changes the value where it is, without copying it unless something else holds on to it. Always counts as a change.
-    pub(crate) fn edit(self, f: impl FnOnce(&mut T)) where T: Clone {
-        let Some(Value::Shared(value)) = rt(|r| r.node(self.id).value.take()) else { return };
+    pub(crate) fn edit(self, f: impl FnOnce(&mut T))
+    where
+        T: Clone,
+    {
+        let Some(Value::Shared(value)) = rt(|r| r.node(self.id).value.take()) else {
+            return;
+        };
         let mut value: Rc<T> = value.downcast().unwrap();
         f(Rc::make_mut(&mut value));
         self.put(value, true)
     }
-    pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone + PartialEq {
+    pub fn update(self, f: impl FnOnce(&mut T))
+    where
+        T: Clone + PartialEq,
+    {
         let mut v = (*self.peek()).clone();
         f(&mut v);
         self.set(v)
     }
 
     /// A signal for one part of this one, reading and writing through it. Only wakes when that part changes.
-    pub fn at<U: Clone + PartialEq + 'static>(self, path: &'static str, get: fn(&T) -> &U, get_mut: fn(&mut T) -> &mut U) -> Signal<U> where T: Clone + PartialEq {
+    pub fn at<U: Clone + PartialEq + 'static>(
+        self,
+        path: &'static str,
+        get: fn(&T) -> &U,
+        get_mut: fn(&mut T) -> &mut U,
+    ) -> Signal<U>
+    where
+        T: Clone + PartialEq,
+    {
         let keeper = rt(|r| r.keeper(self.id));
-        if let Some(id) = rt(|r| r.node(keeper).paths().iter().find(|p| p.0 == path).map(|p| p.1)) && rt(|r| r.try_node(id).is_some()) { return Signal::from_id(id) }
+        if let Some(id) = rt(|r| r.node(keeper).paths().iter().find(|p| p.0 == path).map(|p| p.1))
+            && rt(|r| r.try_node(id).is_some())
+        {
+            return Signal::from_id(id);
+        }
         // Lives as long as what keeps it, whoever asked first.
-        let saved = rt(|r| { let owner = if keeper == self.id { r.node(self.id).owner() } else { Some(keeper) }; core::mem::replace(&mut r.owner, owner) });
+        let saved = rt(|r| {
+            let owner = if keeper == self.id {
+                r.node(self.id).owner()
+            } else {
+                Some(keeper)
+            };
+            core::mem::replace(&mut r.owner, owner)
+        });
         let s = Signal::named(path, move || get(&self.it()).clone());
         rt(|r| {
             r.owner = saved;
@@ -766,17 +1367,33 @@ impl<T: 'static> Signal<T> {
     }
 
     /// Has what's written to this go to `f` instead.
-    pub(crate) fn written(self, f: impl Fn(&T) + 'static) -> Self { rt(|r| r.node(self.id).rare().write = Some(Rc::new(move |v: Shared| f(v.downcast_ref().unwrap())))); self }
-    pub(crate) fn is_stale(self) -> bool { rt(|r| r.node(self.id).state != State::Clean) }
+    pub(crate) fn written(self, f: impl Fn(&T) + 'static) -> Self {
+        rt(|r| r.node(self.id).rare().write = Some(Rc::new(move |v: Shared| f(v.downcast_ref().unwrap()))));
+        self
+    }
+    pub(crate) fn is_stale(self) -> bool {
+        rt(|r| r.node(self.id).state != State::Clean)
+    }
     /// Runs `f` as part of whatever this belongs to.
-    pub(crate) fn at_home<R>(self, f: impl FnOnce() -> R) -> R { match rt(|r| r.node(self.id).owner()) { Some(o) => Scope(o).run(f), None => f() } }
+    pub(crate) fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
+        match rt(|r| r.node(self.id).owner()) {
+            Some(o) => Scope(o).run(f),
+            None => f(),
+        }
+    }
     /// Whether anything reads this and has kept up with it. What's out of sight stays subscribed, but isn't worked out again.
     pub(crate) fn is_followed(self) -> bool {
         rt(|r| {
-            let Some(node) = r.nodes.get(self.id.ix) else { return false };
-            node.subs.0.iter().any(|s| r.nodes.get(s.ix).is_some_and(|n| n.is(*s) && n.state == State::Clean))
+            let Some(node) = r.nodes.get(self.id.ix) else {
+                return false;
+            };
+            node.subs
+                .0
+                .iter()
+                .any(|s| r.nodes.get(s.ix).is_some_and(|n| n.is(*s) && n.state == State::Clean))
         })
     }
-    pub(crate) fn has_subscribers(self) -> bool { rt(|r| !r.node(self.id).subs.is_empty()) }
+    pub(crate) fn has_subscribers(self) -> bool {
+        rt(|r| !r.node(self.id).subs.is_empty())
+    }
 }
-

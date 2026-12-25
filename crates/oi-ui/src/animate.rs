@@ -1,48 +1,145 @@
 //! Motion as derived state: an eased signal follows its target, and only asks for frames while moving.
-use crate::{Color, theme::Paint, element::{El, Num}, layout::Axis, reactive::{Scope, Signal}, window::Live};
+use crate::{
+    Color,
+    element::{El, Num},
+    layout::Axis,
+    reactive::{Scope, Signal},
+    theme::Paint,
+    window::Live,
+};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
 type Alarm = (f64, Scope, alloc::boxed::Box<dyn FnOnce()>);
 /// Signals a stage shares with everything on it.
-pub(crate) struct Clocks { /** What happens later, and when. */ pub alarms: RefCell<Vec<Alarm>>, pub now: Signal<f64>, /** Goes up when transitions begin, as what's going on with elements isn't a signal. */ pub turns: Signal<u32>, /** What the last frame's looked like, and what goes over everything. */ pub tags: crate::morph::Tags, pub blink: Signal<bool>, pub focused: Signal<Option<u32>>, /** Whether that takes text. */ pub typing: Signal<bool>, /** And if the keyboard brought it there. */ pub ringed: Signal<u32>, /** Which scroller moved last, and when. Its bar shows, then fades. */ pub scrolled: Signal<(u32, f64)>, /** The scroll bar last taken hold of. */ pub grabbed: Signal<Grabbed>, /** What has focus, is pressed or is pointed at. The rows those are in stay. */ pub held: RefCell<Vec<Rc<El>>>, /** Counts fonts arriving. */ pub fonts: Signal<u32>, /** And pictures. */ pub images: Signal<u32> }
+pub(crate) struct Clocks {
+    /** What happens later, and when. */
+    pub alarms: RefCell<Vec<Alarm>>,
+    pub now: Signal<f64>,
+    /** Goes up when transitions begin, as what's going on with elements isn't a signal. */
+    pub turns: Signal<u32>,
+    /** What the last frame's looked like, and what goes over everything. */
+    pub tags: crate::morph::Tags,
+    pub blink: Signal<bool>,
+    pub focused: Signal<Option<u32>>,
+    /** Whether that takes text. */
+    pub typing: Signal<bool>,
+    /** And if the keyboard brought it there. */
+    pub ringed: Signal<u32>,
+    /** Which scroller moved last, and when. Its bar shows, then fades. */
+    pub scrolled: Signal<(u32, f64)>,
+    /** The scroll bar last taken hold of. */
+    pub grabbed: Signal<Grabbed>,
+    /** What has focus, is pressed or is pointed at. The rows those are in stay. */
+    pub held: RefCell<Vec<Rc<El>>>,
+    /** Counts fonts arriving. */
+    pub fonts: Signal<u32>,
+    /** And pictures. */
+    pub images: Signal<u32>,
+}
 /// Whose scroll bar it was, when that was taken hold of or let go, and which. While it's held it stays where the pointer put it, however much turns out to be in the list.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Grabbed { pub id: u32, pub since: f64, pub on: bool, pub axis: Axis, pub at: f64 }
+pub(crate) struct Grabbed {
+    pub id: u32,
+    pub since: f64,
+    pub on: bool,
+    pub axis: Axis,
+    pub at: f64,
+}
 local!(static CLOCKS: RefCell<Option<Rc<Clocks>>> = RefCell::new(None));
-pub(crate) fn install(c: Clocks) { CLOCKS.with(|k| *k.borrow_mut() = Some(Rc::new(c))) }
-pub(crate) fn clocks() -> Rc<Clocks> { CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running") }
+pub(crate) fn install(c: Clocks) {
+    CLOCKS.with(|k| *k.borrow_mut() = Some(Rc::new(c)))
+}
+pub(crate) fn clocks() -> Rc<Clocks> {
+    CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running")
+}
 
 /// Runs something once, `ms` from now, unless what asked for it is gone by then.
 pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
-    let (clocks, scope) = (clocks(), Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"));
+    let (clocks, scope) = (
+        clocks(),
+        Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
+    );
     let at = *clocks.now.peek() + ms.into().0 as f64;
     clocks.alarms.borrow_mut().push((at, scope, alloc::boxed::Box::new(f)));
 }
 
-pub trait Lerp: Clone + PartialEq + 'static { fn lerp(&self, to: &Self, t: f32) -> Self; }
-impl Lerp for f32 { fn lerp(&self, to: &f32, t: f32) -> f32 { self + (to - self) * t } }
-impl Lerp for f64 { fn lerp(&self, to: &f64, t: f32) -> f64 { self + (to - self) * t as f64 } }
-impl Lerp for Num { fn lerp(&self, to: &Num, t: f32) -> Num { Num(self.0.lerp(&to.0, t)) } }
-impl Lerp for Color { fn lerp(&self, to: &Color, t: f32) -> Color { self.mix(*to, Num(t)) } }
-impl Lerp for Paint { fn lerp(&self, to: &Paint, t: f32) -> Paint { self.mix(to, t) } }
+pub trait Lerp: Clone + PartialEq + 'static {
+    fn lerp(&self, to: &Self, t: f32) -> Self;
+}
+impl Lerp for f32 {
+    fn lerp(&self, to: &f32, t: f32) -> f32 {
+        self + (to - self) * t
+    }
+}
+impl Lerp for f64 {
+    fn lerp(&self, to: &f64, t: f32) -> f64 {
+        self + (to - self) * t as f64
+    }
+}
+impl Lerp for Num {
+    fn lerp(&self, to: &Num, t: f32) -> Num {
+        Num(self.0.lerp(&to.0, t))
+    }
+}
+impl Lerp for Color {
+    fn lerp(&self, to: &Color, t: f32) -> Color {
+        self.mix(*to, Num(t))
+    }
+}
+impl Lerp for Paint {
+    fn lerp(&self, to: &Paint, t: f32) -> Paint {
+        self.mix(to, t)
+    }
+}
 
 /// What `between` can go between: numbers as they're written, colours, and anything else with an in-between.
-pub trait End { type As: Lerp; fn end(self) -> Self::As; }
+pub trait End {
+    type As: Lerp;
+    fn end(self) -> Self::As;
+}
 macro_rules! ends { ($($t:ty => $to:ty),*) => { $(impl End for $t { type As = $to; fn end(self) -> $to { self.into() } })* }; }
 ends!(i32 => Num, f32 => Num, f64 => Num, Num => Num, Color => Color, Paint => Paint);
 
 /// Part of the way from one value to another: with `t := ease(on, 300)`, `dx={t.between(0, 60)}` slides and
 /// `bg={t.between(pal.surface, pal.primary)}` changes colour. Springs that go past the end do so here too.
-pub trait Between { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As; }
-impl Between for f32 { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As { from.end().lerp(&to.end(), self) } }
-impl Between for Num { fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As { self.0.between(from, to) } }
+pub trait Between {
+    fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As;
+}
+impl Between for f32 {
+    fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As {
+        from.end().lerp(&to.end(), self)
+    }
+}
+impl Between for Num {
+    fn between<A: End>(self, from: A, to: impl End<As = A::As>) -> A::As {
+        self.0.between(from, to)
+    }
+}
 
 /// What can be followed: anything with an in-between, whole numbers, and `bool`, which goes from 0 to 1.
-pub trait Ease: PartialEq + 'static { type To: Lerp; fn aim(&self) -> Self::To; }
-impl<T: Lerp> Ease for T { type To = T; fn aim(&self) -> T { self.clone() } }
-impl Ease for i32 { type To = Num; fn aim(&self) -> Num { (*self).into() } }
-impl Ease for bool { type To = f32; fn aim(&self) -> f32 { *self as u8 as f32 } }
+pub trait Ease: PartialEq + 'static {
+    type To: Lerp;
+    fn aim(&self) -> Self::To;
+}
+impl<T: Lerp> Ease for T {
+    type To = T;
+    fn aim(&self) -> T {
+        self.clone()
+    }
+}
+impl Ease for i32 {
+    type To = Num;
+    fn aim(&self) -> Num {
+        (*self).into()
+    }
+}
+impl Ease for bool {
+    type To = f32;
+    fn aim(&self) -> f32 {
+        *self as u8 as f32
+    }
+}
 
 /// How something gets from one value to another: a function of the milliseconds since it set off that says how much
 /// of the way it has come, or `None` once it's there. It may go past 1 on the way, as springs do.
@@ -50,27 +147,82 @@ impl Ease for bool { type To = f32; fn aim(&self) -> f32 { *self as u8 as f32 } 
 /// A plain number of milliseconds is one too, and slows down as it arrives. `over` and `spring` make others, and
 /// `Motion::new` takes any function. It's a value like any other, so it can be a prop or come from context.
 #[derive(Clone)]
-pub struct Motion(Rc<dyn Fn(f32) -> Option<f32>>, /** What made it, to tell whether two are the same. */ Option<(u8, f32, f32)>);
+pub struct Motion(
+    Rc<dyn Fn(f32) -> Option<f32>>,
+    /** What made it, to tell whether two are the same. */ Option<(u8, f32, f32)>,
+);
 impl Motion {
-    pub fn new(f: impl Fn(f32) -> Option<f32> + 'static) -> Self { Motion(Rc::new(f), None) }
+    pub fn new(f: impl Fn(f32) -> Option<f32> + 'static) -> Self {
+        Motion(Rc::new(f), None)
+    }
     /// How much of the way it has come after `ms`.
-    pub fn at(&self, ms: f32) -> Option<f32> { (self.0)(ms) }
+    pub fn at(&self, ms: f32) -> Option<f32> {
+        (self.0)(ms)
+    }
 }
-impl PartialEq for Motion { fn eq(&self, o: &Self) -> bool { Rc::ptr_eq(&self.0, &o.0) || self.1.is_some() && self.1 == o.1 } }
-impl core::fmt::Debug for Motion { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { f.debug_tuple("Motion").field(&self.1).finish() } }
-impl From<Num> for Motion { fn from(ms: Num) -> Self { Motion(over(ms, |t| 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)).0, Some((0, ms.0, 0.0))) } }
-impl From<i32> for Motion { fn from(ms: i32) -> Self { Num::from(ms).into() } }
-impl From<f32> for Motion { fn from(ms: f32) -> Self { Num(ms).into() } }
-impl From<f64> for Motion { fn from(ms: f64) -> Self { Num::from(ms).into() } }
+impl PartialEq for Motion {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &o.0) || self.1.is_some() && self.1 == o.1
+    }
+}
+impl core::fmt::Debug for Motion {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_tuple("Motion").field(&self.1).finish()
+    }
+}
+impl From<Num> for Motion {
+    fn from(ms: Num) -> Self {
+        Motion(
+            over(ms, |t| 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)).0,
+            Some((0, ms.0, 0.0)),
+        )
+    }
+}
+impl From<i32> for Motion {
+    fn from(ms: i32) -> Self {
+        Num::from(ms).into()
+    }
+}
+impl From<f32> for Motion {
+    fn from(ms: f32) -> Self {
+        Num(ms).into()
+    }
+}
+impl From<f64> for Motion {
+    fn from(ms: f64) -> Self {
+        Num::from(ms).into()
+    }
+}
 macro_rules! signals { ($($t:ty),*) => { $(impl From<$t> for Signal<Motion> { fn from(ms: $t) -> Self { Signal::new(ms.into()) } }
     impl From<Signal<$t>> for Signal<Motion> { fn from(ms: Signal<$t>) -> Self { Signal::derive(move || ms.get().into()) } })* }; }
 signals!(Num, i32, f32, f64);
 /// How to move: the same always, or up to a signal. Fixed ones take no place in the graph.
 #[derive(Clone)]
-pub enum How { Always(Motion), By(Signal<Motion>) }
-impl How { fn now(&self) -> Motion { match self { How::Always(m) => m.clone(), How::By(s) => (*s.peek()).clone() } } }
-impl From<Motion> for How { fn from(m: Motion) -> Self { How::Always(m) } }
-impl<T> From<Signal<T>> for How where Signal<T>: Into<Signal<Motion>> { fn from(m: Signal<T>) -> Self { How::By(m.into()) } }
+pub enum How {
+    Always(Motion),
+    By(Signal<Motion>),
+}
+impl How {
+    fn now(&self) -> Motion {
+        match self {
+            How::Always(m) => m.clone(),
+            How::By(s) => (*s.peek()).clone(),
+        }
+    }
+}
+impl From<Motion> for How {
+    fn from(m: Motion) -> Self {
+        How::Always(m)
+    }
+}
+impl<T> From<Signal<T>> for How
+where
+    Signal<T>: Into<Signal<Motion>>,
+{
+    fn from(m: Signal<T>) -> Self {
+        How::By(m.into())
+    }
+}
 macro_rules! hows { ($($t:ty),*) => { $(impl From<$t> for How { fn from(ms: $t) -> Self { How::Always(ms.into()) } })* }; }
 hows!(Num, i32, f32, f64);
 
@@ -82,7 +234,9 @@ pub fn over(ms: impl Into<Num>, curve: impl Fn(f32) -> f32 + 'static) -> Motion 
 }
 
 /// Is there straight away, as for what's under a finger: `ease(x, if held { at_once() } else { spring(300, 0) })`.
-pub fn at_once() -> Motion { Motion(Rc::new(|_| None), Some((2, 0.0, 0.0))) }
+pub fn at_once() -> Motion {
+    Motion(Rc::new(|_| None), Some((2, 0.0, 0.0)))
+}
 
 /// Goes the whole way every `ms`, and then on from there, for as long as it's on screen: `ease_from(0.0, 1.0, turning(900))`
 /// is how many times it has gone round.
@@ -96,13 +250,24 @@ pub fn spring(ms: impl Into<Num>, bounce: impl Into<Num>) -> Motion {
     let (ms, bounce) = (ms.into().0, bounce.into().0.clamp(0.0, 0.95));
     let (rate, damping) = (core::f32::consts::TAU / ms.max(1.0), 1.0 - bounce);
     let swing = libm::sqrtf(1.0 - damping * damping);
-    Motion(Rc::new(move |now| {
-        let t = now * rate;
-        let fade = libm::expf(-damping * t);
-        // The most it can still be off by. Less than a two-thousandth of the way isn't seen.
-        let (left, most) = if swing < 1e-3 { let v = (1.0 + t) * fade; (v, v) } else { (fade * (libm::cosf(swing * t) + damping / swing * libm::sinf(swing * t)), fade / swing) };
-        (ms > 0.0 && most > 5e-4).then_some(1.0 - left)
-    }), Some((1, ms, bounce)))
+    Motion(
+        Rc::new(move |now| {
+            let t = now * rate;
+            let fade = libm::expf(-damping * t);
+            // The most it can still be off by. Less than a two-thousandth of the way isn't seen.
+            let (left, most) = if swing < 1e-3 {
+                let v = (1.0 + t) * fade;
+                (v, v)
+            } else {
+                (
+                    fade * (libm::cosf(swing * t) + damping / swing * libm::sinf(swing * t)),
+                    fade / swing,
+                )
+            };
+            (ms > 0.0 && most > 5e-4).then_some(1.0 - left)
+        }),
+        Some((1, ms, bounce)),
+    )
 }
 
 /// Settles without a bounce in about `ms`, but sets off as fast as something was thrown: `speed` is how much of the way it would
@@ -111,15 +276,20 @@ pub fn thrown(ms: impl Into<Num>, speed: impl Into<Num>) -> Motion {
     let (ms, speed) = (ms.into().0.max(1.0), speed.into().0);
     // Stiffer if it's so fast that it would swing past.
     let rate = (core::f32::consts::TAU / ms).max(speed / 1000.0);
-    Motion(Rc::new(move |now| {
-        let left = (1.0 + (rate - speed / 1000.0) * now) * libm::expf(-rate * now);
-        (rate * now < 1.0 || left.abs() > 5e-4).then_some(1.0 - left)
-    }), Some((4, ms, speed)))
+    Motion(
+        Rc::new(move |now| {
+            let left = (1.0 + (rate - speed / 1000.0) * now) * libm::expf(-rate * now);
+            (rate * now < 1.0 || left.abs() > 5e-4).then_some(1.0 - left)
+        }),
+        Some((4, ms, speed)),
+    )
 }
 
 /// Follows `target`. `motion` says how: milliseconds, a `spring`, or anything else a `Motion` can be. A change midway
 /// carries on from where it is, and as fast as it was going.
-pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<How>) -> Signal<T::To> { follow(None, move || target.it().aim(), motion.into()) }
+pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<How>) -> Signal<T::To> {
+    follow(None, move || target.it().aim(), motion.into())
+}
 
 /// Like `ease`, but starts at `from`, for things that animate in as they appear.
 pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion: impl Into<How>) -> Signal<T> {
@@ -127,7 +297,11 @@ pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion:
 }
 
 /// A way being gone: where to, since when, and how.
-struct Leg<T> { to: T, since: f64, motion: Motion }
+struct Leg<T> {
+    to: T,
+    since: f64,
+    motion: Motion,
+}
 
 fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: How) -> Signal<T> {
     // Where it set off from, and the ways it's going. After a change midway the old one goes on underneath as the new
@@ -140,16 +314,37 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
         if *legs.last().map_or(&*from, |l| &l.to) != to {
             // One that never got going leaves nothing behind.
-            if legs.last().is_some_and(|l| l.since == now) { legs.pop(); }
+            if legs.last().is_some_and(|l| l.since == now) {
+                legs.pop();
+            }
         }
-        if *legs.last().map_or(&*from, |l| &l.to) != to { legs.push(Leg { to: to.clone(), since: now, motion: motion.now() }) }
-        if Live::reduced_motion() { (*from, *legs) = (to.clone(), Vec::new()); return to }
+        if *legs.last().map_or(&*from, |l| &l.to) != to {
+            legs.push(Leg {
+                to: to.clone(),
+                since: now,
+                motion: motion.now(),
+            })
+        }
+        if Live::reduced_motion() {
+            (*from, *legs) = (to.clone(), Vec::new());
+            return to;
+        }
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
-        if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) { *from = legs.drain(..=i).last().unwrap().to }
+        if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
+            *from = legs.drain(..=i).last().unwrap().to
+        }
         // Nor, by much, does the oldest of many.
-        if legs.len() > 6 { let l = legs.remove(0); if let Some(v) = go(from, &l) { *from = v } }
-        if !legs.is_empty() { clock.now.it(); }
-        legs.iter().fold(from.clone(), |v, l| go(&v, l).unwrap_or_else(|| l.to.clone()))
+        if legs.len() > 6 {
+            let l = legs.remove(0);
+            if let Some(v) = go(from, &l) {
+                *from = v
+            }
+        }
+        if !legs.is_empty() {
+            clock.now.it();
+        }
+        legs.iter()
+            .fold(from.clone(), |v, l| go(&v, l).unwrap_or_else(|| l.to.clone()))
     })
 }

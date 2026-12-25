@@ -288,6 +288,26 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
+## Formatting
+
+`oi-fmt` formats Rust files, `ui!` included: rustfmt does the Rust, and markup is laid out as Prettier does JSX.
+
+```bash
+cargo install --git https://github.com/jaaamesey/oi-ui oi-ui-fmt
+```
+
+```bash
+oi-fmt
+```
+
+`oi-fmt --check` is for CI. It goes by `max_width` and `tab_spaces` in your `rustfmt.toml`. To format on save, tell rust-analyzer:
+
+```json
+"rust-analyzer.rustfmt.overrideCommand": ["oi-fmt", "--stdin"]
+```
+
+An `if` or `for` that starts on a new line after its `{` stays that way, and one that doesn't goes on one line if it fits. A `ui!` that doesn't parse is left as it is.
+
 ## Debugging
 
 The `agent` binary runs the app headlessly:

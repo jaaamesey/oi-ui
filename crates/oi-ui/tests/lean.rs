@@ -2,7 +2,13 @@
 #![cfg(feature = "headless")]
 use oi_ui::{headless::Harness, prelude::*, reactive::census};
 
-fn w(w: f32) -> Window { Window { w, h: 400.0, ..Default::default() } }
+fn w(w: f32) -> Window {
+    Window {
+        w,
+        h: 400.0,
+        ..Default::default()
+    }
+}
 
 ui! {
     Leaves(n: usize) =
@@ -21,8 +27,14 @@ fn what_has_nothing_in_it_keeps_no_places_for_it() {
 ui! {
     Icons() =
         <v w=fill h=fill align=start>
-            <v w=20 align=stretch><icon path="M0 0h24v24H0z" size=5 role=button label="stretched" /></>
-            <h w=20 gap=1><icon path="M0 0h24v24H0z" size=5 px=1 role=button label="beside" /><v w=3 h=3 role=button label="fixed" /><v w=fill h=3 role=button label="rest" /></>
+            <v w=20 align=stretch>
+                <icon path="M0 0h24v24H0z" size=5 role=button label="stretched" />
+            </>
+            <h w=20 gap=1>
+                <icon path="M0 0h24v24H0z" size=5 px=1 role=button label="beside" />
+                <v w=3 h=3 role=button label="fixed" />
+                <v w=fill h=3 role=button label="rest" />
+            </>
         </>
 }
 
@@ -30,55 +42,118 @@ ui! {
 fn an_icon_and_a_fixed_box_need_no_nodes_to_know_their_size() {
     let h = Harness::new(w(400.0), |_| oi_ui::__component(Icons::props()));
     let (unit, wide) = (4.0, |h: &Harness, l: &str| h.get(l).rect.w);
-    assert_eq!([wide(&h, "stretched"), wide(&h, "beside"), wide(&h, "fixed"), wide(&h, "rest")], [20.0 * unit, 7.0 * unit, 3.0 * unit, 8.0 * unit]);
+    assert_eq!(
+        [
+            wide(&h, "stretched"),
+            wide(&h, "beside"),
+            wide(&h, "fixed"),
+            wide(&h, "rest")
+        ],
+        [20.0 * unit, 7.0 * unit, 3.0 * unit, 8.0 * unit]
+    );
     // They'd be asked how narrow and how wide they can be, if style didn't say.
     let nodes = |name| census().iter().find(|c| c.0 == name).map_or(0, |c| c.1);
     assert_eq!((nodes("min_w"), nodes("max_w")), (0, 0));
 }
 
 #[derive(Clone, PartialEq)]
-struct Item { id: usize, name: Str }
+struct Item {
+    id: usize,
+    name: Str,
+}
 ui! {
     Named(items: List<Item>) =
-        <v scroll h=fill>for item in items key=item.id h=10 { <v h=10><Name of={item.name} /></> }</>
+        <v scroll h=fill>
+            for item in items key=item.id h=10 { <v h=10><Name of={item.name} /></> }
+        </>
     Name(of: Str) = <text label="{of}" />
 }
 
 #[test]
 fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
-    let items = List::from((0..500).map(|id| Item { id, name: id.to_string().into() }).collect::<Vec<_>>());
+    let items = List::from(
+        (0..500)
+            .map(|id| Item {
+                id,
+                name: id.to_string().into(),
+            })
+            .collect::<Vec<_>>(),
+    );
     let first = items.signals()[0];
     let name = move || first.at("name", |i| &i.name, |i| &mut i.name);
     let other = Signal::new(None);
-    let mut h = Harness::new(w(100.0), move |_| { oi_ui::__component(Named::props().items(items)); other.set(Some(name())) });
+    let mut h = Harness::new(w(100.0), move |_| {
+        oi_ui::__component(Named::props().items(items));
+        other.set(Some(name()))
+    });
     let parts = || census().iter().find(|c| c.0 == "name").map_or(0, |c| c.1);
     let most = parts();
-    for _ in 0..60 { h.send(oi_ui::stage::Event::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 300.0 }); assert!(parts() <= most * 3, "{} of 500 names, and {most} at first", parts()) }
+    for _ in 0..60 {
+        h.send(oi_ui::stage::Event::Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy: 300.0,
+        });
+        assert!(parts() <= most * 3, "{} of 500 names, and {most} at first", parts())
+    }
     // What was asked for outside of any row is still there, and is the same thing.
     let outside = other.get().unwrap();
     outside.set("new".into());
     assert_eq!((&*first.get().name, &*name().get()), ("new", "new"));
-    for _ in 0..60 { h.send(oi_ui::stage::Event::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: -300.0 }) }
+    for _ in 0..60 {
+        h.send(oi_ui::stage::Event::Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy: -300.0,
+        })
+    }
     first.update(|i| i.name = "again".into());
     assert_eq!(&*outside.get(), "again");
     h.wait(16.0);
-    assert!(h.stage.shown().cmds.iter().any(|c| c.items.iter().any(|i| matches!(i, oi_ui::paint::Item::Text { .. }))));
+    assert!(
+        h.stage
+            .shown()
+            .cmds
+            .iter()
+            .any(|c| c.items.iter().any(|i| matches!(i, oi_ui::paint::Item::Text { .. })))
+    );
 }
 
 ui! {
-    Ticked(items: List<Item>) = <v scroll h=fill>for item in items key=item.id h=10 { <v h=10 label={item.name} onClick={|| item.name = "ticked"} /> }</>
+    Ticked(items: List<Item>) =
+        <v scroll h=fill>
+            for item in items key=item.id h=10 { <v h=10 label={item.name} onClick={|| item.name = "ticked"} /> }
+        </>
 }
 /// What's written to an item isn't something only its row knows.
 #[test]
 fn a_row_that_writes_to_its_item_can_go() {
-    let items = List::from((0..500).map(|id| Item { id, name: id.to_string().into() }).collect::<Vec<_>>());
+    let items = List::from(
+        (0..500)
+            .map(|id| Item {
+                id,
+                name: id.to_string().into(),
+            })
+            .collect::<Vec<_>>(),
+    );
     let mut h = Harness::new(w(100.0), move |_| oi_ui::__component(Ticked::props().items(items)));
     let parts = || census().iter().find(|c| c.0 == "name").map_or(0, |c| c.1);
     for _ in 0..60 {
         h.click_at(50.0, 25.0);
-        h.send(oi_ui::stage::Event::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 50.0 });
+        h.send(oi_ui::stage::Event::Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy: 50.0,
+        });
     }
     let ticked = items.signals().iter().filter(|i| &*i.get().name == "ticked").count();
     assert!(ticked > 50, "only {ticked} were clicked");
-    assert!(parts() * 2 < ticked, "{} are still there of {ticked} written to", parts())
+    assert!(
+        parts() * 2 < ticked,
+        "{} are still there of {ticked} written to",
+        parts()
+    )
 }
