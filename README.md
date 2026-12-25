@@ -289,6 +289,8 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
+**Less work when scrolling.** `move_pixels(true)`, once at the start of an app, has scrolling move what's on screen already, and draw only what comes into view and whatever is over it. It's off by default, as scrolling then goes by whole pixels of the screen.
+
 **Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Formatting

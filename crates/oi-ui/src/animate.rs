@@ -47,6 +47,8 @@ pub(crate) struct Clocks {
     pub fonts: Signal<u32>,
     /** And pictures. */
     pub images: Signal<u32>,
+    /** Whether what scrolls is moved rather than drawn. */
+    pub moves: Cell<bool>,
     /** What content is scrolled by whole numbers of, if anything. */
     pub steps: Signal<Option<f64>>,
 }

@@ -71,12 +71,6 @@ impl Harness {
         self.frame();
         self
     }
-    /// With what scrolls moved rather than drawn.
-    pub fn move_pixels(mut self) -> Self {
-        self.stage.move_pixels(true);
-        self.frame();
-        self
-    }
     /// The pictures asked for since the last time, for tests to answer themselves.
     pub fn pictures(&self) -> Vec<crate::image::Want> {
         crate::image::wanted()

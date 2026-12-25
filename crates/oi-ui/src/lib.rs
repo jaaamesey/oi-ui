@@ -164,6 +164,13 @@ fn log(message: &str) {
     std::eprintln!("oi-ui: {message}");
 }
 
+/// Whether scrolling moves what's on screen already, and draws no more than what comes into view and whatever is over it, such as a bar
+/// or a dialog. It's off unless asked for. It takes less out of the graphics card and the battery, above all in large windows, but
+/// scrolling then goes by the screen's whole pixels, which can look less smooth where those are large.
+pub fn move_pixels(on: bool) {
+    animate::clocks().moves.set(on)
+}
+
 local!(static COPIED: core::cell::RefCell<Option<Str>> = core::cell::RefCell::new(None));
 /// Puts text on the clipboard. Browsers only allow it in answer to a click or a key.
 pub fn copy(text: impl Into<Str>) {

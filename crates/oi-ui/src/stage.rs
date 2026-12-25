@@ -268,6 +268,7 @@ impl Stage {
                 held: RefCell::default(),
                 fonts: Signal::new(0),
                 images: Signal::new(0),
+                moves: Cell::new(false),
                 steps: Signal::new(None),
             });
             crate::image::forget();
@@ -339,11 +340,9 @@ impl Stage {
         crate::image::rescale(per_unit);
         self.step()
     }
-    /// Whether scrolling moves what's on screen already, and draws no more than what comes into view and what's over it. That's off unless
-    /// asked for. It's less work with each frame, but scrolling then goes by whole real pixels, which can look less smooth where they're large.
-    /// [`Drawn::moved`] says what to move.
+    /// What [`move_pixels`](crate::move_pixels) does, for hosts. [`Drawn::moved`] says what to move.
     pub fn move_pixels(&mut self, on: bool) {
-        self.moves = on;
+        clocks().moves.set(on);
         self.step()
     }
     /// Whether focus moved with the keyboard slides into view as one picture, where pixels are moved. For machines so slow that going through
@@ -352,7 +351,8 @@ impl Stage {
     pub fn slide_to_focus(&mut self, on: bool) {
         self.slides = on
     }
-    fn step(&self) {
+    fn step(&mut self) {
+        self.moves = clocks().moves.get();
         // As fine as it is without, or 256ths of a pixel if one isn't a whole number of those.
         let wide = 1024.0 / self.scale as f64;
         let whole = libm::round(wide);
@@ -405,6 +405,7 @@ impl Stage {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
             || self.last_size.is_none_or(|s| s.2 != self.scale)
+            || self.moves != clocks().moves.get()
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
@@ -608,6 +609,9 @@ impl Stage {
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
         let now = self.now.max(now);
+        if self.moves != clocks().moves.get() {
+            self.step()
+        }
         if self.slide.is_some() && !self.is_changed() && self.due().is_none_or(|at| at > now) {
             return self.slide_on(now);
         }

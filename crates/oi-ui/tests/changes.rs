@@ -125,6 +125,7 @@ fn scene(scale: f32, moves: bool) -> (Harness, State) {
                 haze: Signal::new(0.0),
                 text: Signal::new("hello".into()),
             };
+            oi_ui::move_pixels(moves);
             to.set(Some(s));
             oi_ui::__component(
                 Scene::props()
@@ -139,7 +140,6 @@ fn scene(scale: f32, moves: bool) -> (Harness, State) {
         },
     )
     .real_pixels(scale);
-    let h = if moves { h.move_pixels() } else { h };
     (h, from.get().unwrap())
 }
 
