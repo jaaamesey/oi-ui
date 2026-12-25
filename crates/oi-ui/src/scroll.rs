@@ -337,7 +337,11 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
 /// Where that puts it, and what to hold on to from then on if that's something else.
 fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Option<Hold>) {
     // At the very start it's right there, whatever has changed since.
-    let travel = if to == 0.0 { 0.0 } else { travel(el, a) + to - offset(el, a) };
+    let travel = if to == 0.0 {
+        0.0
+    } else {
+        travel(el, a) + to - offset(el, a)
+    };
     let now = s.holds[a as usize].peek();
     let by = to - held(el, s, a).unwrap_or(now.at);
     let on = Spot { at: to, by, travel };

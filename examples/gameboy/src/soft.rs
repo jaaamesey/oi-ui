@@ -725,7 +725,8 @@ impl Soft {
                         && let Some(s) = if t.plain {
                             Some((x, r))
                         } else {
-                            op.solid(middle, (x - dx, r - dx), &m.shapes).map(|s| (s.0 + dx, s.1 + dx))
+                            op.solid(middle, (x - dx, r - dx), &m.shapes)
+                                .map(|s| (s.0 + dx, s.1 + dx))
                         }
                     {
                         // Together if they touch, or else the wider.
@@ -746,7 +747,14 @@ impl Soft {
                         (loops.fill)(row, op.ink, op.much as u32)
                     } else {
                         let [dx, dy] = t.by.map(|v| v as i32);
-                        op.row((x - dx, y - dy), row, &mut self.some, loops, t.whole, (&m.shapes, &m.ramps))
+                        op.row(
+                            (x - dx, y - dy),
+                            row,
+                            &mut self.some,
+                            loops,
+                            t.whole,
+                            (&m.shapes, &m.ramps),
+                        )
                     }
                 }
             }
@@ -836,14 +844,11 @@ impl Soft {
     #[expect(clippy::too_many_arguments, reason = "it's the body of a loop")]
     fn put(&mut self, n: usize, c: &Cmd, place: &Place, on: u8, screen: Area, scale: f32, along: &mut Along) {
         let all = whereabouts(c, place);
-        let open = [&c.clip, &place.3].iter().all(|c| c.r == 0.0 && c.rect.w > FAR.r as f32);
+        let open = [&c.clip, &place.3]
+            .iter()
+            .all(|c| c.r == 0.0 && c.rect.w > FAR.r as f32);
         let at = if open { &all[..OPEN] } else { &all };
-        let same = |m: &Made| {
-            m.along == on
-                && m.id == c.id
-                && Rc::ptr_eq(&m.items, &c.items)
-                && *m.at == *at
-        };
+        let same = |m: &Made| m.along == on && m.id == c.id && Rc::ptr_eq(&m.items, &c.items) && *m.at == *at;
         if self.made.get(n).is_some_and(|m| same(m)) {
             return;
         }

@@ -2669,7 +2669,9 @@ pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> {
 /// How each of what's `late` in there looks now, and how far what scrolls has.
 pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Looks> {
     let late = Signal::memo("late", move |_| {
-        Some(Rc::new(frame.it().late.borrow().iter().map(Late::look).collect::<Vec<_>>()))
+        Some(Rc::new(
+            frame.it().late.borrow().iter().map(Late::look).collect::<Vec<_>>(),
+        ))
     })
     .steady();
     Signal::memo("looks", move |_| {
