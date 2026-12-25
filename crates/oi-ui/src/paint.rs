@@ -926,16 +926,15 @@ impl Clip {
     };
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
-        let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect));
+        let r = el.round(rect.w, rect.h);
+        self.cut_to(rect, r, if r == 0.0 { 0.0 } else { el.style.smooth() })
+    }
+    fn cut_to(self, shape: Rect, r: f32, smooth: f32) -> Self {
+        let rect = self.rect.intersect(shape);
         if r == 0.0 {
-            Clip { rect: cut, ..self }
+            Clip { rect, ..self }
         } else {
-            Clip {
-                rect: cut,
-                shape: rect,
-                r,
-                smooth: el.style.smooth(),
-            }
+            Clip { rect, shape, r, smooth }
         }
     }
 }
@@ -2281,8 +2280,8 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
 #[derive(Default, PartialEq)]
 pub(crate) struct Parts {
     all: Vec<Part>,
-    /** What cuts them off besides what's around the element. */
-    clips: Vec<Clip>,
+    /** Which of them cut off what's in them, how round and how smooth. Where that is comes from where they are, wherever that may be. */
+    cuts: Vec<(u16, f32, f32)>,
 }
 struct Part {
     /** Its own element is among them, which couldn't go if this kept it. */
@@ -2290,7 +2289,7 @@ struct Part {
     /** Where its corner is, as a walk would add it up, and its size. */
     at: (f64, f64),
     size: (f32, f32),
-    /** Which clip, or 0 for none. */
+    /** Which of the `cuts` it's in, or 0 for none. */
     clip: u16,
     inert: bool,
     opacity: f32,
@@ -2302,8 +2301,13 @@ impl PartialEq for Part {
     }
 }
 impl Part {
-    fn rect(&self) -> Rect {
-        Rect::new(self.at.0 as f32, self.at.1 as f32, self.size.0, self.size.1)
+    fn rect(&self, by: (f64, f64)) -> Rect {
+        Rect::new(
+            (self.at.0 + by.0) as f32,
+            (self.at.1 + by.1) as f32,
+            self.size.0,
+            self.size.1,
+        )
     }
 }
 impl Parts {
@@ -2344,20 +2348,25 @@ impl Parts {
             return true;
         }
         if val(s.clip(), false) {
-            self.clips.push(self.clip(clip).within(el, rect));
-            clip = self.clips.len() as u16
+            let own = Clip::NONE.within(el, rect);
+            self.cuts.push((found.len() as u16 - 1, own.r, own.smooth));
+            clip = self.cuts.len() as u16
         }
         let placed = el.positions();
         kids.iter()
             .zip(&placed.at)
             .all(|(k, at)| crate::deep(|| self.find(found, k, (x + at.0, y + at.1), clip, inert, opacity)))
     }
-    fn clip(&self, i: u16) -> Clip {
-        i.checked_sub(1).map_or(Clip::NONE, |i| self.clips[i as usize])
+    /// What cuts one of them off if `around` cuts off all of it, and it's all this much further on.
+    fn clip(&self, p: &Part, around: Clip, by: (f64, f64)) -> Clip {
+        let Some(i) = p.clip.checked_sub(1) else { return around };
+        let (of, r, smooth) = self.cuts[i as usize];
+        let of = &self.all[of as usize];
+        self.clip(of, around, by).cut_to(of.rect(by), r, smooth)
     }
     /// Around what one of them draws.
     fn reach(&self, p: &Part) -> Rect {
-        let rect = p.rect();
+        let rect = p.rect((0.0, 0.0));
         let Some(el) = p.el.upgrade().filter(|e| e.draws()) else {
             return rect;
         };
@@ -2365,39 +2374,26 @@ impl Parts {
         let items = el.painted();
         let drawn = items.iter().map(Item::bounds).reduce(Rect::union);
         let all = drawn.map_or(rect, |d| d.at(rect.x + dx as f32, rect.y + dy as f32).union(rect));
-        if p.clip == 0 {
-            all
-        } else {
-            all.intersect(self.clip(p.clip).rect)
-        }
+        all.intersect(self.clip(p, Clip::NONE, (0.0, 0.0)).rect)
     }
     /// Draws them where a walk is.
     fn put(&self, mut w: Walk) {
-        let (x, y) = (w.x as f32, w.y as f32);
+        let (around, by) = (*w.clip, (w.x, w.y));
         for p in &self.all {
             let Some(el) = p.el.upgrade() else { continue };
             // None of these make an entrance.
             el.quiet.take();
-            let mut clip = *w.clip;
-            if p.clip > 0 {
-                let own = self.clip(p.clip);
-                clip.rect = clip.rect.intersect(own.rect.at(x, y));
-                if own.r > 0.0 {
-                    (clip.shape, clip.r, clip.smooth) = (own.shape.at(x, y), own.r, own.smooth)
-                }
-            }
-            let at = (w.x + p.at.0, w.y + p.at.1);
             alone(
                 &el,
                 &mut Walk {
-                    clip: &clip,
+                    clip: &self.clip(p, around, by),
                     inert: w.inert || p.inert,
                     opacity: p.opacity,
-                    x: at.0,
-                    y: at.1,
+                    x: by.0 + p.at.0,
+                    y: by.1 + p.at.1,
                     ..w.also()
                 },
-                Rect::new(at.0 as f32, at.1 as f32, p.size.0, p.size.1),
+                p.rect(by),
             )
         }
     }

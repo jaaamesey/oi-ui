@@ -216,7 +216,7 @@ fn rows_that_come_late_move_nothing() {
     let mut h = Harness::new(window(105.0, 150.0), move |_| component(Feed::props().posts(list)));
     h.rows_per_frame(1);
     let mut r = Random(3);
-    let (mut empty, mut old) = (0, seen(&h, 15.0));
+    let (mut late, mut old) = (0, seen(&h, 15.0));
     for step in 0..400 {
         if step % 25 == 0 {
             wheel(&mut h, 0.0, r.below(1600) as f32 - 600.0)
@@ -235,10 +235,11 @@ fn rows_that_come_late_move_nothing() {
             step % 25 < 8 || by.iter().all(|b| b.abs() < 0.025),
             "step {step} moved by itself: {by:?}"
         );
-        empty += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 100.0) as usize;
+        // Between two that are there it's never as much as this to the end of the view.
+        late += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 125.0) as usize;
         old = new
     }
-    assert!(empty > 0, "nothing was ever late")
+    assert!(late > 0, "nothing was ever late")
 }
 
 #[test]
