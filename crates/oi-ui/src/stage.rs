@@ -171,9 +171,10 @@ pub struct Stage {
     looked: Rc<Vec<paint::Look>>,
     /// How many real pixels go in a unit.
     scale: f32,
-    /// Whether the host moves those there are when something scrolls. Then what's to come into view waits here until what else is new has
-    /// been drawn, and slides there.
+    /// Whether those on screen are moved when something scrolls.
     moves: bool,
+    /// Whether focus slides into view. Then where it goes waits in `heading` until what else is new has been drawn.
+    slides: bool,
     heading: Option<Rc<El>>,
     slide: Option<Slide>,
     last_size: Option<(f32, f32, f32)>,
@@ -270,6 +271,7 @@ impl Stage {
                 steps: Signal::new(None),
             });
             crate::image::forget();
+            paint::set_grain(None);
             crate::image::rescale(SCALE);
             crate::task::forget();
             crate::slow::forget();
@@ -308,6 +310,7 @@ impl Stage {
                 fits: (0.0, 0.0),
                 scale: SCALE,
                 moves: false,
+                slides: false,
                 heading: None,
                 slide: None,
                 now: 0.0,
@@ -336,21 +339,27 @@ impl Stage {
         crate::image::rescale(per_unit);
         self.step()
     }
-    /// For hosts where drawing takes much longer than moving what's on screen already: scrolling goes by whole real pixels then, and
-    /// [`Drawn::moved`] says what to move. That's off unless asked for, as anything faster draws all of it, which looks smoother.
-    ///
-    /// Everything stands on 1024ths of a unit, so a pixel has to be a whole number of those to come out exactly where it would be
-    /// drawn. With any other this does nothing.
+    /// Whether scrolling moves what's on screen already, and draws no more than what comes into view and what's over it. That's off unless
+    /// asked for. It's less work with each frame, but scrolling then goes by whole real pixels, which can look less smooth where they're large.
+    /// [`Drawn::moved`] says what to move.
     pub fn move_pixels(&mut self, on: bool) {
         self.moves = on;
         self.step()
     }
+    /// Whether focus moved with the keyboard slides into view as one picture, where pixels are moved. For machines so slow that going through
+    /// everything takes many times as long as a frame of an animation can: it's done once, for where it's going, before anything moves.
+    /// Off unless asked for, as others would only wait for that.
+    pub fn slide_to_focus(&mut self, on: bool) {
+        self.slides = on
+    }
     fn step(&self) {
+        // As fine as it is without, or 256ths of a pixel if one isn't a whole number of those.
         let wide = 1024.0 / self.scale as f64;
         let whole = libm::round(wide);
-        clocks()
-            .steps
-            .sync((self.moves && (wide - whole).abs() < 1e-3).then_some(whole / 1024.0))
+        let fits = (wide - whole).abs() < 1e-3;
+        let step = if fits { whole / 1024.0 } else { 1.0 / self.scale as f64 };
+        paint::set_grain((self.moves && !fits).then_some(step / 256.0));
+        clocks().steps.sync(self.moves.then_some(step))
     }
     /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
     #[cfg(any(target_family = "wasm", target_os = "linux"))]
@@ -395,7 +404,7 @@ impl Stage {
     fn is_changed(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
-            || self.last_size.is_some_and(|s| s.2 != self.scale)
+            || self.last_size.is_none_or(|s| s.2 != self.scale)
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
@@ -684,8 +693,8 @@ impl Stage {
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
-                (moved, damage) = if clocks().steps.peek().is_some() {
-                    paint::moved(&self.shown.cmds, &new.cmds, screen)
+                (moved, damage) = if let Some(pixel) = *clocks().steps.peek() {
+                    paint::moved(&self.shown.cmds, &new.cmds, screen, pixel)
                 } else {
                     (None, paint::damage(&self.shown.cmds, &new.cmds, screen))
                 }
@@ -975,7 +984,7 @@ impl Stage {
             return;
         }
         if moves && self.keying && !Live::reduced_motion() && !self.fling.as_ref().is_some_and(|f| f.held) {
-            if clocks().steps.peek().is_some() {
+            if self.moves && self.slides {
                 self.heading = Some(el.clone());
                 return;
             }

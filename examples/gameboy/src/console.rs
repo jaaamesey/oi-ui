@@ -34,6 +34,7 @@ impl Console {
         let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));
         stage.set_real_pixels(SCALE);
         stage.move_pixels(true);
+        stage.slide_to_focus(true);
         Console { stage, soft }
     }
 

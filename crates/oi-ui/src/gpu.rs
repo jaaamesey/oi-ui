@@ -4,7 +4,7 @@ use crate::{
     Str,
     image::{self, Data, Pixels},
     morph::{Form, STILL},
-    paint::{Clip, Cmd, Haze, Item, Layer, Rect, shadows},
+    paint::{Clip, Cmd, Haze, Item, Layer, Moved, Rect, shadows},
     raster::Path,
     stage::Drawn,
     text::{self, Make, Part, Picture, Placed},
@@ -14,7 +14,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
 pub trait Backend {
-    /// Draws one frame. Only `damage` may differ from the last one.
+    /// Draws one frame. Once what's `moved` is where it goes, only `damage` may differ from the last one.
     fn draw(&mut self, frame: &Drawn);
 }
 
@@ -51,6 +51,11 @@ fn line(degrees: f32, [x, y, w, h]: [f32; 4]) -> ([f32; 2], [f32; 2]) {
         [x + w / 2.0 - sin * long / 2.0, y + h / 2.0 + cos * long / 2.0],
         [sin / long.max(1.0), -cos / long.max(1.0)],
     )
+}
+/// The nearest whole pixel. What's in the middle goes to the next, even if it's a hair off, so that everything goes the same way when it's
+/// moved by whole pixels.
+fn snap(v: f32, scale: f32) -> f32 {
+    libm::floorf(v * scale + 0.501)
 }
 /// Finds room for something in an atlas this wide, and as high.
 fn on_shelf(shelf: &mut (u32, u32, u32), size: u32, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -1060,7 +1065,7 @@ impl Gpu {
 
     /// Turns one element's items into device-pixel quads. False if something ran `full`.
     fn encode(&mut self, c: &Cmd, scale: f32, behind: &[Quad], out: &mut Vec<Quad>) -> bool {
-        let snap = |v: f32| libm::roundf(v * scale);
+        let snap = |v: f32| snap(v, scale);
         let clip = c.clip;
         let mut base = Quad {
             rect: [0.0; 4],
@@ -1362,7 +1367,7 @@ impl Gpu {
                         // Drawn twice as large if it's turned, so that each pixel is the average of four.
                         let k = if g.turn == 0.0 { 1.0 } else { 2.0 };
                         // Others stand on whole pixels, and on quarters along the line.
-                        let along = libm::roundf((c.x + x + g.x) * scale * 4.0) as i32;
+                        let along = snap((c.x + x + g.x) * 4.0) as i32;
                         let part = if *stroke > 0.0 {
                             Part::Stroke(stroke * scale * k)
                         } else {
@@ -1521,6 +1526,7 @@ impl Backend for Gpu {
                 format: self.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -1538,6 +1544,9 @@ impl Backend for Gpu {
             s.idle = if s.used { 0 } else { s.idle + 1 }
         }
         self.sheets.retain(|s| s.idle < KEEP);
+        if let Some(m) = &frame.moved {
+            self.shift(m, scale, (width, height))
+        }
         if !self.pictures.is_empty() {
             let held = image::held();
             self.pictures.retain(|id, _| held.contains(id))
@@ -1593,6 +1602,45 @@ impl Backend for Gpu {
 }
 
 impl Gpu {
+    /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
+    fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
+        let along = |at: f32, end: f32, by: f32, most: u32| {
+            let (at, end, by) = (
+                snap(at, scale).max(0.0) as i32,
+                (snap(end, scale) as i32).min(most as i32),
+                libm::roundf(by * scale) as i32,
+            );
+            // Where it goes, how long it is there, and where that was.
+            let to = at + by.max(0);
+            (to as u32, (end - at - by.abs()).max(0) as u32, (to - by) as u32)
+        };
+        let (x, w, left) = along(m.area.x, m.area.right(), m.x, width);
+        let (y, h, top) = along(m.area.y, m.area.bottom(), m.y, height);
+        if w == 0 || h == 0 {
+            return;
+        }
+        for s in &mut self.sheets {
+            s.used = false
+        }
+        let sheet = self.sheet(width, height);
+        self.sheets[sheet].idle = 0;
+        let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let (screen, by) = (self.target.as_ref().unwrap(), &self.sheets[sheet].texture);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(at(screen, left, top), at(by, 0, 0), size);
+        encoder.copy_texture_to_texture(at(by, 0, 0), at(screen, x, y), size);
+        self.queue.submit([encoder.finish()]);
+    }
     /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
     fn region(
         &mut self,
@@ -1745,7 +1793,7 @@ impl Gpu {
                                 },
                             );
                         }
-                        let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
+                        let (clip, snap) = (c.clip, |v: f32| snap(v, scale));
                         for mut q in blurred {
                             q.clip = [
                                 snap(clip.shape.x),
@@ -1802,7 +1850,7 @@ impl Gpu {
                             q = self.blur(&mut all, area, (blur * scale).max(0.4));
                             ops.push(Op::Blur(all))
                         }
-                        let (clip, snap) = (c.clip, |v: f32| libm::roundf(v * scale));
+                        let (clip, snap) = (c.clip, |v: f32| snap(v, scale));
                         let form = form.scaled(scale);
                         quads.push(Quad {
                             color: form.m,

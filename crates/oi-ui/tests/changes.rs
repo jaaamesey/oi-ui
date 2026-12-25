@@ -104,7 +104,7 @@ ui! {
 
 const W: f32 = 60.0;
 const H: f32 = 82.5;
-fn scene(scale: f32) -> (Harness, State) {
+fn scene(scale: f32, moves: bool) -> (Harness, State) {
     let (to, from) = {
         let c = Rc::new(Cell::new(None));
         (c.clone(), c)
@@ -139,6 +139,7 @@ fn scene(scale: f32) -> (Harness, State) {
         },
     )
     .real_pixels(scale);
+    let h = if moves { h.move_pixels() } else { h };
     (h, from.get().unwrap())
 }
 
@@ -146,8 +147,8 @@ fn scene(scale: f32) -> (Harness, State) {
 /// pixels have to be those of drawing all of it.
 #[test]
 fn whatever_changes_it_is_as_if_drawn_from_scratch() {
-    for (scale, mut seed) in [(4.0f32, 7u32), (4.0, 99), (6.0, 3), (5.0, 12)] {
-        let (mut h, s) = scene(scale);
+    for (scale, mut seed, moves) in [(4.0f32, 7u32, false), (4.0, 99, true), (6.0, 3, false), (5.0, 12, true)] {
+        let (mut h, s) = scene(scale, moves);
         h.pixels();
         for step in 0..100 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);

@@ -1,4 +1,4 @@
-//! How focus is scrolled to where the host moves pixels, after `Stage::move_pixels`: going through everything and drawing it takes a slow
+//! How focus is scrolled to where the host moves pixels, after `Stage::slide_to_focus`: going through everything and drawing it takes a slow
 //! machine many times as long as a frame of an animation can.
 //!
 //! So that's done once, for where it's going, before anything moves. From then on only the picture is behind: each frame moves what's on

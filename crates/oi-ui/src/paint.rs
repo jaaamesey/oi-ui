@@ -920,7 +920,7 @@ impl Clip {
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
         let rect = rect.on_grid();
-        let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect));
+        let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect).settled());
         if r == 0.0 {
             Clip { rect: cut, ..self }
         } else {
@@ -1355,9 +1355,18 @@ impl Frame {
     }
 }
 
+crate::local!(static GRAIN: core::cell::Cell<Option<f64>> = core::cell::Cell::new(None));
+/// How fine the grid is that everything stands on, if not 1024ths of a unit.
+pub(crate) fn set_grain(to: Option<f64>) {
+    GRAIN.with(|g| g.set(to))
+}
 /// Every element's corner goes on a grid of 1024ths of a unit, where sums are exact. So something that has moved is where it was and
-/// that, to the last bit, and it makes no difference whether it's gone through again or only offset.
+/// that, to the last bit, and it makes no difference whether it's gone through again or only offset. Where what's on screen is moved
+/// by whole pixels, a pixel has to be a whole number of steps too.
 fn grid(v: f64) -> f64 {
+    if let Some(g) = GRAIN.with(|g| g.get()) {
+        return libm::floor(v / g + 0.5 + 2.5e-5) * g;
+    }
     // Numbers this size have ten binary places. What's halfway goes up, wherever it is.
     const BIG: f64 = (3u64 << 41) as f64;
     v + 2.5e-8 + BIG - BIG
@@ -1367,6 +1376,14 @@ impl Rect {
     #[cfg(target_family = "wasm")]
     pub(crate) fn times(self, by: f32) -> Self {
         Rect::new(self.x * by, self.y * by, self.w * by, self.h * by)
+    }
+    /// Back on a grid whose numbers can't all be told exactly, once something was added to it or cut off. On the usual one it's there still.
+    fn settled(self) -> Self {
+        if GRAIN.with(|g| g.get()).is_some() {
+            self.on_grid()
+        } else {
+            self
+        }
     }
     fn on_grid(self) -> Self {
         let g = |v: f32| grid(v as f64) as f32;
@@ -1414,6 +1431,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
+    crate::animate::clocks().steps.it();
     let mut layers = Vec::new();
     let rect = Rect::new(0.0, 0.0, Live::w(), Live::h()).on_grid();
     let clip = Clip {
@@ -1869,22 +1887,23 @@ impl Parts {
             let mut clip = *w.clip;
             if p.clip > 0 {
                 let own = self.clip(p.clip);
-                clip.rect = clip.rect.intersect(own.rect.at(x, y));
+                clip.rect = clip.rect.intersect(own.rect.at(x, y).settled()).settled();
                 if own.r > 0.0 {
-                    (clip.shape, clip.r, clip.smooth) = (own.shape.at(x, y), own.r, own.smooth)
+                    (clip.shape, clip.r, clip.smooth) = (own.shape.at(x, y).settled(), own.r, own.smooth)
                 }
             }
+            let at = (grid(w.x + p.rect.x as f64), grid(w.y + p.rect.y as f64));
             alone(
                 &el,
                 &mut Walk {
                     clip: &clip,
                     inert: w.inert || p.inert,
                     opacity: p.opacity,
-                    x: w.x + p.rect.x as f64,
-                    y: w.y + p.rect.y as f64,
+                    x: at.0,
+                    y: at.1,
                     ..w.also()
                 },
-                p.rect.at(x, y),
+                Rect::new(at.0 as f32, at.1 as f32, p.rect.w, p.rect.h),
             )
         }
     }
@@ -1892,6 +1911,7 @@ impl Parts {
 
 impl El {
     pub(crate) fn compute_parts(self: &Rc<Self>) -> Option<Parts> {
+        crate::animate::clocks().steps.it();
         let (mut found, mut parts) = (SmallVec::new(), Parts::default());
         parts.find(&mut found, self, (0.0, 0.0), 0, false, 1.0).then(|| {
             parts.all = found.into_vec();
@@ -2059,8 +2079,8 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
     }
     dirty.with(whole)
 }
-/// Part of the screen where nearly everything goes somewhere else, by whole real pixels. A host that asked for it with
-/// `Stage::move_pixels` moves what's there instead of drawing it, before it draws what's in `damage`.
+/// Part of the screen where most things go somewhere else, by whole real pixels. Where [`Stage::move_pixels`](crate::stage::Stage::move_pixels)
+/// is on, what's there is moved instead of drawn, before what's in `damage` is drawn.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Moved {
     /// Every pixel whose middle is in here gets what was this much before it, if that was in here too.
@@ -2070,15 +2090,13 @@ pub struct Moved {
 }
 impl Moved {
     /// What scrolled furthest over the most of the screen, if anything did.
-    fn find(old: &[Cmd], new: &[Cmd]) -> Option<Self> {
+    fn find(old: &[Cmd], new: &[Cmd]) -> Option<(Self, Clip)> {
         let before: BTreeMap<u32, &Cmd> = old.iter().map(|c| (c.id, c)).collect();
         new.iter()
             .filter_map(|c| {
                 let o = before.get(&c.id)?;
                 let (x, y) = (c.x - o.x, c.y - o.y);
-                let scrolled = (x, y) != (0.0, 0.0)
-                    && Rc::ptr_eq(&c.items, &o.items)
-                    && (c.clip.rect, c.clip.r) == (o.clip.rect, 0.0);
+                let scrolled = (x, y) != (0.0, 0.0) && Rc::ptr_eq(&c.items, &o.items) && c.clip == o.clip;
                 scrolled.then_some((
                     c.bounds.area(),
                     Moved {
@@ -2086,10 +2104,11 @@ impl Moved {
                         x,
                         y,
                     },
+                    c.clip,
                 ))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|m| m.1)
+            .map(|m| (m.1, m.2))
     }
     /// Where nothing that was there before goes: what comes into view.
     pub(crate) fn uncovers(&self) -> impl Iterator<Item = Rect> + use<> {
@@ -2104,47 +2123,120 @@ impl Moved {
         .map(move |r| r.intersect(area))
         .filter(|r| r.area() > 0.0)
     }
-    /// What a frame would be with everything in the area moved, and what of it would be wrong, for what's only partly in there and stays.
-    fn put(&self, old: &[Cmd], screen: Rect) -> Option<(Vec<Cmd>, Vec<Rect>)> {
+    /// What a frame would be with everything in the area moved, and what of it would be wrong: the area's round corners, and what's only
+    /// partly in there or depends on what's around it, such as glass over a list. Those stay, and are drawn again.
+    fn put(&self, clip: Clip, old: &[Cmd], screen: Rect, pixel: f64) -> (Vec<Cmd>, Vec<Rect>) {
         let Moved { area, x, y } = *self;
         let mut wrong: Vec<Rect> = self.uncovers().collect();
+        // It's wrong where it was, and wherever that has been moved to.
+        let mut stays = |r: Rect| {
+            let r = r.intersect(area);
+            if r.area() > 0.0 {
+                wrong.extend([r, r.at(x, y).intersect(area)])
+            }
+        };
+        if clip.r > 0.0 {
+            let (s, far) = (clip.shape, clip.r * ROUND);
+            for (x, y) in [
+                (s.x, s.y),
+                (s.right() - far, s.y),
+                (s.x, s.bottom() - far),
+                (s.right() - far, s.bottom() - far),
+            ] {
+                stays(Rect::new(x, y, far, far))
+            }
+        }
+        let along = |v: f32, by: f32| grid(v as f64 + by as f64) as f32;
+        // How many of those that are drawn apart this is in.
+        let mut deep = 0;
+        // Nothing shows of what's under an opaque background.
+        let mut under = 0;
+        for (i, c) in old.iter().enumerate() {
+            match c.layer.as_deref() {
+                Some(Layer::Open) => deep += 1,
+                Some(_) => deep -= 1,
+                None if deep == 0 && c.covers() && c.is_even(&clip, pixel) => under = i,
+                None => {}
+            }
+        }
         let cmds = old
             .iter()
-            .map(|c| {
-                if c.layer.is_some() || c.whole.is_some() {
-                    return (c.reach().intersect(area).area() <= 0.0).then(|| c.clone());
+            .enumerate()
+            .map(|(i, c)| {
+                if i < under {
+                    return c.clone();
                 }
-                if c.bounds.intersect(area).area() <= 0.0 || c.is_even(area) {
-                    return Some(c.clone());
+                if let Some(l) = c.layer.as_deref() {
+                    deep = if *l == Layer::Open { deep + 1 } else { deep - 1 };
+                    stays(c.reach());
+                    return c.clone();
                 }
-                if !area.holds(c.bounds) {
-                    wrong.extend([c.bounds, c.bounds.at(x, y).intersect(area)]);
-                    return Some(c.clone());
+                if deep > 0 || c.bounds.intersect(area).area() <= 0.0 && c.whole.is_none() || c.is_even(&clip, pixel) {
+                    return c.clone();
+                }
+                if c.whole.is_some() || !area.holds(c.bounds) {
+                    stays(c.reach());
+                    return c.clone();
                 }
                 let mut clip = c.clip;
                 if clip.rect != area {
-                    clip.rect = clip.rect.at(x, y).intersect(area);
-                    clip.shape = clip.shape.at(x, y)
+                    clip.rect = clip.rect.at(x, y).settled().intersect(area).settled();
+                    clip.shape = clip.shape.at(x, y).settled()
                 }
-                let (x, y) = (c.x + x, c.y + y);
+                let (x, y) = (along(c.x, x), along(c.y, y));
                 let bounds = extent(&c.items, x, y, 0.0, clip.rect).map_or(Rect::new(x, y, 0.0, 0.0), |e| e.0);
-                Some(Cmd {
+                let new = Cmd {
                     x,
                     y,
                     clip,
                     bounds,
                     ..c.clone()
-                })
+                };
+                if c.begins_thin(pixel) != new.begins_thin(pixel) {
+                    stays(c.bounds);
+                    stays(new.bounds)
+                }
+                new
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect();
         wrong.retain(|r| r.intersect(screen).area() > 0.0);
-        Some((cmds, wrong))
+        (cmds, wrong)
     }
 }
 impl Cmd {
-    /// Whether all it does there is give every pixel the same colour, so that moving them changes nothing.
-    fn is_even(&self, area: Rect) -> bool {
-        let holds = |rect: Rect, r: f32| rect.grow(-r * ROUND).holds(area);
+    /// Whether there's a line thinner than a pixel at the very start of what it's in, across or down. Only those are drawn after where they
+    /// are, rather than before.
+    fn begins_thin(&self, pixel: f64) -> [bool; 2] {
+        let edge = |v: f32| libm::floor(v as f64 / pixel + 0.501);
+        let (mut thin, mut inside) = ([false; 2], self.clip.rect);
+        for i in self.items.iter() {
+            match i {
+                Item::Clip(r) => inside = r.at(self.x, self.y).intersect(self.clip.rect),
+                Item::Box { rect, .. } | Item::Gradient { rect, .. } => {
+                    let r = rect.at(self.x, self.y);
+                    thin[0] |= (r.w as f64) < pixel && edge(r.x) == edge(inside.x);
+                    thin[1] |= (r.h as f64) < pixel && edge(r.y) == edge(inside.y)
+                }
+                _ => {}
+            }
+        }
+        thin
+    }
+    /// Whether nothing shows through it.
+    fn covers(&self) -> bool {
+        let solid = |i: &Item| matches!(i, Item::Box { color, .. } if color.a >= 1.0);
+        self.opacity >= 1.0 && self.items.iter().any(solid)
+    }
+    /// Whether all it does in there is give every pixel the same colour, so that moving them changes nothing. Round corners don't matter
+    /// where those of what's moved are, as they're drawn again.
+    fn is_even(&self, moved: &Clip, pixel: f64) -> bool {
+        let edge = |v: f32| libm::floor(v as f64 / pixel + 0.501);
+        let edges = |r: Rect| [edge(r.x), edge(r.y), -edge(r.right()), -edge(r.bottom())];
+        let holds = |rect: Rect, r: f32| {
+            let covers = |a: Rect, b: Rect| edges(a).iter().zip(edges(b)).all(|(a, b)| *a <= b);
+            covers(rect.grow(-r * ROUND), moved.rect)
+                || covers(rect, moved.rect) && r <= moved.r && edges(rect) == edges(moved.shape)
+        };
         holds(self.clip.rect, 0.0)
             && (self.clip.r == 0.0 || holds(self.clip.shape, self.clip.r))
             && self.items.iter().all(|i| match i {
@@ -2156,14 +2248,16 @@ impl Cmd {
     }
 }
 /// What differs between two frames, but for what only has to be moved, if there's any that's worth it.
-pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect) -> (Option<Moved>, Vec<Rect>) {
-    let some = Moved::find(old, new).and_then(|m| {
-        let (old, wrong) = m.put(old, screen)?;
+pub(crate) fn moved(old: &[Cmd], new: &[Cmd], screen: Rect, pixel: f64) -> (Option<Moved>, Vec<Rect>) {
+    let some = Moved::find(old, new).and_then(|(m, clip)| {
+        let (old, wrong) = m.put(clip, old, screen, pixel);
         let mut dirty = Dirty::new(screen);
         dirty.extend(wrong.into_iter().chain(damage(&old, new, screen)));
         let whole = || old.iter().chain(new).filter_map(|c| c.whole);
         let damage = dirty.with(whole);
-        (damage != [screen]).then_some((Some(m), damage))
+        // With so much over it that most of it is drawn anyway, moving the rest is only more to do.
+        let much: f32 = damage.iter().map(|r| r.area()).sum();
+        (much < m.area.intersect(screen).area() * 0.75).then_some((Some(m), damage))
     });
     some.unwrap_or_else(|| (None, damage(old, new, screen)))
 }
@@ -2190,11 +2284,8 @@ impl Dirty {
         let (all, each) = (&mut self.all, self.screen.area() / 256.0);
         let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
         loop {
-            // Joins what overlaps, and what takes about as long together.
-            while let Some(i) = all
-                .iter()
-                .position(|m| m.grow(0.5).intersect(d).area() > 0.0 || more(*m, d) < each)
-            {
+            // Joins what takes about as long together. A tall one and a wide one stay apart even where they cross.
+            while let Some(i) = all.iter().position(|m| more(*m, d) < each) {
                 d = d.union(all.swap_remove(i))
             }
             all.push(d);
@@ -2212,12 +2303,20 @@ impl Dirty {
     /// Along with all of whatever can't be drawn in part, if any of that has to be. If it's nearly everything, it's everything.
     fn with<I: Iterator<Item = Rect>>(mut self, whole: impl Fn() -> I) -> Vec<Rect> {
         let screen = self.screen;
-        while let Some(w) = whole().map(|w| w.intersect(screen)).find(|w| {
-            self.all
-                .iter()
-                .any(|m| m.intersect(*w).area() > 0.0 && !m.grow(0.025).holds(*w))
-        }) {
-            self.add(w)
+        let cuts = |m: &Rect, w: Rect| m.intersect(w).area() > 0.0 && !m.grow(0.025).holds(w);
+        while let Some(w) = whole()
+            .map(|w| w.intersect(screen))
+            .find(|w| self.all.iter().any(|m| cuts(m, *w)))
+        {
+            let mut all = w;
+            self.all.retain(|m| {
+                let apart = !cuts(m, w);
+                if !apart {
+                    all = all.union(*m)
+                }
+                apart
+            });
+            self.add(all)
         }
         let area: f32 = self.all.iter().map(|r| r.area()).sum();
         if area > screen.area() * 0.9 {

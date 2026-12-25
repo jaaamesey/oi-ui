@@ -1116,7 +1116,9 @@ impl El {
     /// that tall from the start, and so it is if nobody saw it wait.
     fn arrive(&self, h: f32, waits: bool) -> f32 {
         if waits {
-            self.late.get_or_init(Default::default).set(Some(Grows { from: h, since: None }));
+            self.late
+                .get_or_init(Default::default)
+                .set(Some(Grows { from: h, since: None }));
             return h;
         }
         let Some((late, Grows { from, since })) = self.late.get().and_then(|l| Some((l, l.get()?))) else {
