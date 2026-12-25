@@ -98,8 +98,10 @@ fn the_feed_looks_the_same_a_row_at_a_time() {
 fn feed_looks_the_same(rows: Option<usize>) {
     let mut r = Random(77);
     let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
-    let feed = |list, eager| {
+    let feed = |list, eager: bool| {
         Harness::new(window(105.0, 150.0), move |_| {
+            // The one to compare with goes wherever the other is, between two pixels too.
+            oi_ui::move_pixels(!eager);
             component(Feed::props().posts(list).eager(eager))
         })
     };
