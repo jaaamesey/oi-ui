@@ -1204,7 +1204,9 @@ impl Made {
         };
         let Clip { rect, shape, r, .. } = c.clip;
         // Round corners go along, or it's another shape that's left.
-        if r > 0.0 && along.by != [shape.x - was(10), shape.y - was(11)] {
+        // Sums can differ in their last bits, which is nowhere near a pixel.
+        let near = |a: f32, b: f32| ((a - b) * along.scale).abs() < 0.01;
+        if r > 0.0 && !(near(along.by[0], shape.x - was(10)) && near(along.by[1], shape.y - was(11))) {
             return false;
         }
         let clip = [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits);
