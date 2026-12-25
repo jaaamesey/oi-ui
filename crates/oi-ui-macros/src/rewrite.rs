@@ -822,10 +822,10 @@ pub fn fraction(e: &Expr) -> Option<Expr> {
         }) if f.suffix().is_empty() => f.base10_parse::<f64>().ok(),
         _ => None,
     };
-    let (a, b) = (number(left)?, number(right)?);
+    let (a, b) = (number(left)?, number(right).filter(|b| *b != 0.0)?);
     // As whatever kind of number is needed there.
     let [a, b] = [a, b].map(proc_macro2::Literal::f64_unsuffixed);
-    (b.to_string() != "0.0").then(|| parse_quote_spanned!(e.span()=> #a / #b))
+    Some(parse_quote_spanned!(e.span()=> #a / #b))
 }
 
 /// An expression with nowhere ahead of it for hooks to go.

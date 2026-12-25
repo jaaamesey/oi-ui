@@ -97,6 +97,10 @@ pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f6
         .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)))
         .map(|p| (p.row.get(), p.past.get()))
 }
+/// Where a scroller is, as far as it knows without asking what's in it.
+pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
+    el.scroll.as_ref().map_or(0.0, |s| s.spots[a as usize].it().at)
+}
 fn by_hand(el: &El, on: bool) {
     if let Some(s) = &el.scroll {
         s.by_hand.set(on)
@@ -104,7 +108,7 @@ fn by_hand(el: &El, on: bool) {
 }
 /// Whether rows can be late here. Not where it comes to rest at one of them, which has to know where they are.
 pub(crate) fn can_be_late(el: &El) -> bool {
-    !crate::layout::val(el.style.whole(), false) && el.style.snap().is_none() && el.scroll.as_ref().is_some_and(|s| s.by_hand.get())
+    el.style.snap().is_none() && el.scroll.as_ref().is_some_and(|s| s.by_hand.get())
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {

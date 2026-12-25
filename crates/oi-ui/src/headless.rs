@@ -44,6 +44,8 @@ impl Harness {
     pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
         let mut h = Self::slow(window, font::ENGLISH, app);
         h.arrive();
+        // What came has grown into its place by then.
+        h.wait(600.0);
         h
     }
     /// With fonts of its own, and nothing fetched until `arrive`.

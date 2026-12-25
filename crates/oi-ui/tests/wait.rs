@@ -287,6 +287,8 @@ fn much_takes_a_few_frames_and_is_as_it_would_have_been() {
     let took = frames(&mut h, "line 1");
     assert!(took > 3, "{took}");
     assert!(!*busy.peek() && h.find("One moment").is_none());
+    // It grows to its height, as it came late.
+    h.wait(500.0);
     let line = h.get("line 1").rect.h;
     ui! {
         Plain() =

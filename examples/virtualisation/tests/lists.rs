@@ -1,8 +1,9 @@
 //! The stress tests, smaller and beside the same with every row built: nothing on screen may differ.
 #![cfg(feature = "headless")]
 use oi_ui::{
-    List, Signal,
+    Font, List,
     element::{Role, component},
+    font,
     headless::Harness,
     paint::Rect,
     reactive::warnings,
@@ -10,7 +11,7 @@ use oi_ui::{
     stage::Event,
     window::Window,
 };
-use virtualisation::{Feed, Sheet, posts};
+use virtualisation::{App, Feed, Sheet, posts};
 
 struct Random(u64);
 impl Random {
@@ -199,7 +200,10 @@ fn sheet_looks_the_same(rows: Option<usize>) {
                 format!("fling {dx} {dy}")
             }
         };
-        late.wait(800.0);
+        // Both are on one clock, so neither may be ahead.
+        for h in [&mut late, &mut all] {
+            h.wait(800.0)
+        }
         same(&mut late, &mut all, step % 20 == 19, &format!("step {step}: {what}"));
     }
 }
@@ -268,41 +272,67 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
     assert!(h.find("Text:Mine").is_some() && h.find("Text:A1").is_none_or(|n| &*n.label != "A1"));
 }
 
+/// The fonts are here before anything shows, and there's room for the pictures.
 #[test]
-fn a_picture_that_comes_late_moves_nothing_in_view() {
-    let list: Signal<List<_>> = Signal::new(List::from(posts(0, 3000)));
-    let list = *list.peek();
-    let mut h = Harness::slow(window(105.0, 150.0), oi_ui::font::ENGLISH, move |_| {
-        component(Feed::props().posts(list))
+fn nothing_moves_when_fonts_and_pictures_come() {
+    let fonts = [
+        font::ENGLISH[0],
+        Font::Eager { from: "fonts/greek.ttf.gz", covers: font::GREEK },
+        Font::Eager { from: "fonts/cyrillic.ttf.gz", covers: font::CYRILLIC },
+        Font::Eager { from: "fonts/vietnamese.ttf.gz", covers: font::VIETNAMESE },
+    ];
+    let mut h = Harness::slow(window(105.0, 150.0), &fonts, move |window| {
+        component(App::props().window(window))
     });
-    wheel(&mut h, 0.0, 1250.0);
-    let first = |h: &Harness| seen(h, 15.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y > 15.0);
-    // Somewhere with a picture on its way, just out of sight above.
-    let above = |h: &Harness| {
-        semantics(&h.stage)
-            .into_iter()
-            .filter(|n| n.role == Role::Image && n.rect.y < 0.0)
-            .map(|n| n.rect.h)
-            .sum::<f32>()
-    };
-    let waits = |h: &Harness| {
-        semantics(&h.stage)
-            .into_iter()
-            .any(|n| n.role == Role::Image && n.rect.y < 0.0)
-    };
-    while first(&h).is_none() || !waits(&h) {
-        wheel(&mut h, 0.0, 37.5)
+    assert!(h.find("Text:One moment").is_some() && h.find("Text:#0").is_none());
+    h.arrive();
+    let mut pictures = 0;
+    for step in 0..60 {
+        let was = seen(&h, 25.0);
+        assert!(!was.is_empty(), "step {step}: no posts");
+        pictures += was.iter().filter(|n| n.0 == "A view of the hills").count();
+        h.wait(800.0);
+        for (is, was) in seen(&h, 25.0).iter().zip(&was) {
+            assert!(is.0 == was.0 && (is.1.y - was.1.y).abs() < 0.025, "step {step}: {was:?} became {is:?}")
+        }
+        // Further than what's built ahead, so that what's new is in view as it comes.
+        wheel(&mut h, 0.0, 900.0)
     }
+    assert!(pictures > 10, "only {pictures} pictures")
+}
+
+oi_ui::ui! {
+    Views() =
+        <v scroll h=fill>
+            for i in 0..500 {
+                <v>
+                    <text>"#{i}"</>
+                    <img src="pictures/{i % 4}.svg" alt="Hills" w=fill />
+                </>
+            }
+        </>
+}
+
+#[test]
+fn a_picture_of_unknown_shape_above_moves_nothing_in_view() {
+    let mut h = Harness::slow(window(105.0, 150.0), font::ENGLISH, move |_| component(Views::props()));
+    wheel(&mut h, 0.0, 1250.0);
+    let first = |h: &Harness| seen(h, 0.0).into_iter().find(|s| s.0.starts_with('#') && s.1.y >= 0.0);
+    // How tall the pictures are that are just out of sight above.
+    let above = |h: &Harness| {
+        let hills = |n: &oi_ui::semantics::Node| n.role == Role::Image && n.rect.y < 0.0;
+        semantics(&h.stage).iter().filter(|n| hills(n)).map(|n| n.rect.h).sum::<f32>()
+    };
+    // Right at the top, or there'd be a picture above it that's in view.
+    let y = first(&h).unwrap().1.y;
+    wheel(&mut h, 0.0, y);
     let (was, tall) = (first(&h).unwrap(), above(&h));
     h.arrive();
-    h.wait(50.0);
+    // All the while they grow, too.
+    for _ in 0..40 {
+        h.wait(16.0);
+        let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
+        assert!((now.1.y - was.1.y).abs() < 0.025, "{} went from {} to {}", was.0, was.1.y, now.1.y);
+    }
     assert!(above(&h) > tall + 25.0, "no picture came");
-    let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
-    assert!(
-        (now.1.y - was.1.y).abs() < 0.025,
-        "{} went from {} to {}",
-        was.0,
-        was.1.y,
-        now.1.y
-    );
 }

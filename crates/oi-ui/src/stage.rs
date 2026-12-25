@@ -20,7 +20,10 @@ use alloc::{
     string::String,
     vec::Vec,
 };
-use core::{cell::RefCell, ops::Range};
+use core::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -236,6 +239,7 @@ impl Stage {
             animate::install(Clocks {
                 alarms: RefCell::default(),
                 now: Signal::new(0.0),
+                ticking: Cell::new(false),
                 turns: Signal::new(0),
                 slices: Signal::new(0),
                 tags: Default::default(),
@@ -376,8 +380,8 @@ impl Stage {
             .alarms
             .borrow()
             .iter()
-            .filter(|a| a.1.is_live())
-            .map(|a| a.0)
+            .filter(|a| a.scope.is_live())
+            .map(|a| a.at)
             .reduce(f64::min);
         let press = self.press.as_ref();
         let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));
@@ -395,11 +399,37 @@ impl Stage {
     /// time is the same however many frames there were.
     fn pass(&mut self, to: f64) {
         let to = self.now.max(to);
-        while let Some(at) = self.due().filter(|at| *at <= to) {
-            // A computer that was asleep isn't made to do everything it missed.
-            self.reach(at.max(to - LONG))
+        // What was asked for since the last time begins now.
+        for a in clocks().alarms.borrow_mut().iter_mut().filter(|a| !a.timed) {
+            a.at += to - self.now;
+            a.timed = true
         }
-        self.reach(to)
+        // A computer that was asleep isn't made to do everything it missed.
+        let from = to - LONG;
+        loop {
+            let due = self.due().map(|at| at.max(from)).filter(|at| *at <= to);
+            let all = historians(clocks().now.id);
+            let tick = (libm::floor(self.now) + 1.0).max(libm::ceil(from));
+            match due {
+                Some(at) if all.is_empty() || at <= tick => self.reach(at),
+                _ if all.is_empty() => return self.reach(to),
+                _ if tick <= to => self.tick(tick, &all),
+                _ => return self.reach(self.now),
+            }
+        }
+    }
+    /// Something that follows what moves goes by when it got where. So it sees all of the way, a millisecond at a time, and frames only show
+    /// what there is at one of those. Nothing else has to be worked out, unless that changes something.
+    fn tick(&mut self, now: f64, all: &[Id]) {
+        self.now = now;
+        let clock = clocks();
+        clock.ticking.set(true);
+        let changed = self.scope.run(|| notice(all, || clock.now.set(now)));
+        clock.ticking.set(false);
+        if changed {
+            self.leave_as_it_looks();
+            self.come_to_rest(false, false)
+        }
     }
     fn reach(&mut self, now: f64) {
         self.leave_as_it_looks();
@@ -428,12 +458,12 @@ impl Stage {
         let mut due: Vec<_> = clock
             .alarms
             .borrow_mut()
-            .extract_if(.., |a| a.0 <= now || !a.1.is_live())
+            .extract_if(.., |a| a.at <= now || !a.scope.is_live())
             .collect();
-        due.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, scope, f) in due {
-            if scope.is_live() {
-                batch(|| scope.run(f))
+        due.sort_by(|a, b| a.at.total_cmp(&b.at));
+        for a in due {
+            if a.scope.is_live() {
+                batch(|| a.scope.run(a.run))
             }
         }
         if let Some(p) = &mut self.press
@@ -479,7 +509,8 @@ impl Stage {
             self.settle(false);
         }
         self.turn();
-        self.looked = self.looks.peek()
+        self.looked = self.looks.peek();
+        clocks().alarms.borrow_mut().iter_mut().for_each(|a| a.timed = true)
     }
 
     /// Whether something still shows as it was, as it's being measured again.

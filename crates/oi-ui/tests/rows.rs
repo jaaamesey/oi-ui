@@ -402,6 +402,7 @@ fn the_keyboard_reaches_every_row() {
     assert_eq!(on(&h).unwrap().0, "First");
     for i in 0..300 {
         h.key("Tab");
+        h.wait(500.0);
         let (name, at) = on(&h).unwrap();
         assert_eq!(name, format!("Row {i}"));
         assert!(at.y >= 0.0 && at.y + at.h <= 100.0, "{name} is at {}", at.y);

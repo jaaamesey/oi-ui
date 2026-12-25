@@ -547,6 +547,11 @@ impl El {
             self.settled.set(!waits);
             waits as u8 as f32
         };
+        if now > 0.0 {
+            self.opened.set(f64::INFINITY)
+        } else if self.opened.get() == f64::INFINITY {
+            self.opened.set(*clocks().now.peek())
+        }
         // What it was still shows while it's only being measured, unless there's something else in it now.
         let late = self.keeps();
         self.waits_for(Why::Slow, late);
@@ -1027,7 +1032,7 @@ impl El {
         self.arrive(h, waits)
     }
     /// What waited for something grows to the height it has with that, so nothing around it jumps. If it never had to wait, it's
-    /// that tall from the start.
+    /// that tall from the start, and so it is if nobody saw it wait.
     fn arrive(&self, h: f32, waits: bool) -> f32 {
         if waits {
             self.late.get_or_init(Default::default).set(Some((h, None)));
@@ -1037,6 +1042,11 @@ impl El {
             return h;
         };
         let now = *clocks().now.peek();
+        let mut around = core::iter::successors(self.parent.upgrade(), |e| e.parent.upgrade());
+        if since.is_none() && around.any(|e| e.style.fallback().is_some() && e.opened.get() >= now) {
+            late.set(None);
+            return h;
+        }
         let since = since.unwrap_or(now);
         let motion = Scope::run(self.scope, ctx::<Motions>).it().arriving.clone();
         match motion.at((now - since) as f32) {

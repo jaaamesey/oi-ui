@@ -105,6 +105,10 @@ enum What {
     Effect,
     /** Owns what's in one row of a `for`. */
     Row,
+    /** Picks an arm of an `if` or `match`. What's in there begins when it does. */
+    Branch,
+    /** Sets off again when its target changes. */
+    Ease,
 }
 
 struct Node {
@@ -865,6 +869,55 @@ pub(crate) fn live_nodes() -> usize {
     rt(|r| r.nodes.len - r.free.len())
 }
 
+/// What goes by when something changed as much as by what it is now, among all that follows from a signal: effects, which arm of an `if`
+/// is there, and what eases towards something that moves. Whatever asks for layout isn't looked into.
+pub(crate) fn historians(of: Id) -> Vec<Id> {
+    rt(|r| {
+        let (mut found, mut seen, mut todo) = (Vec::new(), BTreeSet::new(), alloc::vec![of]);
+        while let Some(id) = todo.pop() {
+            for s in &r.nodes.get(id.ix).into_iter().flat_map(|n| &n.subs.0).copied().collect::<SmallVec<[Id; 8]>>() {
+                let Some(n) = r.nodes.get(s.ix).filter(|n| n.is(*s) && n.state == State::Clean && !n.steady) else {
+                    continue;
+                };
+                // Every ease follows the clock itself.
+                let is = matches!(n.what, What::Effect | What::Branch) || n.what == What::Ease && id != of;
+                if is && !found.contains(s) {
+                    found.push(*s)
+                }
+                if !n.subs.is_empty() && seen.insert(*s) {
+                    todo.push(*s)
+                }
+            }
+        }
+        found
+    })
+}
+/// Has those notice what changed. Whether any did something about it, other than to ease differently.
+pub(crate) fn notice(all: &[Id], change: impl FnOnce()) -> bool {
+    let picked = |id: &Id| {
+        rt(|r| match r.try_node(*id)? {
+            Node {
+                what: What::Branch,
+                value: Some(Value::Shared(v)),
+                ..
+            } => Some(Rc::as_ptr(v).cast::<()>()),
+            _ => None,
+        })
+    };
+    let before: SmallVec<[_; 8]> = all.iter().map(picked).collect();
+    // Effects run right after, in their own order.
+    let wrote = batch(|| {
+        change();
+        writes()
+    });
+    for id in all {
+        if rt(|r| r.try_node(*id).is_some_and(|n| !n.is_effect())) {
+            refresh(*id)
+        }
+    }
+    writes() != wrote || all.iter().zip(before).any(|(id, was)| picked(id) != was)
+}
+
 /// Whether effects are queued, for when it's safe to run them.
 pub(crate) fn effects_waiting() -> bool {
     rt(|r| !r.effects.is_empty())
@@ -1332,6 +1385,16 @@ impl<T: 'static> Signal<T> {
     /// Solved again whenever how large text or a pixel is changes.
     pub(crate) fn rescaled(self) -> Self {
         rt(|r| r.node(self.id).scaled = true);
+        self
+    }
+
+    /// Notes that this goes by when what it reads changed.
+    pub(crate) fn picks(self) -> Self {
+        rt(|r| r.node(self.id).what = What::Branch);
+        self
+    }
+    pub(crate) fn eases(self) -> Self {
+        rt(|r| r.node(self.id).what = What::Ease);
         self
     }
 

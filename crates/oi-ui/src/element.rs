@@ -550,8 +550,6 @@ props! { {
     // which it turns into what else has that. Then what a transition of all that's inside goes by, how far along that is if it isn't up to
     // the clock, how named things get from place to place, and whether what isn't shown is kept as it was.
     enter: Way, leave: Way, motion: Motion, shared: Str, on: Is, t: Num, flight: Flight, keep: bool,
-    // Whether every row in view is there in each frame of scrolling, however long that takes.
-    whole: bool,
     // Arrow keys go from one thing to the next in here, and Tab goes past all of them. Which way `on_drag` goes, if only one.
     arrows: bool, axis: Axis,
 } {
@@ -645,6 +643,8 @@ pub struct El {
     /** How many branches in it show what's out of date. */
     pub(crate) held: Cell<u32>,
     pub(crate) settled: Cell<bool>,
+    /** Since when what's in it shows rather than its fallback. Infinite while it doesn't. */
+    pub(crate) opened: Cell<f64>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
     /// Whether it's a `<layer>`.
@@ -737,6 +737,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         turn: Cell::new(0),
         held: Cell::new(0),
         settled: Cell::new(false),
+        opened: Cell::new(f64::INFINITY),
         covers: covers || mask,
         layer,
         mask,
@@ -1082,7 +1083,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             shown.set(Some((k, scope)));
             Some(kids)
         },
-    )))
+    ).picks()))
 }
 /// Puts things away, or gets them back out.
 fn put(kids: &[Child], away: bool) {

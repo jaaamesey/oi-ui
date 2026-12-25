@@ -19,9 +19,13 @@ use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
-use core::cell::{Cell, RefCell};
+use core::{
+    cell::{Cell, RefCell},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
@@ -64,6 +68,8 @@ struct Screen {
     gpu: Gpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /** Whether the device has been taken away, which can be before it's ever used. */
+    lost: Arc<AtomicBool>,
 }
 
 impl Screen {
@@ -84,10 +90,11 @@ impl Screen {
             .await
             .map_err(|e| e.to_string())?;
         // Phones take the device back from tabs in the background.
-        device.set_device_lost_callback(|_, _| {
-            if host(|h| h.screen.take().is_some()) == Some(true) {
-                reopen()
-            }
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| {
+            flag.store(true, Relaxed);
+            replace_lost()
         });
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
@@ -102,6 +109,7 @@ impl Screen {
             gpu,
             surface,
             config,
+            lost,
         })
     }
     /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
@@ -124,6 +132,11 @@ async fn dot() -> Result<Pixels, JsValue> {
     Ok(Pixels { w: 1, h: 1, data })
 }
 
+fn replace_lost() {
+    if host(|h| h.screen.take_if(|s| s.lost.load(Relaxed)).is_some()) == Some(true) {
+        reopen()
+    }
+}
 /// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
 fn reopen() {
     if document().hidden() {
@@ -143,6 +156,7 @@ fn reopen() {
                 h.stage.redraw()
             }
         });
+        replace_lost();
         frame(now());
     });
 }
@@ -322,6 +336,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
         })
     });
     listen();
+    replace_lost();
     // Whoever needed it once needs it every time.
     if load(TOLD).is_some() {
         host(|h| h.reflect(true));
@@ -1269,7 +1284,9 @@ fn frame(t: f64) {
 
 impl Host {
     fn draw(&mut self, t: f64) {
-        let Some(Screen { gpu, surface, config }) = &mut self.screen else {
+        let Some(Screen {
+            gpu, surface, config, ..
+        }) = &mut self.screen else {
             return;
         };
         let drawn = self.stage.draw(t);

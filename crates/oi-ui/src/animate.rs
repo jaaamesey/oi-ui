@@ -8,16 +8,25 @@ use crate::{
     window::Live,
 };
 use alloc::{rc::Rc, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-type Alarm = (f64, Scope, alloc::boxed::Box<dyn FnOnce()>);
+/// Something for later, if what asked for it is still there.
+pub(crate) struct Alarm {
+    pub at: f64,
+    pub scope: Scope,
+    pub run: alloc::boxed::Box<dyn FnOnce()>,
+    /** Whether the time it was asked for at is known. Nobody tells what's outside of the interface how late it is. */
+    pub timed: bool,
+}
 /// Signals a stage shares with everything on it.
 pub(crate) struct Clocks {
-    /** What happens later, and when. */
+    /** What happens later. */
     pub alarms: RefCell<Vec<Alarm>>,
     pub now: Signal<f64>,
     /** Goes up when transitions begin, as what's going on with elements isn't a signal. */
     pub turns: Signal<u32>,
+    /** Whether it's only time that goes on, a millisecond at a time. */
+    pub ticking: Cell<bool>,
     /// Goes up with every frame while a list still has rows to build. Reading it is asking to go on in the next.
     pub slices: Signal<u32>,
     /** What the last frame's looked like, and what goes over everything. */
@@ -64,7 +73,12 @@ pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
         Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
     );
     let at = *clocks.now.peek() + (ms.into().0 as f64).max(1.0);
-    clocks.alarms.borrow_mut().push((at, scope, alloc::boxed::Box::new(f)));
+    clocks.alarms.borrow_mut().push(Alarm {
+        at,
+        scope,
+        run: alloc::boxed::Box::new(f),
+        timed: false,
+    });
 }
 
 pub trait Lerp: Clone + PartialEq + 'static {
@@ -299,6 +313,8 @@ pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion:
     follow(Some((*from.into().peek()).clone()), move || target.get(), motion.into())
 }
 
+/// How long an ease that follows something moving keeps to one way before it takes another, in ms. Each is adjusted until then.
+const LEG: f64 = 16.0;
 /// A way being gone: where to, since when, and how.
 struct Leg<T> {
     to: T,
@@ -331,6 +347,11 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         if *legs.last().map_or(&*from, |l| &l.to) != to && legs.last().is_some_and(|l| l.since == now) {
             legs.pop();
         }
+        if clock.ticking.get()
+            && let Some(l) = legs.last_mut().filter(|l| now < l.since + LEG)
+        {
+            l.to = to.clone()
+        }
         if *legs.last().map_or(&*from, |l| &l.to) != to {
             // Nor, by much, does the oldest of many. That's settled as another begins, not whenever someone looks.
             if legs.len() == 6
@@ -351,4 +372,5 @@ fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: Ho
         legs.iter()
             .fold(from.clone(), |v, l| go(&v, l).unwrap_or_else(|| l.to.clone()))
     })
+    .eases()
 }

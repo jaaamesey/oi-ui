@@ -16,12 +16,12 @@ ui! {
         n := 0
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
-            <v bg=RED w=5 h=5 dx={ease(on, 600) * 60.0} />
-            <v bg=RED w=5 h=5 dx={ease(on, spring(600, 0.4)) * 60.0} />
-            <v bg=RED w=5 h=5 dx={ease(on, over(400, |t| t * t)) * 60.0} />
+            <v bg={RED} w=5 h=5 dx={ease(on, 600) * 60.0} />
+            <v bg={RED} w=5 h=5 dx={ease(on, spring(600, 0.4)) * 60.0} />
+            <v bg={RED} w=5 h=5 dx={ease(on, over(400, |t| t * t)) * 60.0} />
             <v role=button label="More" w=10 h=10 onClick={|| n += 1} />
-            <v bg=RED w=5 h=5 dx={ease(n, spring(600, 0.2)) * 7.0} />
-            <v bg=RED w=5 h=5 dx={ease(n, thrown(400, 5)) * 7.0} />
+            <v bg={RED} w=5 h=5 dx={ease(n, spring(600, 0.2)) * 7.0} />
+            <v bg={RED} w=5 h=5 dx={ease(n, thrown(400, 5)) * 7.0} />
         </>
     /// One thing after another, each some time after the last.
     Chain() =
@@ -29,7 +29,24 @@ ui! {
         effect(|| if n > 0 && n < 8 { after(37, || n += 1) })
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| n = 1} />
-            <v bg=RED w=5 h=5 dx={ease(n, 200) * 10.0} />
+            <v bg={RED} w=5 h=5 dx={ease(n, 200) * 10.0} />
+        </>
+    /// What goes by where something moving has got: an effect that counts, what's only there on part of the way, and an ease after an ease.
+    Follows() =
+        on := false
+        t := ease(on, 500)
+        steps := 0
+        past := 0
+        effect(|| if t > 0.0 && t < 1.0 { steps = *steps.peek() + 1 })
+        effect(|| if t > 0.3 { past = *past.peek() + 1; after(90, || past = *past.peek() + 1) })
+        <v>
+            <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
+            <v bg={RED} w=5 h=5 dx={steps as f32 * 0.1} />
+            <v bg={RED} w=5 h=5 dx={ease(past, 200) * 0.1} />
+            <v bg={RED} w=5 h=5 dx={ease(t, spring(400, 0.2)) * 60.0} />
+            if t > 0.4 {
+                <v bg={BLUE} w=20 h=20 motion=300 enter={|t| Pose::new().shift(t.between(60, 0), 0)} />
+            }
         </>
     Comes() =
         on := false
@@ -37,7 +54,7 @@ ui! {
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
             if on {
                 <v
-                    bg=RED
+                    bg={RED}
                     w=20
                     h=20
                     motion=400
@@ -52,10 +69,10 @@ ui! {
             <v role=button label="Go" w=10 h=10 onClick={|| at += 1} />
             <v h=80 w=fill motion={spring(380, 0.2)} on={at}>
                 <v h={at as f32 % 2.0 * 60.0} />
-                <v shared="thing" bg=RED w=20 h=20 />
+                <v shared="thing" bg={RED} w=20 h=20 />
             </>
         </>
-    Long() = <v scroll h=100 w=100><v h=600 bg=RED /></>
+    Long() = <v scroll h=100 w=100><v h=600 bg={RED} /></>
     Rows() =
         <v scroll h=100 w=100>
             for i in 0..500 { <v h={8.0 + (i * 7 % 13) as f32} bg={if i % 2 == 0 { RED } else { BLUE }} /> }
@@ -65,7 +82,7 @@ ui! {
             <v scroll snap=start snapped={at} h=100 w=100>
                 for i in 0..60 eager { <v h=33 bg={if i % 2 == 0 { RED } else { BLUE }} /> }
             </>
-            <v bg=RED w=5 h=5 dx={ease(at as i32, 300) * 3.0} />
+            <v bg={RED} w=5 h=5 dx={ease(at as i32, 300) * 3.0} />
             <v role=button label="Next" w=10 h=10 onClick={|| at += 2} />
         </>
     /// Rows to go through with Tab, some out of view, in a box that's in another.
@@ -105,7 +122,7 @@ fn wheel(t: f64, dy: f32) -> (f64, Event) {
 }
 fn key(t: f64, key: &str) -> (f64, Event) {
     let (key, shift) = key.strip_prefix("Shift+").map_or((key, false), |k| (k, true));
-    (t, Key { key: key.into(), shift, word: false })
+    (t, Event::Key { key: key.into(), shift, word: false })
 }
 
 #[test]
@@ -123,6 +140,27 @@ fn eases_that_are_sent_on_again_and_again() {
 #[test]
 fn what_is_left_for_later() {
     same_at_any_rate(app!(Chain), |h| press(h, "Go", &[7.0]), 800.0)
+}
+#[test]
+fn what_follows_something_that_moves() {
+    same_at_any_rate(app!(Follows), |h| press(h, "Go", &[7.0]), 1500.0);
+    same_at_any_rate(app!(Follows), |h| press(h, "Go", &[7.0, 311.0]), 1200.0);
+}
+/// One ease after another lags behind by about as much as either takes, however finely time goes by.
+#[test]
+fn an_ease_after_an_ease_keeps_up() {
+    ui! { Twice() =
+        on := false
+        t := ease(on, 300)
+        <v><v role=button label="Go" w=10 h=10 onClick={|| on = true} /><text>"at {(ease(t, 300) * 100.0) as i32}"</></>
+    }
+    let mut h = app!(Twice)();
+    let at = |h: &Harness| h.get("at ").label[3..].parse::<i32>().unwrap();
+    h.click("Go");
+    h.wait(150.0);
+    assert!((15..87).contains(&at(&h)), "{}", at(&h));
+    h.wait(300.0);
+    assert!(at(&h) >= 95, "{}", at(&h));
 }
 #[test]
 fn what_comes_goes_and_moves() {

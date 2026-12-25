@@ -272,7 +272,7 @@ ui! {
 
 - A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
-- Scrolling never waits for rows. Those that can't be built in 4 ms of a frame come in the next ones, and until then their place is empty. One is always built, so a row that takes long by itself still holds up its frame: put `deferred` in it. `whole` on the scrolling container waits for all of them instead. Rows are also all there at once where it snaps, and when it's moved by `reveal` or focus.
+- Scrolling never waits for rows. Those that can't be built in 4 ms of a frame come in the next ones, and until then their place is empty. One is always built, so a row that takes long by itself still holds up its frame: put `deferred` in it. Rows are also all there at once where it snaps, and when it's moved by `reveal` or focus.
 - `eager` is for effects that must run for every row. It doesn't make anything faster.
 - `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
 - `onNearEnd` on the scrolling container says when to load more, once each time the list grows.

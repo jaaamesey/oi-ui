@@ -187,10 +187,11 @@ struct Library {
 impl Entry {
     /// The best print for a room: the smallest that's big enough, or else the biggest.
     fn best(&self, room: (f32, f32)) -> Option<usize> {
-        let (w, _) = size(self.natural?, self.vector, room);
+        let (w, h) = size(self.natural?, self.vector, room);
         let enough = (0..self.prints.len())
             .filter(|i| self.prints[*i].pixels.w >= w)
-            .min_by_key(|i| self.prints[*i].pixels.w);
+            // Some differ by a line only, as both are rounded.
+            .min_by_key(|i| (self.prints[*i].pixels.w, self.prints[*i].pixels.h.abs_diff(h)));
         enough.or_else(|| (0..self.prints.len()).max_by_key(|i| self.prints[*i].pixels.w))
     }
 }

@@ -362,7 +362,7 @@ fn a_bitmap_is_as_large_as_it_shows() {
                     }),
                 )
             }
-            h.wait(100.0);
+            h.wait(600.0);
         }
     }
     for (real_pixels, shows) in [(4.0, (80, 40)), (8.0, (160, 80)), (12.0, (240, 120))] {

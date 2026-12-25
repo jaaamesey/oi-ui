@@ -1247,7 +1247,15 @@ impl Own {
         } else if n > 0
             && let Some((view, scroller)) = window
         {
-            let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or((0, 0.0));
+            let (at, past) = scroll::pinned(&scroller, a, &self.list).unwrap_or_else(|| {
+                // One that's new. If it knows where its rows are, it begins with those in view, as the columns of a new row do.
+                if self.list.known.is_none() {
+                    return (0, 0.0);
+                }
+                let y = scroll::about(&scroller, a);
+                let i = self.list.find(y, n);
+                (i, y - self.list.before(i))
+            });
             let at = at.min(n - 1);
             let (mut from, mut to, mut y) = (at, at, -past);
             let (more, keep) = spare(view, scroller.scrolls(a.other()));

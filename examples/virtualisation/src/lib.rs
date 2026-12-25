@@ -2,6 +2,7 @@
 #![no_std]
 extern crate alloc;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use oi_ui::font::{self, Font};
 use oi_ui_kit::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -26,6 +27,8 @@ const SAID: [&str; 8] = [
     "Mario Brothers Plumbing. No leak too small.",
     "Thợ sửa ống nước à? Báo động, có thợ sửa ống nước!",
 ];
+/// How wide each of the pictures is for its height. A server would send that along, so that there's room for one before it's here.
+const SHAPES: [f32; 4] = [320.0 / 180.0, 1.0, 320.0 / 420.0, 320.0 / 140.0];
 /// Numbers that look random but are always the same for a post.
 fn mix(id: usize, salt: usize) -> usize {
     let x = (id as u64 ^ ((salt as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -71,7 +74,13 @@ fn formula(r: usize, c: usize) -> Str {
     .into()
 }
 
-oi_ui::launch!(App);
+// People say things in these scripts as well, so the fonts are fetched at the start rather than when a post first needs one.
+oi_ui::launch!(App, fonts: [
+    font::ENGLISH[0],
+    Font::Eager { from: "fonts/greek.ttf.gz", covers: font::GREEK },
+    Font::Eager { from: "fonts/cyrillic.ttf.gz", covers: font::CYRILLIC },
+    Font::Eager { from: "fonts/vietnamese.ttf.gz", covers: font::VIETNAMESE },
+]);
 
 ui! {
     App(window: Window) =
@@ -82,7 +91,10 @@ ui! {
                 <btn look={if sheet { soft } else { plain }} onClick={|| window.route = "/sheet"}>"Sheet"</>
             </>
             <divider />
-            if sheet { <Sheet rows={ROWS} columns={COLUMNS} /> } else { <Feed posts={List::from(posts(0, 100_000))} /> }
+            // Letters of another font have other widths, so nothing shows until they're all here.
+            <v h=fill align=stretch waiting={font::loading()} fallback={<v pad=4><text color=on_surface_dim>"One moment"</></>}>
+                if sheet { <Sheet rows={ROWS} columns={COLUMNS} /> } else { <Feed posts={List::from(posts(0, 100_000))} /> }
+            </>
         </>
 
     Feed(posts: List<Post>, eager = false) =
@@ -115,6 +127,7 @@ ui! {
 
     Entry(post: Post) =
         id := post.id
+        view := mix(id, 61) % 4
         <v role=listitem bg=surface r=xl pad=4 gap=3>
             <h gap=2>
                 <v w=8 h=8 r=full bg=primary_soft ink=on_primary_soft justify=center>
@@ -131,7 +144,14 @@ ui! {
                 </>
             }
             if mix(id, 60) % 5 == 0 {
-                <img src="pictures/{mix(id, 61) % 4}.svg" alt="A view of the hills" w=fill r=lg />
+                <img
+                    src="pictures/{view}.svg"
+                    alt="A view of the hills"
+                    w=fill
+                    aspect={SHAPES[view]}
+                    r=lg
+                    fallback={<v bg=primary_soft />}
+                />
             }
             <h>
                 <btn look={if post.liked { soft } else { plain }} onClick={|| post.liked = !post.liked}>
