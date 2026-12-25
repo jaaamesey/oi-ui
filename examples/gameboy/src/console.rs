@@ -116,26 +116,68 @@ impl Screen for Shot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oi_ui::paint::Rect;
+    use oi_ui::{paint::Rect, stage::Drawn};
 
-    /// Every frame, what's on screen after moving what scrolled and drawing only what changed is what drawing all of it anew would give.
+    /// All of a frame, drawn by itself.
+    fn whole(d: &Drawn) -> Shot {
+        let mut out = Shot::default();
+        let mut all = d.clone();
+        (all.moved, all.damage) = (None, vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)]);
+        Soft::default().draw(&all, &mut out);
+        out
+    }
+    fn same(a: &Shot, b: &Shot, what: &str) {
+        let off = a.0.iter().zip(&b.0).position(|(a, b)| a != b);
+        assert_eq!(off.map(|i| (i % W, i / W)), None, "{what}")
+    }
+
+    /// Every frame, what's on screen after moving what was there and drawing only what changed is what drawing all of it would give.
+    /// On the way to what has focus, that's what there was before, and all there is to see in the end, that much further along.
     #[test]
     fn what_changed_is_all_that_changed() {
-        let (mut c, mut on, mut now, mut frames, mut moves) = (Console::new(Soft::default()), Shot::default(), 0.0, 0, 0);
+        let (mut c, mut on, mut now) = (Console::new(Soft::default()), Shot::default(), 0.0);
+        let (mut frames, mut slides) = (0, 0);
         for b in " A>AvASA>SRA^RARRAvvvLLA<<ABvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
             c.press(b, now);
-            for _ in 0..40 {
+            // Before it set off, how far it has gone in each frame since and what that looked like, and all there is to see there.
+            let (mut before, mut way, mut there) = (Shot::default(), Vec::new(), None);
+            for _ in 0..60 {
                 now += 16.0;
-                let Some(mut d) = c.stage.draw(now) else { continue };
+                let Some(d) = c.stage.draw(now) else { continue };
+                if d.damage.is_empty() {
+                    before.0.clone_from(&on.0)
+                }
+                let slides = d.damage.is_empty() || !way.is_empty() && d.moved.is_some();
                 c.soft.draw(&d, &mut on);
-                (frames, moves) = (frames + 1, moves + d.moved.is_some() as usize);
-                let mut anew = Shot::default();
-                (d.moved, d.damage) = (None, vec![Rect::new(0.0, 0.0, W as f32 / SCALE, H as f32 / SCALE)]);
-                Soft::default().draw(&d, &mut anew);
-                let off = on.0.iter().zip(&anew.0).position(|(a, b)| a != b);
-                assert_eq!(off.map(|i| (i % W, i / W)), None, "after {b:?}, at {now}")
+                frames += 1;
+                if slides {
+                    let by = d.moved.map_or(0, |m| (m.y * SCALE).round() as i32);
+                    way.push((by, on.0.clone()));
+                    there = Some(whole(&d))
+                } else {
+                    way.clear();
+                    same(&on, &whole(&d), &format!("after {b:?}, at {now}"))
+                }
             }
+            let Some(there) = there.filter(|_| !way.is_empty()) else {
+                continue;
+            };
+            same(&on, &there, &format!("there, after {b:?}"));
+            let (mut gone, all) = (0, way.iter().map(|w| w.0).sum::<i32>());
+            assert!(all != 0 && way.iter().all(|w| w.0 * all >= 0), "back and forth, after {b:?}");
+            for (by, on) in &way {
+                gone += by;
+                for (i, p) in on.iter().enumerate().filter(|(i, _)| i % W < W - 8) {
+                    let from = |shot: &Shot, by: i32| {
+                        let y = (i / W) as i32 - by;
+                        (0..H as i32).contains(&y).then(|| shot.0[y as usize * W + i % W])
+                    };
+                    let is = [from(&there, gone - all), from(&before, gone)];
+                    assert!(is.contains(&Some(*p)), "after {b:?}, {gone} of {all} along, at {:?}", (i % W, i / W))
+                }
+            }
+            slides += 1
         }
-        assert!(frames > 100 && moves > 50, "only {frames} frames, and what was there moved in {moves}")
+        assert!(frames > 100 && slides > 3, "only {frames} frames, and {slides} slides")
     }
 }

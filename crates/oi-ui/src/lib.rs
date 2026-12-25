@@ -73,6 +73,7 @@ mod scroll;
 pub mod semantics;
 mod slow;
 pub mod stage;
+mod slide;
 mod str;
 pub mod task;
 pub mod text;

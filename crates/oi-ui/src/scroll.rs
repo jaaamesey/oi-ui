@@ -582,7 +582,7 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
 /// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
 /// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
 #[derive(Clone, Copy)]
-struct Course {
+pub(crate) struct Course {
     since: f64,
     from: f64,
     speed: f64,
@@ -601,6 +601,10 @@ impl Course {
             spring: None,
             until,
         }
+    }
+    /// How what has focus comes into view, from this far away.
+    pub fn shows(since: f64, from: f64) -> Self {
+        Course::spring(since, from, 0.0, 0.0, SHOWS)
     }
     /// A spring that never swings past, but for what it's thrown away with.
     fn spring(since: f64, from: f64, speed: f64, to: f64, stiff: f64) -> Self {
@@ -636,7 +640,7 @@ impl Course {
         Course::spring(since, from, speed, to, needs.min(most).max(stiff))
     }
     /// Where it is, and how fast it's going.
-    fn at(&self, now: f64) -> (f64, f64) {
+    pub fn at(&self, now: f64) -> (f64, f64) {
         let t = (now - self.since).max(0.0);
         let Some((to, stiff)) = self.spring else {
             let left = libm::exp(-SLOWING * t);
@@ -915,6 +919,11 @@ impl Fling {
         (f.held, f.to) = (false, Goal::Focus(el.clone()));
         f.set_off(now, |i| speeds[i]);
         Some(f)
+    }
+    /// What it moves, if that's only one thing one way.
+    pub fn only(&self) -> Option<(Rc<El>, Axis)> {
+        let [w] = &*self.ways else { return None };
+        w.el.scroll.is_some().then(|| (w.el.clone(), w.a))
     }
     /// Whether it's on its way to where this shows.
     pub fn shows(&self, el: &Rc<El>) -> bool {

@@ -258,6 +258,16 @@ struct Op {
     what: What,
 }
 type Small = [i16; 4];
+/// Everything there could be on a screen, and all around it.
+const FAR: Area = Area {
+    x: -16384,
+    y: -16384,
+    r: 16384,
+    b: 16384,
+};
+fn small(a: Area) -> Small {
+    [a.x, a.y, a.r, a.b].map(|v| v as i16)
+}
 fn both(a: Small, b: Small) -> Small {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
@@ -291,9 +301,11 @@ struct Made {
     at: [u32; 26],
     /** All that the clip in `at` matters for. */
     cut: Option<Cut>,
-    /** Whether nothing cuts it off, so that it's the same wherever it goes. */
+    /** Whether nothing cuts it off, and whether what does makes no difference to `ops`. So that's the same wherever it goes. */
     free: bool,
-    /** Around all of `ops`. */
+    loose: bool,
+    /** What it's cut down to, and all of `ops` that's left in there. */
+    inside: Small,
     area: Small,
     ops: Vec<Op>,
     /** How many of those there are after each item. */
@@ -457,13 +469,15 @@ impl Look {
 }
 
 /// Lines thinner than a pixel still show: as the last one before what's after them, or the first of what they're in.
-fn thin(a: &mut Area, inside: Area) {
+fn thin(a: &mut Area, inside: Area) -> bool {
+    let thin = a.x == a.r || a.y == a.b;
     if a.x == a.r {
         if a.x == inside.x { a.r += 1 } else { a.x -= 1 }
     }
     if a.y == a.b {
         if a.y == inside.y { a.b += 1 } else { a.y -= 1 }
     }
+    thin
 }
 
 impl Soft {
@@ -575,11 +589,12 @@ impl Soft {
     fn find(&mut self, all: Small) {
         self.there.clear();
         for (of, m) in self.made.iter().enumerate().rev() {
+            let seen = both(m.inside, all);
             if none(both(m.area, all)) {
                 continue;
             }
             for (i, o) in m.ops.iter().enumerate().rev() {
-                let area = both(o.area, all);
+                let area = both(o.area, seen);
                 if none(area) {
                     continue;
                 }
@@ -608,8 +623,7 @@ impl Soft {
     }
 
     fn rows(&mut self, area: Area, to: &mut impl Screen) {
-        let all = [area.x, area.y, area.r, area.b].map(|v| v as i16);
-        self.find(all);
+        self.find(small(area));
         let (there, made, parts, loops) = (&self.there, &self.made, &mut self.parts, self.loops);
         let wide = (area.r - area.x) as usize;
         let row = match &mut self.room {
@@ -774,7 +788,7 @@ impl Soft {
                             let mut old = (n..self.made.len())
                                 .find(|j| self.made[*j].id == c.id)
                                 .map(|j| self.made.remove(j));
-                            let still = old.take_if(|m| same(m) || m.scroll(c, at, scale));
+                            let still = old.take_if(|m| same(m) || m.scroll(c, at, screen, scale));
                             let new = still.unwrap_or_else(|| Box::new(self.cmd(c, place, at, old, screen, scale)));
                             self.made.insert(n, new)
                         }
@@ -802,6 +816,8 @@ impl Soft {
             at,
             cut: c.cut(),
             free: is_free(c),
+            loose: true,
+            inside: [0; 4],
             area: [0; 4],
             ops: Vec::new(),
             ends: SmallVec::new(),
@@ -812,7 +828,9 @@ impl Soft {
         let snap = |v: f32| snap(v, scale);
         let whole = |r: Rect| near(r, scale);
         let (cx, cy) = (c.x + dx, c.y + dy);
-        let mut inside = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(screen);
+        let around = whole(c.clip.rect.at(dx, dy).intersect(within.rect)).cut(screen);
+        m.inside = small(around);
+        let mut inside = FAR;
         let round = if c.clip.r > 0.0 { moved(&c.clip, dx, dy) } else { within };
         let clip = if round.r > 0.0 {
             let a = whole(round.shape);
@@ -852,14 +870,14 @@ impl Soft {
                         continue;
                     }
                     let mut a = whole(rect.at(cx, cy));
-                    thin(&mut a, inside);
+                    m.loose &= !thin(&mut a, inside.cut(around));
                     let line = if *stroke > 0.0 { snap(*stroke).max(1) } else { 0 };
                     if *r <= 0.0 && line == 0 && *blur <= 0.0 {
                         (What::Plain, a, *color)
                     } else {
                         let k = Corner::new(a, r * scale, line, blur * scale);
                         let a = a.grow(k.spread());
-                        if a.cut(inside).empty() {
+                        if m.skips(a.cut(inside), around) {
                             continue;
                         }
                         (What::Box(self.shape(&mut m, k, a)), a, *color)
@@ -874,9 +892,9 @@ impl Soft {
                 } => {
                     let mut a = whole(rect.at(cx, cy));
                     if rect.w > 0.0 && rect.h > 0.0 {
-                        thin(&mut a, inside)
+                        m.loose &= !thin(&mut a, inside.cut(around))
                     }
-                    if a.cut(inside).empty() {
+                    if m.skips(a.cut(inside), around) {
                         continue;
                     }
                     let k = Corner::new(a, r * scale, if *stroke > 0.0 { snap(*stroke).max(1) } else { 0 }, 0.0);
@@ -901,7 +919,7 @@ impl Soft {
                     color,
                 } => {
                     let a = whole(rect.at(cx, cy));
-                    if a.cut(inside).empty() {
+                    if m.skips(a.cut(inside), around) {
                         continue;
                     }
                     let (size, line) = ((rect.w.min(rect.h) * scale) as i32, (line * scale).max(1.0));
@@ -953,7 +971,14 @@ impl Soft {
                         Paint::Gradient(g) => Some(ramp(g, line, NONE)),
                         _ => None,
                     };
-                    text.glyphs_in(top..top + high, |g| {
+                    // Only of long ones is there much that doesn't show.
+                    let lines = if text.height > high {
+                        m.loose = false;
+                        top..top + high
+                    } else {
+                        0.0..text.height
+                    };
+                    text.glyphs_in(lines, |g| {
                         let (ink, much) = inks
                             .partition_point(|i| i.0 <= g.at)
                             .checked_sub(1)
@@ -982,12 +1007,7 @@ impl Soft {
         // Most have one shape, and the first of those a list is given takes room for four.
         m.ops.shrink_to_fit();
         m.shapes.shrink_to_fit();
-        m.area = m
-            .ops
-            .iter()
-            .map(|o| o.area)
-            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
-            .unwrap_or_default();
+        m.find_area();
         m
     }
 
@@ -1115,7 +1135,7 @@ fn is_free(c: &Cmd) -> bool {
 }
 impl Made {
     /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different.
-    fn scroll(&mut self, c: &Cmd, new: [u32; 26], scale: f32) -> bool {
+    fn scroll(&mut self, c: &Cmd, new: [u32; 26], screen: Area, scale: f32) -> bool {
         let of = |a: &[u32; 26], i: usize| f32::from_bits(a[i]);
         let by = |i| (of(&new, i) - of(&self.at, i)) * scale;
         let (x, y) = (by(0), by(1));
@@ -1124,8 +1144,7 @@ impl Made {
         let goes_along = new[14..16] == self.at[14..16]
             && (c.clip.r == 0.0
                 || new[12..14] == self.at[12..14] && (by(10) - x).abs() < 0.01 && (by(11) - y).abs() < 0.01);
-        if !self.free
-            || !is_free(c)
+        if !self.loose && !(self.free && is_free(c))
             || self.id != c.id
             || !Rc::ptr_eq(&self.items, &c.items)
             || (&self.at[2..6], &self.at[16..]) != (&new[2..6], &new[16..])
@@ -1135,6 +1154,11 @@ impl Made {
             return false;
         }
         let [x, y] = whole.map(|v| v as i16);
+        if new[6..10] != self.at[6..10] {
+            let of = |i| of(&new, i);
+            let around = Rect::new(of(16), of(17), of(18), of(19));
+            self.inside = small(near(c.clip.rect.at(of(3), of(4)).intersect(around), scale).cut(screen))
+        }
         for o in &mut self.ops {
             o.area = at(o.area, x, y);
             if let What::Mask(_, left, top) = &mut o.what {
@@ -1144,13 +1168,24 @@ impl Made {
         for s in &mut self.shapes {
             s.area = s.area.at((x as i32, y as i32))
         }
-        (self.area, self.at, self.cut) = (at(self.area, x, y), new, None);
+        (self.at, self.cut, self.free) = (new, None, self.free && is_free(c));
+        self.find_area();
         true
+    }
+    fn find_area(&mut self) {
+        let around = |a: Small, b: Small| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+        self.area = both(self.ops.iter().map(|o| o.area).reduce(around).unwrap_or_default(), self.inside)
+    }
+    /// Whether something isn't among its `ops`, as none of it shows.
+    fn skips(&mut self, at: Area, around: Area) -> bool {
+        let out = at.cut(around).empty();
+        self.loose &= !out || at.empty();
+        out
     }
     fn push(&mut self, what: What, at: Area, ink: Ink, much: u32, clip: u16) {
         if !at.empty() && much > 0 {
             self.ops.push(Op {
-                area: [at.x, at.y, at.r, at.b].map(|v| v as i16),
+                area: small(at),
                 clip,
                 ink,
                 much: much as u8,

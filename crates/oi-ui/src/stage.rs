@@ -9,6 +9,7 @@ use crate::{
     reactive::*,
     rows::Rows,
     scroll::{self, Fling},
+    slide::Slide,
     theme::{Motions, Palette, Radii, Type},
     window::{Live, Window},
 };
@@ -170,8 +171,11 @@ pub struct Stage {
     looked: Rc<Vec<paint::Look>>,
     /// How many real pixels go in a unit.
     scale: f32,
-    /// Whether the host moves those there are when something scrolls.
+    /// Whether the host moves those there are when something scrolls. Then what's to come into view waits here until what else is new has
+    /// been drawn, and slides there.
     moves: bool,
+    heading: Option<Rc<El>>,
+    slide: Option<Slide>,
     last_size: Option<(f32, f32, f32)>,
     /// The window's size when what has focus was last kept in view.
     fits: (f32, f32),
@@ -213,6 +217,7 @@ pub struct Foreign {
 }
 
 /// What a renderer needs for one frame.
+#[derive(Clone)]
 pub struct Drawn {
     pub frame: Rc<paint::Frame>,
     pub damage: Vec<Rect>,
@@ -303,6 +308,8 @@ impl Stage {
                 fits: (0.0, 0.0),
                 scale: SCALE,
                 moves: false,
+                heading: None,
+                slide: None,
                 now: 0.0,
                 focus: None,
                 left: None,
@@ -378,14 +385,20 @@ impl Stage {
 
     /// Whether anything on screen could differ from the last frame.
     pub fn is_dirty(&self) -> bool {
+        self.slide.is_some()
+            || self.heading.is_some()
+            || self.is_changed()
+            || clocks().slices.is_followed()
+            || crate::slow::waits(&self.root)
+    }
+    /// The same, but for what only goes on.
+    fn is_changed(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
             || self.last_size.is_some_and(|s| s.2 != self.scale)
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
-            || clocks().slices.is_followed()
-            || crate::slow::waits(&self.root)
             || self.next.is_some()
             || !Rc::ptr_eq(&self.styled, &self.looks.peek())
     }
@@ -585,13 +598,84 @@ impl Stage {
 
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
-        crate::slow::begin(self.now.max(now));
+        let now = self.now.max(now);
+        if self.slide.is_some() && !self.is_changed() && self.due().is_none_or(|at| at > now) {
+            return self.slide_on(now);
+        }
+        crate::slow::begin(now);
         self.pass(now);
         collect_garbage();
+        if let Some(mut d) = self.compare() {
+            // What's on screen isn't what the last frame was.
+            if let Some(s) = self.slide.take() {
+                (d.moved, _) = (None, d.damage.push(s.area))
+            }
+            return Some(d);
+        }
+        if self.slide.is_some() {
+            return self.slide_on(now);
+        }
+        let el = self.heading.take().filter(|e| e.is_here())?;
+        self.set_off(&el)
+    }
+    /// Begins to slide to where something shows. If anything else comes of going there, or is going on, it scrolls there instead.
+    fn set_off(&mut self, goal: &Rc<El>) -> Option<Drawn> {
+        let to = Fling::show(goal, self.now, self.fling.as_mut())?;
+        let step = *clocks().steps.peek();
+        let (Some((el, axis)), Some(step), None) = (to.only(), step, &self.fling) else {
+            self.fling = Some(to);
+            return None;
+        };
+        if clocks().now.is_followed() {
+            self.fling = Some(to);
+            return None;
+        }
+        let at = || untrack(|| scroll::drawn(&el, axis));
+        let was = at();
+        drop(to);
+        self.scope.run(|| scroll::reveal(goal));
+        self.come_to_rest(false, false);
+        let mut new = self.next.take()?;
         let looks = self.looks.peek();
-        let window = (*self.window.peek()).clone();
-        let size = (window.w, window.h, self.scale);
-        let screen = Rect::new(0.0, 0.0, window.w, window.h);
+        new.restyle(&looks, self.screen());
+        self.slide = Slide::new(&self.shown, &new, &el, axis, at() - was, step);
+        let Some(s) = &self.slide else {
+            self.next = Some(new);
+            return self.compare();
+        };
+        // Nothing has moved yet. This is for the host to get ready.
+        let d = self.drawn(s.frame(), Vec::new(), None);
+        (self.shown, self.styled) = (new, looks);
+        Some(d)
+    }
+    fn slide_on(&mut self, now: f64) -> Option<Drawn> {
+        self.now = now;
+        let s = self.slide.as_mut()?;
+        let moved = s.go_on(&self.shown, now);
+        let frame = s.frame();
+        if s.is_over() {
+            self.slide = None
+        }
+        let (moved, damage) = moved?;
+        Some(self.drawn(frame, damage, Some(moved)))
+    }
+    fn screen(&self) -> Rect {
+        let w = self.window.peek();
+        Rect::new(0.0, 0.0, w.w, w.h)
+    }
+    fn drawn(&self, frame: Rc<paint::Frame>, damage: Vec<Rect>, moved: Option<paint::Moved>) -> Drawn {
+        Drawn {
+            frame,
+            damage,
+            moved,
+            window: (*self.window.peek()).clone(),
+            scale: self.scale,
+        }
+    }
+    /// What differs between what's on screen and the latest there is, which is on screen from then on.
+    fn compare(&mut self) -> Option<Drawn> {
+        let (looks, screen) = (self.looks.peek(), self.screen());
+        let size = (screen.w, screen.h, self.scale);
         if Some(size) == self.last_size && self.next.is_none() && Rc::ptr_eq(&self.styled, &looks) {
             return None;
         }
@@ -615,13 +699,7 @@ impl Stage {
         }
         crate::image::seen(&self.shown.cmds);
         (self.last_size, self.styled) = (Some(size), looks);
-        (!damage.is_empty()).then(|| Drawn {
-            frame: self.shown.clone(),
-            damage,
-            moved,
-            window,
-            scale: self.scale,
-        })
+        (!damage.is_empty() || moved.is_some()).then(|| self.drawn(self.shown.clone(), damage, moved))
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -897,6 +975,10 @@ impl Stage {
             return;
         }
         if moves && self.keying && !Live::reduced_motion() && !self.fling.as_ref().is_some_and(|f| f.held) {
+            if clocks().steps.peek().is_some() {
+                self.heading = Some(el.clone());
+                return;
+            }
             if let Some(f) = Fling::show(el, self.now, self.fling.as_mut()) {
                 self.fling = Some(f)
             }
