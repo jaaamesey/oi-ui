@@ -170,8 +170,6 @@ pub struct Stage {
     looked: Rc<Vec<paint::Look>>,
     /// How many real pixels go in a unit.
     scale: f32,
-    /// Whether those on screen are moved when something scrolls.
-    moves: bool,
     last_size: Option<(f32, f32, f32)>,
     /// The window's size when what has focus was last kept in view.
     fits: (f32, f32),
@@ -263,11 +261,8 @@ impl Stage {
                 held: RefCell::default(),
                 fonts: Signal::new(0),
                 images: Signal::new(0),
-                moves: Cell::new(true),
-                steps: Signal::new(None),
             });
             crate::image::forget();
-            paint::set_grain(None);
             crate::image::rescale(SCALE);
             crate::task::forget();
             crate::slow::forget();
@@ -305,7 +300,6 @@ impl Stage {
                 last_size: None,
                 fits: (0.0, 0.0),
                 scale: SCALE,
-                moves: false,
                 now: 0.0,
                 focus: None,
                 left: None,
@@ -329,18 +323,7 @@ impl Stage {
     /// For hosts to say how many of the screen's own pixels go in a unit. The app never gets to know.
     pub fn set_real_pixels(&mut self, per_unit: f32) {
         self.scale = per_unit;
-        crate::image::rescale(per_unit);
-        self.step()
-    }
-    fn step(&mut self) {
-        self.moves = clocks().moves.get();
-        // As fine as it is without, or 256ths of a pixel if one isn't a whole number of those.
-        let wide = 1024.0 / self.scale as f64;
-        let whole = libm::round(wide);
-        let fits = (wide - whole).abs() < 1e-3;
-        let step = if fits { whole / 1024.0 } else { 1.0 / self.scale as f64 };
-        paint::set_grain((self.moves && !fits).then_some(step / 256.0));
-        clocks().steps.sync(self.moves.then_some(step))
+        crate::image::rescale(per_unit)
     }
     /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
     #[cfg(any(target_family = "wasm", target_os = "linux"))]
@@ -378,7 +361,6 @@ impl Stage {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.looks.is_stale()
             || self.last_size.is_none_or(|s| s.2 != self.scale)
-            || self.moves != clocks().moves.get()
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
@@ -584,9 +566,6 @@ impl Stage {
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
         let now = self.now.max(now);
-        if self.moves != clocks().moves.get() {
-            self.step()
-        }
         crate::slow::begin(now);
         self.pass(now);
         collect_garbage();
@@ -613,26 +592,22 @@ impl Stage {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
-        let (mut damage, mut moved) = (Vec::new(), None);
+        let mut damage = Vec::new();
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
-                (moved, damage) = if let Some(pixel) = *clocks().steps.peek() {
-                    paint::moved(&self.shown.cmds, &new.cmds, screen, pixel)
-                } else {
-                    (None, paint::damage(&self.shown.cmds, &new.cmds, screen))
-                }
+                damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
             }
             self.shown = new
         } else {
             damage = self.shown.restyle(&looks, screen)
         }
         if Some(size) != self.last_size {
-            (moved, damage) = (None, alloc::vec![screen])
+            damage = alloc::vec![screen]
         }
         crate::image::seen(&self.shown.cmds);
         (self.last_size, self.styled) = (Some(size), looks);
-        (!damage.is_empty() || moved.is_some()).then(|| self.drawn(self.shown.clone(), damage, moved))
+        (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, None))
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -1849,8 +1824,8 @@ impl Stage {
             }
             let (x, y) = at.offset();
             (left, top) = (
-                left + x - scroll::drawn(&p, Axis::X),
-                top + y - scroll::drawn(&p, Axis::Y),
+                left + x - scroll::offset(&p, Axis::X),
+                top + y - scroll::offset(&p, Axis::Y),
             );
             at = p;
         }

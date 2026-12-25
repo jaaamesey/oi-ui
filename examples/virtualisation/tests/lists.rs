@@ -101,7 +101,6 @@ fn feed_looks_the_same(rows: Option<usize>) {
     let feed = |list, eager: bool| {
         Harness::new(window(105.0, 150.0), move |_| {
             // The one to compare with goes wherever the other is, between two pixels too.
-            oi_ui::move_pixels(!eager);
             component(Feed::props().posts(list).eager(eager))
         })
     };

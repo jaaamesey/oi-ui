@@ -47,10 +47,6 @@ pub(crate) struct Clocks {
     pub fonts: Signal<u32>,
     /** And pictures. */
     pub images: Signal<u32>,
-    /** Whether what scrolls is moved rather than drawn. */
-    pub moves: Cell<bool>,
-    /** What content is scrolled by whole numbers of, if anything. */
-    pub steps: Signal<Option<f64>>,
 }
 /// Whose scroll bar it was, when that was taken hold of or let go, and which. While it's held it stays where the pointer put it, however much turns out to be in the list.
 #[derive(Clone, Copy, PartialEq)]

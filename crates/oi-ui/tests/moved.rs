@@ -1,4 +1,4 @@
-//! Moving what's on screen instead of drawing it, unless an app would rather not.
+//! Moving what's on screen instead of drawing it.
 use oi_ui::{
     prelude::*,
     stage::{Event, Stage},
@@ -17,17 +17,14 @@ ui! {
 
 const PIXEL: f32 = 0.25;
 /// Goes down the list with the keyboard: how far what's on screen was moved in each frame, and how tall a part of it was drawn again after the first.
-fn go(moves: bool) -> (Vec<f32>, f32) {
+fn go() -> (Vec<f32>, f32) {
     oi_ui::font::install(oi_ui::font::ENGLISH);
     let window = Window {
         w: 50.0,
         h: 30.0,
         ..Window::default()
     };
-    let mut stage = Stage::new(window, move |_| {
-        oi_ui::move_pixels(moves);
-        oi_ui::__component(Rows::props())
-    });
+    let mut stage = Stage::new(window, |_| oi_ui::__component(Rows::props()));
     stage.set_real_pixels(1.0 / PIXEL);
     let (mut now, mut moved, mut tall) = (0.0, Vec::new(), 0.0f32);
     for i in 0..12 {
@@ -50,16 +47,11 @@ fn go(moves: bool) -> (Vec<f32>, f32) {
 }
 
 #[test]
-fn what_scrolls_is_moved_unless_an_app_says_not_to() {
-    let (moved, tall) = go(false);
-    assert!(moved.is_empty() && tall > 20.0, "{tall}, {moved:?}");
-    let (moved, tall) = go(true);
+fn what_scrolls_is_moved() {
+    let (moved, tall) = go();
     assert!(tall < 10.0, "{tall}");
     assert!(moved.len() > 20, "only {} frames", moved.len());
-    assert!(
-        moved.iter().all(|m| *m < 0.0 && (m / PIXEL).fract() == 0.0),
-        "{moved:?}"
-    );
+    assert!(moved.iter().all(|m| *m < 0.0), "{moved:?}");
     // The twelfth row's end is where the view's is.
-    assert_eq!(moved.iter().sum::<f32>(), 30.0 - 12.0 * 5.0)
+    assert!((moved.iter().sum::<f32>() - (30.0 - 12.0 * 5.0)).abs() < 1e-3)
 }

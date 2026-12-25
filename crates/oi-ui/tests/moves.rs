@@ -87,7 +87,6 @@ fn scene(scale: f32) -> (Harness, State) {
             rows: Signal::new(30),
             round: Signal::new(0.0),
         };
-        oi_ui::move_pixels(true);
         to.set(Some(s));
         oi_ui::__component(Scene::props().over(s.over).x(s.x).rows(s.rows).round(s.round))
     })

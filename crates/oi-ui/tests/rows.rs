@@ -119,7 +119,6 @@ fn feed(list: List<Item>, eager: bool) -> (Harness, Signal<Option<usize>>) {
     (
         Harness::new(window(75.0, 100.0), move |_| {
             // The one to compare with goes wherever the other is, between two pixels too.
-            oi_ui::move_pixels(!eager);
             component(Feed::props().items(list).to(to).eager(eager))
         }),
         to,
