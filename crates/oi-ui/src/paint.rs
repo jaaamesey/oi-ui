@@ -1812,7 +1812,6 @@ impl Parts {
         if opacity <= 0.0 {
             return true;
         }
-        el.quiet.take();
         inert |= val(s.inert(), false);
         let rect = Rect::new(x as f32, y as f32, el.w(), el.h());
         found.push(Part {
@@ -1881,6 +1880,10 @@ impl El {
         let (mut found, mut parts) = (SmallVec::new(), Parts::default());
         parts.find(&mut found, self, (0.0, 0.0), 0, false, 1.0).then(|| {
             parts.all = found.into_vec();
+            // None of these make an entrance. Not before it's known that they're all there is: a walk has to find it out by itself.
+            for el in parts.all.iter().filter_map(|p| p.el.upgrade()) {
+                el.quiet.take();
+            }
             parts.all.shrink_to_fit();
             parts
         })

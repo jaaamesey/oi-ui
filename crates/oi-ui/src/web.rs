@@ -618,10 +618,11 @@ fn zoomed() -> bool {
     window().visual_viewport().is_some_and(|v| v.scale() > 1.01)
 }
 
-/// Reads everything the page knows about its surroundings.
+/// How many go in a unit.
 fn real_pixels() -> f32 {
     window().device_pixel_ratio() as f32 * FOREIGN
 }
+/// Reads everything the page knows about its surroundings.
 fn measure(old: Window) -> Window {
     let w = window();
     let matches = |q| media(q).is_some_and(|m| m.matches());

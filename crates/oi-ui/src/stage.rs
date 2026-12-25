@@ -1727,11 +1727,11 @@ fn focused(e: &El, v: bool) {
         s.set(v)
     }
 }
-/// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 /// How far a finger can wander and still have stayed where it is.
 const STRAY: f32 = 2.0;
 /// How many real pixels go in a unit, until a host says.
 const SCALE: f32 = 4.0;
+/// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
 impl Press {

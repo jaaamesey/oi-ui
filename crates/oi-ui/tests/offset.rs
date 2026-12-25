@@ -161,3 +161,30 @@ fn rows_that_are_gone_leave_nothing_behind() {
     }
     assert_eq!(nodes(), before);
 }
+
+ui! {
+    Arriving =
+        <v h=fill w=fill scroll>
+            for _i in 0..500 {
+                <v h=10><v w=fill h=10 bg="#ff0000" enter={|t| Pose::new().fade(t)} /></>
+            }
+        </>
+}
+/// What's in a row that only scrolled into view was there all along, so it doesn't make an entrance.
+#[test]
+fn scrolling_to_something_is_no_entrance() {
+    let mut h = Harness::new(Window::default(), |_| oi_ui::element::component(Arriving::props()));
+    h.wait(1000.0);
+    for _ in 0..3 {
+        h.send(Event::Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy: 300.0,
+        });
+        h.wait(46.0);
+        let (w, _, p) = h.pixels();
+        let at = ((200 * w + 200) * 4) as usize;
+        assert_eq!(p[at..at + 3], [255, 0, 0])
+    }
+}
