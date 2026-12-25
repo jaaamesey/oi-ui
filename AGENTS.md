@@ -1,5 +1,18 @@
 # Working on oi-ui
 
+## The unbreakable rule: units
+
+**There are exactly two kinds of length: units and real pixels.** Never add a third. "Logical pixels", CSS pixels and points don't exist here.
+
+- **Units** are what everything is in: markup, components, the public API, layout, scrolling, input and what's to be drawn.
+- **Real pixels** are the screen's own. They're for shaders, and for the very edges that can't do without: making bitmaps of letters and pictures, and talking to the platform, whose numbers become units the moment they arrive.
+- **Real pixels never appear in code by those who use oi-ui**, unless they're writing a fragment shader.
+- **An image's pixels** are a space of their own, not a length on the screen. They may only be named where it's specifically about an image's pixels, and never be mixed with the other two.
+
+Some code still breaks this, with logical pixels. That's a bug to be fixed, not an example to follow. If something seems to need an exception, stop and ask the owner.
+
+## The rest
+
 - `./target/debug/agent help` drives TodoMVC headlessly. `see` prints what's on screen by name, `tree` the elements, `why #ID.PROP` where a size came from, `shot F.png` a picture. Look at the picture.
 - What a host does (keys, clipboard, trackpad, scale, screen readers) is quickest seen in a real window: `cargo build -p todomvc && tools/wayland.py todomvc 800x700@2 'type Hi' see 'shot F.png'` takes 2 s. Prefer it to the browser unless the change is in `web.rs`. `tools/wayland.py check` tests it all in 25 s; its `help` says what it needs. Python must be the system's (3.12 here).
 - Tests: `cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headless,virtualisation/headless,repl/headless,components/headless,oi-ui-kit/headless,gameboy/headless`. Native pictures need a Vulkan driver (`mesa-vulkan-drivers`).
