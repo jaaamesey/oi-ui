@@ -9,7 +9,7 @@ pub struct Console { stage: Stage, soft: Soft }
 impl Console {
     pub fn new(soft: Soft) -> Self {
         oi_ui::font::install(oi_ui::font::ENGLISH);
-        let window = Window { w: W as f32, h: H as f32, ui_scale: 0.55, ahead: 0.0, ..Window::default() };
+        let window = Window { w: W as f32, h: H as f32, ui_scale: 0.7, ahead: 0.0, ..Window::default() };
         Console { stage: Stage::new(window, |window| oi_ui::__component(App::props().window(window))), soft }
     }
 

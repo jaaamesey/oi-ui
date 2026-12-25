@@ -434,7 +434,9 @@ impl Soft {
             };
             m.push(what, at.cut(inside), Ink::new(color), much_of(color), clip)
         }
+        // Most have one shape, and the first of those a list is given takes room for four.
         m.ops.shrink_to_fit();
+        m.shapes.shrink_to_fit();
         m.area = m.ops.iter().map(|o| o.area).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
         m
     }

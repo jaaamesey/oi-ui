@@ -2,7 +2,7 @@
 #![expect(unsafe_code, reason = "all of it is at fixed addresses, and there's nothing underneath to ask")]
 use crate::console::{Console, W};
 use alloc::{format, string::String};
-use core::{arch::{asm, global_asm}, fmt::Write, ptr};
+use core::{alloc::{GlobalAlloc, Layout}, arch::{asm, global_asm}, fmt::Write, ptr};
 use crate::soft::{Ink, Loops, Pixel, Soft};
 use oi_ui::{bare::Host, Str};
 
@@ -68,60 +68,39 @@ const VRAM: usize = 0x0600_0000;
 
 unsafe extern "C" { static mut __deep: u8; static mut __bottom: u8; static mut __spare: u8; static mut __spare_end: u8; static mut __heap: u8; static mut __heap_end: u8; }
 
-/// What's left of either memory, each handed over at once: the smaller, faster one first.
-struct Ram;
-unsafe impl dlmalloc::Allocator for Ram {
-    fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
-        static mut LEFT: [bool; 2] = [true; 2];
-        let both = [(&raw mut __spare, &raw mut __spare_end), (&raw mut __heap, &raw mut __heap_end)];
-        for (i, (from, end)) in both.into_iter().enumerate() {
-            let all = end as usize - from as usize & !7;
-            if unsafe { LEFT[i] } && size <= all { unsafe { LEFT[i] = false } return (from, all, 0) }
-        }
-        (ptr::null_mut(), 0, 0)
-    }
-    fn remap(&self, _: *mut u8, _: usize, _: usize, _: bool) -> *mut u8 { ptr::null_mut() }
-    fn free_part(&self, _: *mut u8, _: usize, _: usize) -> bool { false }
-    fn free(&self, _: *mut u8, _: usize) -> bool { false }
-    fn can_release_part(&self, _: u32) -> bool { false }
-    fn allocates_zeros(&self) -> bool { false }
-    fn page_size(&self) -> usize { 8 }
-}
-struct Heap;
-/// Most of what's asked for is a few dozen bytes, which would take as much as half again to keep track of. So sizes up to 128,
-/// in steps of four, are cut from blocks of their own. What's freed waits for the next of its size, each pointing to one more.
+/// What's left of either memory, the smaller, faster one first. Whoever gives some back says how much it was, so nothing is kept
+/// next to it: with thousands of a few dozen bytes each, that takes as much as half again. What's free is a list in the free memory itself.
+static mut ROOM: [linked_list_allocator::Heap; 2] = [const { linked_list_allocator::Heap::empty() }; 2];
+/// Going through that takes time, so what's freed of up to 128 bytes waits here for the next of its size, each pointing to one more.
 static mut FREE: [*mut u8; 33] = [ptr::null_mut(); 33];
-fn class(l: core::alloc::Layout) -> Option<usize> { (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1)) }
-static mut MALLOC: dlmalloc::Dlmalloc<Ram> = dlmalloc::Dlmalloc::new_with_allocator(Ram);
 /// How much is in use, and the most there has been.
 static mut USED: (usize, usize) = (0, 0);
+fn class(l: Layout) -> Option<usize> { (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1)) }
+fn whole(c: usize) -> Layout { Layout::from_size_align(c * 4, 4).unwrap() }
+struct Heap;
 // SAFETY: there's one thread, and no interrupts are on.
 #[allow(static_mut_refs)]
-unsafe impl core::alloc::GlobalAlloc for Heap {
-    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 { unsafe { USED.0 += l.size(); USED.1 = USED.1.max(USED.0);
-        let Some(c) = class(l) else { return MALLOC.malloc(l.size(), l.align()) };
-        if FREE[c].is_null() {
-            let (size, n) = (c * 4, (512 / (c * 4)).min(32));
-            let block = MALLOC.malloc(size * n, 4);
-            if block.is_null() { return block }
-            for i in 0..n { let p = block.add(i * size); p.cast::<*mut u8>().write(FREE[c]); FREE[c] = p }
-        }
-        let p = FREE[c];
-        FREE[c] = p.cast::<*mut u8>().read();
+impl Heap {
+    unsafe fn install() { unsafe { for (r, (from, end)) in ROOM.iter_mut().zip([(&raw mut __spare, &raw mut __spare_end), (&raw mut __heap, &raw mut __heap_end)]) { r.init(from, end as usize - from as usize) } } }
+    unsafe fn take(l: Layout) -> Option<*mut u8> { unsafe { ROOM.iter_mut().find_map(|r| r.allocate_first_fit(l).ok()).map(|p| p.as_ptr()) } }
+    unsafe fn give(p: *mut u8, l: Layout) { unsafe { ROOM[(p as usize >> 24 == 2) as usize].deallocate(ptr::NonNull::new_unchecked(p), l) } }
+    /// Out of room: all that waits goes back, and becomes one with what's free around it.
+    unsafe fn tidy() { unsafe { for c in 1..33 { while !FREE[c].is_null() { let p = FREE[c]; FREE[c] = p.cast::<*mut u8>().read(); Self::give(p, whole(c)) } } } }
+}
+#[allow(static_mut_refs)]
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe {
+        let c = class(l);
+        let p = match c {
+            Some(c) if !FREE[c].is_null() => { let p = FREE[c]; FREE[c] = p.cast::<*mut u8>().read(); p }
+            _ => { let l = c.map_or(l, whole); Self::take(l).or_else(|| { Self::tidy(); Self::take(l) }).unwrap_or(ptr::null_mut()) }
+        };
+        if !p.is_null() { USED.0 += l.size(); USED.1 = USED.1.max(USED.0) }
         p
     } }
-    unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) { unsafe { USED.0 -= l.size();
-        let Some(c) = class(l) else { return MALLOC.free(p, l.size(), l.align()) };
-        p.cast::<*mut u8>().write(FREE[c]);
-        FREE[c] = p
-    } }
-    unsafe fn realloc(&self, p: *mut u8, l: core::alloc::Layout, n: usize) -> *mut u8 { unsafe { 
-        let new = core::alloc::Layout::from_size_align_unchecked(n, l.align());
-        match (class(l), class(new)) {
-            (Some(a), Some(b)) if a == b => { USED.0 = USED.0 + n - l.size(); p }
-            (None, None) => { USED.0 = USED.0 + n - l.size(); USED.1 = USED.1.max(USED.0); MALLOC.realloc(p, l.size(), l.align(), n) }
-            _ => { let to = self.alloc(new); if !to.is_null() { ptr::copy_nonoverlapping(p, to, n.min(l.size())); self.dealloc(p, l) } to }
-        }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { unsafe {
+        USED.0 -= l.size();
+        match class(l) { Some(c) => { p.cast::<*mut u8>().write(FREE[c]); FREE[c] = p } None => Self::give(p, l) }
     } }
 }
 #[global_allocator]
@@ -369,6 +348,7 @@ const BUTTONS: [(u16, char); 9] = [(0, 'A'), (1, 'B'), (3, 'S'), (4, '>'), (5, '
 static mut ROW: [Pixel; W] = [0; W];
 
 extern "C" fn main() -> ! {
+    unsafe { Heap::install() }
     // Black until there's something to see.
     Reg(DISPCNT).set(0x0403);
     // A 1024th of the processor's speed, and one that counts how often that has gone around.
