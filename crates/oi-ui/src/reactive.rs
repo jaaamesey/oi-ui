@@ -875,8 +875,19 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
     rt(|r| {
         let (mut found, mut seen, mut todo) = (Vec::new(), BTreeSet::new(), alloc::vec![of]);
         while let Some(id) = todo.pop() {
-            for s in &r.nodes.get(id.ix).into_iter().flat_map(|n| &n.subs.0).copied().collect::<SmallVec<[Id; 8]>>() {
-                let Some(n) = r.nodes.get(s.ix).filter(|n| n.is(*s) && n.state == State::Clean && !n.steady) else {
+            for s in &r
+                .nodes
+                .get(id.ix)
+                .into_iter()
+                .flat_map(|n| &n.subs.0)
+                .copied()
+                .collect::<SmallVec<[Id; 8]>>()
+            {
+                let Some(n) = r
+                    .nodes
+                    .get(s.ix)
+                    .filter(|n| n.is(*s) && n.state == State::Clean && !n.steady)
+                else {
                     continue;
                 };
                 // Every ease follows the clock itself.

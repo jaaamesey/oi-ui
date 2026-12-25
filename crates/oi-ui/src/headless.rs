@@ -534,7 +534,13 @@ pub fn same_at_any_rate(app: impl Fn() -> Harness, events: impl Fn(&Harness) -> 
         seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
         uneven.push(uneven.last().unwrap() + 4.0 + (seed >> 16) as f64 % 30.0)
     }
-    let gap = |from: f64| uneven.iter().copied().filter(|t| *t < from || *t >= from + 200.0).collect();
+    let gap = |from: f64| {
+        uneven
+            .iter()
+            .copied()
+            .filter(|t| *t < from || *t >= from + 200.0)
+            .collect()
+    };
     let rates: [(&str, Vec<f64>); 9] = [
         ("30 frames a second", steady(30.0, 0.0)),
         ("60", steady(60.0, 0.0)),
@@ -553,7 +559,11 @@ pub fn same_at_any_rate(app: impl Fn() -> Harness, events: impl Fn(&Harness) -> 
         h.play(&events, frames, |at, d| seen.push((at, places(d))));
         seen
     };
-    let mut all: Vec<f64> = rates.iter().flat_map(|r| r.1.clone()).chain(steady(1000.0, 0.0)).collect();
+    let mut all: Vec<f64> = rates
+        .iter()
+        .flat_map(|r| r.1.clone())
+        .chain(steady(1000.0, 0.0))
+        .collect();
     all.sort_by(f64::total_cmp);
     all.dedup();
     let want = play(&all);

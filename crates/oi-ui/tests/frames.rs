@@ -26,7 +26,11 @@ ui! {
     /// One thing after another, each some time after the last.
     Chain() =
         n := 0
-        effect(|| if n > 0 && n < 8 { after(37, || n += 1) })
+        effect(|| {
+            if n > 0 && n < 8 {
+                after(37, || n += 1)
+            }
+        })
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| n = 1} />
             <v bg={RED} w=5 h=5 dx={ease(n, 200) * 10.0} />
@@ -37,8 +41,17 @@ ui! {
         t := ease(on, 500)
         steps := 0
         past := 0
-        effect(|| if t > 0.0 && t < 1.0 { steps = *steps.peek() + 1 })
-        effect(|| if t > 0.3 { past = *past.peek() + 1; after(90, || past = *past.peek() + 1) })
+        effect(|| {
+            if t > 0.0 && t < 1.0 {
+                steps = *steps.peek() + 1
+            }
+        })
+        effect(|| {
+            if t > 0.3 {
+                past = *past.peek() + 1;
+                after(90, || past = *past.peek() + 1)
+            }
+        })
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
             <v bg={RED} w=5 h=5 dx={steps as f32 * 0.1} />
@@ -72,7 +85,10 @@ ui! {
                 <v shared="thing" bg={RED} w=20 h=20 />
             </>
         </>
-    Long() = <v scroll h=100 w=100><v h=600 bg={RED} /></>
+    Long() =
+        <v scroll h=100 w=100>
+            <v h=600 bg={RED} />
+        </>
     Rows() =
         <v scroll h=100 w=100>
             for i in 0..500 { <v h={8.0 + (i * 7 % 13) as f32} bg={if i % 2 == 0 { RED } else { BLUE }} /> }
@@ -91,7 +107,13 @@ ui! {
             <v h=60 />
             <v scroll h=80>
                 for i in 0..rows {
-                    <v role=button label="Row {i}" h={14.0 + (i * 7 % 5) as f32} onClick={|| ()} bg={if i % 2 == 0 { RED } else { BLUE }} />
+                    <v
+                        role=button
+                        label="Row {i}"
+                        h={14.0 + (i * 7 % 5) as f32}
+                        onClick={|| ()}
+                        bg={if i % 2 == 0 { RED } else { BLUE }}
+                    />
                 }
             </>
             <v h=200 />
@@ -106,23 +128,73 @@ macro_rules! app {
 fn press(h: &Harness, name: &str, at: &[f64]) -> Vec<(f64, Event)> {
     let r = h.get(name).rect;
     let (id, x, y, touch) = (0, r.x + r.w / 2.0, r.y + r.h / 2.0, false);
-    let down = Down { id, x, y, touch, shift: false };
-    at.iter().flat_map(|t| [(*t, down.clone()), (t + 1.0, Up { id, x, y, touch })]).collect()
+    let down = Down {
+        id,
+        x,
+        y,
+        touch,
+        shift: false,
+    };
+    at.iter()
+        .flat_map(|t| [(*t, down.clone()), (t + 1.0, Up { id, x, y, touch })])
+        .collect()
 }
 /// A finger, or the mouse, from `x`, `y` down by `by` in `ms`, with an event every 8.
 fn swipe(t: f64, (x, y): (f32, f32), by: f32, ms: f64, touch: bool) -> Vec<(f64, Event)> {
     let (n, id) = ((ms / 8.0) as i32, touch as i32);
-    let mut all = vec![(t, Down { id, x, y, touch, shift: false })];
-    all.extend((1..=n).map(|i| (t + i as f64 * 8.0, Move { id, x, y: y + by * i as f32 / n as f32, touch })));
-    all.push((t + ms + 3.0, Up { id, x, y: y + by, touch }));
+    let mut all = vec![(
+        t,
+        Down {
+            id,
+            x,
+            y,
+            touch,
+            shift: false,
+        },
+    )];
+    all.extend((1..=n).map(|i| {
+        (
+            t + i as f64 * 8.0,
+            Move {
+                id,
+                x,
+                y: y + by * i as f32 / n as f32,
+                touch,
+            },
+        )
+    }));
+    all.push((
+        t + ms + 3.0,
+        Up {
+            id,
+            x,
+            y: y + by,
+            touch,
+        },
+    ));
     all
 }
 fn wheel(t: f64, dy: f32) -> (f64, Event) {
-    (t, Wheel { x: 50.0, y: 50.0, dx: 0.0, dy })
+    (
+        t,
+        Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy,
+        },
+    )
 }
 fn key(t: f64, key: &str) -> (f64, Event) {
     let (key, shift) = key.strip_prefix("Shift+").map_or((key, false), |k| (k, true));
-    (t, Event::Key { key: key.into(), shift, word: false })
+    (
+        t,
+        Event::Key {
+            key: key.into(),
+            shift,
+            word: false,
+        },
+    )
 }
 
 #[test]
@@ -149,10 +221,14 @@ fn what_follows_something_that_moves() {
 /// One ease after another lags behind by about as much as either takes, however finely time goes by.
 #[test]
 fn an_ease_after_an_ease_keeps_up() {
-    ui! { Twice() =
-        on := false
-        t := ease(on, 300)
-        <v><v role=button label="Go" w=10 h=10 onClick={|| on = true} /><text>"at {(ease(t, 300) * 100.0) as i32}"</></>
+    ui! {
+        Twice() =
+            on := false
+            t := ease(on, 300)
+            <v>
+                <v role=button label="Go" w=10 h=10 onClick={|| on = true} />
+                <text>"at {(ease(t, 300) * 100.0) as i32}"</>
+            </>
     }
     let mut h = app!(Twice)();
     let at = |h: &Harness| h.get("at ").label[3..].parse::<i32>().unwrap();
@@ -172,7 +248,13 @@ fn flings() {
     let long = app!(Long);
     same_at_any_rate(&long, |_| swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), 2500.0);
     // Into an edge, and thrown there from far off.
-    let edge = |_: &Harness| [swipe(7.0, (50.0, 90.0), -20.0, 64.0, true), swipe(107.0, (50.0, 20.0), 70.0, 40.0, true)].concat();
+    let edge = |_: &Harness| {
+        [
+            swipe(7.0, (50.0, 90.0), -20.0, 64.0, true),
+            swipe(107.0, (50.0, 20.0), 70.0, 40.0, true),
+        ]
+        .concat()
+    };
     same_at_any_rate(&long, edge, 1500.0);
     let far = |_: &Harness| [vec![wheel(7.0, 100.0)], swipe(27.0, (50.0, 20.0), 50.0, 40.0, true)].concat();
     same_at_any_rate(&long, far, 1500.0);
@@ -180,15 +262,31 @@ fn flings() {
     same_at_any_rate(&long, |_| swipe(7.0, (50.0, 20.0), 60.0, 80.0, true), 1000.0);
     same_at_any_rate(&long, |_| swipe(7.0, (99.0, 5.0), 60.0, 200.0, true), 1500.0);
     // Caught on the way.
-    let caught = Down { id: 1, x: 50.0, y: 50.0, touch: true, shift: false };
-    let caught = |_: &Harness| [swipe(7.0, (50.0, 90.0), -40.0, 64.0, true), vec![(207.0, caught.clone())]].concat();
+    let caught = Down {
+        id: 1,
+        x: 50.0,
+        y: 50.0,
+        touch: true,
+        shift: false,
+    };
+    let caught = |_: &Harness| {
+        [
+            swipe(7.0, (50.0, 90.0), -40.0, 64.0, true),
+            vec![(207.0, caught.clone())],
+        ]
+        .concat()
+    };
     same_at_any_rate(&long, caught, 600.0);
 }
 /// None of them has a size until it's built, so none may be skipped.
 #[test]
 fn flings_through_rows() {
     let twice = |_: &Harness| {
-        [swipe(7.0, (50.0, 90.0), -70.0, 40.0, true), swipe(157.0, (50.0, 90.0), -70.0, 40.0, true)].concat()
+        [
+            swipe(7.0, (50.0, 90.0), -70.0, 40.0, true),
+            swipe(157.0, (50.0, 90.0), -70.0, 40.0, true),
+        ]
+        .concat()
     };
     same_at_any_rate(app!(Rows), twice, 2500.0);
 }
@@ -202,7 +300,12 @@ fn what_snaps() {
 }
 #[test]
 fn keyboard_focus() {
-    let keys = |_: &Harness| (0..9).map(|i| key(7.0 + 41.0 * i as f64, "Tab")).chain([key(431.0, "Shift+Tab")]).collect();
+    let keys = |_: &Harness| {
+        (0..9)
+            .map(|i| key(7.0 + 41.0 * i as f64, "Tab"))
+            .chain([key(431.0, "Shift+Tab")])
+            .collect()
+    };
     same_at_any_rate(app!(Stops), keys, 1000.0);
     // Up to the last thing there is, and back.
     let ends = |_: &Harness| vec![key(7.0, "Shift+Tab"), key(150.0, "Tab"), key(900.0, "Shift+Tab")];
@@ -213,13 +316,37 @@ fn keyboard_focus() {
 fn a_bar_held_by_the_mouse_stays_with_it() {
     let ends = |every: usize| {
         let mut h = app!(Long)();
-        let at = |t: usize| 5.0 + if t < 200 { t as f32 * 0.55 } else { 110.0 - (t - 200) as f32 * 0.2 };
-        h.send(Down { id: 0, x: 99.0, y: 5.0, touch: false, shift: false });
+        let at = |t: usize| {
+            5.0 + if t < 200 {
+                t as f32 * 0.55
+            } else {
+                110.0 - (t - 200) as f32 * 0.2
+            }
+        };
+        h.send(Down {
+            id: 0,
+            x: 99.0,
+            y: 5.0,
+            touch: false,
+            shift: false,
+        });
         for t in (every..=400).step_by(every) {
             h.wait(every as f64);
-            h.send(Move { id: 0, x: 99.0, y: at(t), touch: false })
+            h.send(Move {
+                id: 0,
+                x: 99.0,
+                y: at(t),
+                touch: false,
+            })
         }
-        h.last.as_ref().unwrap().frame.cmds.iter().map(|c| c.y).fold(0.0, f32::min)
+        h.last
+            .as_ref()
+            .unwrap()
+            .frame
+            .cmds
+            .iter()
+            .map(|c| c.y)
+            .fold(0.0, f32::min)
     };
     assert_eq!((ends(4), ends(16)), (ends(40), ends(40)))
 }
@@ -250,7 +377,10 @@ fn the_keyboard_glides_to_what_it_focuses() {
     }
     let all: f32 = went.iter().sum();
     let soon: f32 = went[..20].iter().sum();
-    assert!(all > 5.0 && soon > 0.95 * all && went[..5].iter().sum::<f32>() < 0.6 * all, "{went:?}");
+    assert!(
+        all > 5.0 && soon > 0.95 * all && went[..5].iter().sum::<f32>() < 0.6 * all,
+        "{went:?}"
+    );
     let r = h.get("Row 4").rect;
     assert!((r.y + r.h - 100.0).abs() < 0.05, "{r:?}");
     assert!(!h.stage.is_dirty())
@@ -276,7 +406,17 @@ fn a_wheel_or_a_finger_stops_it() {
         h.wait(50.0);
         let before = top(&h, "Last");
         assert!(before > 95.0, "{before}");
-        h.send(if touch { Down { id: 1, x: 50.0, y: 50.0, touch, shift: false } } else { wheel(0.0, 1.0).1 });
+        h.send(if touch {
+            Down {
+                id: 1,
+                x: 50.0,
+                y: 50.0,
+                touch,
+                shift: false,
+            }
+        } else {
+            wheel(0.0, 1.0).1
+        });
         let by = if touch { 0.0 } else { 1.0 };
         assert!((top(&h, "Last") - before + by).abs() < 0.05);
         h.wait(500.0);
@@ -294,7 +434,10 @@ fn it_gets_there_through_rows_that_grow() {
     h.wait(1000.0);
     let on = h.stage.focused().unwrap().id;
     let r = h.get(&format!("#{on}")).rect;
-    assert!(&*h.get(&format!("#{on}")).label == "Row 59" && r.y >= 0.0 && (r.y + r.h - 100.0).abs() < 0.05, "{r:?}")
+    assert!(
+        &*h.get(&format!("#{on}")).label == "Row 59" && r.y >= 0.0 && (r.y + r.h - 100.0).abs() < 0.05,
+        "{r:?}"
+    )
 }
 /// A function of time that goes by more than the time can't be the same at any rate, so whoever wrote it is told.
 #[test]
@@ -308,12 +451,42 @@ fn a_motion_that_counts_is_told_on() {
             seen := asked.clone()
             <v>
                 <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
-                <v w=5 h=5 dx={ease(on, Motion::new(move |ms| { by.set(by.get() + 0.01); (ms < 300.0).then(|| by.get()) })) * 60.0} />
-                if on { <v w=5 h=5 enter={move |t| { seen.set(seen.get() + 1.0); Pose::new().scale(t).fade(seen.get()) }} /> }
-                if on { <v w=5 h=5 enter={move |t| { n += 1; Pose::new().scale(t) }} /> }
+                <v
+                    w=5
+                    h=5
+                    dx={ease(
+                        on,
+                        Motion::new(move |ms| {
+                            by.set(by.get() + 0.01);
+                            (ms < 300.0).then(|| by.get())
+                        }),
+                    ) * 60.0}
+                />
+                if on {
+                    <v
+                        w=5
+                        h=5
+                        enter={move |t| {
+                            seen.set(seen.get() + 1.0);
+                            Pose::new().scale(t).fade(seen.get())
+                        }}
+                    />
+                }
+                if on {
+                    <v
+                        w=5
+                        h=5
+                        enter={move |t| {
+                            n += 1;
+                            Pose::new().scale(t)
+                        }}
+                    />
+                }
             </>
     }
-    let mut h = Harness::new(Window::default(), |_| component(Counts::props().asked(Rc::new(Cell::new(0.0)))));
+    let mut h = Harness::new(Window::default(), |_| {
+        component(Counts::props().asked(Rc::new(Cell::new(0.0))))
+    });
     let told = |what: &str| oi_ui::reactive::warnings().iter().filter(|w| w.contains(what)).count();
     assert_eq!((told("Motion::new"), told("enter")), (0, 0));
     h.click("Go");
@@ -323,10 +496,14 @@ fn a_motion_that_counts_is_told_on() {
 /// A chain of things that each ask for the next can't keep time from going on, nor does it make up for a night's sleep.
 #[test]
 fn time_goes_on() {
-    ui! { Ticks() =
-        n := 0
-        effect(|| { let _ = n; after(0, || n += 1) })
-        <text>"at {n}"</>
+    ui! {
+        Ticks() =
+            n := 0
+            effect(|| {
+                let _ = n;
+                after(0, || n += 1)
+            })
+            <text>"at {n}"</>
     }
     let mut h = app!(Ticks)();
     let at = |h: &Harness| h.get("at ").label[3..].parse::<i32>().unwrap();

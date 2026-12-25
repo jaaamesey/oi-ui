@@ -230,7 +230,10 @@ fn rows_that_come_late_move_nothing() {
             .filter_map(|n| Some(n.1.y - old.iter().find(|o| o.0 == n.0 && o.0.starts_with('#'))?.1.y))
             .collect();
         assert!(by.iter().all(|b| (b - by[0]).abs() < 0.025), "step {step}: {by:?}");
-        assert!(step % 25 < 8 || by.iter().all(|b| b.abs() < 0.025), "step {step} moved by itself: {by:?}");
+        assert!(
+            step % 25 < 8 || by.iter().all(|b| b.abs() < 0.025),
+            "step {step} moved by itself: {by:?}"
+        );
         empty += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 100.0) as usize;
         old = new
     }
@@ -277,9 +280,18 @@ fn a_huge_sheet_only_has_the_cells_in_view() {
 fn nothing_moves_when_fonts_and_pictures_come() {
     let fonts = [
         font::ENGLISH[0],
-        Font::Eager { from: "fonts/greek.ttf.gz", covers: font::GREEK },
-        Font::Eager { from: "fonts/cyrillic.ttf.gz", covers: font::CYRILLIC },
-        Font::Eager { from: "fonts/vietnamese.ttf.gz", covers: font::VIETNAMESE },
+        Font::Eager {
+            from: "fonts/greek.ttf.gz",
+            covers: font::GREEK,
+        },
+        Font::Eager {
+            from: "fonts/cyrillic.ttf.gz",
+            covers: font::CYRILLIC,
+        },
+        Font::Eager {
+            from: "fonts/vietnamese.ttf.gz",
+            covers: font::VIETNAMESE,
+        },
     ];
     let mut h = Harness::slow(window(105.0, 150.0), &fonts, move |window| {
         component(App::props().window(window))
@@ -296,7 +308,10 @@ fn nothing_moves_when_fonts_and_pictures_come() {
         assert_eq!(is.len(), was.len(), "step {step}: {was:?} became {is:?}");
         for ((name, r), (was_name, was)) in is.iter().zip(&was) {
             let off = (r.y - was.y).abs().max((r.h - was.h).abs());
-            assert!(name == was_name && off < 0.025, "step {step}: {was_name} {was:?} became {name} {r:?}")
+            assert!(
+                name == was_name && off < 0.025,
+                "step {step}: {was_name} {was:?} became {name} {r:?}"
+            )
         }
         // Further than what's built ahead, so that what's new is in view as it comes.
         wheel(&mut h, 0.0, 900.0)
@@ -324,7 +339,11 @@ fn a_picture_of_unknown_shape_above_moves_nothing_in_view() {
     // How tall the pictures are that are just out of sight above.
     let above = |h: &Harness| {
         let hills = |n: &oi_ui::semantics::Node| n.role == Role::Image && n.rect.y < 0.0;
-        semantics(&h.stage).iter().filter(|n| hills(n)).map(|n| n.rect.h).sum::<f32>()
+        semantics(&h.stage)
+            .iter()
+            .filter(|n| hills(n))
+            .map(|n| n.rect.h)
+            .sum::<f32>()
     };
     // Right at the top, or there'd be a picture above it that's in view.
     let y = first(&h).unwrap().1.y;
@@ -335,7 +354,13 @@ fn a_picture_of_unknown_shape_above_moves_nothing_in_view() {
     for _ in 0..40 {
         h.wait(16.0);
         let now = seen(&h, 0.0).into_iter().find(|s| s.0 == was.0).unwrap();
-        assert!((now.1.y - was.1.y).abs() < 0.025, "{} went from {} to {}", was.0, was.1.y, now.1.y);
+        assert!(
+            (now.1.y - was.1.y).abs() < 0.025,
+            "{} went from {} to {}",
+            was.0,
+            was.1.y,
+            now.1.y
+        );
     }
     assert!(above(&h) > tall + 25.0, "no picture came");
 }

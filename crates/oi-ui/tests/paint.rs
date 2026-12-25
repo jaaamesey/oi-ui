@@ -458,8 +458,16 @@ fn what_sticks_far_out_of_a_row_is_there() {
             let i = (y * w as usize + x) * 4;
             [px[i], px[i + 1], px[i + 2]]
         };
-        assert_eq!(at(&mut h, 20, 500), [255, 0, 0], "the last row starts at 220, and this 100 above");
-        assert_eq!(at(&mut h, 100, 540), [0, 0, 255], "as does this in the last of its own rows");
+        assert_eq!(
+            at(&mut h, 20, 500),
+            [255, 0, 0],
+            "the last row starts at 220, and this 100 above"
+        );
+        assert_eq!(
+            at(&mut h, 100, 540),
+            [0, 0, 255],
+            "as does this in the last of its own rows"
+        );
         h.click_at(5.0, 125.0);
         assert!(h.find("pressed 1").is_some(), "it can be pressed");
         by.set(0.0);

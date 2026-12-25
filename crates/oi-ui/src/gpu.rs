@@ -398,14 +398,7 @@ impl Gpu {
         );
         let quads = Self::buffer(&device, QUADS);
         queue.write_buffer(&screen, 0, bytemuck::cast_slice(&[2.0f32, 2.0, 0.0, 0.0]));
-        let pipelines = Pipelines::new(
-            &device,
-            &queue,
-            [&layout, &given_as],
-            [&bind, &given.1],
-            &quads,
-            format,
-        );
+        let pipelines = Pipelines::new(&device, &queue, [&layout, &given_as], [&bind, &given.1], &quads, format);
         Gpu {
             device,
             queue,
@@ -655,7 +648,11 @@ impl Gpu {
     }
     /// Takes the latest over from one atlas to the next, until that's half full, and forgets the rest. Says where there's room after them.
     fn move_spots(&mut self, colored: bool, old: &wgpu::Texture, new: &wgpu::Texture) -> (u32, u32, u32) {
-        let mut spots: Vec<_> = self.masks.iter_mut().filter(|(_, s)| s.colored == colored && s.w > 0).collect();
+        let mut spots: Vec<_> = self
+            .masks
+            .iter_mut()
+            .filter(|(_, s)| s.colored == colored && s.w > 0)
+            .collect();
         spots.sort_by_key(|(_, s)| core::cmp::Reverse(s.seen));
         let mut left = new.width() * new.height() / 2;
         let stay = spots
@@ -670,7 +667,9 @@ impl Gpu {
         spots.sort_by_key(|(_, s)| core::cmp::Reverse(s.h));
         let (mut shelf, mut encoder) = (SHELF, self.device.create_command_encoder(&Default::default()));
         for (_, s) in spots {
-            let Some((x, y)) = on_shelf(&mut shelf, new.width(), s.w, s.h) else { continue };
+            let Some((x, y)) = on_shelf(&mut shelf, new.width(), s.w, s.h) else {
+                continue;
+            };
             let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,

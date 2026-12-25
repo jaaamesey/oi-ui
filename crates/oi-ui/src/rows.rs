@@ -1113,12 +1113,25 @@ impl Own {
         let (first, last) = (list.find(top, self.n), list.find(top + view, self.n));
         let mut ready = self.kept.range(first..=last).map(|k| *k.0);
         // With nothing there, the end that comes into view is what stays for longest.
-        let (near, end) = if self.ahead { (ready.next_back(), last) } else { (ready.next(), first) };
+        let (near, end) = if self.ahead {
+            (ready.next_back(), last)
+        } else {
+            (ready.next(), first)
+        };
         let near = near.unwrap_or(end);
         let (mut from, mut to) = (near, near);
         let (mut up, mut down) = (list.before(near) - top, list.before(near) - top);
-        for (by, forward) in [(0.0, self.ahead), (0.0, !self.ahead), (more, self.ahead), (more, !self.ahead)] {
-            while if forward { to < self.n && (down < view + by || to == near) } else { from > 0 && up > -by } {
+        for (by, forward) in [
+            (0.0, self.ahead),
+            (0.0, !self.ahead),
+            (more, self.ahead),
+            (more, !self.ahead),
+        ] {
+            while if forward {
+                to < self.n && (down < view + by || to == near)
+            } else {
+                from > 0 && up > -by
+            } {
                 let i = if forward { to } else { from - 1 };
                 if !self.kept.contains_key(&i) && !crate::slow::has_room() {
                     clocks().slices.it();

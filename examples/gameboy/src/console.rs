@@ -1,10 +1,10 @@
 //! What there is of a host: buttons in, rows of pixels out.
+#[cfg(not(target_os = "none"))]
+use crate::soft::{Area, Pixel};
 use crate::{
     app::App,
     soft::{Screen, Soft},
 };
-#[cfg(not(target_os = "none"))]
-use crate::soft::{Area, Pixel};
 use oi_ui::{
     stage::{Event, Stage},
     window::Window,
@@ -164,7 +164,10 @@ mod tests {
             };
             same(&on, &there, &format!("there, after {b:?}"));
             let (mut gone, all) = (0, way.iter().map(|w| w.0).sum::<i32>());
-            assert!(all != 0 && way.iter().all(|w| w.0 * all >= 0), "back and forth, after {b:?}");
+            assert!(
+                all != 0 && way.iter().all(|w| w.0 * all >= 0),
+                "back and forth, after {b:?}"
+            );
             for (by, on) in &way {
                 gone += by;
                 for (i, p) in on.iter().enumerate().filter(|(i, _)| i % W < W - 8) {
@@ -173,7 +176,11 @@ mod tests {
                         (0..H as i32).contains(&y).then(|| shot.0[y as usize * W + i % W])
                     };
                     let is = [from(&there, gone - all), from(&before, gone)];
-                    assert!(is.contains(&Some(*p)), "after {b:?}, {gone} of {all} along, at {:?}", (i % W, i / W))
+                    assert!(
+                        is.contains(&Some(*p)),
+                        "after {b:?}, {gone} of {all} along, at {:?}",
+                        (i % W, i / W)
+                    )
                 }
             }
             slides += 1

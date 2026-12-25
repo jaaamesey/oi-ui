@@ -1286,7 +1286,8 @@ impl Host {
     fn draw(&mut self, t: f64) {
         let Some(Screen {
             gpu, surface, config, ..
-        }) = &mut self.screen else {
+        }) = &mut self.screen
+        else {
             return;
         };
         let drawn = self.stage.draw(t);

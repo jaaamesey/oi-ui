@@ -440,7 +440,12 @@ impl El {
             Y => (-all.y, all.bottom() - self.h()),
         };
         if s.shadow().is_some_and(|d| d.get().0 > 4.0) {
-            out = past(self.painted().iter().map(Item::bounds).fold(Rect::new(0.0, 0.0, 0.0, 0.0), Rect::union))
+            out = past(
+                self.painted()
+                    .iter()
+                    .map(Item::bounds)
+                    .fold(Rect::new(0.0, 0.0, 0.0, 0.0), Rect::union),
+            )
         }
         if self.kind != Kind::Text && !self.is_covered() {
             let whole = whole && a == Y && self.kind != Kind::Grid;
@@ -456,7 +461,8 @@ impl El {
                     continue;
                 }
                 // An icon in a button, say.
-                let fits = || a == Y && self.kind == Kind::H && k.own_size(Y).zip(self.styled(Y)).is_some_and(|(k, h)| k <= h);
+                let fits =
+                    || a == Y && self.kind == Kind::H && k.own_size(Y).zip(self.styled(Y)).is_some_and(|(k, h)| k <= h);
                 if !k.in_flow() || !(whole && !matches!(k.len(Y), Len::Pct(_)) || fits()) {
                     let at = a.of(self.positions().at[i]) as f32;
                     by = (by.0 - at, by.1 + at + k.size(a) - self.size(a))

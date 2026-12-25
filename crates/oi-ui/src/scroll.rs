@@ -272,9 +272,10 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Spot {
         }
         if let Some((top, pin)) = pins.last() {
             let row = pin.row.get();
-            spot.inner = pin.list.upgrade().and_then(|l| {
-                l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to))
-            })
+            spot.inner = pin
+                .list
+                .upgrade()
+                .and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)))
         }
         spot.pins = Rc::new(pins.into_iter().map(|p| p.1).collect());
     }
@@ -361,7 +362,14 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
             s.along(el, a).any(|l| {
                 l.built();
                 // The first rows to be ready in view are what it holds on to from then on.
-                if l.late.get() && s.spots[a as usize].peek().inner.as_ref().is_none_or(|i| i.0.strong_count() == 0) && !l.is_empty() {
+                if l.late.get()
+                    && s.spots[a as usize]
+                        .peek()
+                        .inner
+                        .as_ref()
+                        .is_none_or(|i| i.0.strong_count() == 0)
+                    && !l.is_empty()
+                {
                     return true;
                 }
                 let Some((row, past)) = pinned(el, a, &l) else {
@@ -614,7 +622,11 @@ impl Course {
         for _ in 0..4 {
             takes = (libm::log((off + more * takes) / NEAR) / stiff).max(1.0 / stiff)
         }
-        let until = if off == 0.0 && speed == 0.0 { since } else { since + takes };
+        let until = if off == 0.0 && speed == 0.0 {
+            since
+        } else {
+            since + takes
+        };
         Course {
             since,
             from,
@@ -653,7 +665,9 @@ impl Course {
     /// When a glide comes to `x`, if that's still ahead of where it set off and it gets that far.
     fn reaches(&self, x: f64) -> Option<f64> {
         let part = (x - self.from) * SLOWING / self.speed;
-        (0.0..1.0).contains(&part).then(|| self.since - libm::log(1.0 - part) / SLOWING)
+        (0.0..1.0)
+            .contains(&part)
+            .then(|| self.since - libm::log(1.0 - part) / SLOWING)
     }
     /// When it next comes past `x`, being just past it then.
     fn passes(&self, x: f64, now: f64) -> Option<f64> {
@@ -668,7 +682,11 @@ impl Course {
                 let (mut before, mut after) = (from, to);
                 for _ in 0..40 {
                     let mid = (before + after) / 2.0;
-                    if side(mid) == side(from) { before = mid } else { after = mid }
+                    if side(mid) == side(from) {
+                        before = mid
+                    } else {
+                        after = mid
+                    }
                 }
                 return Some(after);
             }
@@ -1078,7 +1096,11 @@ impl Fling {
                 .map(|w| {
                     let v = speeds[w.a as usize];
                     let out = if v < 0.0 { w.at <= 0.0 } else { w.at >= max(&w.el, w.a) };
-                    if out && bar { v.clamp(-BAR_FASTEST, BAR_FASTEST) } else { v }
+                    if out && bar {
+                        v.clamp(-BAR_FASTEST, BAR_FASTEST)
+                    } else {
+                        v
+                    }
                 })
                 .collect();
             self.held = false;
@@ -1175,7 +1197,9 @@ impl Fling {
     fn turns(&self, now: f64) -> f64 {
         let mut next = f64::INFINITY;
         for w in self.ways.iter().filter(|w| w.goes) {
-            let (Some(c), Some(turns)) = (w.course, w.turns()) else { continue };
+            let (Some(c), Some(turns)) = (w.course, w.turns()) else {
+                continue;
+            };
             next = next.min(turns);
             let Some(s) = &w.el.scroll else { continue };
             let view = w.el.size(w.a) as f64;

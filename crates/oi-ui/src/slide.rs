@@ -22,8 +22,9 @@ pub(crate) struct Slide {
     /// Its commands, and the one after those that's its scroll bars, if there are any.
     inside: Range<usize>,
     bars: Option<usize>,
-    /// How far what's on screen is from where it belongs, by whole numbers of `step`. And how that goes on, once it has begun.
+    /// How far what's on screen is from where it belongs, by whole numbers of `step`, and where that is. And how it goes on, once it has begun.
     behind: f64,
+    at: (f64, f64),
     step: f64,
     course: Option<Course>,
     /// What's on screen, but for what's on its way out of view.
@@ -35,10 +36,16 @@ impl Slide {
         let of = |f: &Frame| {
             let inside = f.laid.scrolled.iter().find(|s| s.0 == el.id)?.1.clone();
             let bars = f.cmds.get(inside.end).is_some_and(|c| c.id == paint::bars_of(el));
-            (f.laid.marks.is_empty() && f.laid.layers.is_empty()).then_some((inside.clone(), bars.then_some(inside.end)))
+            (f.laid.marks.is_empty() && f.laid.layers.is_empty())
+                .then_some((inside.clone(), bars.then_some(inside.end)))
         };
         let ((was, had), (inside, bars)) = (of(old)?, of(new)?);
-        let area = new.cmds.get(inside.clone())?.iter().map(|c| c.clip.rect).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+        let area = new
+            .cmds
+            .get(inside.clone())?
+            .iter()
+            .map(|c| c.clip.rect)
+            .max_by(|a, b| a.area().total_cmp(&b.area()))?;
         let after = |i: usize, bars: Option<usize>| i + bars.is_some() as usize;
         let alike = |a: &[Cmd], b: &[Cmd]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is(b, (0.0, 0.0)));
         if by.abs() >= if axis == Axis::X { area.w } else { area.h } as f64
@@ -50,7 +57,9 @@ impl Slide {
         }
         let before: BTreeMap<u32, &Cmd> = old.cmds[was].iter().map(|c| (c.id, c)).collect();
         let away = Self::along(axis, by);
-        let whole = new.cmds[inside.clone()].iter().all(|c| c.whole.is_none() && c.layer.is_none() && before.get(&c.id).is_none_or(|b| c.is(b, away)));
+        let whole = new.cmds[inside.clone()]
+            .iter()
+            .all(|c| c.whole.is_none() && c.layer.is_none() && before.get(&c.id).is_none_or(|b| c.is(b, away)));
         whole.then(|| {
             let mut s = Slide {
                 el: el.clone(),
@@ -59,6 +68,7 @@ impl Slide {
                 inside,
                 bars,
                 behind: by,
+                at: untrack(|| (scroll::drawn(el, Axis::X), scroll::drawn(el, Axis::Y))),
                 step,
                 course: None,
                 frame: new.clone(),
@@ -68,7 +78,11 @@ impl Slide {
         })
     }
     fn along(axis: Axis, by: f64) -> (f32, f32) {
-        if axis == Axis::X { (by as f32, 0.0) } else { (0.0, by as f32) }
+        if axis == Axis::X {
+            (by as f32, 0.0)
+        } else {
+            (0.0, by as f32)
+        }
     }
     pub fn frame(&self) -> Rc<Frame> {
         self.frame.clone()
@@ -87,25 +101,33 @@ impl Slide {
         let (x, y) = Self::along(self.axis, self.behind - was);
         let moved = Moved { area: self.area, x, y };
         let mut damage: Vec<Rect> = moved.uncovers().collect();
-        let bars = |f: &Frame| self.bars.map(|i| f.cmds[i].bounds);
-        // What was moved along with the rest, and where they are now.
-        damage.extend(bars(&self.frame).map(|b| b.at(x, y).intersect(self.area)));
+        // The bars were moved along with the rest, and are somewhere else now.
+        let bars = self
+            .bars
+            .map(|i| self.frame.cmds[i].bounds.at(x, y).intersect(self.area));
         self.put(to);
-        damage.extend(self.bars.map(|i| self.frame.cmds[i].bounds));
+        damage.extend(bars.zip(self.bars).map(|(b, i)| b.union(self.frame.cmds[i].bounds)));
         Some((moved, damage))
     }
     fn put(&mut self, to: &Frame) {
         let (x, y) = Self::along(self.axis, self.behind);
         let cmds = &mut Rc::make_mut(&mut self.frame).cmds;
+        // Most of them are cut down to the same.
+        let (mut all, mut left) = (self.area, self.area);
         for (c, to) in cmds[self.inside.clone()].iter_mut().zip(&to.cmds[self.inside.clone()]) {
-            (c.x, c.y, c.bounds) = (to.x + x, to.y + y, to.bounds.at(x, y).intersect(self.area));
-            if to.clip.rect != self.area {
-                (c.clip.rect, c.clip.shape) = (to.clip.rect.at(x, y).intersect(self.area), to.clip.shape.at(x, y))
+            (c.x, c.y, c.bounds) = (to.x + x, to.y + y, to.bounds.at(x, y));
+            if to.clip.rect == self.area {
+                continue;
             }
+            if to.clip.rect != all {
+                (all, left) = (to.clip.rect, to.clip.rect.at(x, y).intersect(self.area))
+            }
+            (c.clip.rect, c.clip.shape) = (left, to.clip.shape.at(x, y))
         }
         if let Some(i) = self.bars {
-            let at = untrack(|| (scroll::drawn(&self.el, Axis::X) - x as f64, scroll::drawn(&self.el, Axis::Y) - y as f64));
-            let (items, c) = (Rc::new(untrack(|| scroll::bars(&self.el, at))), &mut cmds[i]);
+            let c = &mut cmds[i];
+            let at = (self.at.0 - x as f64, self.at.1 - y as f64);
+            let items = Rc::new(untrack(|| scroll::bars(&self.el, at)));
             c.bounds = paint::extent(&items, c.x, c.y, 0.0, c.clip.rect).map_or(Rect::new(c.x, c.y, 0.0, 0.0), |e| e.0);
             c.items = items
         }

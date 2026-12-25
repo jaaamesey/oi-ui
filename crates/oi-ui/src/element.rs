@@ -1001,9 +1001,8 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         let hold = hold.clone();
         on_cleanup(move || hold(false))
     }
-    push(Child::Slot(Signal::memo(
-        "branch",
-        move |was: Option<&Rc<Vec<Child>>>| {
+    push(Child::Slot(
+        Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
             let k = key();
             release();
             let keeps = || {
@@ -1082,8 +1081,9 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             }
             shown.set(Some((k, scope)));
             Some(kids)
-        },
-    ).picks()))
+        })
+        .picks(),
+    ))
 }
 /// Puts things away, or gets them back out.
 fn put(kids: &[Child], away: bool) {

@@ -92,8 +92,17 @@ ui! {
             </>
             <divider />
             // Letters of another font have other widths, so nothing shows until they're all here.
-            <v h=fill align=stretch waiting={font::loading()} fallback={<v pad=4><text color=on_surface_dim>"One moment"</></>}>
-                if sheet { <Sheet rows={ROWS} columns={COLUMNS} /> } else { <Feed posts={List::from(posts(0, 100_000))} /> }
+            <v
+                h=fill
+                align=stretch
+                waiting={font::loading()}
+                fallback={<v pad=4><text color=on_surface_dim>"One moment"</></>}
+            >
+                if sheet {
+                    <Sheet rows={ROWS} columns={COLUMNS} />
+                } else {
+                    <Feed posts={List::from(posts(0, 100_000))} />
+                }
             </>
         </>
 
