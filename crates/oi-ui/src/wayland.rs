@@ -237,6 +237,8 @@ impl ApplicationHandler<Note> for Host {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let window = s.window.clone();
+                // Screen readers point in real pixels, which can change without anything else doing so.
+                s.told = u64::MAX;
                 measure(&window, &mut self.stage);
             }
             WindowEvent::ModifiersChanged(m) => s.keys = m.state(),
