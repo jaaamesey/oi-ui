@@ -277,6 +277,6 @@ impl El {
         self.has_late() && !own && !self.has_failed()
     }
     pub(crate) fn has_late(self: &Rc<Self>) -> bool {
-        match self.content() { Content::Fixed(k) => k.0.iter().fold(false, |any, e| e.is_late() | any), Content::Live(c) => late(c) }
+        match self.content() { Content::Fixed(k) => k.0.iter().fold(false, |any, e| e.is_late() | any), Content::Live(c) => late(&c) }
     }
 }

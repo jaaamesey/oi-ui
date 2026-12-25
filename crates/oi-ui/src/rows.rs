@@ -436,6 +436,7 @@ impl Own {
         let row = self.kept.remove(&i).unwrap();
         if let Some(t) = &self.list.tiles { for c in &row.kids { if let Child::El(e) = c { t.rows.borrow_mut().remove(&e.id); } } }
         row.scope.dispose();
+        for c in &row.kids { if let Child::El(e) = c { e.empty() } }
         self.moved = true;
     }
     /// Takes up new items, if there are any.

@@ -2,7 +2,7 @@
 //! compares it with the last one and redraws only the regions that differ.
 use crate::{Str, element::*, morph::{self, Field, Form, Mark}, image::Fit, layout::{Axis::*, px, val}, reactive::{Signal, untrack}, scroll, text::Shaped, theme::{Color, Gradient, Paint, Palette}, window::{Live, Window}};
 use alloc::{boxed, collections::BTreeMap, rc::Rc, vec::Vec};
-use core::{cell::RefCell, ops::Range};
+use core::{cell::{Ref, RefCell}, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
@@ -472,7 +472,7 @@ pub(crate) struct Draft {
 /// Where everything is. What it looks like comes after, in `looks`, so that a caret, a colour or a tick changes one command
 /// without another walk over all there is.
 pub struct Laid {
-    pub hits: Vec<Hit>, pub layers: Vec<Rc<El>>, pub(crate) marks: Vec<Rc<Mark>>, late: Vec<Late>,
+    /** Empty once it's being worked out again. */ hits: RefCell<Vec<Hit>>, late: RefCell<Vec<Late>>, pub layers: Vec<Rc<El>>, pub(crate) marks: Vec<Rc<Mark>>,
     /// These go to the first frame that shows it, and how many there were.
     cmds: RefCell<Vec<Cmd>>, many: usize,
 }
@@ -481,14 +481,22 @@ pub struct Laid {
 pub struct Frame { pub cmds: Vec<Cmd>, pub laid: Rc<Laid> }
 impl Default for Frame { fn default() -> Self { Laid::of(Draft::default()).first() } }
 impl Laid {
-    fn of(d: Draft) -> Rc<Self> { Rc::new(Laid { hits: d.hits, layers: d.layers, marks: d.marks, late: d.late, many: d.cmds.len(), cmds: RefCell::new(d.cmds) }) }
+    fn of(d: Draft) -> Rc<Self> { Rc::new(Laid { hits: d.hits.into(), layers: d.layers, marks: d.marks, late: d.late.into(), many: d.cmds.len(), cmds: RefCell::new(d.cmds) }) }
+    /// What can be pressed and where, lowest first. A frame that's no longer the one on screen has let go of it.
+    pub fn hits(&self) -> Ref<'_, Vec<Hit>> { self.hits.borrow() }
+    /// Lets go of what was where, and says how much there was. It's still to be compared with the next one, but only by what it
+    /// looks like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
+    fn outdated(&self) -> [usize; 3] {
+        fn all<T>(of: &RefCell<Vec<T>>) -> usize { let gone = of.take(); gone.len() }
+        [self.many + 8, all(&self.hits) + 4, all(&self.late) + 8]
+    }
     pub(crate) fn first(self: &Rc<Self>) -> Frame { Frame { cmds: self.cmds.take(), laid: self.clone() } }
 }
 impl Frame {
     /// Gives what looks different now its new look, and says what to draw again.
     pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> Vec<Rect> {
         let mut dirty = Vec::new();
-        for (l, Look { items, by }) in self.laid.clone().late.iter().zip(looks) {
+        for (l, Look { items, by }) in self.laid.clone().late.borrow().iter().zip(looks) {
             let c = &self.cmds[l.cmd];
             let (x, y) = l.from.map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
             if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) { continue }
@@ -772,6 +780,6 @@ fn merge(dirty: Vec<Rect>, whole: Vec<Rect>, screen: Rect) -> Vec<Rect> {
 
 /// Used by the frame node, so painting is pulled through the same graph as everything else.
 /// There's room for a few more than last time, as one too many takes twice the room.
-pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| [f.many + 8, f.hits.len() + 4, f.late.len() + 8]), false))).steady() }
+pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> { Signal::memo("frame", move |last: Option<&Rc<Laid>>| Some(walk(&root, last.map_or([0; 3], |f| f.outdated()), false))).steady() }
 /// How each of what's `late` in there looks now.
-pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.iter().map(Late::look).collect())).steady() }
+pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Vec<Look>> { Signal::memo("looks", move |_| Some(frame.it().late.borrow().iter().map(Late::look).collect())).steady() }

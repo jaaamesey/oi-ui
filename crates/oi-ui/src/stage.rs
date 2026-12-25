@@ -114,10 +114,12 @@ impl Stage {
             }
         })
     }
+    /// What's on screen, whether or not that's out of date. Asking works nothing out.
+    pub fn shown(&self) -> &paint::Frame { &self.shown }
     /// Everything foreign in the last frame.
     pub fn foreign(&self) -> Vec<Foreign> {
         let of = |h: &paint::Hit| h.el.style.foreign().map(|f| Foreign { name: f.get(), rect: h.rect(), clip: h.rect().intersect(h.clip), r: h.el.radius() });
-        self.shown.laid.hits.iter().filter_map(of).collect()
+        self.frame.peek().hits().iter().filter_map(of).collect()
     }
     pub fn root(&self) -> &Rc<El> { &self.root }
     pub fn focused(&self) -> Option<&Rc<El>> { self.focus.as_ref() }
@@ -216,7 +218,7 @@ impl Stage {
         let (again, shown) = (laid.first(), &self.shown);
         let damage = paint::damage(&shown.cmds, &again.cmds, Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h));
         if !damage.is_empty() { return Err(alloc::format!("nothing changed, yet this would be drawn again: {damage:?}")) }
-        let hits = |l: &paint::Laid| l.hits.iter().filter(|h| h.rect().intersect(h.clip).area() > 0.0).map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
+        let hits = |l: &paint::Laid| l.hits().iter().filter(|h| h.rect().intersect(h.clip).area() > 0.0).map(|h| (h.el.id, h.rect(), h.clip)).collect::<Vec<_>>();
         let (now, then) = (hits(&laid), hits(&shown.laid));
         // What only moved is rounded once more.
         let near = |a: Rect, b: Rect| [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.01);
@@ -231,14 +233,14 @@ impl Stage {
         if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.shown.laid, &self.frame.peek()) { return }
         // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
         for _ in 0..4 {
-            let frame = self.frame.peek();
+            let scrollers: Vec<Rc<El>> = self.frame.peek().hits().iter().filter(|h| h.el.scroll.is_some()).map(|h| h.el.clone()).collect();
             let mut again = false;
-            for h in frame.hits.iter().filter(|h| h.el.scroll.is_some() && !h.el.is_covered()) {
-                again |= scroll::tidy(&h.el);
-                if h.el.style.snapped().is_some() && let Some(f) = scroll::rest(&h.el, self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, &h.el))) { self.fling = Some(f) }
+            for e in scrollers.iter().filter(|e| !e.is_covered()) {
+                again |= scroll::tidy(e);
+                if e.style.snapped().is_some() && let Some(f) = scroll::rest(e, self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, e))) { self.fling = Some(f) }
             }
             again |= self.frame.is_stale();
-            for h in &frame.hits { if let Some(f) = h.el.style.on_near_end() && scroll::near_end(&h.el) { self.scope.run(|| f.call()); again = true } }
+            for e in &scrollers { if let Some(f) = e.style.on_near_end() && scroll::near_end(e) { self.scope.run(|| f.call()); again = true } }
             if !again { return }
             self.settle(false);
         }
@@ -393,10 +395,10 @@ impl Stage {
     /// The element under a point, then its ancestors.
     fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
         let frame = self.frame.peek();
-        let hit = frame.hits.iter().rev().find(|h| h.rect().contains(x, y) && h.clip.contains(x, y));
-        around(hit.map(|h| h.el.clone()))
+        let hit = frame.hits().iter().rev().find(|h| h.rect().contains(x, y) && h.clip.contains(x, y)).map(|h| h.el.clone());
+        around(hit)
     }
-    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits.iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect()) }
+    fn rect_of(&self, el: &Rc<El>) -> Option<Rect> { self.frame.peek().hits().iter().find(|h| Rc::ptr_eq(&h.el, el)).map(|h| h.rect()) }
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
@@ -658,7 +660,7 @@ impl Stage {
     fn lift_pad(&mut self) { if self.press.is_none() && let Some(f) = self.fling.as_mut().filter(|f| f.held) { f.release(self.now) } }
 
     /// What saving does, wherever the focus is.
-    pub(crate) fn saver(&self) -> Option<On> { self.frame.peek().hits.iter().rev().find_map(|h| h.el.style.on_save()) }
+    pub(crate) fn saver(&self) -> Option<On> { self.frame.peek().hits().iter().rev().find_map(|h| h.el.style.on_save()) }
 
     fn key(&mut self, key: &str, shift: bool, word: bool) {
         (self.blink_from, self.keyed) = (self.now, true);
@@ -694,7 +696,7 @@ impl Stage {
         let Some(f) = self.focus.clone() else {
             let page = self.window.peek().h as f64 * 0.9;
             let by = match key { "ArrowDown" => [0.0, 40.0], "ArrowUp" => [0.0, -40.0], "ArrowRight" => [40.0, 0.0], "ArrowLeft" => [-40.0, 0.0], "PageDown" | " " => [0.0, page], "PageUp" => [0.0, -page], _ => return };
-            let first = self.frame.peek().hits.iter().find(|h| h.el.scroll.is_some()).map(|h| h.el.clone());
+            let first = self.frame.peek().hits().iter().find(|h| h.el.scroll.is_some()).map(|h| h.el.clone());
             if let Some(e) = first { self.rolled = scroll::scroll_by(&e, by).filter(|e| e.style.snap().is_some()).map(|e| (e, self.now)) }
             return
         };

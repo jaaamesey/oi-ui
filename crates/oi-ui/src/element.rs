@@ -338,14 +338,15 @@ impl Child {
 }
 
 /// What's inside an element. Only branches and loops can change it.
-pub(crate) enum Content { Fixed(Kids), Live(Box<[Child]>) }
+#[derive(Clone)]
+pub(crate) enum Content { Fixed(Kids), Live(Rc<[Child]>) }
 
 pub struct El {
     pub kind: Kind,
     pub id: u32,
     pub style: Style,
     pub parent: Weak<El>,
-    pub(crate) content: OnceCell<Content>,
+    content: RefCell<Option<Content>>,
     /// Builds what's inside, the first time anyone asks. By then everything around it is in place, so
     /// it can ask for its room straight away.
     build: Cell<Option<Box<dyn FnOnce()>>>,
@@ -403,7 +404,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() { p.masked.set(true) }
     let el = Rc::new(El {
-        kind, id, style, parent, content: OnceCell::new(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), held: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
+        kind, id, style, parent, content: RefCell::default(), build: Cell::new(Some(kids)), index: Cell::new(0), scope, slots: Slots::default(), edit, scroll, cover: OnceCell::new(), broken: OnceCell::new(), slow, why: Cell::new(0), turn: Cell::new(0), held: Cell::new(0), settled: Cell::new(false), covers: covers || mask, layer, mask, masked: Cell::new(false), acts: RefCell::default(), met: Cell::new(false), quiet: Cell::new(false), away: Cell::new(false),
     });
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
@@ -413,13 +414,22 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
 }
 
 impl El {
-    pub(crate) fn content(self: &Rc<Self>) -> &Content {
+    pub(crate) fn content(self: &Rc<Self>) -> Content {
         if let Some(build) = self.build.take() {
             let kids = collect(Place { parent: Rc::downgrade(self), set: None }, || self.scope.run(build));
             let fixed = kids.iter().map(|c| match c { Child::El(e) => Some(e.clone()), _ => None }).collect::<Option<Vec<_>>>();
-            let _ = self.content.set(match fixed { Some(k) => Content::Fixed(Kids::new(k, Vec::new())), None => Content::Live(kids.into()) });
+            *self.content.borrow_mut() = Some(match fixed { Some(k) => Content::Fixed(Kids::new(k, Vec::new())), None => Content::Live(kids.into()) });
         }
-        self.content.get().expect("oi-ui: content read its own container while being built")
+        self.content.borrow().clone().expect("oi-ui: content read its own container while being built")
+    }
+    /// Lets go of all that's in it, now that it's gone. The last frame may still point at some of it, which would keep the rest.
+    pub(crate) fn empty(&self) {
+        self.build.take();
+        match self.content.replace(Some(Content::Fixed(Kids::new(Vec::new(), Vec::new())))) {
+            Some(Content::Fixed(k)) => k.0.iter().for_each(|e| e.empty()),
+            Some(Content::Live(c)) => c.iter().for_each(|c| if let Child::El(e) = c { e.empty() }),
+            None => {}
+        }
     }
 }
 
