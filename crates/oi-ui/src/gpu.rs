@@ -1329,11 +1329,8 @@ impl Gpu {
                             stroke: stroke.to_bits(),
                         },
                         || {
-                            // Icon paths are drawn in the usual 24-unit box.
-                            let k = px / 24.0;
-                            let p = Path::svg(path, k);
                             Some(Picture {
-                                mask: if *stroke > 0.0 { p.stroke(stroke * k) } else { p.fill() }?,
+                                mask: Path::icon(path, px, *stroke)?,
                                 colored: false,
                                 deep: 0.0,
                             })

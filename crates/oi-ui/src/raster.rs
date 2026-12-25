@@ -23,7 +23,16 @@ pub struct Path {
 /// How many pixels a shape can take, which is more than any screen has. It would take seconds, and memory to match.
 const LARGEST: usize = 4096 * 4096;
 
+/// How far across and down the grid goes that icons are drawn on, and that their strokes are measured in.
+const GRID: f32 = 24.0;
+
 impl Path {
+    /// An icon so many real pixels large. A `stroke` of 0 fills it.
+    pub fn icon(path: &str, size: f32, stroke: f32) -> Option<Mask> {
+        let k = size / GRID;
+        let p = Path::svg(path, k);
+        if stroke > 0.0 { p.stroke(stroke * k) } else { p.fill() }
+    }
     pub fn move_to(&mut self, p: Point) {
         (self.start, self.at) = (p, p)
     }

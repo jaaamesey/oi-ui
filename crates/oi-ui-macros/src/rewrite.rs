@@ -202,6 +202,23 @@ impl VisitMut for Rewriter {
             *e = parse_quote!(::core::clone::Clone::clone(&#p));
             return;
         }
+        // What comes out whole stays a whole number, for counting with.
+        if let Expr::Binary(b) = &*e
+            && let (
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(x), ..
+                }),
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(y), ..
+                }),
+            ) = (&*b.left, &*b.right)
+            && let (Ok(x), Ok(y)) = (x.base10_parse::<u64>(), y.base10_parse::<u64>())
+            && x.checked_rem(y).is_some_and(|r| r != 0)
+            && let Some(f) = fraction(e)
+        {
+            *e = f;
+            return;
+        }
         match e {
             Expr::Field(f) if name(&f.base).is_some_and(|n| self.scope.get(n) == Some(Kind::Space)) => {
                 self.reads = true;
@@ -782,6 +799,31 @@ pub fn expression(mut e: Expr, scope: &Scope) -> (Expr, Uses) {
             hooks: h.hooks,
         },
     )
+}
+
+/// `1 / 3` is a third. Rust would make it 0, which nobody writing that means.
+pub fn fraction(e: &Expr) -> Option<Expr> {
+    let Expr::Binary(syn::ExprBinary {
+        left,
+        op: syn::BinOp::Div(_),
+        right,
+        ..
+    }) = e
+    else {
+        return None;
+    };
+    let number = |e: &Expr| match e {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(i), ..
+        }) if i.suffix().is_empty() => i.base10_parse::<f64>().ok(),
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Float(f),
+            ..
+        }) if f.suffix().is_empty() => f.base10_parse::<f64>().ok(),
+        _ => None,
+    };
+    let (a, b) = (number(left)?, number(right)?);
+    (b != 0.0).then(|| parse_quote_spanned!(e.span()=> #a / #b))
 }
 
 /// An expression with nowhere ahead of it for hooks to go.

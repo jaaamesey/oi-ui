@@ -539,6 +539,16 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
         Some(TokenTree::Literal(l)) => {
+            // Not the end of the tag, as in `size=4/>`.
+            if t.punct("/")
+                && let Some(TokenTree::Literal(of)) = t.peek(1).cloned()
+            {
+                t.eat("/");
+                t.next();
+                let e = rewrite::fraction(&syn::parse_quote!(#l / #of))
+                    .ok_or_else(|| fail(l.span(), "expected a number"))?;
+                return Ok(is(quote!(::core::convert::Into::into(#minus #e))));
+            }
             if !t.eat("%") {
                 return Ok(is(quote!(::core::convert::Into::into(#minus #l))));
             }

@@ -81,7 +81,7 @@ ui! {
 
 If you define your own `Palette`, names resolve to its fields, so typos are compile errors.
 
-**Units** are a quarter of a rem. `50%`, `fill`, `fit` and `hairline` also work. A hairline is the thinnest line a screen can show. It takes no room, so it's for lines, not gaps, and around the outside of a box it's drawn just inside the edge.
+**Units** are a quarter of a rem. `border=1/8` is an eighth of one, and anywhere in `ui!` `1/3` is a third rather than Rust's 0. `50%`, `fill`, `fit` and `hairline` also work. A hairline is the thinnest line a screen can show. It takes no room, so it's for lines, not gaps, and around the outside of a box it's drawn just inside the edge.
 
 **Grids.** `<grid cols={(48, fill, fit)} gap=4>`, or `cols=3`, or `cols={at_least(60)}` for as many as fit. Children go in order, or where `col`, `row`, `colSpan` and `rowSpan` say.
 

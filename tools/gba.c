@@ -1,7 +1,7 @@
 // Runs a Game Boy ROM, of either kind, with no window: `gba ROM [SAVE] COMMAND..`. It's mGBA's own core, so apt has all it takes:
 //   apt install libmgba-dev && cc -O2 -o target/gba tools/gba.c -lmgba
 // Commands: `wait FRAMES`, `press BUTTONS` with some time after each (A B L R, S for start, s for select, < > ^ v),
-// `shot FILE.ppm`, `registers`, and `profile FILE`, which from there on writes
+// `down BUTTON` which holds it until `down ''`, `shot FILE.ppm`, `registers`, and `profile FILE`, which from there on writes
 // where the processor is every so often, and `profile -`, which stops that.
 #include <mgba/flags.h>
 #include <mgba/core/core.h>
@@ -69,6 +69,7 @@ int main(int n, char** a) {
             c->setKeys(c, 0);
             run(c, 60);
         }
+        else if (!strcmp(a[i], "down")) { const char* at = strchr("ABsS><^vRL", *a[++i]); c->setKeys(c, *a[i] && at ? 1 << (at - "ABsS><^vRL") : 0); }
         else if (!strcmp(a[i], "shot")) {
             FILE* f = fopen(a[++i], "wb");
             fprintf(f, "P6 %u %u 255\n", w, h);

@@ -435,6 +435,18 @@ impl Look {
     }
 }
 
+/// What takes the rows as they're drawn. Any function that puts one somewhere will do.
+pub trait Screen {
+    /// An area is about to be drawn, from the top down.
+    fn begin(&mut self, _y: usize, _w: usize, _h: usize) {}
+    fn row(&mut self, x: usize, y: usize, row: &[Pixel]);
+}
+impl<F: FnMut(usize, usize, &[Pixel])> Screen for F {
+    fn row(&mut self, x: usize, y: usize, row: &[Pixel]) {
+        self(x, y, row)
+    }
+}
+
 /// Lines thinner than a pixel still show: as the last one before what's after them, or the first of what they're in.
 fn thin(a: &mut Area, inside: Area) {
     if a.x == a.r {
@@ -498,7 +510,7 @@ impl Soft {
     }
 
     /// Draws what has changed, handing over each row of it: where it starts, and its pixels.
-    pub fn draw(&mut self, d: &Drawn, mut put: impl FnMut(usize, usize, &[Pixel])) {
+    pub fn draw(&mut self, d: &Drawn, mut to: impl Screen) {
         let scale = d.real_pixels_because("this draws the screen itself");
         let screen = Area {
             x: 0,
@@ -525,7 +537,7 @@ impl Soft {
             if area.empty() {
                 continue;
             }
-            self.rows(area, &mut put)
+            self.rows(area, &mut to)
         }
     }
 
@@ -582,7 +594,7 @@ impl Soft {
         }
     }
 
-    fn rows(&mut self, area: Area, put: &mut impl FnMut(usize, usize, &[Pixel])) {
+    fn rows(&mut self, area: Area, to: &mut impl Screen) {
         let all = [area.x, area.y, area.r, area.b].map(|v| v as i16);
         self.find(all);
         let (there, made, parts, loops) = (&self.there, &self.made, &mut self.parts, self.loops);
@@ -594,6 +606,7 @@ impl Soft {
                 &mut self.row[..wide]
             }
         };
+        to.begin(area.y as usize, wide, (area.b - area.y) as usize);
         // Until some row the same things are in the same places, and if none of them has a shape there, that's one row many times.
         let (mut until, mut still) = (area.y, false);
         for y in area.y..area.b {
@@ -675,7 +688,7 @@ impl Soft {
                     }
                 }
             }
-            put(area.x as usize, y as usize, row)
+            to.row(area.x as usize, y as usize, row)
         }
     }
 
@@ -899,24 +912,16 @@ impl Soft {
                     stroke,
                     color,
                 } => {
-                    // Icons are drawn on a grid of 24.
-                    let k = size * scale / 24.0;
+                    let size = size * scale;
                     let on = name(
                         2,
                         &[
                             path.as_bytes(),
-                            &k.to_bits().to_le_bytes(),
-                            &(stroke * scale).to_bits().to_le_bytes(),
+                            &size.to_bits().to_le_bytes(),
+                            &stroke.to_bits().to_le_bytes(),
                         ],
                     );
-                    let Some(stamp) = self.icon(on, || {
-                        let p = Path::svg(path, k);
-                        if *stroke > 0.0 {
-                            p.stroke(stroke * scale)
-                        } else {
-                            p.fill()
-                        }
-                    }) else {
+                    let Some(stamp) = self.icon(on, || Path::icon(path, size, *stroke)) else {
                         continue;
                     };
                     let (x, y) = (snap(cx + x) + stamp.left as i32, snap(cy + y) + stamp.top as i32);

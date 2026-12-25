@@ -566,6 +566,10 @@ impl Cursor<'_> {
                 return self.error("expected a value; wrap expressions in `{}`");
             }
             self.next();
+            if self.signs("/") && matches!(self.peek(1), Some(TokenTree::Literal(_))) {
+                self.next();
+                self.next();
+            }
             self.eat("%");
             return Ok(Value::Plain(self.source[start..self.read].into()));
         };

@@ -134,3 +134,22 @@ fn a_for_takes_its_items_apart() {
     assert_eq!(texts(&mut h), ["b 6 6", "b6", "b7", "a 1 1", "a1", "a2"]);
     assert_eq!(h.get("a 1 1").id, row, "rows are kept by the key");
 }
+
+ui! {
+    Fractions(n: i32) =
+        <v w=1/2 h=3/4 pad={1 / 8} gap={8 / 2}>
+            <v w={1 / 3} h=1/4 />
+            <text>"{n / 2}"</>
+        </>
+}
+#[test]
+fn a_fraction_is_what_it_says() {
+    let h = oi_ui::headless::Harness::new(Window::default(), |_| {
+        oi_ui::element::component(Fractions::props().n(7))
+    });
+    let see = oi_ui::debug::tree(&h.stage);
+    assert!(
+        see.contains("0.5x0.75") && see.contains("0.33x0.25") && see.contains("\"3\""),
+        "{see}"
+    )
+}
