@@ -1316,13 +1316,13 @@ impl Late {
 /// What a walk has found so far, in paint order.
 #[derive(Default)]
 pub(crate) struct Draft {
-    pub cmds: Vec<Cmd>,
-    pub hits: Vec<Hit>,
+    pub cmds: Vec<Rc<Cmd>>,
+    pub hits: Vec<Rc<Hit>>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
     /// What takes part in transitions, and what's on its way over the rest of what it's in.
     pub marks: Vec<Rc<Mark>>,
-    pub over: Vec<Cmd>,
+    pub over: Vec<Rc<Cmd>>,
     /// What can look different without anything else being any different, and which command it is.
     late: Vec<Late>,
     rides: Vec<Rc<Ride>>,
@@ -1345,7 +1345,7 @@ impl Draft {
 /// without another walk over all there is.
 pub struct Laid {
     /** Empty once it's being worked out again. */
-    hits: RefCell<Vec<Hit>>,
+    hits: RefCell<Vec<Rc<Hit>>>,
     late: RefCell<Vec<Late>>,
     rides: RefCell<Vec<Rc<Ride>>>,
     #[cfg_attr(
@@ -1356,14 +1356,15 @@ pub struct Laid {
     pub layers: Vec<Rc<El>>,
     pub(crate) marks: Vec<Rc<Mark>>,
     /// These go to the first frame that shows it, and how many there were.
-    cmds: RefCell<Vec<Cmd>>,
+    cmds: RefCell<Vec<Rc<Cmd>>>,
     many: usize,
 }
 /// What's on screen.
 #[derive(Clone)]
 pub struct Frame {
-    /** Where the walk found each, which isn't where it is in something that has scrolled since: see `cmds`. */
-    found: Vec<Cmd>,
+    /** Where the walk found each, which isn't where it is in something that has scrolled since: see `cmds`. Frames have those
+    in common that are the same in each. */
+    found: Vec<Rc<Cmd>>,
     rides: Vec<Ridden>,
     /** What those that can look different were last given. */
     late: Option<Rc<Vec<Look>>>,
@@ -1388,7 +1389,7 @@ impl Laid {
         })
     }
     /// What can be pressed and where, lowest first. A frame that's no longer the one on screen has let go of it.
-    pub fn hits(&self) -> Ref<'_, Vec<Hit>> {
+    pub fn hits(&self) -> Ref<'_, Vec<Rc<Hit>>> {
         self.hits.borrow()
     }
     /// Lets go of what was where, and makes room for the next one, which will have much the same. The two are still to be compared,
@@ -1489,7 +1490,7 @@ impl Frame {
         (0..self.found.len()).map(move |i| self.placed(i, whole))
     }
     /// All there is to draw, each where it was found. That's where it is, but for what's in something that has `scrolled`.
-    pub fn found(&self) -> &[Cmd] {
+    pub fn found(&self) -> &[Rc<Cmd>] {
         &self.found
     }
     /// What scrolls in there, in the order it's drawn in.
@@ -1715,10 +1716,10 @@ impl Frame {
             y,
             bounds,
             whole,
-            ..c.clone()
+            ..Cmd::clone(c)
         };
         let was = self.at(i).into_owned();
-        Rc::make_mut(self).found[i] = new;
+        Rc::make_mut(self).found[i] = Rc::new(new);
         let new = self.at(i);
         was.changed(&new, false, dirty);
         dirty.extend(
@@ -1991,7 +1992,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         r: 0.0,
         smooth: 0.0,
     };
-    let edge = |w: &Walk, id, layer, all: Rect| Cmd {
+    let edge = |w: &Walk, id, layer, all: Rect| Rc::new(Cmd {
         id,
         items: nothing(),
         x: all.x,
@@ -2001,7 +2002,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         bounds: all,
         layer: Some(boxed::Box::new(layer)),
         whole: (reach > 0.0).then_some(all),
-    };
+    });
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
@@ -2018,7 +2019,7 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         rect,
         kids,
     );
-    let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else {
+    let Some(all) = w.out.cmds[from + 1..].iter().map(|c| c.reach()).reduce(Rect::union) else {
         w.out.cmds.truncate(from);
         return;
     };
@@ -2087,26 +2088,26 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
         let at = el.offset();
         if !w.inert && el.style.on_click().is_some() {
             for r in el.pieces() {
-                w.out.hits.push(Hit {
+                w.out.hits.push(Rc::new(Hit {
                     el: el.clone(),
                     rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32),
                     clip: w.clip.rect,
                     ride: w.ride.cloned(),
                     loose: false,
-                })
+                }))
             }
         }
         return;
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert {
-        w.out.hits.push(Hit {
+        w.out.hits.push(Rc::new(Hit {
             el: el.clone(),
             rect,
             clip: w.clip.rect,
             ride: w.ride.cloned(),
             loose,
-        })
+        }))
     }
 }
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
@@ -2228,7 +2229,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         let items = untrack(|| r.step()).bars;
         let (bounds, _) =
             extent(&items, rect.x, rect.y, 0.0, w.clip.rect).unwrap_or((Rect::new(rect.x, rect.y, 0.0, 0.0), None));
-        w.out.cmds.push(Cmd {
+        w.out.cmds.push(Rc::new(Cmd {
             id: el.id | BARS,
             items,
             x: rect.x,
@@ -2238,7 +2239,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             bounds,
             layer: None,
             whole: None,
-        });
+        }));
         return;
     }
     let bars = scroll::bars(el, (dx, dy));
@@ -2446,12 +2447,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     let Some((bounds, whole)) = found.filter(|f| f.0.meets(w.seen)) else {
         return;
     };
-    // A few more than there were, rather than twice as many.
-    if w.out.cmds.len() == w.out.cmds.capacity() {
-        let more = w.out.cmds.len() / 8 + 8;
-        w.out.cmds.reserve_exact(more)
-    }
-    w.out.cmds.push(Cmd {
+    w.out.cmds.push(Rc::new(Cmd {
         id,
         items,
         x,
@@ -2461,7 +2457,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
         bounds,
         layer: None,
         whole,
-    })
+    }))
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {

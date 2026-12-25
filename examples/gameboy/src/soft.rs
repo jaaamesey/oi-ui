@@ -801,7 +801,7 @@ impl Soft {
             let c = &*if on.is_some() {
                 frame.cmd_by(i, whole(scale))
             } else {
-                Cow::Borrowed(c)
+                Cow::Borrowed(&**c)
             };
             let on = open.last().copied().unwrap_or(Some((0.0, 0.0, 1.0, everywhere)));
             match c.layer.as_deref().copied() {

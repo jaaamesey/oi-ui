@@ -339,7 +339,7 @@ impl Stage {
     }
     /// Everything foreign, where it is now.
     pub fn foreign(&self) -> Vec<Foreign> {
-        let of = |h: &paint::Hit| {
+        let of = |h: &Rc<paint::Hit>| {
             h.el.style.foreign().map(|f| Foreign {
                 name: f.get(),
                 rect: h.rect(),

@@ -471,7 +471,7 @@ fn between(a: Rect, b: Rect, t: f32, path: &Option<Path>) -> Rect {
 /// What something last drew.
 #[derive(Clone)]
 pub(crate) struct Picture {
-    cmds: Rc<[Cmd]>,
+    cmds: Rc<[Rc<Cmd>]>,
     /** What it was all cut down to by what it was in. */
     clip: Clip,
     rect: Rect,
@@ -708,10 +708,10 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             .map(|(_, c)| {
                 let id = tags.ids.get();
                 tags.ids.set((id + 1) % (1 << 22));
-                Cmd {
+                Rc::new(Cmd {
                     id: SPARE | id,
                     ..c.into_owned()
-                }
+                })
             })
             .collect();
         Picture {
@@ -880,7 +880,7 @@ fn posed(id: u32, mut w: Walk, rect: Rect, pose: &Pose, draw: impl FnOnce(Walk))
                     deep -= 1
                 }
                 if deep == 0 {
-                    c.opacity *= opacity * whole
+                    Rc::make_mut(c).opacity *= opacity * whole
                 }
                 if c.layer.as_deref() == Some(&Layer::Open) {
                     deep += 1
@@ -919,8 +919,8 @@ pub(crate) const STILL: Form = Form {
     far: [0.0; 2],
     adds: false,
 };
-fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Cmd {
-    Cmd {
+fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) -> Rc<Cmd> {
+    Rc::new(Cmd {
         id,
         items: nothing(),
         x: all.x,
@@ -930,7 +930,7 @@ fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) ->
         bounds: all,
         layer: Some(alloc::boxed::Box::new(layer)),
         whole: Some(whole),
-    }
+    })
 }
 
 fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl FnOnce(Walk)) {
@@ -954,7 +954,7 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
     });
     // Pressed where it's drawn, as well as boxes can say.
     for h in &mut w.out.hits[hits..] {
-        h.put(|r| form.bounds(r), w.clip.rect)
+        Rc::make_mut(h).put(|r| form.bounds(r), w.clip.rect)
     }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
     let k = form.m[0];
@@ -976,7 +976,7 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
             &w,
             c.opacity * opacity,
         );
-        let edge = core::mem::replace(&mut w.out.cmds[from], glass);
+        let edge = core::mem::replace(&mut w.out.cmds[from], Rc::new(glass));
         w.out.cmds[from + 1] = edge;
         if from + 2 == w.out.cmds.len() {
             w.out.cmds.truncate(from + 1);
@@ -988,7 +988,7 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
 }
 /// Ends what was opened as the command at `from`, now that it's clear how large that is.
 fn close(id: u32, w: Walk, from: usize, form: Form, opacity: f32, blur: f32) {
-    let Some(all) = w.out.cmds[from + 1..].iter().map(Cmd::reach).reduce(Rect::union) else {
+    let Some(all) = w.out.cmds[from + 1..].iter().map(|c| c.reach()).reduce(Rect::union) else {
         w.out.cmds.truncate(from);
         return;
     };
@@ -1027,10 +1027,10 @@ pub(crate) fn walked(only_to_check: bool) {
     }
 }
 /// Draws a picture again, moved.
-fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
+fn again(p: &[Rc<Cmd>], was: Clip, (dx, dy): (f32, f32), w: Walk) {
     let mut deep = 0;
     for c in p {
-        let mut c = c.clone();
+        let mut c = Cmd::clone(c);
         if matches!(
             c.layer.as_deref(),
             Some(Layer::Close(_) | Layer::Pose(..) | Layer::Mask(_))
@@ -1069,7 +1069,7 @@ fn again(p: &[Cmd], was: Clip, (dx, dy): (f32, f32), w: Walk) {
         }
         // Everything between its two ends stays, or they'd no longer match.
         if deep > 0 || c.layer.is_some() || c.bounds.area() > 0.0 {
-            w.out.cmds.push(c)
+            w.out.cmds.push(Rc::new(c))
         }
     }
 }
@@ -1083,7 +1083,7 @@ fn mix(id: u32, w: Walk, t: f32, old: impl FnOnce(Walk), new: impl FnOnce(Walk))
     })
 }
 /// Whether two pictures are of the same things in the same places.
-fn alike(a: &[Cmd], b: &[Cmd], (dx, dy): (f32, f32)) -> bool {
+fn alike(a: &[Rc<Cmd>], b: &[Rc<Cmd>], (dx, dy): (f32, f32)) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| {
             Rc::ptr_eq(&a.items, &b.items)
@@ -1096,7 +1096,7 @@ fn alike(a: &[Cmd], b: &[Cmd], (dx, dy): (f32, f32)) -> bool {
 }
 
 /// Splits what an element drew into its own box, which can be any size, and the rest.
-fn split(p: &Picture) -> (Option<&Cmd>, &[Cmd]) {
+fn split(p: &Picture) -> (Option<&Cmd>, &[Rc<Cmd>]) {
     let own = p.cmds.first().filter(|c| {
         !p.text
             && c.layer.is_none()
@@ -1104,7 +1104,7 @@ fn split(p: &Picture) -> (Option<&Cmd>, &[Cmd]) {
             && (c.y - p.rect.y).abs() < 0.0025
             && c.items.iter().all(Item::spans)
     });
-    (own, &p.cmds[own.is_some() as usize..])
+    (own.map(|c| &**c), &p.cmds[own.is_some() as usize..])
 }
 
 /// How wide a text comes out, whatever room it has.
@@ -1145,7 +1145,7 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
     } else {
         *w.clip
     };
-    let rest = |w: Walk, id: u32, p: &Picture, cmds: &[Cmd]| {
+    let rest = |w: Walk, id: u32, p: &Picture, cmds: &[Rc<Cmd>]| {
         if cmds.is_empty() {
             return;
         }
@@ -1193,17 +1193,17 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
             )
         }
     };
-    let whole = |w: Walk, id: u32, p: &Picture, c: Option<&Cmd>, cmds: &[Cmd]| {
+    let whole = |w: Walk, id: u32, p: &Picture, c: Option<&Cmd>, cmds: &[Rc<Cmd>]| {
         if let Some(c) = c {
             let c = boxed(c.id, own(p, c), at, &w, c.opacity);
-            w.out.cmds.push(c)
+            w.out.cmds.push(Rc::new(c))
         }
         rest(w, id, p, cmds)
     };
     let same = alike(a_rest, b_rest, (to.rect.x - from.rect.x, to.rect.y - from.rect.y)) && from.rect.w == to.rect.w;
     if let Some((items, opacity)) = body {
         let c = boxed(id, items, at, &w, opacity);
-        w.out.cmds.push(c)
+        w.out.cmds.push(Rc::new(c))
     } else if a.is_some() || b.is_some() {
         return mix(
             id,
@@ -1436,7 +1436,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
                 all(w.also());
                 let new = core::mem::replace(&mut w.out.cmds, before);
                 let same = alike(&old.cmds, &new, by);
-                let put = |out: &mut Draft, mut new: Vec<Cmd>| {
+                let put = |out: &mut Draft, mut new: Vec<Rc<Cmd>>| {
                     let n = out.cmds.len();
                     out.cmds.append(&mut new);
                     for m in &mut out.marks[marked..] {
@@ -1510,7 +1510,7 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
 }
 
 /// Draws what goes over the rest of what it's in. `marked` is how many marks there were before that.
-pub(crate) fn put_over(out: &mut Draft, mut own: Vec<Cmd>, marked: usize) {
+pub(crate) fn put_over(out: &mut Draft, mut own: Vec<Rc<Cmd>>, marked: usize) {
     if own.is_empty() {
         return;
     }
