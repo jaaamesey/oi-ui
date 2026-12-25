@@ -1075,7 +1075,7 @@ impl Cmd {
     }
     /// What has to be drawn again now that this is `new`.
     fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Dirty) {
-        if self.same(new) {
+        if dirty.is_all() || self.same(new) {
             return;
         }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
@@ -1274,7 +1274,7 @@ impl Frame {
             dirty.extend(c.whole.into_iter().chain(whole).filter(|_| c.whole != whole));
             *c = new
         }
-        dirty.with(|| self.cmds.iter().filter_map(|c| c.whole), screen)
+        dirty.with(|| self.cmds.iter().filter_map(|c| c.whole))
     }
 }
 
@@ -1792,24 +1792,28 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
         let now: alloc::collections::BTreeSet<u32> = new.iter().map(|c| c.id).collect();
         dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
     }
-    dirty.with(whole, screen)
+    dirty.with(whole)
 }
 /// What has to be drawn again: a few regions. What's found is joined to them as it comes, so there's never a list of all of it.
 struct Dirty {
     all: Vec<Rect>,
-    /** What another region costs, however small it is. */
-    each: f32,
+    screen: Rect,
 }
 impl Dirty {
     const MOST: usize = 8;
     fn new(screen: Rect) -> Self {
         Dirty {
             all: Vec::new(),
-            each: screen.area() / 256.0,
+            screen,
         }
     }
+    /// Whether one of them is nearly the whole screen. They only ever grow, so nothing else that's found makes a difference.
+    fn is_all(&self) -> bool {
+        self.all.iter().any(|r| r.area() > self.screen.area() * 0.9)
+    }
     fn add(&mut self, mut d: Rect) {
-        let (all, each) = (&mut self.all, self.each);
+        // What another region costs, however small it is.
+        let (all, each) = (&mut self.all, self.screen.area() / 256.0);
         let more = |a: Rect, b: Rect| a.union(b).area() - a.area() - b.area();
         loop {
             // Joins what overlaps, and what takes about as long together.
@@ -1832,7 +1836,8 @@ impl Dirty {
         }
     }
     /// Along with all of whatever can't be drawn in part, if any of that has to be. If it's nearly everything, it's everything.
-    fn with<I: Iterator<Item = Rect>>(mut self, whole: impl Fn() -> I, screen: Rect) -> Vec<Rect> {
+    fn with<I: Iterator<Item = Rect>>(mut self, whole: impl Fn() -> I) -> Vec<Rect> {
+        let screen = self.screen;
         while let Some(w) = whole().map(|w| w.intersect(screen)).find(|w| {
             self.all
                 .iter()
