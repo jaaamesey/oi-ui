@@ -12,11 +12,17 @@ use crate::{
     theme::{Color, Gradient, Paint, Palette},
     window::{Live, Window},
 };
-use alloc::{boxed, collections::BTreeMap, rc::Rc, vec::Vec};
+use alloc::{
+    boxed,
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+    vec::Vec,
+};
 use core::{
     cell::{Ref, RefCell},
     ops::Range,
 };
+use smallvec::SmallVec;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect {
@@ -907,6 +913,7 @@ pub struct Clip {
 impl Clip {
     /// Cut down to an element. One without round corners leaves those there are as they were.
     pub(crate) fn within(self, el: &Rc<El>, rect: Rect) -> Self {
+        let rect = rect.on_grid();
         let (r, cut) = (el.round(rect.w, rect.h), self.rect.intersect(rect));
         if r == 0.0 {
             Clip { rect: cut, ..self }
@@ -1249,6 +1256,58 @@ impl Laid {
     }
 }
 impl Frame {
+    /// What in here isn't exactly what's in another, but for what doesn't show.
+    #[cfg(all(feature = "headless", debug_assertions))]
+    pub(crate) fn differs(&self, o: &Frame) -> Option<alloc::string::String> {
+        use alloc::format;
+        fn first<T: PartialEq + core::fmt::Debug>(what: &str, a: Vec<T>, b: Vec<T>) -> Option<alloc::string::String> {
+            let i = (0..a.len().max(b.len())).find(|i| a.get(*i) != b.get(*i))?;
+            Some(format!("another {what} at {i}: {:?} was {:?}", b.get(i), a.get(i)))
+        }
+        let shows = |c: &&Cmd| c.bounds.area() > 0.0 || c.layer.is_some();
+        let cmds = |f: &Frame| {
+            f.cmds
+                .iter()
+                .filter(shows)
+                .map(|c| (c.id, c.x, c.y, c.bounds, c.opacity, c.whole))
+                .collect()
+        };
+        let hits = |f: &Frame| {
+            f.laid
+                .hits()
+                .iter()
+                .filter(|h| h.rect().intersect(h.clip).area() > 0.0)
+                .map(|h| (h.el.id, h.rect, h.clip, h.loose))
+                .collect()
+        };
+        let late = |f: &Frame| {
+            let late = f.laid.late.borrow();
+            late.iter()
+                .filter(|l| shows(&&f.cmds[l.cmd]))
+                .map(|l| (f.cmds[l.cmd].id, l.el.id, l.from))
+                .collect::<Vec<_>>()
+        };
+        let marks = |f: &Frame| f.laid.marks.iter().map(|m| m.told()).collect();
+        let cut = || {
+            let (a, b) = (self.cmds.iter().filter(shows), o.cmds.iter().filter(shows));
+            a.zip(b).find(|(a, b)| !a.same(b)).map(|(a, b)| {
+                format!(
+                    "other looks for {}, cut to {:?} rather than {:?}",
+                    a.id, b.clip.rect, a.clip.rect
+                )
+            })
+        };
+        first("command", cmds(self), cmds(o))
+            .or_else(cut)
+            .or_else(|| first("place to press", hits(self), hits(o)))
+            .or_else(|| {
+                // What was on its way somewhere isn't among them until something else changes: the walk itself hangs on its looks.
+                let (own, mut all) = (late(self), late(o).into_iter());
+                let odd = own.into_iter().find(|l| !all.any(|a| a == *l))?;
+                Some(format!("nothing that can look different like {odd:?}"))
+            })
+            .or_else(|| first("mark", marks(self), marks(o)))
+    }
     /// Gives what looks different now its new look, and says what to draw again.
     pub(crate) fn restyle(self: &mut Rc<Self>, looks: &[Look], screen: Rect) -> Vec<Rect> {
         let mut dirty = Dirty::new(screen);
@@ -1256,7 +1315,7 @@ impl Frame {
             let c = &self.cmds[l.cmd];
             let (x, y) = l
                 .from
-                .map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
+                .map_or((c.x, c.y), |at| (grid(at.0 + by.0) as f32, grid(at.1 + by.1) as f32));
             if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) {
                 continue;
             }
@@ -1278,6 +1337,20 @@ impl Frame {
     }
 }
 
+/// Every element's corner goes on a grid of 256ths of a pixel, where sums are exact. So something that has moved is where it was and
+/// that, to the last bit, and it makes no difference whether it's gone through again or only offset.
+fn grid(v: f64) -> f64 {
+    // Numbers this size have eight binary places. What's halfway goes up, wherever it is.
+    const BIG: f64 = (3u64 << 43) as f64;
+    v + 1e-7 + BIG - BIG
+}
+impl Rect {
+    fn on_grid(self) -> Self {
+        let g = |v: f32| grid(v as f64) as f32;
+        Rect::new(g(self.x), g(self.y), g(self.w), g(self.h))
+    }
+}
+
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
 const SLACK: f64 = 64.0;
 
@@ -1295,6 +1368,8 @@ pub(crate) struct Walk<'a> {
     pub field: &'a Field,
     pub drift: (f64, f64),
     pub quiet: bool,
+    /** Whether it's in something that scrolls. */
+    pub scrolls: bool,
     /// Whether what this draws only matters to itself. Around anything drawn apart, how large that is follows from what's in it.
     pub late: bool,
     /// Those found so far, and where each goes.
@@ -1317,7 +1392,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
     Window::signal().it();
     crate::animate::clocks().turns.it();
     let mut layers = Vec::new();
-    let rect = Rect::new(0.0, 0.0, Live::w(), Live::h());
+    let rect = Rect::new(0.0, 0.0, Live::w(), Live::h()).on_grid();
     let clip = Clip {
         rect,
         shape: rect,
@@ -1341,6 +1416,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
             field: &field,
             drift: (0.0, 0.0),
             quiet: false,
+            scrolls: false,
             late: true,
             layers: &mut layers,
             out: &mut out,
@@ -1364,6 +1440,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
                 field: &field,
                 drift: (0.0, 0.0),
                 quiet: false,
+                scrolls: false,
                 late: true,
                 layers: &mut layers,
                 out: &mut out,
@@ -1383,6 +1460,7 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
         field: &field,
         drift: (0.0, 0.0),
         quiet: false,
+        scrolls: false,
         late: true,
         layers: &mut layers,
         out: &mut out,
@@ -1409,11 +1487,26 @@ fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) {
     crate::deep(|| visiting(el, w, size))
 }
 fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
+    (w.x, w.y) = (grid(w.x), grid(w.y));
+    // Scrolling moves all of these, and what's in them stays as it was. One that's larger than the view is gone through instead,
+    // as most of it doesn't show.
+    if w.scrolls
+        && w.late
+        && w.opacity == 1.0
+        && size.0 <= w.clip.rect.w
+        && size.1 <= w.clip.rect.h
+        && matches!(el.kind, Kind::V | Kind::H | Kind::Grid)
+        && !el.children().0.is_empty()
+        && !w.out.all
+        && let Some(parts) = &*el.parts()
+    {
+        return parts.put(w);
+    }
     let s = &el.style;
     let loose = w.late && el.is_loose();
     if !loose {
         let (dx, dy) = el.moved();
-        (w.x, w.y) = (w.x + dx, w.y + dy)
+        (w.x, w.y) = (grid(w.x + dx), grid(w.y + dy))
     }
     w.opacity *= val(s.opacity(), Num(1.0)).0;
     if w.opacity <= 0.0 {
@@ -1527,7 +1620,7 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
         let (cmd, from) = (w.out.cmds.len(), loose.then_some((w.x, w.y)));
         let put = |w: &mut Walk| {
             let (dx, dy) = if loose { el.moved() } else { (0.0, 0.0) };
-            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, el.painted())
+            push(w, (grid(w.x + dx) as f32, grid(w.y + dy) as f32), el.id, el.painted())
         };
         if w.late {
             untrack(|| put(w))
@@ -1627,6 +1720,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             x: w.x + x - dx,
             y: w.y + y - dy,
             clip: &clip,
+            scrolls: w.scrolls || el.scroll.is_some(),
             ..w.also()
         };
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
@@ -1660,10 +1754,129 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
 }
 
+/// What there is to see and press in an element, in paint order, from its own corner. That's all a walk would find in there, wherever
+/// it's scrolled to, and as it's part of the graph it's found again once anything it depends on has changed.
+#[derive(Default, PartialEq)]
+pub(crate) struct Parts {
+    all: Vec<Part>,
+    /** What cuts them off besides what's around the element. */
+    clips: Vec<Clip>,
+}
+struct Part {
+    /** Its own element is among them, which couldn't go if this kept it. */
+    el: Weak<El>,
+    rect: Rect,
+    /** Which clip, or 0 for none. */
+    clip: u16,
+    inert: bool,
+    opacity: f32,
+}
+impl PartialEq for Part {
+    fn eq(&self, o: &Self) -> bool {
+        Weak::ptr_eq(&self.el, &o.el)
+            && (self.rect, self.clip, self.inert, self.opacity) == (o.rect, o.clip, o.inert, o.opacity)
+    }
+}
+impl Parts {
+    /// Goes through an element as `visiting` does. False if there's more to it than that.
+    fn find(
+        &mut self,
+        found: &mut SmallVec<[Part; 16]>,
+        el: &Rc<El>,
+        (mut x, mut y): (f64, f64),
+        mut clip: u16,
+        mut inert: bool,
+        mut opacity: f32,
+    ) -> bool {
+        if !el.is_plain() {
+            return false;
+        }
+        let s = &el.style;
+        (x, y) = (grid(x), grid(y));
+        if !el.is_loose() {
+            let (dx, dy) = el.moved();
+            (x, y) = (grid(x + dx), grid(y + dy))
+        }
+        opacity *= val(s.opacity(), Num(1.0)).0;
+        if opacity <= 0.0 {
+            return true;
+        }
+        el.quiet.take();
+        inert |= val(s.inert(), false);
+        let rect = Rect::new(x as f32, y as f32, el.w(), el.h());
+        found.push(Part {
+            el: Rc::downgrade(el),
+            rect,
+            clip,
+            inert,
+            opacity,
+        });
+        let kids = el.children().0;
+        if kids.is_empty() {
+            return true;
+        }
+        if val(s.clip(), false) {
+            self.clips.push(self.clip(clip).within(el, rect));
+            clip = self.clips.len() as u16
+        }
+        let placed = el.positions();
+        kids.iter()
+            .zip(&placed.at)
+            .all(|(k, at)| crate::deep(|| self.find(found, k, (x + at.0, y + at.1), clip, inert, opacity)))
+    }
+    fn clip(&self, i: u16) -> Clip {
+        const ALL: Rect = Rect::new(-65536.0, -65536.0, 131072.0, 131072.0);
+        i.checked_sub(1).map_or(
+            Clip {
+                rect: ALL,
+                shape: ALL,
+                r: 0.0,
+                smooth: 0.0,
+            },
+            |i| self.clips[i as usize],
+        )
+    }
+    /// Draws them where a walk is.
+    fn put(&self, mut w: Walk) {
+        let (x, y) = (w.x as f32, w.y as f32);
+        for p in &self.all {
+            let Some(el) = p.el.upgrade() else { continue };
+            let mut clip = *w.clip;
+            if p.clip > 0 {
+                let own = self.clip(p.clip);
+                clip.rect = clip.rect.intersect(own.rect.at(x, y));
+                if own.r > 0.0 {
+                    (clip.shape, clip.r, clip.smooth) = (own.shape.at(x, y), own.r, own.smooth)
+                }
+            }
+            alone(
+                &el,
+                &mut Walk {
+                    clip: &clip,
+                    inert: w.inert || p.inert,
+                    opacity: p.opacity,
+                    x: w.x + p.rect.x as f64,
+                    y: w.y + p.rect.y as f64,
+                    ..w.also()
+                },
+                p.rect.at(x, y),
+            )
+        }
+    }
+}
+
 impl El {
-    /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
-    /// through than that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it.
-    pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+    pub(crate) fn compute_parts(self: &Rc<Self>) -> Option<Parts> {
+        let (mut found, mut parts) = (SmallVec::new(), Parts::default());
+        parts.find(&mut found, self, (0.0, 0.0), 0, false, 1.0).then(|| {
+            parts.all = found.into_vec();
+            parts.all.shrink_to_fit();
+            parts
+        })
+    }
+    /// Whether all there is to it is what it draws, where it's pressed and what's in it. More hangs on something being gone through
+    /// if it scrolls, is on its way somewhere, takes several frames, or is a layer.
+    fn is_plain(self: &Rc<Self>) -> bool {
         // What's going on with elements isn't a signal. This is what says that something began.
         crate::animate::clocks().turns.it();
         let s = &self.style;
@@ -1680,9 +1893,15 @@ impl El {
             || s.on_save().is_some()
             || s.on_near_end().is_some()
             || s.snapped().is_some();
-        if more || self.is_covered() {
+        !more && !self.is_covered()
+    }
+    /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
+    /// through than that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it.
+    pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+        if !self.is_plain() {
             return None;
         }
+        let s = &self.style;
         let rect = Rect::new(0.0, 0.0, self.w(), self.h());
         let own = if self.draws() {
             self.painted().iter().map(Item::bounds).fold(rect, Rect::union)

@@ -533,6 +533,18 @@ pub(crate) struct Mark {
     is: Option<Is>,
 }
 impl Mark {
+    /// What it says of where things are.
+    #[cfg(all(feature = "headless", debug_assertions))]
+    pub(crate) fn told(&self) -> (u32, u32, Range<usize>, Rect, Rect, bool) {
+        (
+            self.el.id,
+            self.field,
+            self.at.clone(),
+            self.clip.rect,
+            self.rect,
+            self.over,
+        )
+    }
     fn is_in(&self, o: &Mark) -> bool {
         o.at.start <= self.at.start && self.at.end <= o.at.end
     }

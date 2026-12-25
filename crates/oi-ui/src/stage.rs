@@ -504,27 +504,9 @@ impl Stage {
                 "nothing changed, yet this would be drawn again: {damage:?}"
             ));
         }
-        let hits = |l: &paint::Laid| {
-            l.hits()
-                .iter()
-                .filter(|h| h.rect().intersect(h.clip).area() > 0.0)
-                .map(|h| (h.el.id, h.rect(), h.clip))
-                .collect::<Vec<_>>()
-        };
-        let (now, then) = (hits(&laid), hits(&shown.laid));
-        // What only moved is rounded once more.
-        let near = |a: Rect, b: Rect| {
-            [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
-                .iter()
-                .all(|(a, b)| (a - b).abs() < 0.01)
-        };
-        let other = now
-            .iter()
-            .zip(&then)
-            .find(|(a, b)| a.0 != b.0 || !near(a.1, b.1) || !near(a.2, b.2));
-        if now.len() != then.len() || other.is_some() {
+        if let Some(what) = shown.differs(&again) {
             return Err(alloc::format!(
-                "nothing changed, yet something is pressed elsewhere: {other:?}"
+                "nothing changed, yet going through it all again gives {what}"
             ));
         }
         if laid

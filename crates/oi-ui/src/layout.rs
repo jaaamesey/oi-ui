@@ -206,6 +206,8 @@ impl El {
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
     property!(/// How far everything in it reaches, only asked of what may be out of view.
         pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+    property!(/// All that a walk finds in it, from its own corner. A container has no text to shape, so it uses that place.
+        pub(crate) parts -> Rc<Option<crate::paint::Parts>> = shaped compute_parts);
 
     /// The text on one line.
     pub(crate) fn shaped(self: &Rc<Self>) -> Rc<Shaped> {
