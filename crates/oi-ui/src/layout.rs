@@ -25,7 +25,8 @@ use crate::{
     element::*,
     grid::{Arrange, Ask, Cell as Tile, Grid, Kid, Room, Tracks},
     image::{self, Fit},
-    paint::Rect,
+    morph::{Form, Pose},
+    paint::{Haze, Item, REACH, Rect, SLACK},
     reactive::{Id, Scope, Value, ctx, property},
     rows::{Across, Rows},
     slow::{Phase, Why},
@@ -212,6 +213,8 @@ impl El {
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
     property!(/// How far everything in it reaches, only asked of what may be out of view.
         pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+    property!(/// The children something sticks far out of. A container has no lines, so it uses that place.
+        pub(crate) strays -> Rc<Vec<u32>> = lines compute_strays);
     property!(/// All that a walk finds in it, from its own corner. A container has no text to shape, so it uses that place.
         pub(crate) parts -> Rc<Option<crate::paint::Parts>> = shaped compute_parts);
 
@@ -427,6 +430,71 @@ impl El {
         };
         (along(X), along(Y))
     }
+    /// How far anything in here sticks out of it along `a`, before and after, without what little is drawn around each. A layer
+    /// shows wherever this is, so that's endless. `whole` says whether it's sure to be as large as its content, and sizes are only
+    /// asked for where that's not so: rows can be many, and most hold what's in them.
+    fn sticks_out(self: &Rc<Self>, a: Axis, whole: bool) -> (f32, f32) {
+        let (s, mut out) = (&self.style, (0.0f32, 0.0f32));
+        let past = |all: Rect| match a {
+            X => (-all.x, all.right() - self.w()),
+            Y => (-all.y, all.bottom() - self.h()),
+        };
+        if s.shadow().is_some_and(|d| d.get().0 > 4.0) {
+            out = past(self.painted().iter().map(Item::bounds).fold(Rect::new(0.0, 0.0, 0.0, 0.0), Rect::union))
+        }
+        if self.kind != Kind::Text && !self.is_covered() {
+            let whole = whole && a == Y && self.kind != Kind::Grid;
+            let cut = self.scroll.is_some() || val(s.clip(), false);
+            let shapes = |k: &El| k.mask || matches!(k.kind, Kind::Fill | Kind::Stroke);
+            for (i, k) in self.children().0.iter().enumerate().filter(|k| !shapes(k.1)) {
+                let mut by = if k.layer {
+                    (f32::INFINITY, f32::INFINITY)
+                } else {
+                    crate::deep(|| k.sticks_out(a, self.is_whole(k, whole)))
+                };
+                if cut && by.0.max(by.1) < f32::INFINITY {
+                    continue;
+                }
+                // An icon in a button, say.
+                let fits = || a == Y && self.kind == Kind::H && k.own_size(Y).zip(self.styled(Y)).is_some_and(|(k, h)| k <= h);
+                if !k.in_flow() || !(whole && !matches!(k.len(Y), Len::Pct(_)) || fits()) {
+                    let at = a.of(self.positions().at[i]) as f32;
+                    by = (by.0 - at, by.1 + at + k.size(a) - self.size(a))
+                }
+                out = (out.0.max(by.0), out.1.max(by.1))
+            }
+        }
+        if let Some(p) = s.pose().map(Val::get).filter(|p| *p != Pose::default())
+            && out.0.max(out.1) < f32::INFINITY
+        {
+            let (own, more) = (Rect::new(0.0, 0.0, self.w(), self.h()), out.0 + out.1);
+            out = past(Form::new(&p, own).bounds(match a {
+                X => Rect::new(-out.0, 0.0, own.w + more, own.h),
+                Y => Rect::new(0.0, -out.0, own.w, own.h + more),
+            }))
+        }
+        let (by, blur) = (a.of(self.moved()) as f32, Haze::of(s.blur()).most() * REACH);
+        (out.0 + blur - by, out.1 + blur + by)
+    }
+    /// Whether a child is as high as its content, given whether this is.
+    fn is_whole(&self, k: &Rc<El>, whole: bool) -> bool {
+        k.scroll.is_none()
+            && k.limits(Y).1 == f32::INFINITY
+            && match k.len(Y) {
+                Len::Fit => whole || self.kind == Kind::V,
+                Len::Fill(_) => whole,
+                _ => false,
+            }
+    }
+    fn compute_strays(self: &Rc<Self>) -> Vec<u32> {
+        let (kids, a) = (self.children().0, self.along());
+        let far = |k: &Rc<El>| {
+            let by = k.sticks_out(a, self.is_whole(k, false));
+            by.0.max(by.1) as f64 > SLACK
+        };
+        (0..kids.len() as u32).filter(|i| far(&kids[*i as usize])).collect()
+    }
+
     /// Only heights that share space need their siblings.
     fn shares_height(&self) -> bool {
         matches!(self.len(Y), Len::Fill(_) | Len::Pct(_)) || self.scrolls(Y)

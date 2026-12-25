@@ -179,7 +179,7 @@ impl Haze {
             degrees: 0.0,
         }
     }
-    fn of(b: Option<&Val<Blur>>) -> Self {
+    pub(crate) fn of(b: Option<&Val<Blur>>) -> Self {
         b.map_or(Haze::even(0.0), |b| {
             let b = b.get();
             Haze {
@@ -1363,7 +1363,7 @@ impl Rect {
 }
 
 /// Things can stick out of their row by this much and still be drawn while it's out of view.
-const SLACK: f64 = 16.0;
+pub(crate) const SLACK: f64 = 16.0;
 
 /// Where a walk is. There's one for each element it's in, so it's kept small.
 pub(crate) struct Walk<'a> {
@@ -1713,12 +1713,11 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     let placed = el.positions();
     let c = clip.rect;
     let seen = c.grow(w.spread + 0.25);
-    for i in near(el, kids, &placed.at, || {
-        (
-            (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
-            (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
-        )
-    }) {
+    let part = (
+        (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
+        (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
+    );
+    for i in near(el, kids, &placed.at, part) {
         let (x, y) = placed.at[i];
         if kids[i].mask {
             continue;
@@ -1932,20 +1931,33 @@ impl El {
     }
 }
 
-/// The children of a column or row that reach into the part between two corners, with some slack for shadows.
+/// With fewer children than this, all of them are looked at.
+const FEW: usize = 8;
+/// The children of a column or row that reach into the part between two corners, with some slack for what they draw around them.
 /// A frame reads nothing about the others, so a long list costs what's on screen.
 pub(crate) fn near(
-    el: &El,
+    el: &Rc<El>,
     kids: &[Rc<El>],
     at: &[(f64, f64)],
-    part: impl FnOnce() -> ((f64, f64), (f64, f64)),
-) -> Range<usize> {
-    if kids.len() < 8 || el.wraps() || el.kind == Kind::Grid || !kids.iter().all(|k| k.in_flow()) {
-        return 0..kids.len();
+    (from, to): ((f64, f64), (f64, f64)),
+) -> impl Iterator<Item = usize> + use<> {
+    let (mut near, mut strays) = (0..kids.len(), None);
+    if kids.len() >= FEW && !el.wraps() && el.kind != Kind::Grid && kids.iter().all(|k| k.in_flow()) {
+        let a = el.along();
+        let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
+        near = first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first);
+        strays = (near.len() < kids.len() && el.kind != Kind::Text).then(|| el.strays())
     }
-    let (a, (from, to)) = (el.along(), part());
-    let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
-    first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first)
+    let within = near.clone();
+    let far = move |before: bool| {
+        let (near, strays) = (within.clone(), strays.clone());
+        let n = strays.as_ref().map_or(0, |s| s.len());
+        (0..n)
+            .map(move |i| strays.as_ref().unwrap()[i] as usize)
+            .filter(move |i| if before { *i < near.start } else { *i >= near.end })
+    };
+    // In order, as that's how they're drawn over each other.
+    far(true).chain(near).chain(far(false))
 }
 
 fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {

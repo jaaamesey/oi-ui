@@ -220,15 +220,13 @@ fn visit(stage: &Stage, el: &Rc<El>, at: (f64, f64), view: View, out: &mut Vec<N
     // Where this element's own corner would be if what's in it hadn't moved.
     let (left, top) = (at.0 - offset(el, X), at.1 - offset(el, Y));
     let (kids, placed) = (el.children().0, el.positions());
-    let range = view.rect.map_or(0..kids.len(), |v| {
-        crate::paint::near(el, &kids, &placed.at, || {
-            (
-                (v.x as f64 - left, v.y as f64 - top),
-                (v.right() as f64 - left, v.bottom() as f64 - top),
-            )
-        })
-    });
-    for i in range {
+    const ALL: Rect = Rect::new(-1e30, -1e30, 2e30, 2e30);
+    let v = view.rect.unwrap_or(ALL);
+    let part = (
+        (v.x as f64 - left, v.y as f64 - top),
+        (v.right() as f64 - left, v.bottom() as f64 - top),
+    );
+    for i in crate::paint::near(el, &kids, &placed.at, part) {
         let (k, (x, y)) = (&kids[i], placed.at[i]);
         if parts && role != Role::Text && k.style.on_click().is_none() {
             continue;

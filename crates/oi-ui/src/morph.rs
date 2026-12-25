@@ -153,7 +153,7 @@ pub struct Form {
     pub adds: bool,
 }
 impl Form {
-    fn new(p: &Pose, r: Rect) -> Self {
+    pub(crate) fn new(p: &Pose, r: Rect) -> Self {
         let o = (r.x + r.w * p.origin.0, r.y + r.h * p.origin.1);
         let by = (p.shift.0 + p.slide.0 * r.w, p.shift.1 + p.slide.1 * r.h);
         let turn = |t: f32| libm::sincosf(t * core::f32::consts::TAU);

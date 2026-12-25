@@ -152,14 +152,18 @@ fn rows_that_are_gone_leave_nothing_behind() {
     });
     let count = out.get().unwrap();
     let nodes = || census().iter().map(|c| c.1).sum::<usize>();
-    let before = nodes();
-    for _ in 0..5 {
+    let mut round = || {
         count.set(20);
         h.wait(500.0);
         count.set(4);
         h.wait(500.0);
+        nodes()
+    };
+    // What's only asked for once there are many stays with the list.
+    let before = round();
+    for _ in 0..5 {
+        assert_eq!(round(), before);
     }
-    assert_eq!(nodes(), before);
 }
 
 ui! {
