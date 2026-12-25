@@ -4,7 +4,7 @@ use crate::{
     rewrite::{self, Kind, Part, Scope, interpolate},
     snake,
 };
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{Expr, LitStr, Pat, parse::Parser, spanned::Spanned};
 
@@ -419,7 +419,10 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
     }
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
-        Some(TokenTree::Literal(l)) => Ok(quote!(#minus #l)),
+        Some(TokenTree::Literal(l)) => {
+            let v = over(t, &l)?.unwrap_or_else(|| quote!(#l));
+            Ok(quote!(#minus #v))
+        }
         Some(TokenTree::Ident(i)) if i == "true" || i == "false" => Ok(quote!(#i)),
         Some(TokenTree::Ident(i)) => Ok(word(&i, of, prop)),
         t => Err(fail(
@@ -427,6 +430,17 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
             "expected a value; wrap expressions in `{}`",
         )),
     }
+}
+
+/// The whole of a fraction that begins with `l`, as in `w=1/3`. In `size=4/>` it's only the tag that ends.
+fn over(t: &mut Tokens, l: &Literal) -> syn::Result<Option<TokenStream>> {
+    let Some(TokenTree::Literal(of)) = t.peek(1).filter(|_| t.punct("/")).cloned() else {
+        return Ok(None);
+    };
+    t.eat("/");
+    t.next();
+    let e = rewrite::fraction(&syn::parse_quote!(#l / #of)).ok_or_else(|| fail(l.span(), "expected a number"))?;
+    Ok(Some(quote!(#e)))
 }
 
 /// `failed={|why, retry| <..>}`. Either name can be left out, and so can both.
@@ -539,14 +553,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
     let minus = t.eat("-").then(|| quote!(-));
     match t.next() {
         Some(TokenTree::Literal(l)) => {
-            // Not the end of the tag, as in `size=4/>`.
-            if t.punct("/")
-                && let Some(TokenTree::Literal(of)) = t.peek(1).cloned()
-            {
-                t.eat("/");
-                t.next();
-                let e = rewrite::fraction(&syn::parse_quote!(#l / #of))
-                    .ok_or_else(|| fail(l.span(), "expected a number"))?;
+            if let Some(e) = over(t, &l)? {
                 return Ok(is(quote!(::core::convert::Into::into(#minus #e))));
             }
             if !t.eat("%") {

@@ -12,9 +12,7 @@ pub fn main() {
             c.press(b, now);
             for _ in 0..30 {
                 now += 16.0;
-                c.frame(now, |x: usize, y: usize, row: &[u16]| {
-                    px[y * W + x..][..row.len()].copy_from_slice(row)
-                });
+                c.frame(now, |x, y, row| px[y * W + x..][..row.len()].copy_from_slice(row));
             }
         }
     };

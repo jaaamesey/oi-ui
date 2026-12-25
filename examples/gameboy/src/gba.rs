@@ -3,8 +3,8 @@
     unsafe_code,
     reason = "all of it is at fixed addresses, and there's nothing underneath to ask"
 )]
-use crate::console::{Console, H, W};
-use crate::soft::{Ink, Loops, Pixel, Screen, Soft};
+use crate::console::{Console, W};
+use crate::soft::{Ink, Loops, Pixel, Soft};
 use alloc::{format, string::String};
 use core::{
     alloc::{GlobalAlloc, Layout},
@@ -509,27 +509,9 @@ fn mask(under: &mut [Pixel], mask: &[u8], ink: Ink, much: u32) {
         )
     }
 }
-/// The screen shows what's in its memory a line at a time, down and around again. If that comes past a row while it's being drawn over, half
-/// of the old picture shows with half of the new.
-struct Lcd;
-impl Screen for Lcd {
-    /// Waits until the line it's at is below the first of these rows, or won't be there before they're done.
-    fn begin(&mut self, y: usize, w: usize, h: usize) {
-        // How many lines it gets on by for each row drawn, at most: they take 0.07 ms each.
-        let needs = h * (3 + w / 12);
-        loop {
-            let at = Reg(VCOUNT).get() as usize;
-            if at > y && at < H || (y + LINES - at) % LINES > needs {
-                break;
-            }
-        }
-    }
-    fn row(&mut self, x: usize, y: usize, row: &[Pixel]) {
-        unsafe { gba_copy((VRAM + (y * W + x) * 2) as *mut u16, row.len(), row.as_ptr()) }
-    }
+fn show(x: usize, y: usize, row: &[Pixel]) {
+    unsafe { gba_copy((VRAM + (y * W + x) * 2) as *mut u16, row.len(), row.as_ptr()) }
 }
-/// How many lines it takes to come around, with those that aren't shown.
-const LINES: usize = 228;
 
 const BUTTONS: [(u16, char); 9] = [
     (0, 'A'),
@@ -591,7 +573,7 @@ extern "C" fn main() -> ! {
                 unsafe { ptr::read_volatile(&raw const __bottom as *const u32) } == 0xaaaa_aaaa,
                 "out of stack"
             );
-            if c.frame(from, Lcd) && cfg!(feature = "times") {
+            if c.frame(from, show) && cfg!(feature = "times") {
                 log(&format!(
                     "T{} {:.1} {} {}",
                     if repeats != 0 { '!' } else { ' ' },
