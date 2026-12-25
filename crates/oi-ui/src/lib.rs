@@ -53,6 +53,7 @@ impl<T> Local<T> {
 }
 
 pub mod animate;
+pub mod blocks;
 pub mod debug;
 pub mod element;
 pub mod font;

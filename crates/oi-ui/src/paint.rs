@@ -2,6 +2,7 @@
 //! compares it with the last one and redraws only the regions that differ.
 use crate::{
     Str,
+    blocks::Blocks,
     element::*,
     image::Fit,
     layout::{Axis::*, units, val},
@@ -1324,7 +1325,7 @@ pub(crate) struct Draft {
     patience: usize,
     /** Whether anything in it is blurred. */
     spreads: bool,
-    pub hits: Vec<Rc<Hit>>,
+    pub hits: Blocks<Hit>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
     /// What takes part in transitions, and what's on its way over the rest of what it's in.
@@ -1362,7 +1363,7 @@ impl Draft {
 /// without another walk over all there is.
 pub struct Laid {
     /** Empty once it's being worked out again. */
-    hits: RefCell<Vec<Rc<Hit>>>,
+    hits: RefCell<Blocks<Hit>>,
     late: RefCell<Vec<Late>>,
     rides: RefCell<Vec<Rc<Ride>>>,
     #[cfg_attr(
@@ -1406,21 +1407,21 @@ impl Laid {
         })
     }
     /// What can be pressed and where, lowest first. A frame that's no longer the one on screen has let go of it.
-    pub fn hits(&self) -> Ref<'_, Vec<Rc<Hit>>> {
+    pub fn hits(&self) -> Ref<'_, Blocks<Hit>> {
         self.hits.borrow()
     }
     /// Lets go of what was where, and makes room for the next one, which will have much the same. The two are still to be compared,
     /// but only by what they look like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
     fn outdated(&self) -> Draft {
         // Room for a few more than last time, as one too many would take twice the room.
-        let (hits, late) = (self.hits.take().len(), self.late.take().len());
+        self.hits.take();
+        let late = self.late.take().len();
         self.rides.take();
         let last = self.cmds.take();
         Draft {
             cmds: Vec::with_capacity(last.len() + 8),
             patience: last.len() * 4,
             last: if self.spreads { Vec::new() } else { last },
-            hits: Vec::with_capacity(hits + 4),
             late: Vec::with_capacity(late + 8),
             ..Draft::default()
         }
@@ -2116,26 +2117,26 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
         let at = el.offset();
         if !w.inert && el.style.on_click().is_some() {
             for r in el.pieces() {
-                w.out.hits.push(Rc::new(Hit {
+                w.out.hits.push(Hit {
                     el: el.clone(),
                     rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32),
                     clip: w.clip.rect,
                     ride: w.ride.cloned(),
                     loose: false,
-                }))
+                })
             }
         }
         return;
     }
     // What's around the things on a layer that fills the window is only something if pressing it is.
     if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert {
-        w.out.hits.push(Rc::new(Hit {
+        w.out.hits.push(Hit {
             el: el.clone(),
             rect,
             clip: w.clip.rect,
             ride: w.ride.cloned(),
             loose,
-        }))
+        })
     }
 }
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {

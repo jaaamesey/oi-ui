@@ -953,8 +953,8 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
         ..w.also()
     });
     // Pressed where it's drawn, as well as boxes can say.
-    for h in &mut w.out.hits[hits..] {
-        Rc::make_mut(h).put(|r| form.bounds(r), w.clip.rect)
+    for h in w.out.hits.iter_mut().skip(hits) {
+        h.put(|r| form.bounds(r), w.clip.rect)
     }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
     let k = form.m[0];

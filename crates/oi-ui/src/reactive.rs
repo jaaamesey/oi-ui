@@ -5,6 +5,7 @@
 
 use crate::{
     Str,
+    blocks::Blocks,
     element::{El, Num},
 };
 use alloc::{
@@ -186,39 +187,9 @@ impl Node {
     }
 }
 
-/// Nodes live in fixed blocks, so growing never copies them or leaves a hole behind.
-#[derive(Default)]
-struct Arena {
-    blocks: Vec<Vec<Node>>,
-    len: usize,
-}
-impl Arena {
-    const BLOCK: usize = 32;
-    fn get_mut(&mut self, ix: Half) -> Option<&mut Node> {
-        self.blocks
-            .get_mut(ix as usize / Self::BLOCK)?
-            .get_mut(ix as usize % Self::BLOCK)
-    }
-    fn get(&self, ix: Half) -> Option<&Node> {
-        self.blocks
-            .get(ix as usize / Self::BLOCK)?
-            .get(ix as usize % Self::BLOCK)
-    }
-    fn push(&mut self, n: Node) {
-        if self.len % Self::BLOCK == 0 {
-            self.blocks.push(Vec::with_capacity(Self::BLOCK))
-        }
-        self.blocks.last_mut().unwrap().push(n);
-        self.len += 1;
-    }
-    fn iter(&self) -> impl Iterator<Item = &Node> {
-        self.blocks.iter().flatten()
-    }
-}
-
 #[derive(Default)]
 struct Runtime {
-    nodes: Arena,
+    nodes: Blocks<Node>,
     free: Vec<Half>,
     observer: Option<Id>,
     owner: Option<Id>,
@@ -264,7 +235,7 @@ fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 
 impl Runtime {
     fn try_node(&mut self, id: Id) -> Option<&mut Node> {
-        self.nodes.get_mut(id.ix).filter(|n| n.is(id))
+        self.nodes.get_mut(id.ix as usize).filter(|n| n.is(id))
     }
     #[track_caller]
     fn node(&mut self, id: Id) -> &mut Node {
@@ -279,12 +250,12 @@ impl Runtime {
             State::Dirty
         };
         let owner = self.owner.filter(|o| self.try_node(*o).is_some());
-        let ix = self.free.pop().unwrap_or(self.nodes.len as Half);
+        let ix = self.free.pop().unwrap_or(self.nodes.len() as Half);
         let before = owner.map_or(Half::MAX, |o| core::mem::replace(&mut self.node(o).newest, ix));
-        if let Some(b) = self.nodes.get_mut(before) {
+        if let Some(b) = self.nodes.get_mut(before as usize) {
             b.after = ix
         }
-        let old = self.nodes.get_mut(ix);
+        let old = self.nodes.get_mut(ix as usize);
         let generation = old.as_ref().map_or(0, |n| n.generation + 1);
         let node = Node {
             generation,
@@ -320,10 +291,10 @@ impl Runtime {
     fn disown(&mut self, id: Id) {
         let n = self.node(id);
         let (owner, after, before) = (core::mem::replace(&mut n.owner, Id::NONE), n.after, n.before);
-        if let Some(b) = self.nodes.get_mut(before) {
+        if let Some(b) = self.nodes.get_mut(before as usize) {
             b.after = after
         }
-        if let Some(a) = self.nodes.get_mut(after) {
+        if let Some(a) = self.nodes.get_mut(after as usize) {
             a.before = before
         } else if let Some(o) = self.try_node(owner) {
             o.newest = before
@@ -519,11 +490,11 @@ fn refresh(id: Id) {
         let mut at = 0;
         // Nearly all of them are up to date, so those are passed over in one go.
         while let Some((i, s, live)) = rt(|r| {
-            let of = &r.nodes.get(id.ix)?.sources;
+            let of = &r.nodes.get(id.ix as usize)?.sources;
             of.iter()
                 .enumerate()
                 .skip(at)
-                .find_map(|(i, s)| match r.nodes.get(s.ix).filter(|n| n.is(*s)) {
+                .find_map(|(i, s)| match r.nodes.get(s.ix as usize).filter(|n| n.is(*s)) {
                     Some(n) if n.state == State::Clean => None,
                     n => Some((i, *s, n.is_some())),
                 })
@@ -635,7 +606,7 @@ fn run(id: Id) {
 impl Runtime {
     /// The node at `ix`, if there's one.
     fn at(&mut self, ix: Half) -> Option<Id> {
-        self.nodes.get_mut(ix).map(|n| Id {
+        self.nodes.get_mut(ix as usize).map(|n| Id {
             ix,
             generation: n.generation,
         })
@@ -877,7 +848,7 @@ pub(crate) fn invalidate_layout() {
 }
 
 pub(crate) fn live_nodes() -> usize {
-    rt(|r| r.nodes.len - r.free.len())
+    rt(|r| r.nodes.len() - r.free.len())
 }
 
 /// What goes by when something changed as much as by what it is now, among all that follows from a signal: effects, which arm of an `if`
@@ -888,7 +859,7 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
         while let Some(id) = todo.pop() {
             for s in &r
                 .nodes
-                .get(id.ix)
+                .get(id.ix as usize)
                 .into_iter()
                 .flat_map(|n| &n.subs.0)
                 .copied()
@@ -896,7 +867,7 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
             {
                 let Some(n) = r
                     .nodes
-                    .get(s.ix)
+                    .get(s.ix as usize)
                     .filter(|n| n.is(*s) && n.state == State::Clean && !n.steady)
                 else {
                     continue;
@@ -1556,13 +1527,14 @@ impl<T: 'static> Signal<T> {
     /// Whether anything reads this and has kept up with it. What's out of sight stays subscribed, but isn't worked out again.
     pub(crate) fn is_followed(self) -> bool {
         rt(|r| {
-            let Some(node) = r.nodes.get(self.id.ix) else {
+            let Some(node) = r.nodes.get(self.id.ix as usize) else {
                 return false;
             };
-            node.subs
-                .0
-                .iter()
-                .any(|s| r.nodes.get(s.ix).is_some_and(|n| n.is(*s) && n.state == State::Clean))
+            node.subs.0.iter().any(|s| {
+                r.nodes
+                    .get(s.ix as usize)
+                    .is_some_and(|n| n.is(*s) && n.state == State::Clean)
+            })
         })
     }
     pub(crate) fn has_subscribers(self) -> bool {
