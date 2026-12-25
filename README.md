@@ -309,6 +309,7 @@ tools/wayland.py check
 
 ## Known limitations
 
+- `onBlur` isn't called when the focused element itself goes, so that `onBlur={save}` doesn't save what `onEscape` just cancelled. Its `focus` signal does become false.
 - Native windows only work on Wayland, not macOS, Windows or X11. Touch, physical trackpads, hardware GPUs and GNOME are untested. GNOME windows have no title bar.
 - No sticky headers, multi-touch or rich text input.
 - No app-wide shortcuts. Nothing can be drawn over a `foreign` element.
