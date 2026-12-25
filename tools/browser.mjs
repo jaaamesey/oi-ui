@@ -1,4 +1,5 @@
 // Serves a built example and drives it in headless Chromium with software WebGPU.
+// Needs dist/todomvc, dist/gallery and dist/components.
 // Checks what headless Rust can't: real text input, focus, the accessibility mirror and the canvas itself.
 // Usage: node tools/browser.mjs [outdir] [url]
 import { existsSync } from "node:fs";
@@ -173,6 +174,15 @@ try {
   const compass = await picture("A compass");
   assert(close_(await at(compass.x + compass.width / 2, compass.y + compass.height / 2), [255, 255, 255, 255]), "the SVG's hub is white");
   await pictures.page.close();
+
+  // Everything there is to draw with is on one page, from glass to masks. None of it may have to be compiled on the way down.
+  if (!process.argv[3]) {
+    const { page } = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 }, `${server.url}components/`, "Components");
+    await page.mouse.move(195, 400);
+    for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 500); await page.waitForTimeout(60) }
+    await shot(page, "web-components");
+    await page.close();
+  }
 
   // The REPL, with stand-ins for the compiler and for what it makes. Not everything that's tested has one yet.
   if (process.argv[3] || !existsSync("dist/repl")) console.log("no REPL here, so not testing it");
