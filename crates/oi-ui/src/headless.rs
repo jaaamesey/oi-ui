@@ -498,7 +498,7 @@ struct Place {
 fn places(d: &Drawn) -> Vec<Place> {
     let screen = Rect::new(0.0, 0.0, d.window.w, d.window.h);
     let mut all = Vec::new();
-    for c in &d.frame.cmds {
+    for c in d.frame.cmds() {
         let mut add = |r: Rect, much: f32| {
             let shows = r.intersect(c.clip.rect).intersect(screen);
             all.push(Place {

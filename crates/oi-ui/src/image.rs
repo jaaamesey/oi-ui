@@ -247,15 +247,15 @@ pub(crate) fn room(rect: &Rect, crop: &Rect, scale: f32) -> (f32, f32) {
 }
 
 /// Goes through the pictures in a frame, asking for any that aren't here at the size they show at.
-pub(crate) fn seen(cmds: &[Cmd]) {
+pub(crate) fn seen<'a>(cmds: impl Iterator<Item = alloc::borrow::Cow<'a, Cmd>>) {
     library(|l| {
         if l.all.is_empty() {
             return;
         }
         l.frame += 1;
         let mut shown = Vec::new();
-        for item in cmds.iter().flat_map(|c| c.items.iter()) {
-            let Item::Image { ix, rect, crop, .. } = item else {
+        for item in cmds.flat_map(|c| (0..c.items.len()).map(move |i| c.items[i].clone())) {
+            let Item::Image { ix, rect, crop, .. } = &item else {
                 continue;
             };
             let (e, room) = (&mut l.all[*ix], room(rect, crop, l.scale));

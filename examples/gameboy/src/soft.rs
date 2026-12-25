@@ -729,7 +729,8 @@ impl Soft {
             self.laid = Some(frame.laid.clone())
         }
         let (mut n, mut along) = (0, Along::new(screen, scale));
-        for (i, c) in frame.cmds.iter().enumerate() {
+        for (i, c) in frame.cmds().enumerate() {
+            let c = &*c;
             let on = open.last().copied().unwrap_or(Some((
                 0.0,
                 0.0,
@@ -743,7 +744,7 @@ impl Soft {
             )));
             match c.layer.as_deref().copied() {
                 Some(Layer::Open) => {
-                    let end = ending(&frame.cmds, i);
+                    let end = ending(frame, i);
                     open.push(match (on, end) {
                         (_, Some(Layer::Mask(_))) | (None, _) => None,
                         (Some((x, y, much, _)), end) => {
@@ -1085,9 +1086,9 @@ impl Soft {
 }
 
 /// What ends the picture that's opened there.
-fn ending(cmds: &[Cmd], at: usize) -> Option<Layer> {
+fn ending(frame: &Frame, at: usize) -> Option<Layer> {
     let mut deep = 0;
-    for l in cmds[at..].iter().filter_map(|c| c.layer.as_deref().copied()) {
+    for l in frame.cmds().skip(at).filter_map(|c| c.layer.as_deref().copied()) {
         if l == Layer::Open {
             deep += 1
         } else {

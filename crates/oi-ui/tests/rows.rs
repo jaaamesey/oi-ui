@@ -452,9 +452,8 @@ fn a_dragged_scroll_bar_stays_with_the_pointer() {
             .as_ref()
             .unwrap()
             .frame
-            .cmds
-            .iter()
-            .flat_map(|c| c.items.iter().map(move |i| (c.y, i)))
+            .cmds()
+            .flat_map(|c| c.items.iter().map(|i| (c.y, i.clone())).collect::<Vec<_>>())
             .filter_map(|(y, i)| match i {
                 Paint::Box { rect, .. } if rect.x > 70.0 && rect.w <= 2.0 => Some(y + rect.y),
                 _ => None,

@@ -13,6 +13,7 @@ use crate::{
     window::{Live, Window},
 };
 use alloc::{
+    borrow::Cow,
     boxed,
     collections::BTreeMap,
     rc::{Rc, Weak},
@@ -1156,27 +1157,13 @@ impl Ride {
         morph::along(c, deep, &self.wide, &self.view, (x as f32, y as f32))
     }
 }
-/// The same, with all of what it drew, as that walk found it, and where it's on screen.
+/// The same, and where it's scrolled to on screen.
 #[derive(Clone)]
 struct Ridden {
     ride: Rc<Ride>,
-    cmds: Vec<Cmd>,
     by: (f64, f64),
-}
-impl Ridden {
-    /// Puts all of it where it is now.
-    fn put(&self, to: &mut [Cmd]) {
-        let mut deep = 0;
-        for (c, to) in self.cmds.iter().zip(&mut to[self.ride.at.clone()]) {
-            if c.layer.as_deref().is_some_and(|l| *l != Layer::Open) {
-                deep -= 1
-            }
-            *to = self.ride.put(c, deep, self.by);
-            if c.layer.as_deref() == Some(&Layer::Open) {
-                deep += 1
-            }
-        }
-    }
+    /** Whether anything in it is drawn apart, so that how deep each is in those matters. */
+    apart: bool,
 }
 
 #[derive(Clone)]
@@ -1296,7 +1283,8 @@ pub struct Laid {
 /// What's on screen.
 #[derive(Clone)]
 pub struct Frame {
-    pub cmds: Vec<Cmd>,
+    /** Where the walk found each, which isn't where it is in something that has scrolled since: see `cmds`. */
+    found: Vec<Cmd>,
     rides: Vec<Ridden>,
     pub laid: Rc<Laid>,
 }
@@ -1336,27 +1324,73 @@ impl Laid {
         }
     }
     pub(crate) fn first(self: &Rc<Self>) -> Frame {
-        let mut cmds = self.cmds.take();
-        let rides: Vec<Ridden> = self
-            .rides
-            .borrow()
-            .iter()
-            .filter(|r| r.at.end <= cmds.len())
-            .map(|r| Ridden {
-                cmds: cmds[r.at.clone()].to_vec(),
-                by: untrack(|| r.by()),
-                ride: r.clone(),
-            })
-            .collect();
-        rides.iter().for_each(|r| r.put(&mut cmds));
+        let cmds = self.cmds.take();
+        let rides = self.rides.borrow();
+        let rides = rides.iter().filter(|r| r.at.end <= cmds.len()).map(|r| Ridden {
+            by: untrack(|| r.by()),
+            apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
+            ride: r.clone(),
+        });
         Frame {
-            cmds,
-            rides,
+            rides: rides.collect(),
+            found: cmds,
             laid: self.clone(),
         }
     }
 }
+/// What's drawn, one after the other, each where it is on screen.
+trait Shown {
+    fn len(&self) -> usize;
+    fn id(&self, i: usize) -> u32;
+    fn at(&self, i: usize) -> Cow<'_, Cmd>;
+    fn all(&self) -> impl DoubleEndedIterator<Item = Cow<'_, Cmd>> + Clone {
+        (0..self.len()).map(|i| self.at(i))
+    }
+}
+impl Shown for [Cmd] {
+    fn len(&self) -> usize {
+        self.len()
+    }
+    fn id(&self, i: usize) -> u32 {
+        self[i].id
+    }
+    fn at(&self, i: usize) -> Cow<'_, Cmd> {
+        Cow::Borrowed(&self[i])
+    }
+}
+impl Shown for Frame {
+    fn len(&self) -> usize {
+        self.found.len()
+    }
+    fn id(&self, i: usize) -> u32 {
+        self.found[i].id
+    }
+    fn at(&self, i: usize) -> Cow<'_, Cmd> {
+        let c = &self.found[i];
+        let Some(r) = self.rides.iter().find(|r| r.ride.at.contains(&i)) else {
+            return Cow::Borrowed(c);
+        };
+        let ends = |c: &Cmd| c.layer.as_deref().is_some_and(|l| *l != Layer::Open);
+        let mut deep = 0;
+        if r.apart {
+            for c in &self.found[r.ride.at.start..i] {
+                if c.layer.is_some() {
+                    deep = if ends(c) { deep - 1 } else { deep + 1 }
+                }
+            }
+            deep -= ends(c) as usize
+        }
+        Cow::Owned(r.ride.put(c, deep, r.by))
+    }
+}
 impl Frame {
+    /// What there is to draw, one after the other, each where it is on screen. That's only worked out here, and kept nowhere.
+    pub fn cmds(&self) -> impl DoubleEndedIterator<Item = Cow<'_, Cmd>> + ExactSizeIterator + Clone {
+        (0..self.found.len()).map(|i| self.at(i))
+    }
+    pub(crate) fn part(&self, of: Range<usize>) -> impl Iterator<Item = Cow<'_, Cmd>> {
+        of.map(|i| self.at(i))
+    }
     /// How far what scrolls along with that is from where it was found, as shown.
     pub(crate) fn by(&self, ride: &Ride) -> (f64, f64) {
         let on = self.rides.iter().find(|r| Rc::ptr_eq(&r.ride.el, &ride.el));
@@ -1372,9 +1406,8 @@ impl Frame {
         }
         let shows = |c: &&Cmd| c.bounds.area() > 0.0 || c.layer.is_some();
         let cmds = |f: &Frame| {
-            f.cmds
-                .iter()
-                .filter(shows)
+            f.cmds()
+                .filter(|c| shows(&&**c))
                 .map(|c| (c.id, c.x, c.y, c.bounds, c.opacity, c.whole))
                 .collect()
         };
@@ -1389,13 +1422,13 @@ impl Frame {
         let late = |f: &Frame| {
             let late = f.laid.late.borrow();
             late.iter()
-                .filter(|l| shows(&&f.cmds[l.cmd]))
-                .map(|l| (f.cmds[l.cmd].id, l.el.id, l.from))
+                .filter(|l| shows(&&*f.at(l.cmd)))
+                .map(|l| (f.id(l.cmd), l.el.id, l.from))
                 .collect::<Vec<_>>()
         };
         let marks = |f: &Frame| f.laid.marks.iter().map(|m| m.told()).collect();
         let cut = || {
-            let (a, b) = (self.cmds.iter().filter(shows), o.cmds.iter().filter(shows));
+            let (a, b) = (self.cmds().filter(|c| shows(&&**c)), o.cmds().filter(|c| shows(&&**c)));
             a.zip(b).find(|(a, b)| !a.same(b)).map(|(a, b)| {
                 format!(
                     "other looks for {}, cut to {:?} rather than {:?}",
@@ -1423,23 +1456,17 @@ impl Frame {
             if self.rides.get(i).is_some_and(|r| r.by != look.by) {
                 let to = Rc::make_mut(self);
                 to.rides[i].by = look.by;
-                to.rides[i].put(&mut to.cmds);
                 dirty.extend([to.rides[i].ride.view.rect])
             }
         }
         for (l, Look { items, by }) in late.iter().zip(looks) {
-            let on = self.rides.iter().position(|r| r.ride.at.contains(&l.cmd));
-            let c = on.map_or(&self.cmds[l.cmd], |i| {
-                let r = &self.rides[i];
-                &r.cmds[l.cmd - r.ride.at.start]
-            });
+            let c = &self.found[l.cmd];
             let (x, y) = l
                 .from
                 .map_or((c.x, c.y), |at| (grid(at.0 + by.0) as f32, grid(at.1 + by.1) as f32));
             if Rc::ptr_eq(&c.items, items) && (c.x, c.y) == (x, y) {
                 continue;
             }
-            let c = c.clone();
             let (bounds, whole) = extent(items, x, y, 0.0, c.clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
             let new = Cmd {
                 items: items.clone(),
@@ -1449,22 +1476,18 @@ impl Frame {
                 whole,
                 ..c.clone()
             };
-            let to = Rc::make_mut(self);
-            let new = match on {
-                Some(i) => {
-                    let r = &mut to.rides[i];
-                    let shown = r.ride.put(&new, 0, r.by);
-                    r.cmds[l.cmd - r.ride.at.start] = new;
-                    shown
-                }
-                None => new,
-            };
-            let c = &mut to.cmds[l.cmd];
-            c.changed(&new, false, &mut dirty);
-            dirty.extend(c.whole.into_iter().chain(new.whole).filter(|_| c.whole != new.whole));
-            *c = new
+            let was = self.at(l.cmd).into_owned();
+            Rc::make_mut(self).found[l.cmd] = new;
+            let new = self.at(l.cmd);
+            was.changed(&new, false, &mut dirty);
+            dirty.extend(
+                was.whole
+                    .into_iter()
+                    .chain(new.whole)
+                    .filter(|_| was.whole != new.whole),
+            )
         }
-        dirty.with(|| self.cmds.iter().filter_map(|c| c.whole))
+        dirty.with(|| self.cmds().filter_map(|c| c.whole))
     }
 }
 
@@ -2211,48 +2234,65 @@ pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) ->
 
 /// Regions that differ between two frames. If that's nearly all of it, it's all of it.
 pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
-    let mut dirty = Dirty::new(screen);
-    // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
-    let start = old.iter().zip(new).take_while(|(o, c)| o.id == c.id).count();
-    let end = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(|(o, c)| o.id == c.id)
-        .count();
-    let (old, before_end) = old.split_at(old.len() - end);
-    let (new, after_end) = new.split_at(new.len() - end);
-    for (o, c) in old[..start].iter().zip(new).chain(before_end.iter().zip(after_end)) {
-        o.changed(c, true, &mut dirty)
-    }
-    let whole = || {
-        old.iter()
-            .chain(before_end)
-            .chain(new)
-            .chain(after_end)
-            .filter_map(|c| c.whole)
+    differ(old, new, screen, |_, _| false)
+}
+pub(crate) fn between(old: &Frame, new: &Frame, screen: Rect) -> Vec<Rect> {
+    // Where things are on screen takes some working out, which most of what's still there doesn't need.
+    let still = |i: usize, j: usize| {
+        let on = |f: &Frame, i: usize| f.rides.iter().position(|r| r.ride.at.contains(&i));
+        let same = match (on(old, i), on(new, j)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                let (a, b) = (&old.rides[a], &new.rides[b]);
+                (a.by, a.ride.view, a.ride.wide) == (b.by, b.ride.view, b.ride.wide)
+            }
+            _ => false,
+        };
+        same && old.found[i].same(&new.found[j])
     };
-    let (old, new) = (&old[start..], &new[start..]);
-    let before: BTreeMap<u32, (usize, &Cmd)> = old.iter().enumerate().map(|(i, c)| (c.id, (i, c))).collect();
+    differ(old, new, screen, still)
+}
+fn differ<S: Shown + ?Sized>(old: &S, new: &S, screen: Rect, still: impl Fn(usize, usize) -> bool) -> Vec<Rect> {
+    let mut dirty = Dirty::new(screen);
+    let both = |i: usize, j: usize, dirty: &mut Dirty| {
+        if !dirty.is_all() && !still(i, j) {
+            old.at(i).changed(&new.at(j), true, dirty)
+        }
+    };
+    // Mostly the same things are drawn in the same order, but for one stretch at most. Only that needs looking up.
+    let (many, now) = (old.len(), new.len());
+    let least = many.min(now);
+    let start = (0..least).take_while(|i| old.id(*i) == new.id(*i)).count();
+    let end = (1..=least - start)
+        .take_while(|i| old.id(many - i) == new.id(now - i))
+        .count();
+    (0..start).for_each(|i| both(i, i, &mut dirty));
+    (1..=end).rev().for_each(|i| both(many - i, now - i, &mut dirty));
+    let whole = || old.all().chain(new.all()).filter_map(|c| c.whole);
+    let before: BTreeMap<u32, usize> = (start..many - end).map(|i| (old.id(i), i)).collect();
     let mut seen = 0;
     let mut last = 0;
-    for c in new {
-        match before.get(&c.id) {
-            Some((i, o)) => {
+    for j in start..now - end {
+        match before.get(&new.id(j)) {
+            Some(i) => {
                 seen += 1;
                 // Swapped paint order can change any overlap.
                 if *i < last {
                     return alloc::vec![screen];
                 }
                 last = *i;
-                o.changed(c, true, &mut dirty)
+                both(*i, j, &mut dirty)
             }
-            None => dirty.extend([c.bounds]),
+            None => dirty.extend([new.at(j).bounds]),
         }
     }
-    if seen < old.len() {
-        let now: alloc::collections::BTreeSet<u32> = new.iter().map(|c| c.id).collect();
-        dirty.extend(old.iter().filter(|c| !now.contains(&c.id)).map(|c| c.bounds));
+    if seen < before.len() {
+        let there: alloc::collections::BTreeSet<u32> = (start..now - end).map(|j| new.id(j)).collect();
+        dirty.extend(
+            (start..many - end)
+                .filter(|i| !there.contains(&old.id(*i)))
+                .map(|i| old.at(i).bounds),
+        );
     }
     dirty.with(whole)
 }

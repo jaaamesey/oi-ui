@@ -387,7 +387,7 @@ fn changing_comes_to_the_same_as_starting_over() {
         };
         // Not what's ready just out of view, which goes by where it was scrolled before.
         let drawn = |f: &oi_ui::paint::Frame| {
-            let shows = f.cmds.iter().filter(|c| c.bounds.area() > 0.0 || c.layer.is_some());
+            let shows = f.cmds().filter(|c| c.bounds.area() > 0.0 || c.layer.is_some());
             shows.map(|c| (c.bounds, c.clip, c.opacity)).collect::<Vec<_>>()
         };
         let (mut w, mut h) = (100.0, 75.0);

@@ -120,8 +120,7 @@ fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
     assert!(
         h.stage
             .shown()
-            .cmds
-            .iter()
+            .cmds()
             .any(|c| c.items.iter().any(|i| matches!(i, oi_ui::paint::Item::Text { .. })))
     );
 }

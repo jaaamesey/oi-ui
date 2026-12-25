@@ -161,9 +161,9 @@ struct Opened {
     behind: Option<usize>,
 }
 /// How what began there is posed in the end.
-fn ending(cmds: &[Cmd], at: usize) -> Form {
+fn ending(frame: &crate::paint::Frame, at: usize) -> Form {
     let mut deep = 0;
-    for c in &cmds[at..] {
+    for c in frame.cmds().skip(at) {
         match c.layer.as_deref().copied() {
             Some(Layer::Open) => deep += 1,
             Some(_) => deep -= 1,
@@ -1690,7 +1690,8 @@ impl Gpu {
         let mut open: Vec<Option<Opened>> = Vec::new();
         // The last blurs of what's behind something, and what has been drawn since. Whatever has none of that behind it can join them.
         let mut last: Option<(usize, Vec<Rect>)> = None;
-        for (n, c) in frame.frame.cmds.iter().enumerate() {
+        for (n, c) in frame.frame.cmds().enumerate() {
+            let c = &*c;
             let inside = c
                 .whole
                 .or(c.layer.as_ref().map(|_| c.bounds))
@@ -1929,7 +1930,7 @@ impl Gpu {
                                 more: [1.0, 0.0, 0.0, 0.0],
                             });
                             if i > 0 {
-                                to = ending(&frame.frame.cmds, sheets[i - 1].1)
+                                to = ending(&frame.frame, sheets[i - 1].1)
                                     .scaled(scale)
                                     .undo()
                                     .map(|u| u.then(&f))

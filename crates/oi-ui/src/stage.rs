@@ -596,7 +596,7 @@ impl Stage {
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             if Some(size) == self.last_size {
-                damage = paint::damage(&self.shown.cmds, &new.cmds, screen)
+                damage = paint::between(&self.shown, &new, screen)
             }
             self.shown = new
         } else {
@@ -605,7 +605,7 @@ impl Stage {
         if Some(size) != self.last_size {
             damage = alloc::vec![screen]
         }
-        crate::image::seen(&self.shown.cmds);
+        crate::image::seen(self.shown.cmds());
         (self.last_size, self.styled) = (Some(size), looks);
         (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, None))
     }
@@ -617,9 +617,9 @@ impl Stage {
             .scope
             .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)));
         let (again, shown) = (laid.first(), &self.shown);
-        let damage = paint::damage(
-            &shown.cmds,
-            &again.cmds,
+        let damage = paint::between(
+            shown,
+            &again,
             Rect::new(0.0, 0.0, self.window.peek().w, self.window.peek().h),
         );
         if !damage.is_empty() {

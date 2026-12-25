@@ -339,14 +339,7 @@ fn a_bar_held_by_the_mouse_stays_with_it() {
                 touch: false,
             })
         }
-        h.last
-            .as_ref()
-            .unwrap()
-            .frame
-            .cmds
-            .iter()
-            .map(|c| c.y)
-            .fold(0.0, f32::min)
+        h.last.as_ref().unwrap().frame.cmds().map(|c| c.y).fold(0.0, f32::min)
     };
     assert_eq!((ends(4), ends(16)), (ends(40), ends(40)))
 }

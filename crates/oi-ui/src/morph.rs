@@ -701,8 +701,8 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
             .filter(|i| i.el.id != m.el.id && but.contains(&i.el.id) && i.is_in(m))
             .map(|i| &i.at)
             .collect();
-        let cmds = shown.cmds[m.at.clone()]
-            .iter()
+        let cmds = shown
+            .part(m.at.clone())
             .enumerate()
             .filter(|(i, _)| !but.iter().any(|r| r.contains(&(i + m.at.start))))
             .map(|(_, c)| {
@@ -710,7 +710,7 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
                 tags.ids.set((id + 1) % (1 << 22));
                 Cmd {
                     id: SPARE | id,
-                    ..c.clone()
+                    ..c.into_owned()
                 }
             })
             .collect();

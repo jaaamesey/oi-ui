@@ -627,9 +627,8 @@ fn what_only_rounding_makes_too_tall_gets_no_scroll_bar() {
             .as_ref()
             .unwrap()
             .frame
-            .cmds
-            .iter()
-            .flat_map(|c| c.items.iter())
+            .cmds()
+            .flat_map(|c| c.items.to_vec())
             .filter(|i| matches!(i, oi_ui::paint::Item::Box { rect, .. } if rect.w == 1.0))
             .count();
         assert_eq!(bars == 1, bar, "{tall}: {bars}");
