@@ -178,11 +178,48 @@ fn cut(c: &Clip, scale: f32) -> f32 {
     let (r, n) = corner(c.r * scale, c.smooth, c.shape.w * scale, c.shape.h * scale);
     libm::roundf(r * 16.0).max(1.0) + ((n - 2.0) / 2.0).clamp(0.0, 0.98)
 }
-/// What only glass needs.
-struct Lens {
-    pipeline: wgpu::RenderPipeline,
-    drops: wgpu::Buffer,
-    bind: wgpu::BindGroup,
+/// Every pipeline there is. They're all compiled at the start, as doing so later would hold up whichever frame first needed one.
+struct Pipelines {
+    plain: wgpu::RenderPipeline,
+    /** Halves a picture, or blurs one along a line. */
+    step: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    mask: wgpu::RenderPipeline,
+    /** Over what's there, and adding up with it. */
+    pose: [wgpu::RenderPipeline; 2],
+}
+impl Pipelines {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        drops: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into()),
+        });
+        let make = |binds: &[_], vs, fs, blend| Gpu::pipeline(device, &shader, binds, vs, fs, format, blend);
+        let both = |src_factor, dst_factor| {
+            let c = wgpu::BlendComponent {
+                src_factor,
+                dst_factor,
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState { color: c, alpha: c })
+        };
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let keep = both(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
+        let add = both(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
+        let most = [Some(layout)];
+        Pipelines {
+            plain: make(&most, "vs", "fs", over),
+            step: make(&most, "vs_step", "fs_step", None),
+            glass: make(&[Some(layout), Some(drops)], "vs", "fs_glass", over),
+            mask: make(&most, "vs", "fs_mask", keep),
+            pose: [over, add].map(|blend| make(&most, "vs_pose", "fs_pose", blend)),
+        }
+    }
 }
 struct Sheet {
     texture: wgpu::Texture,
@@ -196,16 +233,11 @@ struct Sheet {
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    /// Halves a picture, or blurs one along a line.
-    step: wgpu::RenderPipeline,
-    lens: Option<Lens>,
-    /// Only there once something is masked.
-    mask: Option<wgpu::RenderPipeline>,
-    /// Only there once something is posed: over what's there, and adding up with it.
-    pose: Option<[wgpu::RenderPipeline; 2]>,
-    /// This frame's shapes that run together, three to each.
+    pipelines: Pipelines,
+    /// This frame's shapes that run together, three to each, and where glass finds them.
     drops: Vec<[f32; 4]>,
+    given: (wgpu::Buffer, wgpu::BindGroup),
+    given_as: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
@@ -232,7 +264,6 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let part = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -263,16 +294,20 @@ impl Gpu {
                 part(4, both, picture),
             ],
         });
-        let pipeline = Self::pipeline(
-            &device,
-            &shader,
-            &[Some(&layout)],
-            "vs",
-            "fs",
-            format,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        );
-        let step = Self::pipeline(&device, &shader, &[Some(&layout)], "vs_step", "fs_step", format, None);
+        let given_as = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[part(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            )],
+        });
+        let pipelines = Pipelines::new(&device, &layout, &given_as, format);
+        let given = Self::given(&device, &given_as, 1);
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 16,
@@ -301,12 +336,10 @@ impl Gpu {
         Gpu {
             device,
             queue,
-            pipeline,
-            step,
-            lens: None,
-            mask: None,
-            pose: None,
+            pipelines,
             drops: Vec::new(),
+            given,
+            given_as,
             layout,
             bind,
             screen,
@@ -388,64 +421,23 @@ impl Gpu {
             cache: None,
         })
     }
-    /// Gets what glass needs ready, and hands over the shapes of this frame's.
-    fn ready(&mut self) {
-        let size = (self.drops.len() * 16).max(48) as u64;
-        if self.lens.as_ref().is_none_or(|l| l.drops.size() < size) {
-            let ty = wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            };
-            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty,
-                    count: None,
-                }],
-            });
-            let pipeline = self.lens.take().map_or_else(
-                || {
-                    let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: None,
-                        source: wgpu::ShaderSource::Wgsl(
-                            concat!(include_str!("shader.wgsl"), include_str!("glass.wgsl")).into(),
-                        ),
-                    });
-                    Self::pipeline(
-                        &self.device,
-                        &shader,
-                        &[Some(&self.layout), Some(&layout)],
-                        "vs",
-                        "fs_glass",
-                        self.format,
-                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    )
-                },
-                |l| l.pipeline,
-            );
-            let drops = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: size.next_multiple_of(48 * 16),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: drops.as_entire_binding(),
-                }],
-            });
-            self.lens = Some(Lens { pipeline, drops, bind });
-        }
-        if !self.drops.is_empty() {
-            self.queue
-                .write_buffer(&self.lens.as_ref().unwrap().drops, 0, bytemuck::cast_slice(&self.drops))
-        }
+    /// Room for that many shapes of glass, or a few more.
+    fn given(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, many: usize) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let drops = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (many as u64 * 16).next_multiple_of(48 * 16),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: drops.as_entire_binding(),
+            }],
+        });
+        (drops, bind)
     }
 
     fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -1437,54 +1429,12 @@ impl Backend for Gpu {
                 }
             }
         }
-        if quads.iter().any(Quad::is_glass) {
-            self.ready()
-        }
-        if self.mask.is_none() && ops.iter().any(|o| matches!(o, Op::Mask(_))) {
-            let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-            let keep = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::SrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            };
-            self.mask = Some(Self::pipeline(
-                &self.device,
-                &shader,
-                &[Some(&self.layout)],
-                "vs",
-                "fs_mask",
-                self.format,
-                Some(wgpu::BlendState {
-                    color: keep,
-                    alpha: keep,
-                }),
-            ))
-        }
-        if self.pose.is_none() && quads.iter().any(Quad::poses) {
-            let shader = self.device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-            let both = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            };
-            let make = |blend| {
-                Self::pipeline(
-                    &self.device,
-                    &shader,
-                    &[Some(&self.layout)],
-                    "vs_pose",
-                    "fs_pose",
-                    self.format,
-                    Some(blend),
-                )
-            };
-            self.pose = Some([
-                make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                make(wgpu::BlendState {
-                    color: both,
-                    alpha: both,
-                }),
-            ])
+        if !self.drops.is_empty() {
+            if self.given.0.size() < (self.drops.len() * 16) as u64 {
+                self.given = Self::given(&self.device, &self.given_as, self.drops.len())
+            }
+            self.queue
+                .write_buffer(&self.given.0, 0, bytemuck::cast_slice(&self.drops))
         }
         // Whatever this frame had no use for.
         while self.sheets.last().is_some_and(|s| !s.used) {
@@ -1885,7 +1835,12 @@ impl Gpu {
                 Op::Open(sheet) => {
                     drop(pass.take());
                     open.push(*sheet);
-                    drop(begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pipeline))
+                    drop(begin(
+                        &mut encoder,
+                        &self.sheets[*sheet].view,
+                        true,
+                        &self.pipelines.plain,
+                    ))
                 }
                 Op::Close => {
                     drop(pass.take());
@@ -1897,7 +1852,7 @@ impl Gpu {
                         &mut encoder,
                         open.last().map_or(&view, |s| &self.sheets[*s].view),
                         false,
-                        self.mask.as_ref().unwrap(),
+                        &self.pipelines.mask,
                     );
                     p.set_scissor_rect(region[0], region[1], region[2], region[3]);
                     p.set_bind_group(
@@ -1914,7 +1869,7 @@ impl Gpu {
                         None => whole.as_ref().unwrap(),
                     };
                     for s in &b.steps {
-                        let mut p = begin(&mut encoder, &self.sheets[s.sheet].view, true, &self.step);
+                        let mut p = begin(&mut encoder, &self.sheets[s.sheet].view, true, &self.pipelines.step);
                         p.set_bind_group(0, of, &[]);
                         p.draw(0..4, at..at + s.quads.len() as u32);
                         at += s.quads.len() as u32;
@@ -1923,12 +1878,7 @@ impl Gpu {
                 }
                 Op::Behind(sheet, of, area) => {
                     drop(pass.take());
-                    let mut p = begin(
-                        &mut encoder,
-                        &self.sheets[*sheet].view,
-                        true,
-                        &self.pose.as_ref().unwrap()[0],
-                    );
+                    let mut p = begin(&mut encoder, &self.sheets[*sheet].view, true, &self.pipelines.pose[0]);
                     p.set_scissor_rect(area[0], area[1], area[2], area[3]);
                     for i in of.clone() {
                         let id = quads[i as usize].extra[2] as u32;
@@ -1950,7 +1900,7 @@ impl Gpu {
                             &mut encoder,
                             open.last().map_or(&view, |s| &self.sheets[*s].view),
                             false,
-                            &self.pipeline,
+                            &self.pipelines.plain,
                         );
                         p.set_scissor_rect(region[0], region[1], region[2], region[3]);
                         p
@@ -1968,15 +1918,14 @@ impl Gpu {
                         } else {
                             self.pictures.get(&id).unwrap_or(&self.bind)
                         };
-                        match &self.lens {
-                            Some(l) if run[0].is_glass() => {
-                                p.set_pipeline(&l.pipeline);
-                                p.set_bind_group(1, &l.bind, &[])
-                            }
-                            _ => p.set_pipeline(match &self.pose {
-                                Some(p) if run[0].poses() => &p[(run[0].extra[1] > 2.0) as usize],
-                                _ => &self.pipeline,
-                            }),
+                        let (first, all) = (&run[0], &self.pipelines);
+                        if first.is_glass() {
+                            p.set_pipeline(&all.glass);
+                            p.set_bind_group(1, &self.given.1, &[])
+                        } else if first.poses() {
+                            p.set_pipeline(&all.pose[(first.extra[1] > 2.0) as usize])
+                        } else {
+                            p.set_pipeline(&all.plain)
                         }
                         p.set_bind_group(0, bind, &[]);
                         p.draw(0..4, from..from + run.len() as u32);

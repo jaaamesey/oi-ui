@@ -42,12 +42,24 @@ async function open(options, at = url, ready = "TextField", mirrored = true) {
     const focus = HTMLElement.prototype.focus;
     window.focused = 0;
     HTMLElement.prototype.focus = function (o) { window.focused++; focus.call(this, o) };
+    // Anything compiled once the app is there holds up a frame, such as one in the middle of a scroll.
+    window.compiled = [];
+    for (const what of ["createRenderPipeline", "createShaderModule"]) {
+      const make = GPUDevice.prototype[what];
+      GPUDevice.prototype[what] = function (d) { window.compiled.push([what, !!window.oi?.("see")]); return make.call(this, d) };
+    }
   });
   page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.goto(at);
   await page.waitForFunction((w) => window.oi?.("see").includes(w), ready, { timeout: 20000 });
   if (mirrored) await page.evaluate(() => window.oi("mirror on"));
+  // Looked at last, once everything in it has been on screen.
+  const close = page.close.bind(page);
+  page.close = async () => {
+    assert(await page.evaluate(() => window.compiled.length > 0 && window.compiled.every(([, late]) => !late)), "shaders are only compiled at boot");
+    await close();
+  };
   const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
   return { page, centre, see: () => page.evaluate(() => window.oi("see")) };
 }
@@ -464,6 +476,7 @@ try {
   await touch("touchEnd");
   await until(async () => (await top()) < from - 40, "it scrolls");
   assert.equal(await phone.page.evaluate(() => document.activeElement.tagName), "BODY");
+  await page.close();
   console.log("ok", await phone.page.evaluate(() => window.oi("stats")));
 } finally {
   await close();
