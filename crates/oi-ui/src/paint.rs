@@ -1317,6 +1317,11 @@ impl Late {
 #[derive(Default)]
 pub(crate) struct Draft {
     pub cmds: Vec<Rc<Cmd>>,
+    /** What the last walk found, and how far this one has come in there. Most of it is found again. */
+    last: Vec<Rc<Cmd>>,
+    past: usize,
+    /** How many more it may look through for ones that aren't there, so that a lot of new ones don't each go through all of it. */
+    patience: usize,
     pub hits: Vec<Rc<Hit>>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
@@ -1332,6 +1337,24 @@ pub(crate) struct Draft {
     all: bool,
 }
 impl Draft {
+    /// Puts a command after those there are: the one from the last walk, if it's the same.
+    fn find(&mut self, new: Cmd) {
+        let left = &self.last[self.past..];
+        let was = left.iter().take(self.patience + 1).position(|c| c.id == new.id);
+        if was.is_none() {
+            self.patience -= self.patience.min(left.len())
+        }
+        let same = was.and_then(|i| {
+            self.past += i + 1;
+            let c = &self.last[self.past - 1];
+            (Rc::ptr_eq(&c.items, &new.items)
+                && c.layer.is_none()
+                && (c.x, c.y, c.opacity, c.clip) == (new.x, new.y, new.opacity, new.clip)
+                && (c.bounds, c.whole) == (new.bounds, new.whole))
+                .then(|| c.clone())
+        });
+        self.cmds.push(same.unwrap_or_else(|| Rc::new(new)))
+    }
     #[cfg(all(feature = "headless", debug_assertions))]
     pub fn of_all(as_in: &Laid) -> Self {
         Draft {
@@ -1355,9 +1378,8 @@ pub struct Laid {
     busy: bool,
     pub layers: Vec<Rc<El>>,
     pub(crate) marks: Vec<Rc<Mark>>,
-    /// These go to the first frame that shows it, and how many there were.
+    /** All that was found, for the first frame that shows it and for the next walk. */
     cmds: RefCell<Vec<Rc<Cmd>>>,
-    many: usize,
 }
 /// What's on screen.
 #[derive(Clone)]
@@ -1384,7 +1406,6 @@ impl Laid {
             late: d.late.into(),
             rides: d.rides.into(),
             busy: d.busy,
-            many: d.cmds.len(),
             cmds: RefCell::new(d.cmds),
         })
     }
@@ -1398,15 +1419,18 @@ impl Laid {
         // Room for a few more than last time, as one too many would take twice the room.
         let (hits, late) = (self.hits.take().len(), self.late.take().len());
         self.rides.take();
+        let last = self.cmds.take();
         Draft {
-            cmds: Vec::with_capacity(self.many + 8),
+            cmds: Vec::with_capacity(last.len() + 8),
+            patience: last.len() * 4,
+            last,
             hits: Vec::with_capacity(hits + 4),
             late: Vec::with_capacity(late + 8),
             ..Draft::default()
         }
     }
     pub(crate) fn first(self: &Rc<Self>) -> Frame {
-        let cmds = self.cmds.take();
+        let cmds = self.cmds.borrow().clone();
         let rides = self.rides.borrow();
         let rides = rides.iter().filter(|r| r.at.end < cmds.len()).map(|r| {
             let Step { by, travel, .. } = untrack(|| r.step());
@@ -1992,17 +2016,19 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
         r: 0.0,
         smooth: 0.0,
     };
-    let edge = |w: &Walk, id, layer, all: Rect| Rc::new(Cmd {
-        id,
-        items: nothing(),
-        x: all.x,
-        y: all.y,
-        clip: *w.clip,
-        opacity: w.opacity,
-        bounds: all,
-        layer: Some(boxed::Box::new(layer)),
-        whole: (reach > 0.0).then_some(all),
-    });
+    let edge = |w: &Walk, id, layer, all: Rect| {
+        Rc::new(Cmd {
+            id,
+            items: nothing(),
+            x: all.x,
+            y: all.y,
+            clip: *w.clip,
+            opacity: w.opacity,
+            bounds: all,
+            layer: Some(boxed::Box::new(layer)),
+            whole: (reach > 0.0).then_some(all),
+        })
+    };
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
@@ -2447,7 +2473,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
     let Some((bounds, whole)) = found.filter(|f| f.0.meets(w.seen)) else {
         return;
     };
-    w.out.cmds.push(Rc::new(Cmd {
+    let cmd = Cmd {
         id,
         items,
         x,
@@ -2457,7 +2483,8 @@ fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
         bounds,
         layer: None,
         whole,
-    }))
+    };
+    w.out.find(cmd)
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
@@ -2491,7 +2518,7 @@ fn between(old: &Frame, new: &Frame, dirty: Dirty) -> Vec<Rect> {
             }
             _ => false,
         };
-        same && old.found[i].same(&new.found[j])
+        same && (Rc::ptr_eq(&old.found[i], &new.found[j]) || old.found[i].same(&new.found[j]))
     };
     differ(old, new, dirty, still)
 }

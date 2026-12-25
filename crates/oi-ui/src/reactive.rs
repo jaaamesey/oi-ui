@@ -128,6 +128,8 @@ struct Node {
     /// Only while a steady node is signed up: whether it still reads this.
     kept: bool,
     state: State,
+    /// Only for people to read, so it's left out where memory is short.
+    #[cfg(not(bare))]
     name: &'static str,
     value: Option<Value>,
     compute: Compute,
@@ -157,6 +159,12 @@ struct Rare {
     stays: Option<Rc<dyn Fn() -> bool>>,
 }
 impl Node {
+    fn name(&self) -> &'static str {
+        #[cfg(not(bare))]
+        return self.name;
+        #[cfg(bare)]
+        "a value"
+    }
     /// Whether it's still what an id was given to.
     fn is(&self, id: Id) -> bool {
         self.is_live() && self.generation == id.generation
@@ -263,6 +271,7 @@ impl Runtime {
         self.try_node(id)
             .expect("oi-ui: used a signal after the component that owns it was removed")
     }
+    #[cfg_attr(bare, expect(unused_variables, reason = "names are left out there"))]
     fn create(&mut self, name: &'static str, value: Option<Value>, compute: Compute) -> Id {
         let state = if matches!(compute, Compute::Held) {
             State::Clean
@@ -287,6 +296,7 @@ impl Runtime {
             steady: matches!(compute, Compute::Of(..)),
             kept: false,
             state,
+            #[cfg(not(bare))]
             name,
             value,
             compute,
@@ -574,7 +584,7 @@ fn run(id: Id) {
                 (epoch, 1)
             };
             if n.runs.1 > most {
-                r.repeats = (epoch, r.node(id).runs.1, r.node(id).name)
+                r.repeats = (epoch, r.node(id).runs.1, r.node(id).name())
             }
         }
         let n = r.node(id);
@@ -728,13 +738,14 @@ impl Runtime {
     fn describe(&mut self, ids: &[Id]) -> String {
         let names: Vec<_> = ids
             .iter()
-            .map(|i| match self.node(*i) {
-                Node {
-                    name,
-                    compute: Compute::Of(el, _),
-                    ..
-                } => el.upgrade().map_or(String::new(), |e| format!("#{}.{}", e.id, name)),
-                n => n.name.into(),
+            .map(|i| {
+                let n = self.node(*i);
+                match &n.compute {
+                    Compute::Of(el, _) => el
+                        .upgrade()
+                        .map_or(String::new(), |e| format!("#{}.{}", e.id, n.name())),
+                    _ => n.name().into(),
+                }
             })
             .collect();
         names.join(" → ")
@@ -778,7 +789,7 @@ pub(crate) fn explain(id: Id, depth: usize) -> String {
                 "(…)".into()
             }
         });
-        out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name));
+        out.push_str(&format!("{:indent$}{} = {value}\n", "", n.name()));
         if left > 0 {
             let mut said = BTreeSet::new();
             for s in n.sources.clone().into_iter().filter(|s| said.insert(*s)) {
@@ -816,7 +827,7 @@ pub fn census() -> Vec<(&'static str, usize)> {
     let mut count = alloc::collections::BTreeMap::new();
     rt(|r| {
         for n in r.nodes.iter().filter(|n| n.is_live()) {
-            *count.entry(n.name).or_insert(0) += 1
+            *count.entry(n.name()).or_insert(0) += 1
         }
     });
     let mut out: Vec<_> = count.into_iter().collect();
@@ -1460,7 +1471,7 @@ impl<T: 'static> Signal<T> {
             debug_assert!(
                 !r.reads.contains(&self.id),
                 "written to by layout or paint that read it: {}",
-                r.node(self.id).name
+                r.node(self.id).name()
             );
             if ours && r.starting == 0 {
                 r.touch(self.id)
