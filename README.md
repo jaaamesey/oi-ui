@@ -112,7 +112,7 @@ The kit has one for any number of columns: `<layout by={masonry(60)}>`.
 
 Blurs can vary: `backdropBlur={fade(180, 4, 0)}` goes from 4 to none, top to bottom, for a bar that things scroll under. `squircle` rounds corners like Apple's, and `squircle=0.5` halfway to that. In a container with a `<mask>`, the rest shows only where what's in the mask is, or isn't with `<mask out>`.
 
-**Blur is cheap to repeat.** Pictures are made smaller until little blur is needed, and blurs that don't lie on each other share their render passes..
+**Blur is cheap to repeat.** Pictures are made smaller until little blur is needed, and blurs that don't lie on each other share their render passes.
 
 **Layers.** `<layer>` draws over everything: the whole window, or next to what it's in with `at=below`. `onDismiss` makes it keep the focus until Escape or a press outside.
 
