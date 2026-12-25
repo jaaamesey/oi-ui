@@ -5,7 +5,7 @@
 //! pictures are left out, glass is only its tint, and what's posed moves and fades but doesn't turn or grow.
 use alloc::{borrow::Cow, boxed::Box, rc::Rc, vec::Vec};
 use oi_ui::{
-    paint::{Clip, Cmd, Cut, Frame, Item, Layer, Rect, Scrolled},
+    paint::{Clip, Cmd, Cut, Frame, Item, Laid, Layer, Rect, Scrolled},
     raster::{Mask, Path},
     stage::Drawn,
     text::{self, Make, Part, Placed},
@@ -375,6 +375,8 @@ pub struct Soft {
     /** In the order they're drawn in. */
     made: Vec<Box<Made>>,
     scrolls: Vec<Scrolls>,
+    /** The frame `made` is from. */
+    laid: Option<Rc<Laid>>,
     /** What a pixel was when those were made. */
     scale: f32,
     /** How many bytes of masks there are, and how many there may be. */
@@ -562,7 +564,7 @@ impl Soft {
             self.forget()
         }
         if self.scale != scale {
-            self.scale = scale;
+            (self.laid, self.scale) = (None, scale);
             self.made.clear()
         }
         self.make(&d.frame, screen, scale);
@@ -591,7 +593,7 @@ impl Soft {
 
     fn forget(&mut self) {
         // It's all made again, which is also what shows which letters are still in use.
-        self.made = Vec::new();
+        (self.made, self.laid) = (Vec::new(), None);
         self.corners.clear();
         self.icons.clear();
         self.letters.retain_mut(|l| core::mem::take(&mut l.seen));
@@ -761,6 +763,11 @@ impl Soft {
         };
         let (mut n, mut along) = (0, Along::new(screen, scale));
         self.scrolls.clear();
+        // With everything where it was found, all that can be different is what's in a command and how far that has moved by itself.
+        let still = self.laid.as_ref().is_some_and(|l| Rc::ptr_eq(l, &frame.laid));
+        if !still {
+            self.laid = Some(frame.laid.clone())
+        }
         let mut scrolled = frame.scrolled().peekable();
         for (i, c) in frame.found().iter().enumerate() {
             while scrolled.next_if(|s| s.at.end <= i).is_some() {}
@@ -771,6 +778,10 @@ impl Soft {
                     self.scrolls.push(Scrolls::new(s, screen, scale))
                 }
                 let place = (part(s.start.0, scale).1, part(s.start.1, scale).1, 1.0, everywhere);
+                if still && self.made.get(n).is_some_and(|m| m.is_still(c, &place)) {
+                    n += 1;
+                    continue;
+                }
                 self.put(n, c, &place, self.scrolls.len() as u8 - 1, FAR, scale, &mut along);
                 n += 1;
                 continue;
@@ -805,6 +816,10 @@ impl Soft {
                 }
                 None => {
                     if let Some(place) = on {
+                        if still && open.is_empty() && self.made.get(n).is_some_and(|m| m.is_still(c, &place)) {
+                            n += 1;
+                            continue;
+                        }
                         self.put(n, c, &place, STILL, screen, scale, &mut along);
                         n += 1
                     }
@@ -1233,6 +1248,11 @@ impl Along {
     }
 }
 impl Made {
+    /// Whether it's what it was made from, in a frame that's laid out as that was.
+    fn is_still(&self, c: &Cmd, place: &Place) -> bool {
+        let at = [c.x, c.y, c.opacity, place.0, place.1].map(f32::to_bits);
+        self.id == c.id && Rc::ptr_eq(&self.items, &c.items) && self.at[..5] == at
+    }
     /// Puts it where the same thing is now, if that's whole pixels away and nothing else about it is different.
     fn scroll(&mut self, c: &Cmd, place: &Place, new: &[u32; 26], along: &mut Along) -> bool {
         if self.id != c.id || !Rc::ptr_eq(&self.items, &c.items) {
