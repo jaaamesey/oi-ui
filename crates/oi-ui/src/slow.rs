@@ -72,7 +72,6 @@ pub(crate) struct Slow {
     /// Whether something else is inside now, so that the old picture is wrong. And whether that has to go.
     pub swapped: Cell<bool>,
     pub wrong: Signal<bool>,
-    listed: Cell<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
     done: Cell<u32>,
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
@@ -95,7 +94,6 @@ impl Slow {
             fixed: Cell::new(false),
             swapped: Cell::new(false),
             wrong: Signal::new(false),
-            listed: Cell::new(false),
             done: Cell::new(0),
             turn: Cell::new(0),
             since: Cell::new(0.0),
@@ -126,7 +124,7 @@ impl Slow {
 #[derive(Default)]
 struct All {
     list: Vec<Weak<El>>,
-    /** Whether one was added since they were last gone through. */
+    /** Whether one was made since they were last gone through. */
     fresh: bool,
     /** When this frame is, which one, and when there's no more time in it, from when it first gets here. */
     now: f64,
@@ -179,7 +177,7 @@ pub(crate) fn count() {
 /// Starts over, for a new stage.
 pub(crate) fn forget() {
     drop(all(|a| {
-        (a.only, a.most) = (None, None);
+        (a.only, a.most, a.now) = (None, None, f64::NAN);
         core::mem::take(&mut a.list)
     }))
 }
@@ -187,6 +185,10 @@ pub(crate) fn forget() {
 /// A new frame has time for more.
 pub(crate) fn begin(now: f64) {
     all(|a| {
+        // What only finishes a frame isn't another.
+        if a.now == now && !a.between {
+            return;
+        }
         (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false);
         (a.built, a.pieces, a.rows) = (0, 0, None)
     })
@@ -276,6 +278,14 @@ fn spent() -> bool {
     all(|a| a.until.is_some_and(|u| now >= u))
 }
 
+/// Something `deferred` was made, which is seen to from now on.
+pub(crate) fn enlist(el: &Rc<El>) {
+    let el = Rc::downgrade(el);
+    all(|a| {
+        a.list.push(el);
+        a.fresh = true
+    })
+}
 impl El {
     /// Whether this is in something `deferred`, which has slices of its own.
     pub(crate) fn is_deferred(self: &Rc<Self>) -> bool {
@@ -292,13 +302,6 @@ impl El {
     /// Whether everything in here has its size, or gets that as usual. One that doesn't is seen to from the next frame on.
     pub(crate) fn is_ready(self: &Rc<Self>) -> bool {
         let Some(s) = &self.slow else { return true };
-        if !s.listed.replace(true) {
-            let el = Rc::downgrade(self);
-            all(|a| {
-                a.list.push(el);
-                a.fresh = true
-            })
-        }
         *s.phase.it() == Phase::Done
     }
 }
@@ -477,9 +480,9 @@ pub(crate) fn keeps_briefly(root: &Rc<El>) -> bool {
             .any(|e| e.keeps() && now - e.slow.as_ref().unwrap().since.get() < 1000.0)
     })
 }
-/// Whether there's one that hasn't had a go in this frame, and time for it.
-pub(crate) fn again() -> bool {
-    all(|a| a.fresh) && !spent()
+/// Whether there's one that hasn't had a go yet. It may well be done by the next frame, and then its fallback should never have shown.
+pub(crate) fn is_new() -> bool {
+    all(|a| a.fresh)
 }
 
 /// Something that has `busy`, while there's a reason for that or it was told so. The signal outlives it.

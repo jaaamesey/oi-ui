@@ -212,6 +212,8 @@ struct Runtime {
     nth: u32,
     /// Effects in something that may be about to go, until layout has seen to that.
     held: Vec<Id>,
+    /// What goes by when it was that something changed, and hasn't noticed yet.
+    late_to_know: Vec<Id>,
     flushing: bool,
     batch: u32,
     warnings: Vec<String>,
@@ -341,6 +343,8 @@ impl Runtime {
                 n.subs.mark(State::Check, todo);
                 if n.is_effect() {
                     self.queue(id)
+                } else if matches!(n.what, What::Branch | What::Ease) {
+                    self.late_to_know.push(id)
                 }
             }
         }
@@ -885,19 +889,10 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
         found
     })
 }
-/// Has those notice what changed. Whether any did something about it, other than to ease differently.
-pub(crate) fn notice(all: &[Id], change: impl FnOnce()) -> bool {
-    let picked = |id: &Id| {
-        rt(|r| match r.try_node(*id)? {
-            Node {
-                what: What::Branch,
-                value: Some(Value::Shared(v)),
-                ..
-            } => Some(Rc::as_ptr(v).cast::<()>()),
-            _ => None,
-        })
-    };
-    let before: SmallVec<[_; 8]> = all.iter().map(picked).collect();
+/// Has those notice what changed. Whether any did something about it, other than to ease differently, and whether that was to have something
+/// else in an `if`.
+pub(crate) fn notice(all: &[Id], change: impl FnOnce()) -> (bool, bool) {
+    let before: SmallVec<[_; 8]> = all.iter().map(|id| arm(*id)).collect();
     // Effects run right after, in their own order.
     let wrote = batch(|| {
         change();
@@ -908,9 +903,43 @@ pub(crate) fn notice(all: &[Id], change: impl FnOnce()) -> bool {
             refresh(*id)
         }
     }
-    writes() != wrote || all.iter().zip(before).any(|(id, was)| picked(id) != was)
+    let picked = all.iter().zip(before).any(|(id, was)| arm(*id) != was);
+    (picked || writes() != wrote, picked)
 }
 
+/// Has everything that goes by when something changed know of it now: effects, which arm of an `if` is there, and what eases. None of that
+/// is laid out. Whether something else is there in an `if` now.
+pub(crate) fn tell_all() -> bool {
+    let mut picked = false;
+    for _ in 0..16 {
+        batch(|| ());
+        let all = rt(|r| core::mem::take(&mut r.late_to_know));
+        if all.is_empty() {
+            break;
+        }
+        for id in all {
+            if rt(|r| r.try_node(id).is_some_and(|n| n.state != State::Clean && !n.running)) && may_run(id) {
+                if rt(|r| r.try_node(id).is_some()) {
+                    let was = arm(id);
+                    refresh(id);
+                    picked |= arm(id) != was
+                }
+            }
+        }
+    }
+    picked
+}
+/// Which arm of an `if` or `match` is there, if that's what it is.
+fn arm(id: Id) -> Option<*const ()> {
+    rt(|r| match r.try_node(id)? {
+        Node {
+            what: What::Branch,
+            value: Some(Value::Shared(v)),
+            ..
+        } => Some(Rc::as_ptr(v).cast::<()>()),
+        _ => None,
+    })
+}
 /// Whether effects are queued, for when it's safe to run them.
 pub(crate) fn effects_waiting() -> bool {
     rt(|r| !r.effects.is_empty())

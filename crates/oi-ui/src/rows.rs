@@ -1335,13 +1335,17 @@ impl Own {
             let moved = core::mem::replace(&mut self.spot, (at, past)) != (at, past);
             self.top = top;
             if was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred() {
-                (from, to) = self.go_on(top, view, more, gap)
+                // With fewer rows than there were, it shows the end of what there is.
+                let end = (self.list.before(n) - gap - view).max(0.0);
+                (from, to) = self.go_on(top.min(end), view, more, gap)
             } else {
                 while to < n && (y < view + more[1] || to == at) {
                     y += self.size(to, gap);
                     to += 1
                 }
-                y = -past;
+                // With no more rows below, it shows the end of what there is, which may be further up.
+                let short = if to == n { (view - y).max(0.0) } else { 0.0 };
+                y = short - past;
                 while from > 0 && y > -more[0] {
                     from -= 1;
                     y -= self.size(from, gap)

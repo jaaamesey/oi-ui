@@ -1388,12 +1388,22 @@ pub struct Frame {
     late: Option<Rc<Vec<Look>>>,
     pub laid: Rc<Laid>,
 }
+/// Each is only itself.
+impl PartialEq for Laid {
+    fn eq(&self, o: &Self) -> bool {
+        core::ptr::eq(self, o)
+    }
+}
 impl Default for Frame {
     fn default() -> Self {
-        Laid::of(Draft::default()).first()
+        Laid::none().first()
     }
 }
 impl Laid {
+    /// What there is before the first frame.
+    pub(crate) fn none() -> Rc<Self> {
+        Laid::of(Draft::default())
+    }
     fn of(d: Draft) -> Rc<Self> {
         Rc::new(Laid {
             hits: d.hits.into(),
@@ -1831,8 +1841,20 @@ impl Walk<'_> {
     }
 }
 
+#[cfg(all(feature = "headless", debug_assertions))]
+crate::local!(static WALKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) });
+/// How many times everything was gone through since this was last asked, but for checks.
+#[cfg(all(feature = "headless", debug_assertions))]
+pub(crate) fn walks() -> u32 {
+    WALKS.with(|w| w.take())
+}
+
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
+    #[cfg(all(feature = "headless", debug_assertions))]
+    if !out.all {
+        WALKS.with(|w| w.set(w.get() + 1))
+    }
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();

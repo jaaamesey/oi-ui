@@ -601,6 +601,13 @@ impl El {
                     .is_none_or(|p| !p.is_hidden() || p.cover().is_some_and(|c| Rc::ptr_eq(&c, &e)))
             })
     }
+    /// Has whatever it's in work out what's in there by now, from the outside in, so that it's gone if it should be.
+    pub(crate) fn look_for(self: &Rc<Self>) {
+        let around: Vec<_> = core::iter::successors(self.parent.upgrade(), |e| e.parent.upgrade()).collect();
+        for e in around.iter().rev().take_while(|e| e.scope.is_live()) {
+            untrack(|| e.children());
+        }
+    }
     /// Whether it exists and isn't put away, even if something shows instead of it.
     pub(crate) fn is_kept_up(self: &Rc<Self>) -> bool {
         self.scope.is_live()
@@ -611,8 +618,8 @@ impl El {
     }
 }
 
-/// What's different from the last frame. If anything has to move for that, it's drawn again.
-pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
+/// What's different from the last frame, and has been `since`. If anything has to move for that, it's drawn again.
+pub(crate) fn compare(last: &Frame, next: &Laid, since: Option<f64>) -> bool {
     let (shown, last) = (last, &last.laid);
     let clocks = clocks();
     let tags = &clocks.tags;
@@ -626,7 +633,7 @@ pub(crate) fn compare(last: &Frame, next: &Laid) -> bool {
     if last.marks.is_empty() && marks.is_empty() {
         return false;
     }
-    let now = *clocks.now.peek();
+    let now = since.unwrap_or(*clocks.now.peek());
     let at: BTreeMap<u32, &Rc<Mark>> = marks.iter().map(|m| (m.el.id, m)).collect();
     let before: BTreeMap<u32, &Rc<Mark>> = last.marks.iter().map(|m| (m.el.id, m)).collect();
     let usual = |el: &El| Scope::run(el.scope, ctx::<Motions>).peek().smooth.clone();

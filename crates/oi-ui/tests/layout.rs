@@ -281,7 +281,9 @@ ui! {
 #[test]
 fn typing_asks_for_a_frame_and_the_caret_blinks() {
     let mut s = Stage::new(Window::default(), |_| mount!(Field)());
+    // It only asks for the focus once it's there, so it has that from the next frame on.
     assert!(s.draw(0.0).is_some());
+    s.draw(0.5);
     assert!(!s.is_dirty());
     s.event(oi_ui::stage::Event::Text("a".into()), 1.0);
     assert!(s.is_dirty());

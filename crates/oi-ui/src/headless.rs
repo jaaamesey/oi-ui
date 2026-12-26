@@ -136,6 +136,13 @@ impl Harness {
     }
     fn frame(&mut self) {
         self.draw();
+        // What's for the next frame is there in no time, but for what never ends.
+        for _ in 0..8 {
+            if !self.stage.has_more() {
+                break;
+            }
+            self.draw()
+        }
         // A list of fonts leads to the fonts.
         while !self.slow {
             if !native::serve() {
@@ -145,7 +152,14 @@ impl Harness {
         }
     }
     fn draw(&mut self) {
+        #[cfg(debug_assertions)]
+        crate::paint::walks();
         let drawn = self.stage.draw(self.now);
+        #[cfg(debug_assertions)]
+        {
+            let n = crate::paint::walks();
+            assert!(n <= 1, "a frame was laid out {n} times")
+        }
         // Whatever the app and whatever just happened: what's shown is all there is to show, also if that was nothing new.
         #[cfg(debug_assertions)]
         if let Err(what) = self.stage.is_up_to_date() {

@@ -8,7 +8,7 @@ use crate::{
     element::*,
     layout::Axis::{self, *},
     paint::{Item, Rect},
-    reactive::{Signal, batch, untrack},
+    reactive::{Signal, batch, historians, notice, untrack},
     rows::Rows,
     theme::Color,
     window::Live,
@@ -32,7 +32,7 @@ pub struct Scroller {
     /** The child it was at when that was last said, or asked for. */
     rest: Cell<Option<usize>>,
     /** How many are moving it: one that takes over from another is there before that's gone. */
-    moved: Cell<u32>,
+    moved: Signal<u32>,
     /** Whether it was last moved by hand, rather than to show something. Then rows may come later than their place. */
     by_hand: Cell<bool>,
     /** What follows from how things are laid out, and not from each step. Made once something asks: see `held`, `max` and `stretch`. */
@@ -48,7 +48,7 @@ impl Default for Scroller {
             lists: RefCell::default(),
             told: Cell::new(None),
             rest: Cell::new(None),
-            moved: Cell::new(0),
+            moved: Signal::new(0),
             by_hand: Cell::new(false),
             held: [const { OnceCell::new() }; 2],
             max: [const { OnceCell::new() }; 2],
@@ -136,10 +136,18 @@ pub(crate) fn enlist(el: &Rc<El>, list: &Rc<Rows>) {
 /// The row a list should build around, and how far past its start the view was when it took hold.
 pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f64)> {
     let hold = el.scroll.as_ref()?.holds[a as usize].it();
-    hold.pins
+    let pin = hold
+        .pins
         .iter()
-        .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)))
-        .map(|p| (p.row.get(), p.past.get()))
+        .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)));
+    pin.map(|p| (p.row.get(), p.past.get()))
+        .or_else(|| Some((begins(el, a)?.1, 0.0)))
+}
+/// The child it's to begin at, until it has been anywhere.
+fn begins(el: &Rc<El>, a: Axis) -> Option<(Align, usize)> {
+    let s = el.scroll.as_ref().filter(|s| s.rest.get().is_none())?;
+    let (along, to) = snaps(el).filter(|_| s.holds[a as usize].it().at == 0.0)?;
+    (along == a).then_some((to, *el.style.snapped()?.peek()))
 }
 /// Where a scroller took hold, as far as it knows without asking what's in it.
 pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
@@ -232,6 +240,9 @@ fn kept<T: PartialEq + 'static>(
 fn held(el: &Rc<El>, s: &Scroller, a: Axis) -> Option<f64> {
     *kept(&s.held[a as usize], el, "held", move |el| {
         let hold = el.scroll.as_ref()?.holds[a as usize].it();
+        if let Some((to, i)) = begins(el, a) {
+            return Some(rest_of(el, a, to, i));
+        }
         // Not the last if the row it was in has gone.
         let (i, pin, top) = hold.pins.iter().enumerate().rev().find_map(|(i, p)| {
             let list = p.list.upgrade().filter(|l| l.is_in(el))?;
@@ -255,7 +266,7 @@ fn raw(el: &Rc<El>, a: Axis) -> f64 {
 }
 /// Whether a finger or a bounce is moving it.
 fn is_moved(el: &El) -> bool {
-    el.scroll.as_ref().is_some_and(|s| s.moved.get() > 0)
+    el.scroll.as_ref().is_some_and(|s| *s.moved.it() > 0)
 }
 /// How far the content has moved, kept in range unless a finger or bounce is moving it.
 pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
@@ -288,8 +299,13 @@ pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
         let hold = s.holds[a as usize].it();
         let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el.size(a))));
         let at = held(el, s, a).unwrap_or(hold.at);
+        // With less in it than there was, it shows the end until it takes hold there.
+        let end = at.clamp(0.0, max(el, a));
         // Sums can differ in their last bits.
-        (libm::floor(at - back + 1e-6), libm::ceil(at + on - 1e-6))
+        (
+            libm::floor(at.min(end) - back + 1e-6),
+            libm::ceil(at.max(end) + on - 1e-6),
+        )
     })
 }
 pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
@@ -446,14 +462,17 @@ fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
     }
     shown(el)
 }
-/// Holds on to other rows where what a scroller has no longer does: because it's past the edge now, or because a list
-/// built rows around one that's nowhere near. True if anything changed.
-pub(crate) fn tidy(el: &Rc<El>) -> bool {
+/// Whether what a scroller holds on to no longer does now that it's laid out: because it's past the edge, or because a list built rows
+/// around one that's nowhere near. What's on screen is right all the same, so `catch_up` can wait for the next frame.
+pub(crate) fn is_behind(el: &Rc<El>) -> bool {
     let Some(s) = &el.scroll else { return false };
-    if is_moved(el) {
-        return false;
-    }
-    let mut changed = false;
+    !is_moved(el)
+        && (s.lists.borrow().iter().filter_map(Weak::upgrade).any(|l| l.is_odd())
+            || BOTH.into_iter().any(|a| astray(el, s, a).is_some()))
+}
+/// Holds on to what it should by then.
+pub(crate) fn catch_up(el: &Rc<El>) {
+    let Some(s) = &el.scroll else { return };
     // Giving in builds rows, which can hold loops of their own that want to be in here.
     let odd: Vec<_> = s
         .lists
@@ -462,53 +481,51 @@ pub(crate) fn tidy(el: &Rc<El>) -> bool {
         .filter_map(Weak::upgrade)
         .filter(|l| l.is_odd())
         .collect();
-    for l in odd {
-        l.give_in();
-        changed = true
-    }
-    for a in BOTH {
-        let at = raw(el, a);
-        if at == 0.0 {
-            continue;
-        }
-        let to = at.clamp(0.0, max(el, a));
-        let lost = || {
-            s.along(el, a).any(|l| {
-                l.built();
-                // The first rows to be ready in view are what it holds on to from then on.
-                if l.late.get()
-                    && s.holds[a as usize]
-                        .peek()
-                        .inner
-                        .as_ref()
-                        .is_none_or(|i| i.0.strong_count() == 0)
-                    && !l.is_empty()
-                {
-                    return true;
-                }
-                let Some((row, past)) = pinned(el, a, &l) else {
-                    return l.at(to, el).is_some();
-                };
-                let past = past + s.spots[a as usize].peek().by;
-                let Some(top) = l.top(row, el) else { return true };
-                // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
-                top > to + 0.0025 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.0025, el)
-            })
-        };
-        if at != to || lost() {
-            go(el, a, to);
-            changed = true
+    odd.iter().for_each(|l| l.give_in());
+    if !is_moved(el) {
+        for a in BOTH {
+            if let Some(to) = astray(el, s, a) {
+                go(el, a, to)
+            }
         }
     }
-    changed
 }
-/// Whether the view has come within a screen of the end since there was last more in it.
-pub(crate) fn near_end(el: &Rc<El>) -> bool {
-    let Some(s) = &el.scroll else { return false };
+/// Where it is, if it should take hold there again.
+fn astray(el: &Rc<El>, s: &Scroller, a: Axis) -> Option<f64> {
+    let at = raw(el, a);
+    if at == 0.0 {
+        return None;
+    }
+    let to = at.clamp(0.0, max(el, a));
+    let lost = |l: Rc<Rows>| {
+        l.built();
+        // The first rows to be ready in view are what it holds on to from then on.
+        if l.late.get()
+            && s.holds[a as usize]
+                .peek()
+                .inner
+                .as_ref()
+                .is_none_or(|i| i.0.strong_count() == 0)
+            && !l.is_empty()
+        {
+            return true;
+        }
+        let Some((row, past)) = pinned(el, a, &l) else {
+            return l.at(to, el).is_some();
+        };
+        let past = past + s.spots[a as usize].peek().by;
+        let Some(top) = l.top(row, el) else { return true };
+        // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
+        top > to + 0.0025 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.0025, el)
+    };
+    (at != to || s.along(el, a).any(lost)).then_some(to)
+}
+/// How much there was when the view came within a screen of the end, if it's there and that wasn't said before.
+fn news(el: &Rc<El>, s: &Scroller) -> Option<Result<u64, u64>> {
     let a = if el.scrolls(Y) { Y } else { X };
     if max(el, a) - offset(el, a) >= el.size(a) as f64 {
         s.told.set(None);
-        return false;
+        return None;
     }
     // It's the loop whose last row is lowest that says whether there's more. Others can come and go with the rows they're in.
     let last = s
@@ -516,7 +533,20 @@ pub(crate) fn near_end(el: &Rc<El>) -> bool {
         .filter_map(|l| Some((l.top(l.len().checked_sub(1)?, el)?, l)))
         .max_by(|a, b| a.0.total_cmp(&b.0));
     let much = last.map_or_else(|| Err(el.reach(a).to_bits()), |(_, l)| Ok(l.fresh.get()));
-    s.told.replace(Some(much)) != Some(much)
+    (s.told.get() != Some(much)).then_some(much)
+}
+/// Whether the view has come within a screen of the end since there was last more in it.
+pub(crate) fn is_near_end(el: &Rc<El>) -> bool {
+    el.scroll.as_ref().is_some_and(|s| news(el, s).is_some())
+}
+/// The same, but only once.
+pub(crate) fn near_end(el: &Rc<El>) -> bool {
+    let Some(s) = &el.scroll else { return false };
+    let much = news(el, s);
+    if much.is_some() {
+        s.told.set(much)
+    }
+    much.is_some()
 }
 
 /// How far it can still go one way.
@@ -570,25 +600,57 @@ fn rest_of(el: &Rc<El>, a: Axis, to: Align, i: usize) -> f64 {
     let far = || Some(el.scroll.as_ref()?.along(el, a).next()?.top(i, el)? - el.pad()[a as usize] as f64);
     far().or(all.last().map(|r| r.1)).unwrap_or(0.0).clamp(0.0, max(el, a))
 }
+crate::local!(static ASKED: RefCell<Vec<Weak<El>>> = RefCell::default());
+/// Something may want this at another of its children.
+pub(crate) fn ask(el: &Weak<El>) {
+    ASKED.with(|a| a.borrow_mut().push(el.clone()))
+}
+/// Those that have been anywhere yet, as the others begin where they're asked to.
+pub(crate) fn asked() -> Vec<Rc<El>> {
+    let all = ASKED.with(|a| a.take());
+    let there = |e: &Rc<El>| e.scope.is_live() && e.scroll.as_ref().is_some_and(|s| s.rest.get().is_some());
+    all.iter().filter_map(Weak::upgrade).filter(there).collect()
+}
+/// What there is to say or do about which child it's at.
+enum Rest {
+    /** That it's at another by now. */
+    At(usize),
+    /** To go to the one that was asked for. */
+    To(usize),
+}
+fn unrest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Rest> {
+    let (s, says) = (el.scroll.as_ref()?, el.style.snapped()?);
+    let ((a, to), asked) = (snaps(el)?, *says.peek());
+    if s.rest.get() != Some(asked) {
+        return Some(Rest::To(asked));
+    }
+    let i = moving
+        .is_none_or(|f| !matches!(f.to, Goal::Child(_, true)))
+        .then(|| rest_near(el, a, to, offset(el, a)))??
+        .0;
+    (i != asked).then_some(Rest::At(i))
+}
+pub(crate) fn is_unrested(el: &Rc<El>, moving: Option<&Fling>) -> bool {
+    untrack(|| unrest(el, moving).is_some())
+}
 /// Says which child it's at, or goes to the one that was asked for. That can take a while, which is up to what it returns.
 /// `moving` is what moves it already.
 pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
-    let (s, says) = (el.scroll.as_ref()?, el.style.snapped()?);
     untrack(|| {
-        let (a, to) = snaps(el)?;
-        let (asked, last) = (*says.peek(), s.rest.get());
-        if last != Some(asked) {
-            s.rest.set(Some(asked));
-            if last.is_some() && !Live::reduced_motion() {
-                return Some(Fling::to(el.clone(), a, asked, moving));
+        let (what, s, (a, to)) = (unrest(el, moving)?, el.scroll.as_ref()?, snaps(el)?);
+        match what {
+            Rest::At(i) => {
+                s.rest.set(Some(i));
+                let says = el.style.snapped()?;
+                // What eases towards that sets off now, and not once it's laid out.
+                notice(&historians(says.id), || says.set(i));
             }
-            move_to(el, a, rest_of(el, a, to, asked));
-        } else if moving.is_none_or(|f| !matches!(f.to, Goal::Child(_, true)))
-            && let Some((i, _)) = rest_near(el, a, to, offset(el, a))
-            && i != asked
-        {
-            s.rest.set(Some(i));
-            says.set(i)
+            Rest::To(i) => {
+                if s.rest.replace(Some(i)).is_some() && !Live::reduced_motion() {
+                    return Some(Fling::to(el.clone(), a, i, moving));
+                }
+                move_to(el, a, rest_of(el, a, to, i))
+            }
         }
         None
     })
@@ -1072,7 +1134,10 @@ impl Fling {
                 .map(|e| &e.moved)
                 .or(el.scroll.as_ref().map(|s| &s.moved))
             {
-                m.set(if on { m.get() + 1 } else { m.get() - 1 })
+                if m.is_live() {
+                    let n = *m.peek();
+                    m.sync(if on { n + 1 } else { n - 1 })
+                }
             }
         }
     }

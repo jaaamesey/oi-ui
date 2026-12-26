@@ -240,8 +240,27 @@ fn an_ease_after_an_ease_keeps_up() {
 }
 #[test]
 fn what_comes_goes_and_moves() {
-    same_at_any_rate(app!(Comes), |h| press(h, "Go", &[7.0, 157.0, 171.0, 402.0]), 1000.0);
-    same_at_any_rate(app!(Moves), |h| press(h, "Go", &[7.0, 157.0]), 800.0);
+    same_at_any_rate(app!(Comes), |h| press(h, "Go", &[7.0, 457.0]), 1000.0);
+    same_at_any_rate(app!(Moves), |h| press(h, "Go", &[7.0, 1007.0]), 2000.0);
+}
+/// What sets off while it's still on its way does so from where it was last seen, which depends on when that was. It ends up the same.
+#[test]
+fn what_turns_round_gets_there() {
+    for (app, times) in [
+        (app!(Comes) as fn() -> Harness, &[7.0, 157.0, 171.0, 402.0][..]),
+        (app!(Moves), &[7.0, 157.0]),
+    ] {
+        let end = |fps: f64| {
+            let mut h = app();
+            h.wait(1000.0);
+            let events = press(&h, "Go", times);
+            let frames: Vec<f64> = (0..(2.5 * fps) as usize).map(|i| i as f64 * 1000.0 / fps).collect();
+            h.play(&events, &frames, |_, _| ());
+            h.pixels().2
+        };
+        let want = end(1000.0);
+        assert!([30.0, 60.0, 144.0].iter().all(|fps| end(*fps) == want))
+    }
 }
 #[test]
 fn flings() {

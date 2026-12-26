@@ -5,6 +5,7 @@ use crate::{
     element::*,
     input,
     layout::{Axis, val},
+    once::{Layout, Once},
     paint::{self, Rect},
     reactive::*,
     rows::Rows,
@@ -160,14 +161,13 @@ pub struct Stage {
     scope: Scope,
     pub window: Signal<Window>,
     root: Rc<El>,
-    frame: Signal<Rc<paint::Laid>>,
-    looks: Signal<paint::Looks>,
-    /// What the host last put on screen, and what it has of `looks`.
+    layout: Layout,
+    /// What the host last put on screen, and how that looked.
     shown: Rc<paint::Frame>,
     styled: Rc<paint::Looks>,
-    /// What has come of it since, if anything has, as there can be several changes to a frame. And what `looks` were after the last.
+    /// What has come of it since, if anything has, and whether the host has yet to hear of it as something is about to move there.
     next: Option<Rc<paint::Frame>>,
-    looked: Rc<paint::Looks>,
+    waits: bool,
     /// How many real pixels go in a unit.
     scale: f32,
     last_size: Option<(f32, f32, f32)>,
@@ -198,6 +198,13 @@ pub struct Stage {
     blink_from: f64,
     /// What a wheel moved, and when that was, as it has to come to rest.
     rolled: Option<(Rc<El>, f64)>,
+    /// Whether a scroller has something to do before the next frame: see `look_behind`.
+    behind: bool,
+    /// Whether something has changed that isn't laid out yet. And whether a field was typed in, and by which keys, for when it is.
+    changed: bool,
+    /// The same for where things are.
+    since: Option<f64>,
+    asked: (bool, bool),
 }
 
 /// Something the host shows that isn't ours, by the name an element's `foreign` gave: where it goes, how much
@@ -286,17 +293,15 @@ impl Stage {
                     Box::new(move || app(window)),
                 )
             });
-            let frame = paint::frame_node(root.clone());
             Stage {
                 scope,
                 window,
-                frame,
-                looks: paint::looks_node(frame),
+                layout: Layout::new(root.clone()),
                 styled: Rc::default(),
-                looked: Rc::default(),
                 root,
                 shown: Rc::default(),
                 next: None,
+                waits: false,
                 last_size: None,
                 fits: (0.0, 0.0),
                 scale: SCALE,
@@ -307,6 +312,10 @@ impl Stage {
                 hovered: Vec::new(),
                 press: None,
                 fling: None,
+                behind: false,
+                changed: false,
+                since: None,
+                asked: (false, false),
                 strayed: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -347,7 +356,7 @@ impl Stage {
                 r: h.el.radius(),
             })
         };
-        self.frame.peek().hits().iter().filter_map(of).collect()
+        self.layout.laid().hits().iter().filter_map(of).collect()
     }
     pub fn root(&self) -> &Rc<El> {
         &self.root
@@ -359,15 +368,22 @@ impl Stage {
     /// Whether anything on screen could differ from the last frame.
     pub fn is_dirty(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
-            || self.looks.is_stale()
+            || self.behind
+            || self.changed
+            || self.layout.is_due()
             || self.last_size.is_none_or(|s| s.2 != self.scale)
             || crate::task::woken()
             || effects_waiting()
             || clocks().now.is_followed()
             || self.next.is_some()
-            || !Rc::ptr_eq(&self.styled, &self.looks.peek())
+            || input::is_asked()
+            || !Rc::ptr_eq(&self.styled, self.layout.look())
             || clocks().slices.is_followed()
             || crate::slow::waits(&self.root)
+    }
+    /// Whether something came of the last frame that's for the next.
+    pub(crate) fn has_more(&self) -> bool {
+        self.waits || self.behind || self.changed || self.layout.is_due() || effects_waiting() || input::is_asked()
     }
     /// When to draw next if nothing else happens: the caret's blink, or whatever is due.
     pub fn next_wake(&self) -> Option<f64> {
@@ -410,6 +426,8 @@ impl Stage {
         // A computer that was asleep isn't made to do everything it missed.
         let from = to - LONG;
         loop {
+            // When whatever led to it happened, and not when there's next a frame.
+            self.catch_up();
             let due = self.due().map(|at| at.max(from)).filter(|at| *at <= to);
             let all = historians(clocks().now.id);
             let tick = (libm::floor(self.now) + 1.0).max(libm::ceil(from));
@@ -427,18 +445,38 @@ impl Stage {
         self.now = now;
         let clock = clocks();
         clock.ticking.set(true);
-        let changed = self.scope.run(|| notice(all, || clock.now.set(now)));
+        let (changed, picked) = self.scope.run(|| notice(all, || clock.now.set(now)));
         clock.ticking.set(false);
+
         if changed {
             self.leave_as_it_looks();
-            self.come_to_rest(false, false)
+            self.has_changed(picked)
         }
     }
     fn reach(&mut self, now: f64) {
         self.leave_as_it_looks();
         self.now = self.now.max(now);
+        let (wrote, did) = (writes(), self.moving());
         self.scope.run(|| self.happen());
-        self.come_to_rest(false, false)
+        let picked = tell_all();
+        self.tend_all(did);
+        if picked || writes() != wrote {
+            self.has_changed(true)
+        }
+    }
+    /// Something did, so whatever goes by when has to know. Layout doesn't, which is why it waits for the frame: however much happens
+    /// before that, there's only one.
+    fn has_changed(&mut self, moved: bool) {
+        let picked = tell_all();
+        for e in scroll::asked() {
+            self.tend(&e)
+        }
+        self.hold_on();
+        self.changed = true;
+        if (picked || moved) && self.layout.is_moved() {
+            self.since.get_or_insert(self.now);
+        }
+        clocks().alarms.borrow_mut().iter_mut().for_each(|a| a.timed = true)
     }
     /// Sets the clock, and does what's due by then.
     fn happen(&mut self) {
@@ -495,25 +533,73 @@ impl Stage {
             quietly(|| clock.slices.set(*clock.slices.peek() + 1))
         }
     }
-    /// Has all that follows from a change follow, before time goes on.
-    fn come_to_rest(&mut self, typed: bool, acting: bool) {
-        self.settle(acting);
-        self.follow(typed, acting);
-        self.tidy();
-        let size = {
-            let w = self.window.peek();
-            (w.w, w.h)
-        };
-        if core::mem::replace(&mut self.fits, size) != size
-            && let Some(f) = self.focus.clone()
-        {
-            // A keyboard may have opened over it.
-            self.show(&f, false);
-            self.settle(false);
+    /// Takes note of what has been asked for since the last time, without laying anything out.
+    ///
+    /// Phones only open a keyboard for something the user did. Focus asked for at any other time would claim a field that then can't be
+    /// typed in, and stop the tap that could open it from counting. So that's when it's `acting`.
+    fn take_note(&mut self, acting: bool) {
+        tell_all();
+        self.forget_removed();
+        let typed = crate::inserted();
+        if let Some(f) = &self.focus {
+            typed.iter().for_each(|t| match t {
+                crate::Edit::Insert(t) => f.insert(t),
+                crate::Edit::Rewrite(t, at) => f.rewrite(t, *at),
+            })
         }
+        if let Some(el) = input::take_request().filter(|e| !self.is_focused(e)) {
+            if !acting && self.window.peek().touch {
+                focused(&el, false)
+            } else {
+                self.set_focus(Some(el), true)
+            }
+        }
+        tell_all();
+    }
+    /// Works out where everything is by now. There's one way through here, and it lays out once.
+    fn lay_out(&mut self, once: Once) {
+        Window::rescale();
+        crate::task::run();
+        self.hold_on();
+        // What has focus may be scrolled to, so it has to be known whether it's there.
+        tell_all();
+        if let Some(f) = &self.focus {
+            f.look_for()
+        }
+        self.take_note(false);
+        self.hold_on();
+        let (typed, keying) = core::mem::take(&mut self.asked);
+        let was = core::mem::replace(&mut self.keying, keying);
+        self.follow(typed);
+        self.keying = was;
+        tell_all();
+        crate::slow::run(&self.root);
+        self.layout.lay_out(once);
+        // All of this is for the next frame.
+        self.trap_focus();
+        self.look_behind();
         self.turn();
-        self.looked = self.looks.peek();
+        (self.changed, self.since) = (false, None);
         clocks().alarms.borrow_mut().iter_mut().for_each(|a| a.timed = true)
+    }
+    /// Has the rows stay that something is going on in.
+    fn hold_on(&self) {
+        // Everything around these is held too, so of what's pressed or pointed at only the innermost needs saying.
+        let clocks = clocks();
+        let mut held = clocks.held.borrow_mut();
+        held.clear();
+        held.extend(
+            self.focus
+                .iter()
+                .chain(
+                    self.press
+                        .iter()
+                        .flat_map(|p| p.path.first().into_iter().chain(&p.target)),
+                )
+                .chain(self.hovered.first())
+                .chain(self.fling.iter().flat_map(|f| f.all()))
+                .cloned(),
+        );
     }
 
     /// Whether something still shows as it was, as it's being measured again.
@@ -568,6 +654,10 @@ impl Stage {
         let now = self.now.max(now);
         crate::slow::begin(now);
         self.pass(now);
+        self.lay_out(Once::for_this_frame());
+        if self.waits {
+            return None;
+        }
         collect_garbage();
         self.compare()
     }
@@ -586,7 +676,7 @@ impl Stage {
     }
     /// What differs between what's on screen and the latest there is, which is on screen from then on.
     fn compare(&mut self) -> Option<Drawn> {
-        let (looks, screen) = (self.looks.peek(), self.screen());
+        let (looks, screen) = (self.layout.look().clone(), self.screen());
         let size = (screen.w, screen.h, self.scale);
         if Some(size) == self.last_size && self.next.is_none() && Rc::ptr_eq(&self.styled, &looks) {
             return None;
@@ -613,6 +703,9 @@ impl Stage {
     #[cfg(all(feature = "headless", debug_assertions))]
     #[doc(hidden)]
     pub fn is_up_to_date(&self) -> Result<(), alloc::string::String> {
+        if self.has_more() {
+            return Ok(());
+        }
         let laid = self
             .scope
             .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)));
@@ -620,7 +713,8 @@ impl Stage {
         let (_, damage) = shown.clone().go_on(&again, self.screen());
         if !damage.is_empty() {
             return Err(alloc::format!(
-                "nothing changed, yet this would be drawn again: {damage:?}"
+                "nothing changed, yet this would be drawn again: {damage:?}, as going through it all again gives {}",
+                shown.differs(&again).unwrap_or("nothing else".into())
             ));
         }
         if let Some(what) = shown.differs(&again) {
@@ -643,142 +737,119 @@ impl Stage {
     fn latest(&self) -> &Rc<paint::Frame> {
         self.next.as_ref().unwrap_or(&self.shown)
     }
-    /// What scrollers need once everything in them has its place.
-    fn tidy(&mut self) {
-        if self.fling.is_none() && self.rolled.is_none() && Rc::ptr_eq(&self.latest().laid, &self.frame.peek()) {
+    /// What scrolls there, but for what's covered.
+    fn scrollers(&self) -> Vec<Rc<El>> {
+        let frame = self.layout.laid();
+        let hits = frame.hits();
+        let all = hits.iter().filter(|h| h.el.scroll.is_some() && !h.el.is_covered());
+        all.map(|h| h.el.clone()).collect()
+    }
+    fn fling_of(&self, el: &Rc<El>) -> Option<&Fling> {
+        self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, el))
+    }
+    /// Whether any scroller has something to do now that everything has its place. That's never done to a frame that's laid out, or it
+    /// would have to be laid out again: it's where the next one begins.
+    fn look_behind(&mut self) {
+        if !self.changed
+            && self.fling.is_none()
+            && self.rolled.is_none()
+            && Rc::ptr_eq(&self.latest().laid, self.layout.laid())
+        {
             return;
         }
-        // Nearly always there's nothing to do. Lists that turn out much longer or shorter than thought may take a few goes.
-        for _ in 0..4 {
-            let scrollers: Vec<Rc<El>> = self
-                .frame
-                .peek()
-                .hits()
-                .iter()
-                .filter(|h| h.el.scroll.is_some())
-                .map(|h| h.el.clone())
-                .collect();
-            let mut again = false;
-            for e in scrollers.iter().filter(|e| !e.is_covered()) {
-                again |= scroll::tidy(e);
-                if e.style.snapped().is_some()
-                    && let Some(f) = scroll::rest(e, self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, e)))
-                {
-                    self.fling = Some(f)
-                }
-            }
-            again |= self.frame.is_stale();
-            for e in &scrollers {
-                if let Some(f) = e.style.on_near_end()
-                    && scroll::near_end(e)
-                {
-                    self.scope.run(|| f.call());
-                    again = true
-                }
-            }
-            if !again {
-                return;
-            }
-            self.settle(false);
+        self.behind = self.scrollers().iter().any(|e| {
+            scroll::is_behind(e)
+                || e.style.snapped().is_some() && scroll::is_unrested(e, self.fling_of(e))
+                || e.style.on_near_end().is_some() && scroll::is_near_end(e)
+        })
+    }
+    fn catch_up(&mut self) {
+        if !core::mem::take(&mut self.behind) {
+            return;
+        }
+        self.leave_as_it_looks();
+        for e in self.scrollers() {
+            scroll::catch_up(&e);
+            self.tend(&e)
+        }
+    }
+    /// What scrolls right now.
+    fn moving(&self) -> Vec<Rc<El>> {
+        let all = self
+            .fling
+            .iter()
+            .flat_map(|f| f.all())
+            .chain(self.rolled.iter().map(|r| &r.0));
+        all.filter(|e| e.scroll.is_some()).cloned().collect()
+    }
+    /// Whatever moves can have come by something, and so can what `did` until now.
+    fn tend_all(&mut self, did: Vec<Rc<El>>) {
+        let new = self
+            .moving()
+            .into_iter()
+            .filter(|e| !did.iter().any(|d| Rc::ptr_eq(d, e)));
+        let all: Vec<_> = did.iter().cloned().chain(new).filter(El::is_here).collect();
+        all.iter().for_each(|e| self.tend(e))
+    }
+    fn tend(&mut self, e: &Rc<El>) {
+        if e.style.snapped().is_some()
+            && let Some(f) = scroll::rest(e, self.fling_of(e))
+        {
+            self.fling = Some(f)
+        }
+        if let Some(f) = e.style.on_near_end()
+            && scroll::near_end(e)
+        {
+            self.scope.run(|| f.call())
         }
     }
 
-    /// Sets transitions going for what has just changed.
+    /// Sets transitions going for what has just changed. What was there stays until the next frame then, as this one shows where things are
+    /// going rather than where they set off from.
     fn turn(&mut self) {
-        let frame = self.frame.peek();
-        if Rc::ptr_eq(&self.latest().laid, &frame) {
+        let laid = self.layout.laid().clone();
+        let waited = core::mem::take(&mut self.waits);
+        if crate::slow::is_new() && !waited {
+            self.waits = true
+        } else {
+            crate::slow::tell()
+        }
+        if Rc::ptr_eq(&self.latest().laid, &laid) {
             return;
         }
-        if untrack(|| crate::morph::compare(self.latest(), &frame)) {
+        if untrack(|| crate::morph::compare(self.latest(), &laid, self.since)) {
             quietly(|| clocks().turns.set(*clocks().turns.peek() + 1));
-            self.settle(false)
+            // Something that sets off in every frame would never be seen otherwise.
+            self.waits |= !waited
         }
-        self.next = Some(Rc::new(self.frame.peek().first()))
+        self.next = Some(Rc::new(laid.first()))
     }
     /// Something is about to change, and what goes with that is a picture from then on: the one it was until now, not that of the last frame.
     fn leave_as_it_looks(&mut self) {
-        let has = if self.next.is_some() { None } else { Some(&self.styled) };
-        if !self.latest().laid.marks.is_empty() && has.is_none_or(|s| !Rc::ptr_eq(s, &self.looked)) {
+        if self.changed {
+            return;
+        }
+        self.layout.look_again();
+        let look = self.layout.look();
+        if !self.latest().laid.marks.is_empty() && (self.next.is_some() || !Rc::ptr_eq(&self.styled, look)) {
             let screen = Rect::new(0.0, 0.0, self.fits.0, self.fits.1);
             self.next
                 .get_or_insert_with(|| self.shown.clone())
-                .restyle(&self.looked, screen);
+                .restyle(look, screen);
         }
-    }
-
-    /// Brings the graph up to date. Effects may write state, so this repeats until nothing is stale;
-    /// that all happens before anything is shown.
-    ///
-    /// Phones only open a keyboard for something the user did. Focus asked for at any other time would
-    /// claim a field that then can't be typed in, and stop the tap that could open it from counting.
-    pub fn settle(&mut self, acting: bool) {
-        Window::rescale();
-        {
-            // Everything around these is held too, so of what's pressed or pointed at only the innermost needs saying.
-            let clocks = clocks();
-            let mut held = clocks.held.borrow_mut();
-            held.clear();
-            held.extend(
-                self.focus
-                    .iter()
-                    .chain(
-                        self.press
-                            .iter()
-                            .flat_map(|p| p.path.first().into_iter().chain(&p.target)),
-                    )
-                    .chain(self.hovered.first())
-                    .chain(self.fling.iter().flat_map(|f| f.all()))
-                    .cloned(),
-            );
-        }
-        crate::task::run();
-        for _ in 0..16 {
-            batch(|| ());
-            crate::slow::run(&self.root);
-            self.looks.peek();
-            if crate::slow::again() {
-                continue;
-            }
-            crate::slow::tell();
-            self.forget_removed();
-            let typed = crate::inserted();
-            if let Some(f) = &self.focus {
-                typed.iter().for_each(|t| match t {
-                    crate::Edit::Insert(t) => f.insert(t),
-                    crate::Edit::Rewrite(t, at) => f.rewrite(t, *at),
-                })
-            }
-            let wanted = input::take_request();
-            if let Some(el) = &wanted
-                && !self.is_focused(el)
-            {
-                if !acting && self.window.peek().touch {
-                    focused(el, false);
-                    continue;
-                }
-                self.set_focus(Some(el.clone()), true)
-            }
-            if !self.looks.is_stale() && self.trap_focus(acting) {
-                continue;
-            }
-            if !self.looks.is_stale() && wanted.is_none() && !effects_waiting() {
-                return;
-            }
-        }
-        warn("effects are changing the UI after every layout (possible infinite loop); drew the current state".into());
     }
 
     /// What lies over the rest of what's on screen, lowest first.
     pub(crate) fn layers(&self) -> Vec<Rc<El>> {
-        self.frame.peek().layers.clone()
+        self.layout.laid().layers.clone()
     }
     /// The layer that has to be dealt with before anything under it.
     pub(crate) fn trap(&self) -> Option<&Rc<El>> {
         self.traps.last().map(|t| &t.0)
     }
-    /// Moves focus into layers that opened, and back out of those that closed. Whether it did.
-    fn trap_focus(&mut self, acting: bool) -> bool {
-        let frame = self.frame.peek();
+    /// Moves focus into layers that opened, and back out of those that closed.
+    fn trap_focus(&mut self) {
+        let frame = self.layout.laid().clone();
         let now: Vec<_> = untrack(|| {
             frame
                 .layers
@@ -788,9 +859,9 @@ impl Stage {
                 .collect()
         });
         if now.len() == self.traps.len() && now.iter().zip(&self.traps).all(|(a, b)| Rc::ptr_eq(a, &b.0)) {
-            return false;
+            return;
         }
-        let (keyed, focus) = (self.keyed, self.focus.as_ref().map(|f| f.id));
+        let keyed = self.keyed;
         let shut: Vec<_> = self
             .traps
             .extract_if(.., |t| !now.iter().any(|l| Rc::ptr_eq(l, &t.0)))
@@ -818,7 +889,7 @@ impl Stage {
                 continue;
             }
             // On phones a field would open the keyboard.
-            let field = acting || !self.window.peek().touch;
+            let field = !self.window.peek().touch;
             let first = untrack(|| {
                 inside(&l)
                     .into_iter()
@@ -826,7 +897,6 @@ impl Stage {
             });
             self.set_focus(first, keyed)
         }
-        self.focus.as_ref().map(|f| f.id) != focus || self.frame.is_stale()
     }
     /// Whether Tab stops at something it could. Where arrow keys go around, only at the one that's on, or else at the first.
     pub(crate) fn is_stop(&self, el: &Rc<El>) -> bool {
@@ -861,18 +931,21 @@ impl Stage {
     }
 
     /// Keeps the caret in sight when it has moved, whoever moved it.
-    fn follow(&mut self, always: bool, acting: bool) {
-        let Some(f) = self.focus.clone().filter(|f| f.edit.is_some()) else {
-            self.followed = None;
-            return;
+    fn follow(&mut self, always: bool) {
+        let size = {
+            let w = self.window.peek();
+            (w.w, w.h)
         };
-        let to = Some((f.id, f.edit.as_ref().unwrap().at.peek().1));
+        // A keyboard may have opened over what has focus.
+        let covered = core::mem::replace(&mut self.fits, size) != size;
+        let field = self.focus.clone().filter(|f| f.edit.is_some());
+        let to = field.as_ref().map(|f| (f.id, f.edit.as_ref().unwrap().at.peek().1));
         let was = core::mem::replace(&mut self.followed, to);
-        if was == to && !always {
-            return;
+        if let Some(f) = field.filter(|_| was != to || always) {
+            self.show(&f, was.is_none_or(|w| w.0 != f.id))
+        } else if covered && let Some(f) = self.focus.clone() {
+            self.show(&f, false)
         }
-        self.show(&f, was.is_none_or(|w| w.0 != f.id));
-        self.settle(acting)
     }
     /// Scrolls to where something shows, or a field's caret. The keyboard takes focus there smoothly when it `moves` it.
     fn show(&mut self, el: &Rc<El>, moves: bool) {
@@ -971,18 +1044,19 @@ impl Stage {
 
     /// The element under a point, then its ancestors.
     fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
-        let frame = self.frame.peek();
+        let frame = self.layout.laid();
         let hit = frame
             .hits()
             .iter()
             .rev()
-            .find(|h| h.rect().contains(x, y) && h.clip().contains(x, y))
+            // Some may have gone since.
+            .find(|h| h.rect().contains(x, y) && h.clip().contains(x, y) && h.el.is_here())
             .map(|h| h.el.clone());
         around(hit)
     }
     fn rect_of(&self, el: &Rc<El>) -> Option<Rect> {
-        self.frame
-            .peek()
+        self.layout
+            .laid()
             .hits()
             .iter()
             .find(|h| Rc::ptr_eq(&h.el, el))
@@ -997,8 +1071,12 @@ impl Stage {
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
         self.keying = matches!(e, Event::Key { .. });
+        let did = self.moving();
         batch(|| scope.run(|| self.handle(e)));
-        self.come_to_rest(typed, true);
+        self.take_note(true);
+        self.tend_all(did);
+        self.has_changed(true);
+        self.asked = (self.asked.0 || typed, self.asked.1 || self.keying);
         self.keying = false
     }
 
@@ -1565,7 +1643,12 @@ impl Stage {
 
     /// What saving does, wherever the focus is.
     pub(crate) fn saver(&self) -> Option<On> {
-        self.frame.peek().hits().iter().rev().find_map(|h| h.el.style.on_save())
+        self.layout
+            .laid()
+            .hits()
+            .iter()
+            .rev()
+            .find_map(|h| h.el.style.on_save())
     }
 
     fn key(&mut self, key: &str, shift: bool, word: bool) {
@@ -1653,8 +1736,8 @@ impl Stage {
                 _ => return,
             };
             let first = self
-                .frame
-                .peek()
+                .layout
+                .laid()
                 .hits()
                 .iter()
                 .find(|h| h.el.scroll.is_some())

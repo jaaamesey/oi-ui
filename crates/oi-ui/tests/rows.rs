@@ -107,6 +107,15 @@ ui! {
                 <v pad=2><text>"Card {i}"</></>
             }
         </>
+    Short(n: usize) =
+        <v scroll w=fill h=fill>
+            for i in 0..n { <v role=listitem label="{i}" h=10 /> }
+        </>
+    Begins() =
+        at := 7usize
+        <v scroll snap=start snapped={at} w=fill h=60>
+            for i in 0..20 { <v role=listitem label="{i}" h=40 /> }
+        </>
     Heavy(n: usize) =
         <v scroll w=fill h=fill>
             for i in 0..n {
@@ -673,4 +682,45 @@ fn rows_that_take_several_frames_all_get_there() {
             assert!(!down.is_empty(), "{times} times {by}, {pieces} at a time")
         }
     }
+}
+
+/// Where the rows in view are, from the top.
+fn in_view(h: &Harness) -> Vec<(String, f32)> {
+    let all = semantics(&h.stage).into_iter();
+    all.filter(|n| n.rect.y < 60.0 && n.rect.y + n.rect.h > 0.0 && !n.label.is_empty())
+        .map(|n| (n.label.to_string(), n.rect.y))
+        .collect()
+}
+/// A frame is laid out once, so what it shows has to be right the first time.
+#[test]
+fn a_list_that_is_cut_short_shows_its_end_at_once() {
+    let n = std::rc::Rc::new(std::cell::Cell::new(None));
+    let to = n.clone();
+    let mut h = Harness::new(window(100.0, 60.0), move |_| {
+        let n = Signal::new(500);
+        to.set(Some(n));
+        component(Short::props().n(n))
+    });
+    h.send(Event::Wheel {
+        x: 10.0,
+        y: 10.0,
+        dx: 0.0,
+        dy: 4000.0,
+    });
+    h.wait(500.0);
+    n.get().unwrap().set(30);
+    h.stage.draw(h.now + 16.0);
+    let seen = in_view(&h);
+    assert_eq!(seen.last(), Some(&("29".to_string(), 50.0)), "{seen:?}");
+    assert_eq!(seen.len(), 6, "{seen:?}")
+}
+#[test]
+fn one_that_begins_at_a_child_shows_that_at_once() {
+    let mut stage = oi_ui::stage::Stage::new(window(100.0, 60.0), |_| component(Begins::props()));
+    stage.draw(0.0);
+    let seen: Vec<_> = semantics(&stage)
+        .into_iter()
+        .filter(|n| n.rect.y == 0.0 && !n.label.is_empty())
+        .collect();
+    assert_eq!(seen.iter().map(|n| &*n.label).collect::<Vec<_>>(), ["7"])
 }

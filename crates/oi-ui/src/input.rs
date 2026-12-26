@@ -27,7 +27,7 @@ pub struct Edit {
     /// How far the text has moved left to show what doesn't fit.
     pub(crate) shift: Signal<f32>,
     /// How many fingers and glides are moving it, and may take it past an edge.
-    pub(crate) moved: Cell<u32>,
+    pub(crate) moved: Signal<u32>,
     /// How far along the caret wants to be while it goes up and down.
     goal: Cell<Option<f32>>,
     /// What an input method is still working on, which is underlined.
@@ -62,7 +62,7 @@ impl Edit {
         Edit {
             at: at.unwrap_or_else(|| Signal::new((0, 0))),
             shift: Signal::new(0.0),
-            moved: Cell::new(0),
+            moved: Signal::new(0),
             goal: Cell::new(None),
             marked: Signal::new((0, 0)),
             history: Default::default(),
@@ -103,6 +103,9 @@ pub(crate) fn focused() -> Signal<Option<u32>> {
 }
 pub(crate) fn request_focus(el: &Weak<El>) {
     WANTED.with(|w| *w.borrow_mut() = Some(el.clone()))
+}
+pub(crate) fn is_asked() -> bool {
+    WANTED.with(|w| w.borrow().is_some())
 }
 pub(crate) fn take_request() -> Option<Rc<El>> {
     WANTED.with(|w| w.borrow_mut().take()).and_then(|w| w.upgrade())
@@ -354,7 +357,7 @@ impl El {
     }
     pub(crate) fn shift(self: &Rc<Self>) -> f32 {
         self.edit.as_ref().map_or(0.0, |e| {
-            if e.moved.get() > 0 {
+            if *e.moved.it() > 0 {
                 e.shift.get()
             } else {
                 e.shift.get().min(self.shift_max())

@@ -748,6 +748,16 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         late: OnceCell::new(),
         away: Cell::new(false),
     });
+    if el.slow.is_some() {
+        crate::slow::enlist(&el)
+    }
+    if let Some(says) = el.style.snapped().filter(|_| el.scroll.is_some()) {
+        let el = Rc::downgrade(&el);
+        effect(move || {
+            says.get();
+            crate::scroll::ask(&el)
+        });
+    }
     if let Some(focus) = el.style.focus() {
         let el = Rc::downgrade(&el);
         effect(move || {
