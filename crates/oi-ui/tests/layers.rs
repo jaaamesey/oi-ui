@@ -48,6 +48,26 @@ ui! {
             }
         </>
 
+    /// A field that isn't right in the `if`.
+    Finds() =
+        open := false
+        focused := false
+        text := ""
+        <v h=fill>
+            <h
+                role=button
+                label="find"
+                h=8
+                onClick={|| {
+                    open = true;
+                    focused = true
+                }}
+            />
+            if open {
+                <v pad=2><h><input value={text} focus={focused} label="what" h=8 w=40 /></></>
+            }
+        </>
+
     Tip() =
         over := false
         <v pad=20>
@@ -243,4 +263,32 @@ fn tab_goes_past_a_group_and_arrows_through_it() {
     }
     assert_eq!(seen, ["first", "b", "last", "b", "c", "a", "last"]);
     assert_eq!(&**on.peek(), "a");
+}
+
+/// A phone only opens its keyboard during the tap that asked for it, so what that opens can't wait for a frame to have the focus.
+#[test]
+fn a_tap_has_what_it_opens_take_the_focus_at_once() {
+    fn tap(h: &mut Harness, name: &str) {
+        let r = h.get(name).rect;
+        let (id, x, y, touch, shift) = (1, r.x + r.w / 2.0, r.y + r.h / 2.0, true, false);
+        h.stage.event(Event::Down { id, x, y, touch, shift }, h.now);
+        h.stage.event(Event::Up { id, x, y, touch }, h.now + 20.0)
+    }
+    let window = || Window {
+        w: 100.0,
+        h: 100.0,
+        touch: true,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window(), |_| oi_ui::element::component(Finds::props()));
+    tap(&mut h, "find");
+    assert!(h.stage.typing(), "in what's in an `if`");
+    h.wait(100.0);
+    assert!(h.get("what").focused);
+    let mut h = Harness::new(window(), |_| oi_ui::element::component(Asks::props()));
+    tap(&mut h, "ask");
+    assert!(h.stage.typing(), "in a dialog");
+    h.stage.event(Event::Text("Hi".into()), h.now + 21.0);
+    h.wait(100.0);
+    assert_eq!(&*h.get("your name").value.clone().unwrap(), "Hi")
 }

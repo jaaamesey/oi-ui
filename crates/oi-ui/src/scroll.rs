@@ -1133,11 +1133,10 @@ impl Fling {
                 .as_ref()
                 .map(|e| &e.moved)
                 .or(el.scroll.as_ref().map(|s| &s.moved))
+                .filter(|m| m.is_live())
             {
-                if m.is_live() {
-                    let n = *m.peek();
-                    m.sync(if on { n + 1 } else { n - 1 })
-                }
+                let n = *m.peek();
+                m.sync(if on { n + 1 } else { n - 1 })
             }
         }
     }

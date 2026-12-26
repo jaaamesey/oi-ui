@@ -152,13 +152,14 @@ impl Harness {
         }
     }
     fn draw(&mut self) {
-        #[cfg(debug_assertions)]
-        crate::paint::walks();
         let drawn = self.stage.draw(self.now);
         #[cfg(debug_assertions)]
         {
             let n = crate::paint::walks();
-            assert!(n <= 1, "a frame was laid out {n} times")
+            assert!(
+                n <= 1,
+                "a frame was laid out {n} times, along with the events before it"
+            )
         }
         // Whatever the app and whatever just happened: what's shown is all there is to show, also if that was nothing new.
         #[cfg(debug_assertions)]

@@ -3,7 +3,8 @@
 //! Whatever happens before a frame only changes state, however much that is. Then everything is laid out, and that's what's drawn. What comes
 //! of it after that, as when something turns out to be focused or a list to be near its end, is for the next frame.
 //!
-//! Nothing outside of here can do it another time: these signals are private, and `lay_out` takes a `Once`, which `draw` makes one of.
+//! Nothing outside of here can do it another time: these signals are private, `lay_out` takes a `Once`, and only `draw` right below makes one.
+use super::{Drawn, Stage};
 use crate::{
     element::El,
     paint,
@@ -11,15 +12,16 @@ use crate::{
 };
 use alloc::rc::Rc;
 
-/// The right to lay out once. It can't be copied, and `draw` makes the only one.
-pub(crate) struct Once(());
-impl Once {
-    pub fn for_this_frame() -> Self {
-        Once(())
+/// The right to lay out once. It can't be copied, and nothing outside of here can make one.
+pub(super) struct Once(());
+impl Stage {
+    /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
+    pub fn draw(&mut self, now: f64) -> Option<Drawn> {
+        self.frame(now, Once(()))
     }
 }
 
-pub(crate) struct Layout {
+pub(super) struct Layout {
     frame: Signal<Rc<paint::Laid>>,
     /// What was laid out last. What's drawn goes by this, as going by `frame` could have that laid out again.
     current: Signal<Rc<paint::Laid>>,

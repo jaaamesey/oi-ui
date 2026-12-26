@@ -918,12 +918,14 @@ pub(crate) fn tell_all() -> bool {
             break;
         }
         for id in all {
-            if rt(|r| r.try_node(id).is_some_and(|n| n.state != State::Clean && !n.running)) && may_run(id) {
-                if rt(|r| r.try_node(id).is_some()) {
-                    let was = arm(id);
-                    refresh(id);
-                    picked |= arm(id) != was
-                }
+            // Whether it may can be what takes it away.
+            if rt(|r| r.try_node(id).is_some_and(|n| n.state != State::Clean && !n.running))
+                && may_run(id)
+                && rt(|r| r.try_node(id).is_some())
+            {
+                let was = arm(id);
+                refresh(id);
+                picked |= arm(id) != was
             }
         }
     }
