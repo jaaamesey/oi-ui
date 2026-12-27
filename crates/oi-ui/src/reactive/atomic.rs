@@ -1,42 +1,6 @@
 //! What the graph has to say about a row of an `atomic` list, for it to be taken apart and made again: what it goes by, whether there's
 //! more to it than how it looks, and what was in it.
 use super::*;
-use core::ops::Range;
-
-/// Numbers of elements, from low to high. They're mostly made one after the other, so it's stretches of them.
-#[derive(Default)]
-pub(crate) struct Ids(Vec<Range<u32>>);
-impl Ids {
-    pub fn of(mut all: Vec<u32>) -> Self {
-        all.sort_unstable();
-        let mut out: Vec<Range<u32>> = Vec::new();
-        for id in all {
-            match out.last_mut() {
-                Some(r) if r.end == id => r.end += 1,
-                _ => out.push(id..id + 1),
-            }
-        }
-        // They're taken from the end.
-        out.reverse();
-        out.shrink_to_fit();
-        Ids(out)
-    }
-    fn next(&mut self) -> Option<u32> {
-        let id = self.0.last_mut()?.next();
-        if self.0.last().is_some_and(Range::is_empty) {
-            self.0.pop();
-        }
-        id
-    }
-}
-
-/// What was in a row before. It gets that back as it's made again, so that only what's different is drawn anew.
-pub(crate) struct Before {
-    /// What its elements are called, in the order they're made.
-    pub ids: Ids,
-    /// Text takes long to set.
-    pub texts: Vec<Rc<Shaped>>,
-}
 
 impl Runtime {
     /// Everything that a node owns, however deep, and itself, in order.
@@ -55,21 +19,6 @@ impl Runtime {
         }
         all.sort_unstable();
         all
-    }
-    /// What was in the row before that `id` is in.
-    fn before(&mut self, id: Id) -> Option<&mut Before> {
-        // Mostly nothing was.
-        if self.before.is_empty() {
-            return None;
-        }
-        let mut at = Some(id);
-        while let Some(id) = at {
-            if self.before.contains_key(&id) {
-                return self.before.get_mut(&id);
-            }
-            at = self.try_node(id)?.owner()
-        }
-        None
     }
     /// In an `atomic` row, notes what a signal was before the app first changed it, until it's that again.
     pub(super) fn stray(&mut self, id: Id, was: Shared, is_default: impl Fn(&Shared) -> bool) {
@@ -92,22 +41,6 @@ impl Scope {
     /// Has what's in a row count as part of an `atomic` one.
     pub(crate) fn is_atomic(self) {
         rt(|r| r.node(self.0).atomic = true)
-    }
-    /// Says what was in a row before.
-    pub(crate) fn was(self, before: Before) {
-        rt(|r| r.before.insert(self.0, before));
-    }
-    /// What the next element in a row was called when it was there before, if it was.
-    pub(crate) fn id_again(self) -> Option<u32> {
-        rt(|r| r.before(self.0)?.ids.next())
-    }
-    /// A text that was in it then.
-    pub(crate) fn text_again(self, is: impl Fn(&Shaped) -> bool) -> Option<Rc<Shaped>> {
-        rt(|r| {
-            let texts = &mut r.before(self.0)?.texts;
-            let at = texts.iter().position(|t| is(t))?;
-            Some(texts.swap_remove(at))
-        })
     }
     pub(crate) fn is_in(self, row: Scope) -> bool {
         rt(|r| {
@@ -181,21 +114,32 @@ pub(crate) fn go_by(all: &[Id], el: &Rc<El>) -> bool {
         false
     })
 }
-/// Counts how often any of these changed.
-pub(crate) fn changes_of(all: Vec<Id>) -> Signal<u32> {
-    Signal::memo("resting", move |was: Option<&u32>| {
-        for id in &all {
-            if rt(|r| r.try_node(*id).is_some()) {
-                read(*id);
-            }
+/// What something is now, to see whether it's still that later.
+#[derive(Clone)]
+pub(crate) struct Was(Id, Value);
+impl Was {
+    pub fn of(id: Id) -> Self {
+        Was(id, untrack(|| read(id)))
+    }
+    pub fn id(&self) -> Id {
+        self.0
+    }
+    /// Whether it still is, which whoever asks goes by from then on.
+    pub fn holds(&self) -> bool {
+        if rt(|r| r.try_node(self.0).is_none()) {
+            return false;
         }
-        Some(was.map_or(0, |w| w + 1))
-    })
+        match (&self.1, &read(self.0)) {
+            (Value::Size(a), Value::Size(b)) => a.to_bits() == b.to_bits(),
+            // Something new is always somewhere new, as this keeps the old one where it is.
+            (Value::Shared(a), Value::Shared(b)) => core::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
+            _ => false,
+        }
+    }
 }
-/// Lets go of what was in rows that weren't made again, and gives back the room that many more values than there are now left behind.
+/// Gives back the room that many more values than there are now left behind.
 pub(crate) fn trim() {
     rt(|r| {
-        r.before.clear();
         let mut first = r.first;
         // One that was used up stays, or its number could come again.
         r.nodes.trim(
@@ -240,12 +184,5 @@ mod tests {
         draft.set("".into());
         assert!(plain());
         home.dispose()
-    }
-    #[test]
-    fn numbers_come_again_in_order() {
-        let mut ids = Ids::of(alloc::vec![9, 4, 5, 6, 12]);
-        assert_eq!(ids.0.len(), 3);
-        let all: Vec<_> = core::iter::from_fn(|| ids.next()).collect();
-        assert_eq!(all, [4, 5, 6, 9, 12])
     }
 }

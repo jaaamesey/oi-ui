@@ -167,6 +167,8 @@ enum Wait {
     ToMeasure,
     /** Something sets off, and this shows where it's going. */
     ToSetOff,
+    /** Rows of an `atomic` list have to be drawn again that weren't there. */
+    ForRows,
 }
 
 pub struct Stage {
@@ -427,7 +429,7 @@ impl Stage {
                 if now >= at {
                     self.rests.set(None);
                     self.rested = writes;
-                    crate::rows::rest(&self.clocks)
+                    crate::rows::rest(&self.clocks, &self.shown)
                 }
             }
             None if self.rested == writes && !read => {}
@@ -772,6 +774,8 @@ impl Stage {
         if Some(size) == self.last_size && self.next.is_none() && self.styled.is(&looks) {
             return None;
         }
+        let bare = self.latest().has_bare() || self.shown.has_bare();
+        let was = bare.then(|| (self.shown.clone(), self.next.clone()));
         // Mostly everything is where it was, and only looks different.
         let (mut moved, mut damage) = (None, Vec::new());
         if let Some(mut new) = self.next.take() {
@@ -785,6 +789,19 @@ impl Stage {
         }
         if Some(size) != self.last_size {
             (moved, damage) = (None, alloc::vec![screen])
+        }
+        // What's drawn again can have some of a row in it that's nothing but what's on screen. It's made for the next frame then, and until
+        // that's there this one is as if it had never been.
+        if let Some(was) = was
+            && self
+                .shown
+                .bare(&damage)
+                .iter()
+                .fold(false, |any, (list, row)| list.rouse(*row) || any)
+        {
+            (self.shown, self.next) = was;
+            self.waits = Wait::ForRows;
+            return None;
         }
         crate::image::seen(self.shown.items());
         (self.last_size, self.styled) = (Some(size), looks);
@@ -1928,7 +1945,11 @@ impl Stage {
             }
             out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
         }
-        let from = self.focus.clone().or_else(|| self.left.as_ref()?.upgrade()).map(|f| f.id);
+        let from = self
+            .focus
+            .clone()
+            .or_else(|| self.left.as_ref()?.upgrade())
+            .map(|f| f.id);
         loop {
             let mut all = Vec::new();
             go(self.trap().unwrap_or(&self.root), &mut all);

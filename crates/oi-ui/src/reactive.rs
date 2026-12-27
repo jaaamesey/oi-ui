@@ -7,7 +7,6 @@ use crate::{
     Str,
     blocks::Blocks,
     element::{El, Num},
-    text::Shaped,
 };
 use alloc::{
     boxed::Box,
@@ -25,7 +24,7 @@ use core::{
 use smallvec::SmallVec;
 
 mod atomic;
-pub(crate) use atomic::{Before, Ids, changes_of, go_by, reads_of, trim};
+pub(crate) use atomic::{Was, go_by, reads_of, trim};
 
 /// Half of what tells nodes apart, of which each node has about ten. Without an operating system memory is short, and 65,535
 /// nodes are plenty.
@@ -207,8 +206,6 @@ struct Runtime {
     free: Vec<Half>,
     /// Where generations begin, so that none comes again after `trim`.
     first: Half,
-    /// What was in rows that are being made again, by what owns them.
-    before: BTreeMap<Id, Before>,
     observer: Option<Id>,
     owner: Option<Id>,
     /// What the steady ones have read so far, those running inside others after them, and where the observer's begin if it's one.

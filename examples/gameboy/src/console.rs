@@ -28,7 +28,7 @@ impl Console {
         let window = Window {
             w: W as f32 / SCALE,
             h: H as f32 / SCALE,
-            ahead: 0.0,
+            ahead: 0.25,
             ..Window::default()
         };
         let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));

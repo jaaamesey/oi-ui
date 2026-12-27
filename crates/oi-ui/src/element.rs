@@ -629,6 +629,8 @@ pub struct El {
     pub index: Cell<usize>,
     /** Which of the last frame's commands was its, or which of the sets, if any. More than that can hold are made again. */
     pub(crate) found: Cell<u16>,
+    /** Which row of an `atomic` list it's right in, or 0. */
+    pub(crate) row: Cell<u32>,
     pub(crate) scope: Scope,
     pub(crate) slots: Slots,
     /// Boxed, as few elements are fields.
@@ -701,15 +703,17 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
     })
 }
 
+/// A number that nothing else on this stage has.
+pub(crate) fn new_id() -> u32 {
+    CURSOR.with(|k| {
+        let mut k = k.borrow_mut();
+        k.next += 1;
+        k.next
+    })
+}
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
+    let id = new_id();
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
-    let id = scope.id_again().unwrap_or_else(|| {
-        CURSOR.with(|k| {
-            let mut k = k.borrow_mut();
-            k.next += 1;
-            k.next
-        })
-    });
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| Box::new(crate::input::Edit::new(style.selection())));
     let scroll = style.scroll().is_some().then(Box::default);
@@ -731,6 +735,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         build: Cell::new(Some(kids)),
         index: Cell::new(0),
         found: Cell::new(0),
+        row: Cell::new(0),
         scope,
         slots: Slots::default(),
         edit,

@@ -1,11 +1,5 @@
 //! Rows of an `atomic` list against the same rows of one that isn't: whatever happens, both look the same.
-use oi_ui::{
-    headless::Harness,
-    paint::{Cmd, Item},
-    prelude::*,
-    stage::Event,
-    window::Window,
-};
+use oi_ui::{headless::Harness, prelude::*, stage::Event, window::Window};
 
 ui! {
     Lines(names: List<Str>, atomic: bool) =
@@ -59,8 +53,8 @@ const LINES: App = |names, atomic| oi_ui::__component(Lines::props().names(names
 const STOPS: App = |names, atomic| oi_ui::__component(Stops::props().names(names).atomic(atomic));
 const TWICE: App = |names, atomic| oi_ui::__component(Twice::props().names(names).atomic(atomic));
 
-/// Every frame of an app that all of this happens to, one step after the other.
-fn frames(app: App, atomic: bool, steps: &[Step]) -> Vec<(String, Vec<Cmd>)> {
+/// What's on screen after every frame of an app that all of this happens to, one step after the other.
+fn frames(app: App, atomic: bool, steps: &[Step]) -> Vec<(String, Vec<u8>)> {
     let names = List::from((0..40).map(|i| Str::from(format!("line {i}"))).collect::<Vec<_>>());
     let window = Window {
         w: 100.0,
@@ -68,67 +62,36 @@ fn frames(app: App, atomic: bool, steps: &[Step]) -> Vec<(String, Vec<Cmd>)> {
         ..Default::default()
     };
     let mut h = Harness::new(window, move |_| app(names, atomic));
+    // From here on only what changes is drawn.
+    h.pixels();
     let mut out = Vec::new();
     for (what, f) in steps {
         f(&mut h, &names);
         for frame in 0..30 {
-            let cmds = h.stage.shown().cmds().map(|c| c.into_owned());
-            let seen: Vec<_> = cmds.filter(|c| c.bounds.area() > 0.0).collect();
-            assert!(!seen.is_empty());
-            out.push((format!("{what}, {frame} frames on"), seen));
+            out.push((format!("{what}, {frame} frames on"), h.pixels().2));
             h.wait(16.0)
         }
+        h.wait(500.0)
     }
     out
 }
-/// Whether both look the same. Text knows only whether it's the very same, so that goes by its letters.
-fn alike(a: &Item, b: &Item) -> bool {
-    let letters = |i: &Item| {
-        let Item::Text { text, .. } = i else { return Vec::new() };
-        let mut all = Vec::new();
-        text.glyphs(|g| all.push((g.font, g.make, g.id, g.size, g.x, g.y)));
-        all
-    };
-    match (a, b) {
-        (
-            Item::Text {
-                x,
-                y,
-                color,
-                stroke,
-                inks,
-                ..
-            },
-            Item::Text {
-                x: x2,
-                y: y2,
-                color: color2,
-                stroke: stroke2,
-                inks: inks2,
-                ..
-            },
-        ) => (x, y, color, stroke, inks) == (x2, y2, color2, stroke2, inks2) && letters(a) == letters(b),
-        _ => a == b,
-    }
-}
-/// The first thing that isn't the same on screen, but for which element it comes from.
-fn differs(a: &[(String, Vec<Cmd>)], b: &[(String, Vec<Cmd>)]) -> Option<String> {
+/// The first frame that isn't the same, and where.
+fn differs(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> Option<String> {
     a.iter().zip(b).find_map(|((when, a), (_, b))| {
         if a.len() != b.len() {
-            return Some(format!("{when}: {} things rather than {}", b.len(), a.len()));
+            return Some(format!("{when}: it's another size"));
         }
-        a.iter().zip(b).enumerate().find_map(|(i, (a, b))| {
-            let place = |c: &Cmd| (c.x, c.y, c.bounds, c.opacity);
-            if place(a) != place(b) {
-                return Some(format!(
-                    "{when}: thing {i} is at {:?} rather than {:?}",
-                    place(b),
-                    place(a)
-                ));
-            }
-            let same = a.items.len() == b.items.len() && a.items.iter().zip(b.items.iter()).all(|(a, b)| alike(a, b));
-            (!same).then(|| format!("{when}: thing {i}, at {:?}, looks different", place(a)))
-        })
+        let wide = if a.len() == 400 * 320 * 4 { 400 } else { 240 };
+        let off: Vec<_> = (0..a.len() / 4)
+            .filter(|i| a[i * 4..i * 4 + 4] != b[i * 4..i * 4 + 4])
+            .collect();
+        let at = |i: usize| (i % wide, i / wide);
+        Some(format!(
+            "{when}: {} pixels, from {:?} to {:?}",
+            off.len(),
+            at(*off.first()?),
+            at(*off.last()?)
+        ))
     })
 }
 fn point(h: &mut Harness, x: f32, y: f32) {
@@ -157,7 +120,7 @@ const ALL: &[Step] = &[
     ("the pointer leaves", |h, _| h.send(Event::Leave)),
     ("something's typed in there", |h, _| {
         h.click_at(50.0, 9.0);
-        assert!(h.stage.typing());
+        assert!(h.stage.typing(), "{}", h.command("see"));
         h.text("so")
     }),
     ("and out again", |h, _| h.key("Escape")),

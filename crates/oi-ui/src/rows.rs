@@ -37,7 +37,7 @@ use crate::{
     grid::{Arrange, Ask as To, Cell as Tile, Kid, Room},
     layout::{Axis, Skip, ends, units},
     list::{Each, Row},
-    paint::Likeness,
+    paint::{self, Likeness, Rest, Shows},
     reactive::*,
     scroll,
 };
@@ -273,7 +273,8 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 n: 0,
                 kept: BTreeMap::new(),
                 resting: BTreeMap::new(),
-                before: BTreeMap::new(),
+                sources: Vec::new(),
+                woken: BTreeMap::new(),
                 moved: true,
                 forget,
                 atomic,
@@ -460,8 +461,10 @@ pub(crate) struct Built {
     gaps: Vec<f64>,
     /** Where all of them are, in a grid. */
     down: Option<Rc<Down>>,
-    /** How those look that rest. */
-    pictures: BTreeMap<usize, Rc<Likeness>>,
+    /** Those that rest. */
+    rests: BTreeMap<usize, Rest>,
+    /** The numbers of the rest of them, if the list is `atomic`. */
+    names: Vec<u32>,
 }
 impl Built {
     pub fn iter(&self) -> impl Iterator<Item = &Child> {
@@ -656,14 +659,12 @@ impl Rows {
         self.scope.is_live() && self.home.upgrade().is_some_and(|h| scroll::is_in(&h, of)) && self.scope.is_live()
     }
     /// What's at a point in a row that rests, from the row's own corner. That has it be there, as something is about to happen to it.
-    pub(crate) fn in_resting(&self, i: usize, looks: &Rc<Likeness>, at: (f32, f32)) -> Option<Rc<El>> {
-        if !self.rests.get()?.upgrade()?.rouse(Some((i, looks))) {
-            return None;
-        }
+    pub(crate) fn in_resting(&self, row: u32, at: (f32, f32)) -> Option<Rc<El>> {
+        self.rouse(row).then_some(())?;
         let home = self.home.upgrade()?;
         let (kids, placed) = (home.children(), home.positions());
         let built = self.built();
-        let row = &built.rows.iter().find(|r| r.0 == i)?.1;
+        let row = &built.rows[built.names.iter().position(|n| *n == row)?].1;
         let (mut els, mut skips) = (Vec::new(), Vec::new());
         row.iter().for_each(|c| c.flatten(&mut els, &mut skips));
         let place = |e: &Rc<El>| {
@@ -681,13 +682,19 @@ impl Rows {
             crate::paint::pressed_in(e, (at.0 - x as f32, at.1 - y as f32))
         })
     }
-    /// Which of these rest, and how each looks.
-    pub(crate) fn resting(&self, of: &Range<usize>) -> Vec<(usize, Rc<Likeness>)> {
-        self.built()
-            .pictures
-            .range(of.clone())
-            .map(|(i, p)| (*i, p.clone()))
-            .collect()
+    /// Which of these rest.
+    pub(crate) fn resting(&self, of: &Range<usize>) -> Vec<(usize, Rest)> {
+        let built = self.built();
+        built.rests.range(of.clone()).map(|(i, r)| (*i, r.clone())).collect()
+    }
+    /// Has a row that rests be there, by its number. Whether it did.
+    pub(crate) fn rouse(&self, row: u32) -> bool {
+        self.scope.is_live()
+            && self
+                .rests
+                .get()
+                .and_then(Weak::upgrade)
+                .is_some_and(|l| l.rouse(Some(row)))
     }
     pub(crate) fn len(&self) -> usize {
         self.built().n
@@ -713,11 +720,15 @@ impl Rows {
                 rows,
             })
         };
-        for ((i, kids), gap) in built.rows.iter().zip(&built.gaps) {
+        for (at, ((i, kids), gap)) in built.rows.iter().zip(&built.gaps).enumerate() {
             skips.extend(skip(next..*i, *gap, out.len()));
             next = i + 1;
             // Rows can hold loops of their own, whose rows go right here too.
+            let first = out.len();
             kids.iter().for_each(|c| c.flatten(out, skips));
+            if let Some(n) = built.names.get(at) {
+                out[first..].iter().for_each(|e| e.row.set(*n))
+            }
         }
         skips.extend(skip(next..built.n, built.gaps[built.rows.len()], out.len()));
     }
@@ -933,31 +944,28 @@ impl Rows {
 
 /// A row that's nothing but how it looks, until something needs more of it.
 struct Resting {
-    picture: Rc<Likeness>,
-    scope: Scope,
-    /** How often anything that it goes by has changed, and how often that was when it came to rest. */
-    changes: Signal<u32>,
-    since: u32,
-    /** What its elements were called. */
-    ids: Ids,
+    row: u32,
+    look: Shows,
+    /** What its item was, if that's a value of its own. */
+    item: Option<Was>,
 }
 impl Resting {
-    fn end(self) -> Before {
-        self.scope.dispose();
-        Before {
-            ids: self.ids,
-            texts: self.picture.texts(),
+    fn rest(&self, size: f32) -> Rest {
+        Rest {
+            row: self.row,
+            size,
+            look: self.look.clone(),
         }
     }
 }
 /// A loop that can let go of rows between frames.
 pub(crate) trait Rests {
     /// Has the rows rest that nothing goes on in. Whether there were any.
-    fn rest(&self) -> bool;
+    fn rest(&self, shown: &paint::Frame) -> bool;
     /// Builds a row that rests next to one that's in use, as that's likely to be next. Whether there was one.
     fn ready(&self) -> bool;
-    /// Builds a row that rests, if it's still the one that looks like this, or all that do. Whether there was one.
-    fn rouse(&self, row: Option<(usize, &Rc<Likeness>)>) -> bool;
+    /// Builds the row with this number if it rests, or all that do. Whether there was one.
+    fn rouse(&self, row: Option<u32>) -> bool;
     /// A screen reader was told of the rows there are.
     fn tell(&self);
 }
@@ -973,6 +981,8 @@ struct Kept {
     begun: bool,
     /** Whether it's new, and not one that rested until something went on in it. */
     fresh: bool,
+    /** Its number in frames, or 0. */
+    row: u32,
     /** Whether something outside was told what's in it, and can ask for that by name. */
     told: Cell<bool>,
 }
@@ -1076,6 +1086,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             coming: false,
             begun: false,
             fresh: false,
+            row: 0,
             told: Cell::new(false),
         }
     }
@@ -1149,8 +1160,10 @@ struct Own {
     n: usize,
     kept: BTreeMap<usize, Kept>,
     resting: BTreeMap<usize, Resting>,
-    /** What was in those that were just woken, as only what looks different is drawn again. */
-    before: BTreeMap<usize, Before>,
+    /** All that those go by together, besides each its own item. There's nothing for each row in the graph. */
+    sources: Vec<Was>,
+    /** The numbers of those that did until something changed, as they're still the same rows. */
+    woken: BTreeMap<usize, u32>,
     /** Whether that's other rows than last time. */
     moved: bool,
     forget: Box<dyn Fn() -> bool>,
@@ -1217,13 +1230,14 @@ impl Own {
                     clocks().atomic.borrow_mut().extend(self.list.rests.get().cloned())
                 }
             }
-            let before = self.before.remove(&i);
-            let fresh = before.is_none();
-            if let Some(b) = before {
-                scope.was(b)
-            }
             let mut row = self.items.make(i, scope, self.place.clone());
-            (row.coming, row.fresh) = (true, fresh && atomic);
+            let woken = self.woken.remove(&i);
+            row.coming = true;
+            if atomic {
+                row.row = woken.unwrap_or_else(new_id)
+            }
+            // Those a list begins with are to be seen first.
+            row.fresh = atomic && woken.is_none() && self.solved;
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -1252,7 +1266,7 @@ impl Own {
     /// From here on it's a row like any other that isn't built.
     fn wake(&mut self, i: usize) {
         if let Some(r) = self.resting.remove(&i) {
-            self.before.insert(i, r.end());
+            self.woken.insert(i, r.row);
             self.moved = true
         }
     }
@@ -1265,11 +1279,12 @@ impl Own {
         }
         let (mut els, mut skips) = (Vec::new(), Vec::new());
         row.kids.iter().for_each(|c| c.flatten(&mut els, &mut skips));
-        if els.is_empty() || !skips.is_empty() {
+        // Without a number it was made while the list wasn't `atomic`.
+        if els.is_empty() || !skips.is_empty() || row.row == 0 {
             return false;
         }
         // Some of how it looks is only read when it's drawn, so what it goes by is all that's read for that.
-        let (a, of, all) = (self.list.axis, home.clone(), els.clone());
+        let (a, of) = (self.list.axis, home.clone());
         let (picture, read) = reads_of(move || {
             let spread = els.len() > 1 && of.style.justify().is_some_and(|j| j.get() == Align::Between);
             if spread || of.wraps() || els.iter().any(|e| !e.in_flow() || !e.is_its_own_size(a)) {
@@ -1292,30 +1307,39 @@ impl Own {
         // Where it is among the others doesn't change how it looks, as long as it's as large as it wants to be. If anything else goes by
         // which rows there are, it can't be one of the things that say whether this one has to be.
         let own = |id: &Id| ["children", "main"].iter().any(|n| home.property_id(n) == Some(*id));
-        sources.retain(|id| !own(id));
+        sources.retain(|id| !own(id) && !self.sources.iter().any(|s| s.id() == *id));
         if go_by(&sources, home) {
             return false;
         }
-        let (mut ids, mut todo) = (Vec::new(), all);
-        while let Some(e) = todo.pop() {
-            ids.push(e.id);
-            todo.extend(e.children().0.iter().cloned())
-        }
-        let scope = self.home.run(Scope::new);
-        let changes = scope.run(|| changes_of(sources));
-        let since = changes.get();
+        let (row, item) = (row.row, sources.iter().position(|id| *id == row.item));
+        let item = item.map(|at| Was::of(sources.swap_remove(at)));
         self.drop(i);
+        self.sources.extend(sources.into_iter().map(Was::of));
         self.resting.insert(
             i,
             Resting {
-                picture: Rc::new(picture),
-                scope,
-                changes,
-                since,
-                ids: Ids::of(ids),
+                row,
+                item,
+                look: Shows::Picture(Rc::new(picture)),
             },
         );
         true
+    }
+    /// Lets go of the pictures of rows that are all on screen, going by how those look there. Whether there were any.
+    fn let_go(&mut self, gap: f64, shown: &paint::Frame) -> bool {
+        let (top, end, mut any) = (self.top - 0.01, self.top + self.view + 0.01, false);
+        for (i, r) in &mut self.resting {
+            if matches!(r.look, Shows::Picture(_))
+                && self.list.before(*i) >= top
+                && self.list.before(i + 1) - gap <= end
+                && let Some(look) = shown.look(r.row)
+            {
+                r.look = Shows::Pixels(look);
+                any = true
+            }
+        }
+        self.moved |= any;
+        any
     }
     fn drop(&mut self, i: usize) {
         let row = self.kept.remove(&i).unwrap();
@@ -1530,7 +1554,7 @@ impl Own {
     /// Has a row in the list and says what it takes up. If it's only wanted for later it's `None` once this frame has no more time for that.
     fn place(&mut self, i: usize, edge: Edge, gap: f64, whole: bool) -> Option<f64> {
         if let Some(r) = self.resting.get(&i) {
-            if r.changes.get() == r.since && !self.list.also.peek().contains(&i) {
+            if r.item.as_ref().is_none_or(Was::holds) && !self.list.also.peek().contains(&i) {
                 return Some(self.list.before(i + 1) - self.list.before(i));
             }
             self.wake(i)
@@ -1553,7 +1577,9 @@ impl Own {
             untrack(|| self.lay_down(i, &home));
             // The list goes by it from here on, as by any that rests.
             if let Some(r) = self.resting.get(&i) {
-                r.changes.get();
+                self.sources.iter().chain(&r.item).for_each(|s| {
+                    s.holds();
+                })
             }
         }
         size
@@ -1733,12 +1759,7 @@ impl Own {
         for (i, r) in core::mem::take(&mut self.resting) {
             match shift(i) {
                 Some(to) if self.items.is_same(i, to) => drop(self.resting.insert(to, r)),
-                to => {
-                    let before = r.end();
-                    if let Some(to) = to {
-                        self.before.insert(to, before);
-                    }
-                }
+                _ => {}
             }
         }
         self.down = None;
@@ -1751,6 +1772,13 @@ impl Own {
         self.list.into.set(None);
         let had = was.map_or(0, |w| w.n);
         self.turn();
+        // What all of them go by has changed, so they all have to be made again.
+        if !self.sources.iter().fold(true, |all, s| s.holds() && all) || self.resting.is_empty() {
+            for i in self.resting.keys().copied().collect::<Vec<_>>() {
+                self.wake(i)
+            }
+            self.sources.clear()
+        }
         let n = self.n;
         let home = self.list.home.upgrade()?;
         let (a, gap) = (self.list.axis, home.gap() as f64);
@@ -1810,8 +1838,7 @@ impl Own {
             }
             for i in self.resting.keys().copied().collect::<Vec<_>>() {
                 if far(&self.list, i, top) {
-                    self.wake(i);
-                    self.before.remove(&i);
+                    self.wake(i)
                 }
             }
             let (rows, (at, past)) = if let Some((at, past)) = pin {
@@ -1856,7 +1883,7 @@ impl Own {
             }
         }
 
-        self.before.clear();
+        self.woken.clear();
         let mut gaps = Vec::with_capacity(self.kept.len() + 1);
         let mut next = 0;
         (self.middle, self.stayed) = (0..0, BTreeSet::new());
@@ -1890,7 +1917,21 @@ impl Own {
             rows: there().map(|(i, k)| (*i, k.kids.clone())).collect(),
             gaps,
             down,
-            pictures: self.resting.iter().map(|(i, r)| (*i, r.picture.clone())).collect(),
+            rests: self
+                .resting
+                .iter()
+                .map(|(i, r)| {
+                    (
+                        *i,
+                        r.rest((self.list.before(i + 1) - self.list.before(*i) - gap) as f32),
+                    )
+                })
+                .collect(),
+            names: if self.enlisted {
+                there().map(|k| k.1.row).collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 }
@@ -1899,12 +1940,12 @@ impl Rests for RefCell<Own> {
     fn tell(&self) {
         self.borrow().kept.values().for_each(|k| k.told.set(true))
     }
-    fn rouse(&self, row: Option<(usize, &Rc<Likeness>)>) -> bool {
+    fn rouse(&self, row: Option<u32>) -> bool {
         let Ok(mut own) = self.try_borrow_mut() else {
             return false;
         };
-        let is = |i: &usize, r: &Resting| row.is_none_or(|(at, l)| at == *i && Rc::ptr_eq(l, &r.picture));
-        let rows: Vec<_> = own.resting.iter().filter(|(i, r)| is(i, r)).map(|r| *r.0).collect();
+        let all = own.resting.iter().filter(|(_, r)| row.is_none_or(|n| n == r.row));
+        let rows: Vec<_> = all.map(|r| *r.0).collect();
         own.rise(&rows);
         let rested = own.list.rested;
         drop(own);
@@ -1935,7 +1976,7 @@ impl Rests for RefCell<Own> {
         quietly(|| rested.sync(*rested.peek() + 1));
         true
     }
-    fn rest(&self) -> bool {
+    fn rest(&self, shown: &paint::Frame) -> bool {
         let Ok(list) = self.try_borrow().map(|o| o.list.clone()) else {
             return false;
         };
@@ -1954,6 +1995,7 @@ impl Rests for RefCell<Own> {
         for i in own.kept.keys().copied().collect::<Vec<_>>() {
             any |= !used.iter().any(|u| u.abs_diff(i) <= 1) && own.lay_down(i, &home)
         }
+        any |= own.let_go(home.gap() as f64, shown);
         if any {
             let rested = own.list.rested;
             drop(own);
@@ -1971,19 +2013,24 @@ pub(crate) fn rouse(clocks: &Clocks) -> bool {
 pub(crate) const QUIET: f64 = 300.0;
 /// Gets a row ready that's likely to be next. Whether there was one.
 pub(crate) fn tell(clocks: &Clocks) {
-    clocks.atomic.borrow().iter().filter_map(Weak::upgrade).for_each(|l| l.tell())
+    clocks
+        .atomic
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .for_each(|l| l.tell())
 }
 pub(crate) fn ready(clocks: &Clocks) -> bool {
     let all: Vec<_> = clocks.atomic.borrow().iter().filter_map(Weak::upgrade).collect();
     untrack(|| all.iter().any(|l| l.ready()))
 }
 /// Has all rows rest that can, now that a frame shows what they look like.
-pub(crate) fn rest(clocks: &Clocks) {
+pub(crate) fn rest(clocks: &Clocks, shown: &paint::Frame) {
     let all = core::mem::take(&mut *clocks.atomic.borrow_mut());
     let there: Vec<_> = all.into_iter().filter(|l| l.strong_count() > 0).collect();
     untrack(|| {
         for l in there.iter().filter_map(Weak::upgrade) {
-            l.rest();
+            l.rest(shown);
         }
     });
     trim();
