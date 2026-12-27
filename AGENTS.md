@@ -26,6 +26,13 @@ If something seems to need an exception, stop and ask the owner.
   - **Transitions**: something on its way from one place to another that isn't in the same thing, for as long as it takes.
 - Anything else that needs the screen's is an exception to ask the owner about first. If they agree, it's added here by name.
 
+## Nothing stale
+
+**Never show content that's no longer relevant, unless whoever uses it asked for that by name**, as with `keepOld`. Showing nothing, or a `fallback`, is better than showing what's out of date.
+
+- **Why:** otherwise it's up to the app to say that it's out of date, and it usually won't.
+- What's worked out ahead of time, for rows that aren't in view yet say, is thrown away or done again when what it was made from changes. Let the graph see to that. Whatever is kept outside it, like pixels, needs a test that it's never shown out of date.
+
 ## The rest
 
 - Never tell the owner that something is done, fixed or measured on your own word alone. When an ask is done, have another agent check what you're about to claim against the code and the tests, and say what it found.
