@@ -14,25 +14,25 @@ pub enum Look {
 }
 
 ui! {
-    /// Whether something is pointed at, pressed, and focused by keyboard, to bind to `hover`, `press` and `focusRing`.
+    /// Whether something is pointed at, pressed, and focused by keyboard, for `mut hover`, `mut press` and `mut focusRing`.
     /// And how much of its ink to wash over it for that.
     use_feel(disabled: bool) -> (Signal<bool>, Signal<bool>, Signal<bool>, Signal<f32>) =
-        hovered := false
-        pressed := false
-        ring := false
+        hover := false
+        press := false
+        focus_ring := false
         wash := ease(
             if disabled {
                 0.0
-            } else if pressed {
+            } else if press {
                 0.16
-            } else if hovered {
+            } else if hover {
                 0.08
             } else {
                 0.0
             },
             150,
         )
-        (hovered, pressed, ring, wash)
+        (hover, press, focus_ring, wash)
 
     /// Shows which control the keyboard is on. Takes its container's shape.
     FocusRing(on: bool) =
@@ -41,7 +41,7 @@ ui! {
     /// A button. Its label is whatever goes inside.
     Btn(on_click: On = || {}, look: Look = Look::Filled, disabled = false) =
         pal := ctx(Palette)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         face := match look {
             Look::Filled => pal.primary,
             Look::Soft => pal.primary_soft,
@@ -80,10 +80,10 @@ ui! {
             role=button
             disabled={disabled}
             onClick={on_click}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             {children}
@@ -101,7 +101,7 @@ ui! {
         disabled = false,
     ) =
         pal := ctx(Palette)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         color := if ink.a == 0.0 { pal.on_surface_dim } else { ink }
         sizes := ctx(Sizes)
 
@@ -116,20 +116,20 @@ ui! {
             label={label}
             disabled={disabled}
             onClick={on_click}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <icon path={path} size={sizes.icon.min(size * 0.625)} stroke=2 color={color} />
         </>
 
-    /// Something short to turn on and off, such as a filter. Writes through to the signal it's given.
-    Chip(label: Str, on: bool, disabled = false, on_change: On = || {}) =
+    /// Something short to turn on and off, such as a filter.
+    Chip(label: Str, mut on: bool, disabled = false, on_change: On = || {}) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         sizes := ctx(Sizes)
         radii := ctx(Radii)
         t := ease(on, motion.lively)
@@ -153,10 +153,10 @@ ui! {
                 on = !on;
                 on_change()
             }}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <h w={(t * 5.0).max(0.0)} clip>

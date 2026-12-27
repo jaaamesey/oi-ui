@@ -4,7 +4,7 @@ use oi_ui::{headless::Harness, prelude::*};
 
 ui! {
     Moving() =
-        on := false
+        mut on := false
         t := ease(on, 600)
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
@@ -13,7 +13,7 @@ ui! {
 
     /// The same, with the hook in every kind of place.
     Inline() =
-        on := false
+        mut on := false
         half := 0.5 + ease(on, 600) * 0.5
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
@@ -118,7 +118,7 @@ mod shapes {
     ui! {
         /// Takes how it moves as a prop, as anything can.
         Mover(motion: Motion) =
-            on := false
+            mut on := false
             <v>
                 <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
                 <text>"at {ease(on, motion) * 100.0:.1}"</>
@@ -196,7 +196,7 @@ mod shapes {
 }
 
 ui! {
-    Ways(on: bool) =
+    Ways(mut on: bool) =
         t := ease(on, over(100, |t| t))
         x := ease(if on { 60 } else { 20 }, over(100, |t| t))
         <v
@@ -226,7 +226,7 @@ fn things_go_between_two_values() {
             h: 100.0,
             ..Default::default()
         },
-        |_| oi_ui::element::component(Ways::props().on(Signal::new(false))),
+        |_| oi_ui::element::component(Ways::props().on(false)),
     );
     let size = |h: &Harness, n: &str| {
         let r = h.get(n).rect;

@@ -22,7 +22,7 @@ fn at(h: &mut Harness, x: u32, y: u32) -> [u8; 3] {
 }
 
 ui! {
-    Field(text: Str) = <v pad=2><input value={text} label="field" /></>
+    Field(mut text: Str) = <v pad=2><input value={mut text} label="field" /></>
     /// Each square goes from its own colour to black.
     Many(n: i32) =
         <h wrap w=100 bg="#ffffff">
@@ -46,7 +46,7 @@ ui! {
 fn undo_is_by_where_it_was_typed() {
     let (mut h, text) = app(|| {
         let t = Signal::new(Str::from(""));
-        oi_ui::element::component(Field::props().text(t));
+        oi_ui::element::component(Field::props().text(Mut(t)));
         t
     });
     h.click("field");

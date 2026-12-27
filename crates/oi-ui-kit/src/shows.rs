@@ -108,15 +108,15 @@ ui! {
     /// A hairline between things in a column.
     Divider() = <v h=hairline bg=edge />
 
-    /// Two things side by side, and a handle between them to share the width out by: `<split at={part} aside={<Preview />}><Code /></split>`.
+    /// Two things side by side, and a handle between them to share the width out by: `<split at={mut part} aside={<Preview />}><Code /></split>`.
     /// `at` is the first one's part of it, and neither gets less than `min`. The arrow keys move it too, and a double click puts it in the middle.
-    Split(at: f32 = 0.5, aside: Ui, label: Str = "Resize", min: f32 = 0.2) =
+    Split(mut at: f32 = 0.5, aside: Ui, label: Str = "Resize", min: f32 = 0.2) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, _wash) := use_feel(false)
+        (mut hover, mut press, mut focus_ring, _wash) := use_feel(false)
         room := (space.w.0 - 2.0).max(1.0)
         // Where on the handle it was taken hold of, which stays under the pointer.
-        from: Option<f32> := None
+        untracked mut from: Option<f32> := None
         // Whatever it's given, neither side goes away.
         least := if min.is_finite() { min.clamp(0.0, 0.5) } else { 0.2f32 }
         part := if at.is_finite() { at.clamp(least, 1.0 - least) } else { 0.5f32 }
@@ -132,9 +132,9 @@ ui! {
                 label={label}
                 range={(part, least, 1.0 - least)}
                 cursor=columns
-                hover={hovered}
-                press={pressed}
-                focusRing={ring}
+                mut hover
+                mut press
+                mut focusRing
                 axis=x
                 onDoubleClick={|| at = 0.5}
                 onKey={|k| match &*k.key {
@@ -166,11 +166,11 @@ ui! {
             >
                 <v
                     w=1
-                    h={ease(if pressed { 14.0 } else { 8.0 }, motion.quick)}
+                    h={ease(if press { 14.0 } else { 8.0 }, motion.quick)}
                     r=full
-                    bg={if pressed || ring {
+                    bg={if press || focus_ring {
                         pal.primary
-                    } else if hovered {
+                    } else if hover {
                         pal.on_surface_dim
                     } else {
                         pal.edge_strong
@@ -256,7 +256,7 @@ ui! {
     /// A row that does something, with a title and maybe more under it. What's inside goes at its end.
     Entry(title: Str, detail: Str = "", on = false, on_click: On = || {}) =
         pal := ctx(Palette)
-        (hovered, pressed, ring, wash) := use_feel(false)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(false)
         <h
             px={ctx(Sizes).pad}
             py={ctx(Sizes).gap + 0.5}
@@ -271,10 +271,10 @@ ui! {
             role=button
             label="{title} {detail}"
             onClick={on_click}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <v w=fill>
@@ -285,21 +285,21 @@ ui! {
         </>
 
     /// Things to `<expand>`, only one of which is open at a time: the one whose title `at` is.
-    Accordion(at: Str = "") =
-        folds := Folds { one: true, at }
+    Accordion(mut at: Str = "") =
+        mut folds := Folds { one: true, at }
         effect(|| at = folds.at)
         <card pad=1 gap=0>
-            <provide {folds}>{children}</>
+            <provide {mut folds}>{children}</>
         </>
 
     /// A title that shows and hides what's inside.
-    Expand(title: Str, open = false) =
+    Expand(title: Str, mut open = false) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(false)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(false)
         t := ease(open, motion.smooth)
         // In an accordion, the last to open is the one that is.
-        around := ctx(Folds)
+        mut around := ctx(Folds)
         effect(|| {
             if around.one {
                 open = around.at == title
@@ -325,10 +325,10 @@ ui! {
                 label={title}
                 expanded={open}
                 onClick={toggle}
-                hover={hovered}
-                press={pressed}
-                focusRing={ring}
-                outline={halo(ring)}
+                mut hover
+                mut press
+                mut focusRing
+                outline={halo(focus_ring)}
                 outlineColor=primary
             >
                 <text w=fill style=label>{title}</>

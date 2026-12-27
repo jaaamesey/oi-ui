@@ -31,7 +31,9 @@ impl Console {
             ahead: 0.0,
             ..Window::default()
         };
-        let mut stage = Stage::new(window, |window| oi_ui::__component(App::props().window(window)));
+        let mut stage = Stage::new(window, |window| {
+            oi_ui::__component(App::props().window(oi_ui::reactive::Mut(window)))
+        });
         stage.set_real_pixels(SCALE);
         Console { stage, soft }
     }

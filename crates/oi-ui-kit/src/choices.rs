@@ -4,11 +4,11 @@ use alloc::vec::Vec;
 use oi_ui::prelude::*;
 
 ui! {
-    /// A round checkbox. Writes through to the signal it's given.
-    Check(value: bool, label: Str = "", disabled = false, on_change: On = || {}) =
+    /// A round checkbox.
+    Check(mut value: bool, label: Str = "", disabled = false, on_change: On = || {}) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         on := ease(value, motion.quick)
         accent := if value { pal.primary } else { pal.on_surface_dim }
 
@@ -27,10 +27,10 @@ ui! {
                 value = !value;
                 on_change()
             }}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <h w=6 h=6 r=full justify=center bg={pal.primary.alpha(on)}>
@@ -39,13 +39,13 @@ ui! {
             </>
         </>
 
-    /// On or off, by tapping or by dragging. Writes through to the signal it's given.
-    Switch(value: bool, label: Str = "", disabled = false, on_change: On = || {}) =
+    /// On or off, by tapping or by dragging.
+    Switch(mut value: bool, label: Str = "", disabled = false, on_change: On = || {}) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
-        held := false
-        under: f32 := 0.0
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
+        mut held := false
+        mut under: f32 := 0.0
         t := ease(
             if held {
                 under
@@ -58,9 +58,9 @@ ui! {
         )
         made := ctx(Material)
         // Held, it turns into a drop of glass, unless nothing's made of that here.
-        glass := if made.depth > 0.0 { ease(pressed, motion.quick) } else { 0.0 }
+        glass := if made.depth > 0.0 { ease(press, motion.quick) } else { 0.0 }
         size := ease(
-            if pressed {
+            if press {
                 7.5
             } else if value {
                 6.0
@@ -87,10 +87,10 @@ ui! {
             label={label}
             checked={value}
             disabled={disabled}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
             onClick={|| {
                 value = !value;
@@ -129,7 +129,7 @@ ui! {
     Radio(label: Str, on: bool, disabled = false, on_click: On = || {}) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         t := ease(on, motion.lively)
         <h
             gap={ctx(Sizes).gap + 0.5}
@@ -142,10 +142,10 @@ ui! {
             checked={on}
             disabled={disabled}
             onClick={on_click}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <h
@@ -162,8 +162,8 @@ ui! {
             </>
             <text>{label}</>
         </>
-    /// Choices under each other, one of them on. Arrow keys go through them. Writes through to the signal it's given.
-    Radios(options: Vec<Str>, value: Str, label: Str = "", disabled = false, on_change: On = || {}) =
+    /// Choices under each other, one of them on. Arrow keys go through them.
+    Radios(options: Vec<Str>, mut value: Str, label: Str = "", disabled = false, on_change: On = || {}) =
         <v role=list label={label} arrows align=start>
             for o in options key=o {
                 <Radio
@@ -178,13 +178,13 @@ ui! {
             }
         </>
 
-    /// A few choices next to each other, all as wide, with what marks the one that's on sliding between them. It can be dragged along. Writes through to the signal it's given.
-    Segments(names: Vec<Str>, value: Str, label: Str = "", on_change: On = || {}) =
+    /// A few choices next to each other, all as wide, with what marks the one that's on sliding between them. It can be dragged along.
+    Segments(names: Vec<Str>, mut value: Str, label: Str = "", on_change: On = || {}) =
         motion := ctx(Motions)
         which := names.iter().position(|n| *n == value).unwrap_or(0) as f32
         // Where a finger or the pointer has it, counted in choices.
-        under: f32 := 0.0
-        held := false
+        mut under: f32 := 0.0
+        mut held := false
         at := ease(
             if held { under } else { which },
             if held { Motion::from(60) } else { motion.quick },
@@ -237,7 +237,7 @@ ui! {
         one := space.w.0 / of.max(1) as f32
         <v col=0 row=0 r=full bg=surface shadow=0.75 dx={at.min(late) * one} w={(1.0 + (at - late).abs()) * one} />
     Segment(i: usize, name: Str, on: bool, lit: bool, on_click: On) =
-        (hovered, _pressed, ring, _wash) := use_feel(false)
+        (mut hover, _press, mut focus_ring, _wash) := use_feel(false)
         <h
             col={i}
             row=0
@@ -248,17 +248,17 @@ ui! {
             label={name}
             checked={on}
             onClick={on_click}
-            hover={hovered}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
-            ink={if lit || hovered { on_surface } else { on_surface_dim }}
+            ink={if lit || hover { on_surface } else { on_surface_dim }}
         >
             <text style=label nowrap>{name}</>
         </>
 
-    /// A few choices in a row, one of them on, each as wide as it needs. Writes through to the signal it's given.
-    Tabs(names: Vec<Str>, value: Str, on_change: On = || {}) =
+    /// A few choices in a row, one of them on, each as wide as it needs.
+    Tabs(names: Vec<Str>, mut value: Str, on_change: On = || {}) =
         <h role=list gap=0.5 pad=0.5 r=lg bg=surface_high wrap arrows>
             for name in names key=name {
                 <Tab
@@ -273,7 +273,7 @@ ui! {
         </>
     Tab(name: Str, on: bool, on_click: On) =
         pal := ctx(Palette)
-        (hovered, _pressed, ring, _wash) := use_feel(false)
+        (mut hover, _press, mut focus_ring, _wash) := use_feel(false)
         <h
             role=radio
             checked={on}
@@ -283,13 +283,13 @@ ui! {
             r=full
             justify=center
             onClick={on_click}
-            hover={hovered}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
             bg={if on { pal.surface } else { Color::CLEAR }}
             shadow={if on { 0.5 } else { 0.0 }}
-            ink={if on || hovered { on_surface } else { on_surface_dim }}
+            ink={if on || hover { on_surface } else { on_surface_dim }}
         >
             <text style=label nowrap>{name}</>
         </>
@@ -297,7 +297,7 @@ ui! {
     /// A value on a ring, by dragging round it: the top is 0 and all the way round is `max`. It doesn't go past either end.
     /// What's inside goes in the middle.
     Knob(
-        value: f32,
+        mut value: f32,
         label: Str = "",
         min: f32 = 0.0,
         max: f32 = 1.0,
@@ -307,19 +307,19 @@ ui! {
     ) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, _wash) := use_feel(false)
+        (mut hover, mut press, mut focus_ring, _wash) := use_feel(false)
         band := size * 0.2
-        held := false
-        under: f32 := 0.0
+        mut held := false
+        mut under: f32 := 0.0
         t := ease(
             if held { under } else { value / max },
             if held { Motion::from(70) } else { motion.lively },
         )
         angle := (t - 0.25) * core::f32::consts::TAU
         knob := ease(
-            if pressed {
+            if press {
                 band * 0.82
-            } else if hovered {
+            } else if hover {
                 band * 0.76
             } else {
                 band * 0.68
@@ -343,9 +343,9 @@ ui! {
             role=slider
             label={label}
             range={(value, min, max)}
-            focusRing={ring}
-            hover={hovered}
-            press={pressed}
+            mut focusRing
+            mut hover
+            mut press
             onKey={|k| {
                 let by = if step > 0.0 { step } else { max / 20.0 };
                 match &*k.key {
@@ -449,7 +449,7 @@ ui! {
                 bg={linear(180, ["#ffffff", "#e4e1ea"])}
                 dx={size / 2.0 + far * libm::cosf(angle) - knob / 2.0}
                 dy={size / 2.0 + far * libm::sinf(angle) - knob / 2.0}
-                outline={halo(ring)}
+                outline={halo(focus_ring)}
                 outlineColor=primary
             />
         </>

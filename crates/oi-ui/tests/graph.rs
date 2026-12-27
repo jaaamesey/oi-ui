@@ -75,7 +75,7 @@ fn fields_wake_only_their_own_readers() {
 #[test]
 fn editing_an_item_leaves_the_list_alone() {
     root(|| {
-        let list = List::from([1, 2, 3]);
+        let mut list = List::from([1, 2, 3]);
         let runs = Rc::new(Cell::new(0));
         let r = runs.clone();
         let len = Signal::derive(move || {

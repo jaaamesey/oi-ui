@@ -120,7 +120,7 @@ fn superseded_work_that_is_running_does_not_answer() {
 #[test]
 fn superseded_work_leaves_loading_on() {
     ui! {
-        Save(id: i32, gate: Gate) =
+        Save(mut id: i32, gate: Gate) =
             name := await {
                 let (gate, me) = (gate.clone(), id);
                 async move {
@@ -138,7 +138,7 @@ fn superseded_work_leaves_loading_on() {
     let (id, gate) = (sig(1), Gate::default());
     let mut h = show({
         let gate = gate.clone();
-        move || oi_ui::element::component(Save::props().id(id).gate(gate))
+        move || oi_ui::element::component(Save::props().id(Mut(id)).gate(gate))
     });
     gate.open();
     h.wait(40.0);
@@ -336,7 +336,7 @@ fn an_effect_made_after_a_wait_ends_with_the_component() {
 fn a_timer_from_a_click_ends_with_its_component() {
     ui! {
         Copy() =
-            copied := false
+            mut copied := false
             <v
                 role=button
                 label={if copied { "Copied" } else { "Copy" }}
@@ -526,17 +526,17 @@ fn deep_chains() {
 
 ui! {
     /// Writes as it goes away.
-    Leaves(n: i32) =
+    Leaves(mut n: i32) =
         effect(|| on_cleanup(|| n = 5555))
         <v />
     /// Writes as it's built.
-    Comes(n: i32) =
+    Comes(mut n: i32) =
         n = 5555
         <v />
-    Count(n: i32, on: bool, leaves: bool) =
+    Count(mut n: i32, on: bool, leaves: bool) =
         <v align=start>
             <v><text>"{n}"</></>
-            <v>if on && leaves { <Leaves n /> } else if on { <Comes n /> }</>
+            <v>if on && leaves { <Leaves mut n /> } else if on { <Comes mut n /> }</>
         </>
 }
 /// How wide the number is as it was drawn. `find` would work out what's out of date, and so hide that.
@@ -554,7 +554,7 @@ fn width(h: &Harness) -> f32 {
 #[test]
 fn what_a_cleanup_writes_is_drawn() {
     let (n, on) = (sig(0), sig(true));
-    let mut h = full(move || oi_ui::element::component(Count::props().n(n).on(on).leaves(true)));
+    let mut h = full(move || oi_ui::element::component(Count::props().n(Mut(n)).on(on).leaves(true)));
     let one = width(&h);
     on.set(false);
     h.wait(1000.0);
@@ -568,7 +568,7 @@ fn what_a_cleanup_writes_is_drawn() {
 #[test]
 fn what_a_component_writes_as_it_is_built_is_drawn() {
     let (n, on) = (sig(0), sig(false));
-    let mut h = full(move || oi_ui::element::component(Count::props().n(n).on(on).leaves(false)));
+    let mut h = full(move || oi_ui::element::component(Count::props().n(Mut(n)).on(on).leaves(false)));
     let one = width(&h);
     on.set(true);
     h.wait(1000.0);
@@ -584,14 +584,14 @@ fn what_a_component_writes_as_it_is_built_is_drawn() {
 #[test]
 fn a_cleanup_can_read_what_the_component_has() {
     ui! {
-        Draft(saved: i32) =
+        Draft(mut saved: i32) =
             text := 3
             on_cleanup(|| saved = text)
             <text>"open"</>
-        App(saved: i32, on: bool) = <v>if on { <Draft saved /> }</>
+        App(mut saved: i32, on: bool) = <v>if on { <Draft mut saved /> }</>
     }
     let (saved, on) = (sig(0), sig(true));
-    let mut h = full(move || oi_ui::element::component(App::props().saved(saved).on(on)));
+    let mut h = full(move || oi_ui::element::component(App::props().saved(Mut(saved)).on(on)));
     on.set(false);
     h.wait(100.0);
     assert_eq!(*saved.peek(), 3);
@@ -599,14 +599,14 @@ fn a_cleanup_can_read_what_the_component_has() {
 #[test]
 fn a_cleanup_in_an_effect_can_read_what_the_component_has() {
     ui! {
-        Draft(saved: i32) =
+        Draft(mut saved: i32) =
             text := 3
             effect(|| on_cleanup(|| saved = text))
             <text>"open"</>
-        App(saved: i32, on: bool) = <v>if on { <Draft saved /> }</>
+        App(mut saved: i32, on: bool) = <v>if on { <Draft mut saved /> }</>
     }
     let (saved, on) = (sig(0), sig(true));
-    let mut h = full(move || oi_ui::element::component(App::props().saved(saved).on(on)));
+    let mut h = full(move || oi_ui::element::component(App::props().saved(Mut(saved)).on(on)));
     on.set(false);
     h.wait(100.0);
     assert_eq!(*saved.peek(), 3);
@@ -657,7 +657,7 @@ fn effects_in_a_kept_arm_wait_until_it_is_shown() {
 fn storage_in_a_kept_arm_is_saved_while_it_is_not_shown() {
     ui! {
         Draft() =
-            text := storage("races/kept", "")
+            mut text := storage("races/kept", "")
             effect(|| after(5000, || text = "typed"))
             <text>{text}</>
         Maybe(at: i32) = <v keep>if at == 0 { <Draft /> } else { <text>"other"</> }</>
@@ -675,7 +675,7 @@ fn storage_in_a_kept_arm_is_saved_while_it_is_not_shown() {
 fn what_moves_in_a_kept_arm_lets_the_app_rest() {
     ui! {
         Spins(seen: Log<i32>) =
-            on := false
+            mut on := false
             turn := ease(if on { 0.0 } else { 1.0 }, Motion::new(|ms| Some(ms / 1000.0 % 1.0)))
             effect(|| on = true)
             effect(|| seen.borrow_mut().push((turn * 100.0) as i32))
@@ -770,7 +770,7 @@ fn effects_wait_while_something_else_is_on_its_way() {
 }
 #[test]
 fn effects_in_rows_that_stay_run_once_the_others_are_gone() {
-    let (of, n, seen) = (List::from(vec![10, 20, 30]), sig(1), Log::default());
+    let (mut of, n, seen) = (List::from(vec![10, 20, 30]), sig(1), Log::default());
     let mut h = show({
         let seen = seen.clone();
         move || oi_ui::element::component(Each::props().of(of).n(n).seen(seen))
@@ -810,7 +810,7 @@ fn the_outer_condition_comes_first() {
 fn what_is_written_as_it_closes_is_kept() {
     ui! {
         Draft() =
-            text := storage("races/draft", "")
+            mut text := storage("races/draft", "")
             on_cleanup(|| text = "typed")
             <text>{text}</>
         Maybe(open: bool) = <v>if open { <Draft /> }</>
@@ -1236,8 +1236,8 @@ fn the_screen_is_what_a_fresh_one_would_be() {
         }
         let run = |script: &[(usize, i32, i32)], late: bool| {
             let (a, b, on, all) = (sig(1), sig(1), sig(false), sig(vec![1, 2]));
-            let list = root(|| List::from([1, 2, 3]));
-            let start = |h: &mut Option<Harness>| {
+            let mut list = root(|| List::from([1, 2, 3]));
+            let start = move |h: &mut Option<Harness>| {
                 *h = Some(full(move || {
                     oi_ui::element::component(Tree::props().a(a).b(b).on(on).list(list).all(all))
                 }))

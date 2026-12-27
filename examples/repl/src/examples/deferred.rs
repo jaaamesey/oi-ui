@@ -7,9 +7,9 @@ const WORDS: &str = "is one of many, and all of them are measured again when the
 ui! {
     App() =
         pal := ctx(Palette)
-        deferred := true
-        size := 4.0
-        slow := false
+        mut deferred := true
+        mut size := 4.0
+        mut slow := false
         // Goes back and forth for good, unless something holds up the frame.
         swing := ease_from(
             0.0,
@@ -28,14 +28,14 @@ ui! {
             <text>"Drag the slider. Without `deferred` the ball stops while 3,000 lines are measured."</>
             <h gap=3>
                 <text>"Deferred"</>
-                <switch value={deferred} label="Deferred" />
-                <slider value={size} min=3 max=7 label="Text size" />
+                <switch value={mut deferred} label="Deferred" />
+                <slider value={mut size} min=3 max=7 label="Text size" />
             </>
             <text style=label color=on_surface_dim>{if slow { "Measuring…" } else { "Up to date" }}</>
             <v h=90 bg=surface r=lg shadow=1 clip>
                 <v scroll h=fill pad=4>
                     if deferred {
-                        <v deferred keepOld busy={slow} fallback={<text>"One moment"</>}>
+                        <v deferred keepOld busy={mut slow} fallback={<text>"One moment"</>}>
                             <Lines size />
                         </>
                     } else {

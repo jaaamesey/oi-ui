@@ -4,7 +4,7 @@ oi_ui::launch!(App);
 
 ui! {
     App() =
-        count := 0
+        mut count := 0
         doubled := count * 2
 
         <page width=90>

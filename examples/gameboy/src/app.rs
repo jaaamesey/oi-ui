@@ -7,8 +7,8 @@ const KEYS: [&str; 3] = ["abcdefghijklm", "nopqrstuvwxyz", "0123456789.! "];
 const ACROSS: usize = 13;
 
 ui! {
-    App(window: Window) =
-        at := 0usize
+    App(mut window: Window) =
+        mut at := 0usize
         // The arrows go around the letters, and past the first and last row on to whatever is before or after the field.
         press := |k: Key| {
             if !typing() || k.shift {
@@ -32,7 +32,7 @@ ui! {
         <provide {Material::plain()}>
             <v h=fill bg=background onKey={press}>
                 <v h=fill w=fill clip>
-                    <todomvc::App window />
+                    <todomvc::App mut window />
                 </>
                 if typing() { <Keys at /> }
             </>

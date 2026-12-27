@@ -247,7 +247,9 @@ impl Cursor<'_> {
         }
     }
     fn is_declaration(&self) -> bool {
-        let n = self.is_word("mut") as usize;
+        let is = |n: usize, w: &str| matches!(self.peek(n), Some(TokenTree::Ident(i)) if i == w);
+        let n = (is(0, "untracked") && !self.signs_at(1, ":")) as usize;
+        let n = n + is(n, "mut") as usize;
         match self.peek(n) {
             Some(TokenTree::Ident(_)) => self.signs_at(n + 1, ":") && !self.signs_at(n + 1, "::"),
             _ => self.is_group(n, Delimiter::Parenthesis) && self.signs_at(n + 1, ":="),
@@ -513,7 +515,7 @@ impl Cursor<'_> {
     }
     /// The same for the value of `of`, which may be lent with `mut`.
     fn braced(mut self, of: &str) -> Result<Value> {
-        let first = of.len() + 1;
+        let first = if of.is_empty() { 0 } else { of.len() + 1 };
         if self.eat_word("mut") {
             return Ok(Value::Mut(self.all(Shape::Braces(first + 4))?));
         }
@@ -561,7 +563,7 @@ impl Cursor<'_> {
     }
     fn provided(&mut self) -> Result<Attribute> {
         let value = match self.group(Delimiter::Brace, self.depth) {
-            Some(inside) => Value::Code(inside.all(Shape::Braces(0))?),
+            Some(inside) => inside.braced("")?,
             None => Value::Bare(self.code(Shape::Value(0), |c| c.signs(">"))?),
         };
         Ok(Attribute {

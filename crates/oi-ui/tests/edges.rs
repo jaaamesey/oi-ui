@@ -18,15 +18,15 @@ fn sig<T: 'static>(v: T) -> Signal<T> {
 }
 
 ui! {
-    Entry(value: Str, narrow = 40.0) = <input value={value} label="Entry" w={narrow} onEnter={|| value = ""} />
-    Code(value: Str) = <textarea value={value} label="Code" indent="    " w=60 h=30 />
+    Entry(mut value: Str, narrow = 40.0) = <input value={mut value} label="Entry" w={narrow} onEnter={|| value = ""} />
+    Code(mut value: Str) = <textarea value={mut value} label="Code" indent="    " w=60 h=30 />
     Group(off = false) =
         <h arrows>
             <h role=radio label="one" w=10 h=8 disabled={off} onClick={|| {}} />
             <h role=radio label="two" w=10 h=8 disabled={off} onClick={|| {}} />
         </>
-    Hovers(shown: bool, over: bool, held: bool) =
-        <v>if shown { <h label="thing" role=button w=20 h=10 hover={over} focus={held} onClick={|| {}} /> }</>
+    Hovers(shown: bool, mut over: bool, mut held: bool) =
+        <v>if shown { <h label="thing" role=button w=20 h=10 hover={mut over} focus={mut held} onClick={|| {}} /> }</>
     Nothing = <v size=0><v size=5><text>"hi"</></></>
     /// `first` is only mentioned with a format to it.
     Formats =
@@ -42,7 +42,7 @@ ui! {
 // ---- the caret is past the end of a text the app shortened ----
 fn cleared_then(key: &'static str) {
     let value = sig(Str::from(""));
-    let mut h = show(move || oi_ui::element::component(Entry::props().value(value)));
+    let mut h = show(move || oi_ui::element::component(Entry::props().value(Mut(value))));
     h.click("Entry");
     h.text("hello world");
     h.key("Enter");
@@ -79,7 +79,7 @@ fn code_shortened_then_backspace() {
 }
 fn shortened(key: &str) {
     let value = sig(Str::from(""));
-    let mut h = show(move || oi_ui::element::component(Code::props().value(value)));
+    let mut h = show(move || oi_ui::element::component(Code::props().value(Mut(value))));
     h.click("Code");
     h.text("hello world");
     value.set("".into());
@@ -89,7 +89,7 @@ fn shortened(key: &str) {
 #[test]
 fn undo_after_an_outside_change() {
     let value = sig(Str::from(""));
-    let mut h = show(move || oi_ui::element::component(Entry::props().value(value)));
+    let mut h = show(move || oi_ui::element::component(Entry::props().value(Mut(value))));
     h.click("Entry");
     h.text("hello");
     value.set("é".into());
@@ -102,7 +102,7 @@ fn undo_after_an_outside_change() {
 #[test]
 fn a_field_without_room() {
     let (value, w) = (sig(Str::from("hello")), sig(40.0f32));
-    let mut h = show(move || oi_ui::element::component(Entry::props().value(value).narrow(w)));
+    let mut h = show(move || oi_ui::element::component(Entry::props().value(Mut(value)).narrow(w)));
     h.click("Entry");
     w.set(0.0);
     h.wait(40.0);
@@ -132,7 +132,7 @@ fn end_in_a_disabled_group() {
 #[test]
 fn removing_from_a_filtered_list() {
     let all = root(|| List::from(vec![1, 2, 3, 4]));
-    let even = root(|| all.filter(|n| n % 2 == 0));
+    let mut even = root(|| all.filter(|n| n % 2 == 0));
     even.retain(|n| *n != 2);
     // Items go when the graph is next brought up to date.
     sig(0).set(1);
@@ -146,7 +146,7 @@ fn removing_from_a_filtered_list() {
 #[test]
 fn hover_ends_when_the_element_goes() {
     let (shown, over, held) = (sig(true), sig(false), sig(false));
-    let mut h = show(move || oi_ui::element::component(Hovers::props().shown(shown).over(over).held(held)));
+    let mut h = show(move || oi_ui::element::component(Hovers::props().shown(shown).over(Mut(over)).held(Mut(held))));
     h.click("thing");
     assert!(*over.peek() && *held.peek());
     shown.set(false);
@@ -166,7 +166,7 @@ fn a_size_inside_size_zero() {
 #[test]
 fn undo_reaches_past_a_composition() {
     let value = sig(Str::from(""));
-    let mut h = show(move || oi_ui::element::component(Entry::props().value(value)));
+    let mut h = show(move || oi_ui::element::component(Entry::props().value(Mut(value))));
     h.click("Entry");
     h.text("abc");
     h.send(Event::Compose {
@@ -225,12 +225,12 @@ fn formatted_mention_waits() {
 }
 
 ui! {
-    Many(items: List<i32>, to: Option<i32>) =
+    Many(items: List<i32>, mut to: Option<i32>) =
         <v scroll h=fill>
-            for i in items key=i h=5 reveal={to} { <v h=5><text>"row {i}"</></> }
+            for i in items key=i h=5 reveal={mut to} { <v h=5><text>"row {i}"</></> }
         </>
-    Pick(of: List<i32>, went: i32) =
-        even := of.filter(|n| n % 2 == 0)
+    Pick(of: List<i32>, mut went: i32) =
+        mut even := of.filter(|n| n % 2 == 0)
         <v>
             <v
                 label="drop"
@@ -249,7 +249,7 @@ ui! {
 #[test]
 fn a_filtered_list_that_removes_on_a_click() {
     let (all, went) = (root(|| List::from(vec![1, 2, 3, 4])), sig(0));
-    let mut h = show(move || oi_ui::element::component(Pick::props().of(all).went(went)));
+    let mut h = show(move || oi_ui::element::component(Pick::props().of(all).went(Mut(went))));
     h.click("drop");
     h.wait(40.0);
     assert_eq!(*went.peek(), 1);
@@ -263,14 +263,14 @@ fn a_filtered_list_that_removes_on_a_click() {
 #[test]
 fn reveal_that_is_there_from_the_start() {
     let (items, to) = (root(|| List::from((0..500).collect::<Vec<i32>>())), sig(Some(300)));
-    let mut h = show(move || oi_ui::element::component(Many::props().items(items).to(to)));
+    let mut h = show(move || oi_ui::element::component(Many::props().items(items).to(Mut(to))));
     h.wait(200.0);
     assert!(h.find("row 300").is_some_and(|n| n.rect.y >= 0.0 && n.rect.y < 75.0));
 }
 #[test]
 fn focus_is_not_taken_back_by_what_returns() {
     let (shown, over, held) = (sig(true), sig(false), sig(false));
-    let mut h = show(move || oi_ui::element::component(Hovers::props().shown(shown).over(over).held(held)));
+    let mut h = show(move || oi_ui::element::component(Hovers::props().shown(shown).over(Mut(over)).held(Mut(held))));
     h.click("thing");
     shown.set(false);
     h.wait(40.0);
@@ -281,7 +281,7 @@ fn focus_is_not_taken_back_by_what_returns() {
 #[test]
 fn undo_after_composing_is_kept_by_leaving() {
     let value = sig(Str::from(""));
-    let mut h = show(move || oi_ui::element::component(Entry::props().value(value)));
+    let mut h = show(move || oi_ui::element::component(Entry::props().value(Mut(value))));
     h.click("Entry");
     h.text("abc");
     h.send(Event::Compose {
@@ -299,7 +299,7 @@ fn undo_after_composing_is_kept_by_leaving() {
 #[test]
 fn a_macro_on_its_own_line_reads_signals() {
     ui! {
-        Says(items: List<i32>, n: i32) =
+        Says(items: List<i32>, mut n: i32) =
             <v
                 label="add"
                 role=button
@@ -313,15 +313,15 @@ fn a_macro_on_its_own_line_reads_signals() {
             />
     }
     let n = sig(1);
-    let mut h = show(move || oi_ui::element::component(Says::props().items(root(|| List::from(vec![1, 2]))).n(n)));
+    let mut h = show(move || oi_ui::element::component(Says::props().items(root(|| List::from(vec![1, 2]))).n(Mut(n))));
     h.click("add");
     assert_eq!(*n.peek(), 2);
 }
 /// An item that's taken out of a list goes, though not from the list it was filtered from.
 #[test]
 fn items_go_with_the_list_that_made_them() {
-    let all = root(|| List::from(vec![1, 2]));
-    let some = root(|| all.filter(|n| *n == 1));
+    let mut all = root(|| List::from(vec![1, 2]));
+    let mut some = root(|| all.filter(|n| *n == 1));
     some.push(3);
     let [one, three] = some.signals()[..] else { panic!() };
     some.retain(|_| false);

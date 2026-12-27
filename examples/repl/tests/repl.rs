@@ -9,7 +9,7 @@ fn open(w: f32, h: f32, route: &str) -> Harness {
             route: route.into(),
             ..Default::default()
         },
-        |window| oi_ui::element::component(repl::App::props().window(window)),
+        |window| oi_ui::element::component(repl::App::props().window(Mut(window))),
     )
 }
 fn code(h: &Harness) -> Str {

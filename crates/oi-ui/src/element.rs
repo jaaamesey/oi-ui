@@ -458,22 +458,23 @@ pub enum Kind {
 }
 
 macro_rules! props {
-    ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? }) => {
+    ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? } { $($bound:ident: $b:ty),* $(,)? }) => {
         /// One prop that was set.
         #[allow(non_camel_case_types)]
-        pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h)),* }
+        pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h),)* $($bound(Signal<$b>)),* }
         /// One bit for each prop.
         #[allow(non_camel_case_types)]
-        enum Bit { $($name,)* $($large,)* $($handler,)* End }
+        enum Bit { $($name,)* $($large,)* $($handler,)* $($bound,)* End }
         const _: () = assert!(Bit::End as u32 <= u128::BITS, "more props than bits");
-        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32),* } } }
+        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32,)* $(Prop::$bound(_) => Bit::$bound as u32),* } } }
         $(impl Takes<{ hash(stringify!($handler)) }, $h> for Props { type Prop = $h; })*
         /// Collects props while an element is written.
-        impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $large(mut self, v: Val<$l>) -> Self { self.0.push(Prop::$large(Box::new(v))); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* }
+        impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $large(mut self, v: Val<$l>) -> Self { self.0.push(Prop::$large(Box::new(v))); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* $(pub fn $bound(mut self, v: impl IntoMut<$b>) -> Self { self.0.push(Prop::$bound(v.signal())); self })* }
         impl Style {
             $(pub fn $name(&self) -> Option<&Val<$t>> { if self.1 & 1 << Bit::$name as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
             $(pub fn $large(&self) -> Option<&Val<$l>> { if self.1 & 1 << Bit::$large as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$large(v) => Some(&**v), _ => None }) })*
             $(pub fn $handler(&self) -> Option<$h> { if self.1 & 1 << Bit::$handler as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
+            $(pub fn $bound(&self) -> Option<Signal<$b>> { if self.1 & 1 << Bit::$bound as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$bound(v) => Some(*v), _ => None }) })*
         }
     };
 }
@@ -564,16 +565,17 @@ props! { {
     on_hold: On, on_menu: On<Spot>,
     // On a layer: a press outside of it, or Escape. While there's one that has this, focus stays inside.
     on_dismiss: On,
-    // Interaction state, bound to a signal rather than reported through events.
-    hover: Signal<bool>, press: Signal<bool>, focus: Signal<bool>, focus_ring: Signal<bool>, value: Signal<Str>, selection: Signal<(usize, usize)>,
-    // Which child a scroller that snaps is at. Set it to go there.
-    snapped: Signal<usize>,
     // Stands in for what's inside, in the same place, until that has everything it needs to show.
     fallback: Ui,
     // The same for once something in there has failed.
     failed: Failed,
-    // Whether either shows, or something that's out of date.
-    busy: Signal<bool>,
+} {
+    // Written to as well as read, so these are signals and take a `mut`. Interaction state, rather than events that report it.
+    hover: bool, press: bool, focus: bool, focus_ring: bool, value: Str, selection: (usize, usize),
+    // Which child a scroller that snaps is at. Set it to go there.
+    snapped: usize,
+    // Whether what's in `fallback` or `failed` shows, or something that's out of date.
+    busy: bool,
 } }
 
 pub enum Child {
@@ -942,6 +944,7 @@ impl From<Root> for Signal<crate::prelude::Window> {
         r.0
     }
 }
+#[diagnostic::do_not_recommend]
 impl IntoMut<crate::prelude::Window> for Root {
     fn signal(self) -> Signal<crate::prelude::Window> {
         self.0

@@ -30,7 +30,7 @@ const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/baselin
 type Counts = BTreeMap<String, u64>;
 
 fn measure(n: usize, counts: &mut Counts) {
-    let app = |w| oi_ui::element::component(todomvc::App::props().window(w));
+    let app = |w| oi_ui::element::component(todomvc::App::props().window(oi_ui::reactive::Mut(w)));
     let window = || Window {
         w: 250.0,
         h: 180.0,

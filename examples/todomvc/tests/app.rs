@@ -17,7 +17,7 @@ fn open(w: f32, saved: &str) -> Harness {
             h: 175.0,
             ..Default::default()
         },
-        |window| oi_ui::element::component(todomvc::App::props().window(window)),
+        |window| oi_ui::element::component(todomvc::App::props().window(oi_ui::reactive::Mut(window))),
     )
 }
 fn rows(h: &Harness) -> Vec<String> {

@@ -5,7 +5,7 @@ oi_ui::launch!(App);
 ui! {
     App() =
         pal := ctx(Palette)
-        on := false
+        mut on := false
 
         <page width=100>
             <text role=heading style=headline>"Animation"</>
@@ -20,7 +20,7 @@ ui! {
                 />
             </>
             <h gap=3>
-                <check value={on} label="Animate" />
+                <check value={mut on} label="Animate" />
                 <text>"{on.ease(0, 100, 600):.0}%"</>
             </>
         </>

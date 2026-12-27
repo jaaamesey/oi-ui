@@ -1,7 +1,7 @@
 //! Components for oi-ui, written with the same `ui!` and the same props any app or other library has. Copy one to change it.
 //!
 //! They take their looks from the tokens around them (`Palette`, `Radii`, `Type`, `Motions`), so providing others restyles
-//! them all. What they change, such as `value` or `open`, is a signal of yours that they write to.
+//! them all. What they change, such as `value` or `open`, is lent to them with `mut`.
 #![no_std]
 extern crate alloc;
 

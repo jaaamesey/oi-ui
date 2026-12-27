@@ -91,7 +91,7 @@ ui! {
             </>
         </>
 
-    Zone(open: bool, hit: i32) =
+    Zone(open: bool, mut hit: i32) =
         t := ease(open, 200)
         <v w=fill h=fill>
             <v h=0><v w=10 h=10 dx={t.between(0, 50)} onClick={|| hit += 1} label="zone" role=button /></>
@@ -203,7 +203,7 @@ fn whatever_changes_it_is_as_if_drawn_from_scratch() {
 fn what_is_not_drawn_moves_too() {
     let (open, hit, x) = (Signal::new(false), Signal::new(0), Signal::new(0.0f32));
     let mut h = Harness::new(Window::default(), move |_| {
-        oi_ui::__component(Zone::props().open(open).hit(hit))
+        oi_ui::__component(Zone::props().open(open).hit(Mut(hit)))
     });
     let tap = |h: &mut Harness, x: f32| {
         h.send(Event::Down {

@@ -1278,16 +1278,49 @@ pub fn root<R>(f: impl FnOnce() -> R) -> R {
     Scope::new().run(f)
 }
 
-pub fn provide<T: 'static>(value: Signal<T>) {
+/// Gives everything inside a value for `ctx` to find. Only one that's given as `Mut` can be written to from there.
+pub fn provide<T: 'static>(value: impl Given<T>) {
+    let given = value.given();
     rt(|r| {
         if let Some(o) = r.owner {
-            r.node(o).rare().context.push((TypeId::of::<T>(), Rc::new(value)))
+            r.node(o).rare().context.push((TypeId::of::<T>(), Rc::new(given)))
         }
     })
+}
+/// What can be provided: a signal, and whether it may be written to.
+#[doc(hidden)]
+pub trait Given<T: 'static> {
+    fn given(self) -> (Signal<T>, bool);
+}
+impl<T> Given<T> for Signal<T> {
+    fn given(self) -> (Signal<T>, bool) {
+        (self, false)
+    }
+}
+impl<T> Given<T> for Mut<T> {
+    fn given(self) -> (Signal<T>, bool) {
+        (self.0, true)
+    }
 }
 
 /// The nearest provided `T`. With none, its default, which is then the same one for everything that asks.
 pub fn ctx<T: Default + 'static>() -> Signal<T> {
+    find().0
+}
+/// The same for `mut x := ctx(T)`, which writes to it. If that wasn't meant to be, it's a value of its own from there on.
+#[doc(hidden)]
+pub fn ctx_mut<T: Default + Clone + PartialEq + 'static>() -> Signal<T> {
+    let (found, written) = find::<T>();
+    if written {
+        return found;
+    }
+    warn(format!(
+        "a `{0}` that's provided without a `mut` isn't written to by what's inside: write `<provide {{mut x}}>`, or leave out the `mut` in `mut x := ctx({0})`",
+        core::any::type_name::<T>().rsplit("::").next().unwrap_or_default()
+    ));
+    Signal::named("ctx", move || found.get())
+}
+fn find<T: Default + 'static>() -> (Signal<T>, bool) {
     let mut last = None;
     let found = rt(|r| {
         let mut at = r.owner;
@@ -1306,15 +1339,15 @@ pub fn ctx<T: Default + 'static>() -> Signal<T> {
         None
     });
     match found {
-        Some(v) => *v.downcast::<Signal<T>>().unwrap(),
+        Some(v) => *v.downcast::<(Signal<T>, bool)>().unwrap(),
         // Held by the outermost there is, so that it lasts as long as any of them.
         None => last.map_or_else(
-            || Signal::new(T::default()),
+            || (Signal::new(T::default()), true),
             |id| {
                 Scope(id).run(|| {
                     let v = Signal::new(T::default());
-                    provide(v);
-                    v
+                    provide(Mut(v));
+                    (v, true)
                 })
             },
         ),
@@ -1398,7 +1431,7 @@ impl From<Signal<&'static str>> for Signal<Str> {
 ///         <Flip on={lit} />
 /// }
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0596
 /// # use oi_ui::prelude::*;
 /// # ui! { Flip(mut on: bool) = <v onClick={|| on = !on} /> }
 /// ui! {
@@ -1407,8 +1440,19 @@ impl From<Signal<&'static str>> for Signal<Str> {
 ///         <Flip on={mut lit} />
 /// }
 /// ```
+/// A component that writes to what it's given can't be handed something to only read. It can have a copy, which follows that and is
+/// written to until it changes again:
+/// ```
+/// # use oi_ui::prelude::*;
+/// # ui! { Flip(mut on: bool) = <v onClick={|| on = !on} /> }
+/// ui! {
+///     Many(n: i32) =
+///         mut many := n > 3
+///         <Flip on={mut many} />
+/// }
+/// ```
 /// What's written to has to be `mut` where it's declared, whether that's done by hand or by the library:
-/// ```compile_fail
+/// ```compile_fail,E0596
 /// # use oi_ui::prelude::*;
 /// ui! {
 ///     Counts() =
@@ -1417,7 +1461,7 @@ impl From<Signal<&'static str>> for Signal<Str> {
 ///         <v onClick={|| twice = n} />
 /// }
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # use oi_ui::prelude::*;
 /// ui! {
 ///     Field() =
@@ -1425,14 +1469,46 @@ impl From<Signal<&'static str>> for Signal<Str> {
 ///         <input value={draft} />
 /// }
 /// ```
-/// Until everything has moved over, a component with no `mut` anywhere in it isn't held to any of this:
+/// It works as it does in Rust, which is what checks it: a `mut` covers everything in it, however deep, and one that isn't needed gets a
+/// warning.
 /// ```
 /// # use oi_ui::prelude::*;
+/// # #[derive(Clone, PartialEq)] struct Card { tags: Vec<Str>, done: bool }
+/// # #[derive(Clone, PartialEq)] struct Column { cards: List<Card> }
+/// # #[derive(Clone, PartialEq)] struct Board { columns: List<Column>, size: (i32, Vec<Vec<bool>>) }
+/// # ui! { Flip(mut on: bool) = <v onClick={|| on = !on} /> }
 /// ui! {
-///     Counts() =
-///         n := 0
-///         <v onClick={|| n += 1} />
+///     All(mut board: Board) =
+///         for mut column in board.columns {
+///             for mut card in column.cards.filter(|c| !c.done) { <Flip on={mut card.done} /> }
+///             <v onClick={|| column.cards.push(Card { tags: Vec::new(), done: false })} />
+///             for mut card in column.cards { <v onClick={|| card.tags.push("new".into())} /> }
+///         }
+///         <Flip on={mut board.size.1[0][2]} />
+///         <v onClick={|| board.size.1[0][2] = true} />
 /// }
+/// ```
+/// ```compile_fail,E0596
+/// # use oi_ui::prelude::*;
+/// # #[derive(Clone, PartialEq)] struct Todo { done: bool }
+/// ui! {
+///     All(todos: List<Todo>) =
+///         open := todos.filter(|t| !t.done)
+///         for mut t in open { <v onClick={|| t.done = true} /> }
+/// }
+/// ```
+/// ```compile_fail,E0596
+/// # use oi_ui::prelude::*;
+/// ui! { More(names: List<Str>) = <v onClick={|| names.push("one".into())} /> }
+/// ```
+/// ```compile_fail,E0596
+/// # use oi_ui::prelude::*;
+/// ui! { More(names: Vec<Str>) = <v onClick={|| names[0] = "one".into()} /> }
+/// ```
+/// ```compile_fail
+/// #![deny(unused_mut)]
+/// # use oi_ui::prelude::*;
+/// ui! { Names(mut names: List<Str>) = <text>{names.len()}</> }
 /// ```
 /// Nothing can be lent to a prop that isn't `mut`:
 /// ```compile_fail,E0277
@@ -1451,7 +1527,8 @@ pub struct Mut<T: 'static>(pub Signal<T>);
 #[diagnostic::on_unimplemented(
     message = "this is written to, so it takes a signal of `{T}` that's lent with `mut`",
     label = "`{Self}` isn't",
-    note = "write `{{mut x}}`, where `x` is declared as `mut x := ..`"
+    note = "write `{{mut x}}`, where `x` is declared as `mut x := ..`",
+    note = "for something to only read, `mut x := ..` can also be a copy that follows it: `mut x := n > 3`"
 )]
 pub trait IntoMut<T: 'static> {
     fn signal(self) -> Signal<T>;
@@ -1461,11 +1538,13 @@ impl<T> IntoMut<T> for Mut<T> {
         self.0
     }
 }
+#[diagnostic::do_not_recommend]
 impl<T: 'static> IntoMut<T> for T {
     fn signal(self) -> Signal<T> {
         self.into()
     }
 }
+#[diagnostic::do_not_recommend]
 impl<T: 'static, const N: usize> IntoMut<Vec<T>> for [T; N] {
     fn signal(self) -> Signal<Vec<T>> {
         self.into()
@@ -1473,7 +1552,7 @@ impl<T: 'static, const N: usize> IntoMut<Vec<T>> for [T; N] {
 }
 /// The same values that other props turn into what they need.
 macro_rules! starts {
-    ($($from:ty => $to:ty),*) => { $(impl IntoMut<$to> for $from {
+    ($($from:ty => $to:ty),*) => { $(#[diagnostic::do_not_recommend] impl IntoMut<$to> for $from {
         fn signal(self) -> Signal<$to> {
             self.into()
         }
@@ -1481,40 +1560,201 @@ macro_rules! starts {
 }
 starts!(i32 => f32, i32 => Num, f64 => Num, &str => Str);
 
-/// What `ui!` calls a method on when it's written on a signal. Options and results are mostly used up by their
-/// methods, as in `name.unwrap_or_default()`, so those come as a copy; anything else is only looked at.
+/// What `ui!` calls a method on when it's written on a signal: only to look at, or for one that's `mut`, to change as well.
+/// Options and results are mostly used up by their methods, as in `name.unwrap_or_default()`, so those come as a copy.
 #[doc(hidden)]
 pub trait Look<T: 'static>: Sized {
-    fn look(self) -> Seen<T>;
+    fn look(self) -> NotMut<T>;
+    fn look_mut(self) -> Held<T>;
 }
 impl<T: 'static> Look<T> for Signal<T> {
     #[track_caller]
-    fn look(self) -> Seen<T> {
-        Seen(self.it())
+    fn look(self) -> NotMut<T> {
+        self.seen()
     }
-}
-// Rust prefers these to the trait's.
-impl<T: Clone + 'static> Signal<Option<T>> {
-    #[doc(hidden)]
     #[track_caller]
-    pub fn look(self) -> Option<T> {
-        self.get()
+    fn look_mut(self) -> Held<T> {
+        self.held()
     }
 }
-impl<T: Clone + 'static, E: Clone + 'static> Signal<Result<T, E>> {
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn look(self) -> Result<T, E> {
-        self.get()
+impl<T: 'static> Look<T> for Untracked<T> {
+    fn look(self) -> NotMut<T> {
+        NotMut(self.peek())
+    }
+    fn look_mut(self) -> Held<T> {
+        self.held()
     }
 }
-/// Has no methods of its own that could stand in front of the value's, as `Rc` does with `min` or `cmp`.
+macro_rules! copied {
+    ($($of:ident <$($t:ident),*> $to:ty),*) => { $(
+        // Rust prefers these to the trait's.
+        impl<$($t: Clone + 'static),*> $of<$to> {
+            #[doc(hidden)]
+            #[track_caller]
+            pub fn look(self) -> $to {
+                self.get()
+            }
+            #[doc(hidden)]
+            #[track_caller]
+            pub fn look_mut(self) -> $to {
+                self.get()
+            }
+        }
+    )* };
+}
+copied!(Signal<T> Option<T>, Signal<T, E> Result<T, E>, Untracked<T> Option<T>, Untracked<T, E> Result<T, E>);
+
+/// The value of a signal that isn't `mut`, which is why nothing can be changed in it. That's what the compiler then says, so this is
+/// named after it. It has no methods of its own that could stand in front of the value's, as `Rc` does with `min` or `cmp`.
 #[doc(hidden)]
-pub struct Seen<T>(Rc<T>);
-impl<T> core::ops::Deref for Seen<T> {
+pub struct NotMut<T>(Rc<T>);
+impl<T> core::ops::Deref for NotMut<T> {
     type Target = T;
     fn deref(&self) -> &T {
         &self.0
+    }
+}
+/// The value of one that is. Changing it changes the signal, once this is dropped. Only looking at it counts as reading, so that an effect
+/// that adds something to a list doesn't go by that list.
+#[doc(hidden)]
+pub struct Held<T: 'static> {
+    was: Rc<T>,
+    now: Option<(T, PutBack<T>)>,
+    of: Home<T>,
+}
+/// Given what it was, what it is now and where that goes. Only something that's compared and cloned has one, so it's made along with the copy.
+type PutBack<T> = fn(&Rc<T>, T, Home<T>);
+const LOST: &str = "something was written to while a method that changes it wasn't done with it, as in `if let Some(x) = it.next() { it = .. }`, and that write is lost. Give what the method returns a name first: `let x = it.next();`";
+enum Home<T: 'static> {
+    Signal(Signal<T>),
+    Untracked(Untracked<T>),
+}
+impl<T> Clone for Home<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Home<T> {}
+impl<T> core::ops::Deref for Held<T> {
+    type Target = T;
+    #[track_caller]
+    fn deref(&self) -> &T {
+        match (&self.now, self.of) {
+            (Some((now, _)), _) => now,
+            (None, Home::Signal(s)) => {
+                read(s.id);
+                &self.was
+            }
+            (None, Home::Untracked(_)) => &self.was,
+        }
+    }
+}
+impl<T: Clone + PartialEq> core::ops::DerefMut for Held<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        let was = &self.was;
+        &mut self
+            .now
+            .get_or_insert_with(|| {
+                (T::clone(was), |was, now, of| {
+                    if **was == now {
+                        return;
+                    }
+                    let there = match of {
+                        Home::Signal(s) => s.peek(),
+                        Home::Untracked(u) => u.peek(),
+                    };
+                    if cfg!(debug_assertions) && !Rc::ptr_eq(&there, was) {
+                        warn(LOST.into())
+                    }
+                    match of {
+                        Home::Signal(s) => s.set(now),
+                        Home::Untracked(u) => u.set(now),
+                    }
+                })
+            })
+            .0
+    }
+}
+impl<T> Drop for Held<T> {
+    fn drop(&mut self) {
+        if let Some((now, put)) = self.now.take() {
+            put(&self.was, now, self.of)
+        }
+    }
+}
+
+/// `untracked mut x := ..`: something to remember that nothing on screen goes by, like what a value was the last time. Writing to it
+/// wakes nothing, and it isn't part of the graph.
+///
+/// ```
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Page(at: i32) =
+///         mut forward := true
+///         untracked mut last := at
+///         effect(|| {
+///             if at != last {
+///                 forward = at > last;
+///                 last = at
+///             }
+///         })
+///         <text>{if forward { "on to" } else { "back to" }} " {at}"</>
+/// }
+/// ```
+/// Anything that's shown or worked out from one would be out of date the next moment, so that doesn't compile:
+/// ```compile_fail
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Page(at: i32) =
+///         untracked mut last := at
+///         effect(|| last = at)
+///         <text>{last}</>
+/// }
+/// ```
+pub struct Untracked<T: 'static>(Kept<RefCell<Rc<T>>>);
+impl<T> Clone for Untracked<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Untracked<T> {}
+impl<T: 'static> Untracked<T> {
+    pub fn new(value: T) -> Self {
+        Untracked(Kept::new(RefCell::new(Rc::new(value))))
+    }
+    pub fn peek(self) -> Rc<T> {
+        self.0.get().borrow().clone()
+    }
+    pub fn get(self) -> T
+    where
+        T: Clone,
+    {
+        (*self.peek()).clone()
+    }
+    pub fn set(self, value: T) {
+        rt(|r| {
+            if r.starting == 0 {
+                r.touch(self.0.home.0)
+            }
+        });
+        // What was there may do anything as it goes, such as write to this.
+        let _was = self.0.get().replace(Rc::new(value));
+    }
+    pub fn update(self, f: impl FnOnce(&mut T))
+    where
+        T: Clone,
+    {
+        let mut v = self.get();
+        f(&mut v);
+        self.set(v)
+    }
+    #[doc(hidden)]
+    pub fn held(self) -> Held<T> {
+        Held {
+            was: self.peek(),
+            now: None,
+            of: Home::Untracked(self),
+        }
     }
 }
 
@@ -1627,6 +1867,21 @@ impl<T: 'static> Signal<T> {
         untrack(|| self.it())
     }
 
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn seen(self) -> NotMut<T> {
+        NotMut(self.it())
+    }
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn held(self) -> Held<T> {
+        Held {
+            was: self.peek(),
+            now: None,
+            of: Home::Signal(self),
+        }
+    }
+
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
     /// Writing what's already there does nothing.
     pub fn set(self, value: T)
@@ -1736,6 +1991,27 @@ impl<T: 'static> Signal<T> {
             r.node(keeper).rare().paths.push((path, s.id));
         });
         s
+    }
+
+    /// One that's read with one function and written to with another. This is a last resort: whoever writes to it can't tell that anything
+    /// else happens, and nothing makes the two agree. To do something whenever a value changes, use an `effect`. To have one that follows
+    /// another but can be written to, `mut x := y` will do. What's left is another way to write the same thing, best kept in a hook:
+    /// ```
+    /// # use oi_ui::prelude::*;
+    /// ui! {
+    ///     use_fahrenheit(mut celsius: f32) -> Signal<f32> =
+    ///         Signal::split(|| celsius * 1.8 + 32.0, |f| celsius = (f - 32.0) / 1.8)
+    ///
+    ///     Heat(mut celsius: f32) =
+    ///         mut fahrenheit := use_fahrenheit(&mut celsius)
+    ///         <v onClick={|| fahrenheit += 1.0} />
+    /// }
+    /// ```
+    pub fn split(get: impl Fn() -> T + 'static, set: impl Fn(T) + 'static) -> Self
+    where
+        T: Clone + PartialEq,
+    {
+        Self::named("split", get).written(move |v| set(v.clone()))
     }
 
     /// Has what's written to this go to `f` instead.

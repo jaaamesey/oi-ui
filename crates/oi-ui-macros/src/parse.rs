@@ -91,6 +91,16 @@ impl Tokens {
         }
         yes
     }
+    pub fn eat_mut(&mut self) -> Option<syn::Token![mut]> {
+        let span = self.span();
+        self.eat_word("mut").then(|| syn::Token![mut](span))
+    }
+    /// The word in `untracked mut x := ..`, which isn't one anywhere else.
+    pub fn untracked(&mut self) -> Option<Span> {
+        let span = self.span();
+        let ahead = self.word("untracked") && !self.punct_at(1, ":");
+        (ahead && self.eat_word("untracked")).then_some(span)
+    }
     pub fn ident(&mut self) -> syn::Result<Ident> {
         match self.peek(0) {
             Some(TokenTree::Ident(i)) => {
@@ -214,9 +224,11 @@ impl Tokens {
             args && (assigns || self.punct_at(n, "->"))
         }
     }
-    /// `name :=`, `name: Type :=` or `(a, b) :=`, where any name may have a `mut` ahead of it.
+    /// `name :=`, `name: Type :=` or `(a, b) :=`, where any name may have a `mut` ahead of it, and that an `untracked`.
     pub fn declares(&self) -> bool {
-        let n = self.word("mut") as usize;
+        let is = |n: usize, w: &str| matches!(self.peek(n), Some(TokenTree::Ident(i)) if i == w);
+        let n = (is(0, "untracked") && !self.punct_at(1, ":")) as usize;
+        let n = n + is(n, "mut") as usize;
         match self.peek(n) {
             Some(TokenTree::Ident(_)) if self.punct_at(n + 1, ":") && !self.punct_at(n + 1, "::") => true,
             Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Parenthesis && self.punct_at(n + 1, ":="),

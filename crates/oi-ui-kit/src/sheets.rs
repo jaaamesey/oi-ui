@@ -28,22 +28,22 @@ fn under(t: Num) -> Pose {
 }
 
 ui! {
-    /// Pages one on top of the other, of which `at` is how many the one that shows is on: `<pages at={deep}>match deep { .. }</>`.
+    /// Pages one on top of the other, of which `at` is how many the one that shows is on: `<pages at={mut deep}>match deep { .. }</>`.
     /// Set it to go further in or back. A finger from the left edge goes back too, as far as it's dragged, and those below are kept as they were.
-    Pages(at: usize) =
+    Pages(mut at: usize) =
         motion := ctx(Motions)
-        deeper := true
-        last := *at.peek()
+        mut deeper := true
+        untracked mut last := at
         effect(|| {
-            if at != *last.peek() {
-                deeper = at > *last.peek();
+            if at != last {
+                deeper = at > last;
                 last = at
             }
         })
-        held := false
+        mut held := false
         // Where it's to go, and how: 1 is there. Nothing but a finger ever takes it below that.
-        to: f32 := 1.0
-        go := motion.smooth
+        mut to: f32 := 1.0
+        mut go := motion.smooth
         t := ease(to, if held { at_once() } else { go })
         // Let go of too early, it goes back to how it was, and only then is it that again.
         effect(|| {
@@ -88,13 +88,13 @@ ui! {
 
     /// Comes up from the bottom, or in from the side where there's room. It stops at each of `stops`, which are parts of the
     /// window's height, and is dragged between them by anything in it. What's inside scrolls once the sheet has gone as far as it goes.
-    Sheet(open: bool, title: Str = "", stops: Vec<f32> = alloc::vec![0.5, 0.94], width: Num = 95) =
+    Sheet(mut open: bool, title: Str = "", stops: Vec<f32> = alloc::vec![0.5, 0.94], width: Num = 95) =
         motion := ctx(Motions)
-        there := false
+        mut there := false
         pal := ctx(Palette)
         wide := ctx(Window).w >= 150.0
         // How far in it is.
-        t: f32 := 0.0
+        mut t: f32 := 0.0
         if open || there {
             <layer
                 align={if wide { end } else { stretch }}
@@ -106,14 +106,14 @@ ui! {
                 onDismiss={|| open = false}
             >
                 if wide {
-                    <SideSheet open={open} there={there} t={t} title={title} width={width}>{children}</>
+                    <SideSheet mut open there={mut there} t={mut t} title={title} width={width}>{children}</>
                 } else {
-                    <BottomSheet open={open} there={there} t={t} title={title} stops={stops}>{children}</>
+                    <BottomSheet mut open there={mut there} t={mut t} title={title} stops={stops}>{children}</>
                 }
             </>
         }
 
-    SideSheet(open: bool, there: bool, t: f32, title: Str, width: Num) =
+    SideSheet(mut open: bool, mut there: bool, mut t: f32, title: Str, width: Num) =
         motion := ctx(Motions)
         made := ctx(Material)
         pal := ctx(Palette)
@@ -147,7 +147,7 @@ ui! {
             {children}
         </>
 
-    BottomSheet(open: bool, there: bool, t: f32, title: Str, stops: Vec<f32>) =
+    BottomSheet(mut open: bool, mut there: bool, mut t: f32, title: Str, stops: Vec<f32>) =
         motion := ctx(Motions)
         made := ctx(Material)
         pal := ctx(Palette)
@@ -161,10 +161,10 @@ ui! {
             s.sort_by(|a, b| b.total_cmp(a));
             s
         }
-        at: usize := 0
-        held := false
-        under: f32 := 0.0
-        go := motion.smooth
+        mut at: usize := 0
+        mut held := false
+        mut under: f32 := 0.0
+        mut go := motion.smooth
         y: f32 := ease_from(
             gone,
             if held {
@@ -203,7 +203,7 @@ ui! {
             }
             held = false
         }
-        last: f32 := 0.0
+        untracked mut last: f32 := 0.0
         lowest := spots[0]
         // Lower down it floats, and at its highest it fills the width.
         float := (y / lowest.max(1.0)).clamp(0.0, 1.0) * 2.0
@@ -271,22 +271,22 @@ ui! {
 
     /// Things side by side, `of` them, each in a `<slide>`, that come to rest one at a time. `at` is which, to read or to set.
     /// `show` of them fit, so 1.2 lets the next one peek out.
-    Carousel(of: usize, at: usize = 0, label: Str = "", gap: f32 = 3.0, show: f32 = 1.0) =
+    Carousel(of: usize, mut at: usize = 0, label: Str = "", gap: f32 = 3.0, show: f32 = 1.0) =
         motion := ctx(Motions)
         touch := ctx(Window).touch
         wide := Slides(((space.w.0 - gap * (libm::ceilf(show) - 1.0)) / show).max(1.0))
-        (hovered, _pressed, ring, _wash) := use_feel(false)
-        <v gap=2.5 hover={hovered} role=list label={label}>
+        (mut hover, _press, mut focus_ring, _wash) := use_feel(false)
+        <v gap=2.5 mut hover role=list label={label}>
             <v h=fit>
                 <h
                     scroll
                     snap=start
-                    snapped={at}
+                    snapped={mut at}
                     gap={gap}
                     align=stretch
                     focusable
-                    focusRing={ring}
-                    outline={halo(ring)}
+                    mut focusRing
+                    outline={halo(focus_ring)}
                     outlineColor=primary
                     r=lg
                     onKey={|k| match &*k.key {

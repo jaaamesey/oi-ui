@@ -121,7 +121,7 @@ pub mod prelude {
         grid::{at_least, each, fr},
         image::{Src, tiled},
         morph::{Area, Pose, arc},
-        reactive::{batch, effect, on_cleanup, untrack},
+        reactive::{Mut, batch, effect, on_cleanup, untrack},
         task::{fetch, fetch_text},
         text::{bow, circle},
     };

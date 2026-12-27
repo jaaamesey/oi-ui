@@ -4,12 +4,12 @@ use oi_ui::{headless::Harness, prelude::*, stage::Event};
 
 ui! {
     /// Everything that can be asked of a field.
-    Code(value: Str, selection: (usize, usize), on_enter: On) =
+    Code(mut value: Str, mut selection: (usize, usize), on_enter: On) =
         pal := ctx(Palette)
         <v scroll h=fill>
             <textarea
-                value={value}
-                selection={selection}
+                value={mut value}
+                selection={mut selection}
                 label="Code"
                 style=code
                 nowrap
@@ -19,7 +19,7 @@ ui! {
                 onEnter={on_enter}
             />
         </>
-    Prose(value: Str) = <textarea value={value} label="Prose" w=40 />
+    Prose(mut value: Str) = <textarea value={mut value} label="Prose" w=40 />
     Framed(open = true) =
         <v scroll h=fill pad=5>
             <v h=50 />
@@ -40,8 +40,8 @@ fn code(text: &str) -> Opened {
         move |_| {
             oi_ui::element::component(
                 Code::props()
-                    .value(value)
-                    .selection(sel)
+                    .value(Mut(value))
+                    .selection(Mut(sel))
                     .on_enter(On::new(move || ran.set(*ran.peek() + 1))),
             )
         },
@@ -253,7 +253,7 @@ fn edits_match_a_fresh_start() {
 fn prose_wraps() {
     let value = Signal::new(Str::from("some words that have to wrap around"));
     let mut h = Harness::new(Window::default(), move |_| {
-        oi_ui::element::component(Prose::props().value(value))
+        oi_ui::element::component(Prose::props().value(Mut(value)))
     });
     let tall = h.get("Prose").rect.h;
     assert!(tall >= 12.0);
@@ -298,10 +298,10 @@ fn a_place_for_something_foreign() {
 ui! {
     /// Shows something only while there's a field to type in.
     Keyed() =
-        name := ""
-        on := true
+        mut name := ""
+        mut on := true
         <v>
-            if on { <input value={name} label="name" /> }
+            if on { <input value={mut name} label="name" /> }
             <h role=button onClick={|| on = false}>
                 <text>"away"</>
             </>
@@ -399,10 +399,10 @@ fn code_goes_both_ways_at_once() {
 #[test]
 fn past_the_end_of_a_field_what_it_is_in_scrolls() {
     ui! {
-        In(text: Str) =
+        In(mut text: Str) =
             <h scroll w=fill h=60>
                 <v w=60 />
-                <textarea value={text} nowrap w=60 h=40 label="Code" />
+                <textarea value={mut text} nowrap w=60 h=40 label="Code" />
                 <v w=200 />
             </>
     }
@@ -462,7 +462,7 @@ fn a_finger_that_goes_somewhere_is_not_after_the_field() {
 #[test]
 fn a_pull_has_the_finger_to_itself() {
     ui! {
-        Page(gone: f32 = 0.0) =
+        Page(mut gone: f32 = 0.0) =
             <v
                 h=fill
                 axis=x
@@ -483,7 +483,7 @@ fn a_pull_has_the_finger_to_itself() {
             h: 75.0,
             ..Default::default()
         },
-        move |_| oi_ui::element::component(Page::props().gone(gone)),
+        move |_| oi_ui::element::component(Page::props().gone(Mut(gone))),
     );
     let y = h.get("Row 1").rect.y;
     h.send(Event::Down {

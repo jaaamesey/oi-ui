@@ -270,10 +270,10 @@ fn every_property_is_solved_once_per_frame() {
 
 ui! {
     Field =
-        text := ""
-        focused := true
+        mut text := ""
+        mut focused := true
         <v w=100 h=20>
-            <input value={text} focus={focused} w=fill h=10 />
+            <input value={mut text} focus={mut focused} w=fill h=10 />
         </>
 }
 
@@ -329,15 +329,15 @@ ui! {
             <v w=100 />
         </>
     Logger =
-        seen := 0.0
+        mut seen := 0.0
         effect(|| seen = space.w.0)
         <text>"room {seen}"</>
 
     /// The wrong way round: whether there's room depends on what's shown, which depends on that.
     Dithering =
-        compact := false
+        mut compact := false
         <h w=fill h=5>
-            <v w=fill><Meter compact={compact} /></>
+            <v w=fill><Meter compact={mut compact} /></>
             <text nowrap>
                 {if compact {
                     "x"
@@ -346,7 +346,7 @@ ui! {
                 }}
             </>
         </>
-    Meter(compact: bool) =
+    Meter(mut compact: bool) =
         effect(|| compact = space.w < 120)
         <text nowrap>"m"</>
 
@@ -451,20 +451,20 @@ fn a_size_forgets_what_it_no_longer_reads() {
 
 ui! {
     /// Fields of every kind, in something that scrolls and has more in it than fits, as in most apps.
-    Carets(text: Str, kind: usize) =
-        focused := true
+    Carets(mut text: Str, kind: usize) =
+        mut focused := true
         <v h=fill scroll>
-            if kind == 0 { <input focus={focused} value={text} placeholder="What needs doing?" w=75 /> }
-            if kind == 1 { <input focus={focused} value={text} multiline w=30 /> }
+            if kind == 0 { <input focus={mut focused} value={mut text} placeholder="What needs doing?" w=75 /> }
+            if kind == 1 { <input focus={mut focused} value={mut text} multiline w=30 /> }
             if kind == 2 {
                 <v r=4 clip pad=2 bg="#eeeeee">
-                    <input focus={focused} value={text} w=20 />
+                    <input focus={mut focused} value={mut text} w=20 />
                 </>
             }
             if kind == 3 {
                 <v h=40>
                     <v h=20 scroll>
-                        <input focus={focused} value={text} multiline w=30 />
+                        <input focus={mut focused} value={mut text} multiline w=30 />
                         <v h=50 />
                     </>
                 </>
@@ -472,7 +472,7 @@ ui! {
             if kind == 4 {
                 <layer align=center justify=center>
                     <v pad=4 r=4 bg="#ffffff" shadow=2>
-                        <input focus={focused} value={text} placeholder="Name" w=50 />
+                        <input focus={mut focused} value={mut text} placeholder="Name" w=50 />
                     </>
                 </>
             }
@@ -487,7 +487,7 @@ fn a_blink_redraws_only_the_caret() {
         for text in ["", "Milk", "Milk and bread and butter and jam and honey"] {
             for selected in [false, true] {
                 let mut h = Harness::new(Window::default(), move |_| {
-                    oi_ui::element::component(Carets::props().text(Signal::new(Str::from(text))).kind(kind))
+                    oi_ui::element::component(Carets::props().text(Str::from(text)).kind(kind))
                 });
                 if selected {
                     h.key("Shift+ArrowLeft")

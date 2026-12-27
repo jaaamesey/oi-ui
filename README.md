@@ -11,7 +11,7 @@ oi_ui::launch!(App); // defines `main` for native and web
 
 ui! {
     App(window: Window) =
-        count := 0
+        mut count := 0
         <v h=fill align=center justify=center gap=4 bg=background>
             <text style=display>"{count}"</>
             <btn onClick={|| count += 1}>"Oi!"</>
@@ -59,21 +59,28 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
-**What's written to is `mut`.** `mut x := 0` can be written to, and so can `mut y := x * 2`, which then stays as it was written until `x` changes. Props are the same, and whoever passes one that's written to says so too, with `{mut x}`, or `mut x` if it has the same name:
+**What's written to is `mut`**, as in Rust, which is what checks it: `mut x := 0`. That covers everything in it, however deep, such as `board.columns[1].cards`, and Rust warns about most that aren't needed. `mut y := x * 2` stays as it was written until `x` changes. Whatever writes to something of yours has to be lent it, with `{mut x}`, or `mut x` if it has the same name:
 
 ```rust
 use oi_ui::prelude::*;
+#[derive(Clone, PartialEq)]
+struct Todo { title: Str, done: bool }
 ui! {
-    Flip(mut on: bool) = <v role=switch checked={on} onClick={|| on = !on} />
-    Lights(mut on: bool) =
-        mut name := ""
-        <Flip mut on />
-        <input value={mut name} />
-        <text>{name} " is " {if on { "on" } else { "off" }}</>
+    Check(mut on: bool) = <v role=checkbox checked={on} onClick={|| on = !on} />
+    Todos(mut todos: List<Todo>) =
+        mut title := ""
+        for mut t in todos.filter(|t| !t.done) { <h><Check on={mut t.done} /><text>{t.title}</></> }
+        <input value={mut title} onEnter={|| todos.push(Todo { title, done: false })} />
+        <Clear mut todos />
+    Clear(mut todos: List<Todo>) = <v role=button onClick={|| todos.retain(|t| !t.done)} />
 }
 ```
 
-`for mut t in todos` does it for rows. For now, only components with a `mut` in them are checked: others can still write to anything. What's given to hooks and to `<provide>` isn't checked either.
+Hooks are lent things as Rust functions are, `use_hook(&mut x)`, and `<provide {mut x}>` lends to whatever does `mut x := ctx(X)`. `untracked mut x := 0` is for callbacks and effects to remember something by. Nothing on screen can go by it, so writing to it costs nothing.
+
+A row of a `List` is the item itself. One of a `Vec` is a copy, so change those with `xs[i] = ..`, or lend `{mut xs[i]}`.
+
+In callbacks and effects, a method or a `&mut` works on a copy that's put back at the end of the statement, or of the whole `if let` or `match`. So don't keep a `let r = &mut xs`, and give what a method of your own returns a name before writing to the same thing again. Debug builds warn when that loses a write. Changing something isn't reading it: an effect with `queue.pop()` in it goes by `queue` only if it also looks at it, as `queue.is_empty()` does.
 
 **Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
@@ -147,7 +154,7 @@ ui! {
 ```rust
 use oi_ui::prelude::*;
 ui! {
-    Photos(open: bool) =
+    Photos(mut open: bool) =
         <v on={open} motion={spring(420, 0.15)} flight={arc}>
             if open { <img shared="dawn" src="dawn.jpg" alt="Dawn" w=fill onClick={|| open = false} /> }
             else { <img shared="dawn" src="dawn.jpg" alt="Dawn" w=20 r=md onClick={|| open = true} /> }
@@ -155,13 +162,13 @@ ui! {
 }
 ```
 
-`motion` is how it moves, and `flight={|from, to, t| ..}` which way named things take. With `t={some_signal}` it isn't up to the clock but to whatever sets that, such as a finger, for as long as it likes and in either direction. It's over once that's 1. Setting `on` back before then calls it off. `keep` holds on to the arms of an `if` or `match` in it that aren't shown, so that going back finds them as they were. Effects and awaits in there pause until it's shown again, so what the condition promises always holds inside. The kit's `<pages at={deep}>` is made of these, and so goes back with a swipe.
+`motion` is how it moves, and `flight={|from, to, t| ..}` which way named things take. With `t={some_signal}` it isn't up to the clock but to whatever sets that, such as a finger, for as long as it likes and in either direction. It's over once that's 1. Setting `on` back before then calls it off. `keep` holds on to the arms of an `if` or `match` in it that aren't shown, so that going back finds them as they were. Effects and awaits in there pause until it's shown again, so what the condition promises always holds inside. The kit's `<pages at={mut deep}>` is made of these, and so goes back with a swipe.
 
 `pose={..}` shows anything turned, scaled or tilted, without a transition. Layout doesn't notice, as with CSS transforms.
 
 **Gestures and keys.** `onDrag={|d| ..}` says how far and how fast, and with `axis=x` leaves scrolling the other way alone. `onKey={|k| ..}` gets keys while focused. `arrows` on a container lets the arrow keys go through what's in it.
 
-`onHold` is a long press, and `onMenu={|spot| ..}` a right click, a long press or the menu key. `onPull={|p| ..}` gets a finger's movement before anything inside scrolls, and `p.take(..)` keeps some of it, which is how a sheet and the list in it share one motion. `snap=start` makes a scroller come to rest at its children, and `snapped={at}` says which, or goes to it.
+`onHold` is a long press, and `onMenu={|spot| ..}` a right click, a long press or the menu key. `onPull={|p| ..}` gets a finger's movement before anything inside scrolls, and `p.take(..)` keeps some of it, which is how a sheet and the list in it share one motion. `snap=start` makes a scroller come to rest at its children, and `snapped={mut at}` says which, or goes to it.
 
 **Timers.** `after(500, || ..)` runs something later, unless what asked for it is gone.
 
@@ -180,7 +187,7 @@ With `onClick` a part is a link, which can break across lines and which Tab and 
 
 ```rust
 use oi_ui::prelude::*;
-ui! { Terms(open: bool) = <text>"Read the "<text onClick={|| open = true} color=primary underline>"terms and conditions"</>" first."</> }
+ui! { Terms(mut open: bool) = <text>"Read the "<text onClick={|| open = true} color=primary underline>"terms and conditions"</>" first."</> }
 ```
 
 **Fonts** need no setup. English is built in. Fonts for Greek, Cyrillic, Arabic, Hebrew, Hindi, Thai, Japanese, Korean and others are downloaded when first needed, as is the shaper for complex scripts. Emoji and unsupported scripts are drawn by the browser on the web, and with system fonts natively. To use your own, which leaves the built-in one out of the app:
@@ -238,7 +245,7 @@ ui! {
 
 `retry` sends only what failed. Panics aren't caught.
 
-**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
 **Layout that takes long.** `deferred` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. Later changes only measure again what they affect, and go the same way:
 
@@ -246,10 +253,10 @@ ui! {
 use oi_ui::prelude::*;
 ui! {
     Reports(rows: usize) =
-        slow := false
+        mut slow := false
         <v>
             if slow { <text>"Working on it"</> }
-            <v deferred busy={slow} fallback={<text>"One moment"</>}>
+            <v deferred busy={mut slow} fallback={<text>"One moment"</>}>
                 for i in 0..rows eager { <text>"Line {i}"</> }
             </>
         </>
@@ -290,7 +297,7 @@ ui! {
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
 - What's in view is always there. Rows further on are built ahead, for at most 4 ms of each frame. One that scrolls into view before it's ready is finished in that frame, so a row that takes long can hold that up: put `deferred` in it.
 - `eager` is for effects that must run for every row. It doesn't make anything faster.
-- `reveal={to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
+- `reveal={mut to}` scrolls to the row whose key is put in `to`, a signal, whether it's built or not.
 - `onNearEnd` on the scrolling container says when to load more, once each time the list grows.
 - In a `<grid>` or a layout of your own it works the same if the loop is all there is in it. Give `h=` if you can: without it, tiles of different heights may change column after a jump into the middle of the list.
 - Every row is still built when nothing around the list scrolls, when the list's width comes from its widest row, or when something centres or spreads it by its total height. In a grid, also when a column fits its content, or when a row has a `colSpan` or a `row` of its own.
@@ -307,7 +314,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Scrolling moves what's on screen already,** and draws only what comes into view and whatever is over it, such as a bar or a dialog. That goes by whole pixels of the screen. `oi_ui::move_pixels(false)` has all of it drawn instead.
 
-**Storage, clipboard and saving.** `draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
+**Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Formatting
 

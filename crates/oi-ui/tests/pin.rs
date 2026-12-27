@@ -3,7 +3,7 @@
 use oi_ui::{headless::Harness, prelude::*};
 
 ui! {
-    Scene(n: i32) =
+    Scene(mut n: i32) =
         <v w=60 pad=5 gap=2 label="box" role=list>
             <v pin=stretch label="all" role=button onClick={|| ()} />
             <v h=10 label="a" role=button onClick={|| ()} />
@@ -31,7 +31,7 @@ fn it_lies_where_it_is_pinned() {
         move |_| {
             let n = Signal::new(0);
             to.set(Some(n));
-            oi_ui::element::component(Scene::props().n(n))
+            oi_ui::element::component(Scene::props().n(Mut(n)))
         },
     );
     let all = h.get("box").rect;

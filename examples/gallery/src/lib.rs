@@ -13,7 +13,7 @@ oi_ui::launch!(App);
 
 ui! {
     App(window: Window) =
-        open := 0
+        mut open := 0
         <page width=180 gap=4>
             <h gap=3>
                 <img src="pictures/compass.svg" w=12 h=12 />
@@ -47,10 +47,10 @@ ui! {
         <text color=on_surface_dim place=center>{story.unwrap_or_default()}</>
 
     Thumb(name: Str, src: Str, on: bool, on_click: On) =
-        ring := false
-        <v w=fill r=lg clip role=button label={name} onClick={on_click} focusRing={ring}>
+        mut focus_ring := false
+        <v w=fill r=lg clip role=button label={name} onClick={on_click} mut focusRing>
             <img src={src} h=18 />
-            if on || ring { <stroke w=0.75 color=primary /> }
+            if on || focus_ring { <stroke w=0.75 color=primary /> }
         </>
 
     Tile(name: Str) =

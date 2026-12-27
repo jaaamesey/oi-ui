@@ -10,8 +10,8 @@ ui! {
         </>
 
     /// A button near the bottom of a small window, and a menu it opens.
-    Menus(picked: Str) =
-        open := false
+    Menus(mut picked: Str) =
+        mut open := false
         <v h=fill justify=end pad=2 gap=2>
             <h role=button label="under" h=8 onClick={|| picked = "under"} />
             <h role=button label="more" h=8 w=20 place=start expanded={open} onClick={|| open = true}>
@@ -32,8 +32,8 @@ ui! {
         </>
 
     Asks() =
-        open := false
-        name := ""
+        mut open := false
+        mut name := ""
         <v h=fill scroll>
             <h role=button label="ask" h=8 onClick={|| open = true} />
             <h role=button label="behind" h=8 onClick={|| {}} />
@@ -41,7 +41,7 @@ ui! {
             if open {
                 <layer align=center justify=center onDismiss={|| open = false}>
                     <v role=dialog label="name" w=60 gap=2 pad=2>
-                        <input value={name} label="your name" h=8 />
+                        <input value={mut name} label="your name" h=8 />
                         <h role=button label="done" h=8 onClick={|| open = false} />
                     </>
                 </>
@@ -50,9 +50,9 @@ ui! {
 
     /// A field that isn't right in the `if`.
     Finds() =
-        open := false
-        focused := false
-        text := ""
+        mut open := false
+        mut focused := false
+        mut text := ""
         <v h=fill>
             <h
                 role=button
@@ -64,14 +64,14 @@ ui! {
                 }}
             />
             if open {
-                <v pad=2><h><input value={text} focus={focused} label="what" h=8 w=40 /></></>
+                <v pad=2><h><input value={mut text} focus={mut focused} label="what" h=8 w=40 /></></>
             }
         </>
 
     Tip() =
-        over := false
+        mut over := false
         <v pad=20>
-            <h role=button label="save" w=20 h=8 hover={over} onClick={|| {}}>
+            <h role=button label="save" w=20 h=8 hover={mut over} onClick={|| {}}>
                 if over {
                     <layer at=above align=center inert>
                         <text role=tooltip>"Saves it"</>
@@ -87,7 +87,7 @@ ui! {
             <v h=500 />
         </>
 
-    Choices(on: Str) =
+    Choices(mut on: Str) =
         <v pad=2>
             <h role=button label="first" h=8 onClick={|| {}} />
             <h arrows>
@@ -125,7 +125,7 @@ fn with<T: Clone + PartialEq + 'static>(first: T, app: impl FnOnce(Signal<T>) + 
 
 #[test]
 fn a_menu_opens_where_theres_room() {
-    let (mut h, picked) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(s)));
+    let (mut h, picked) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(Mut(s))));
     h.click("more");
     let (menu, by) = (h.get("Menu:menu").rect, 50.0 - 2.0 - 8.0);
     assert_eq!(
@@ -146,7 +146,7 @@ fn a_menu_opens_where_theres_room() {
 
 #[test]
 fn keys_stay_in_what_is_open_and_come_back() {
-    let (mut h, picked) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(s)));
+    let (mut h, picked) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(Mut(s))));
     h.key("Tab");
     h.key("Tab");
     assert_eq!(focus(&h), "more");
@@ -255,7 +255,7 @@ fn dragging_is_neither_scrolling_nor_a_click() {
 
 #[test]
 fn tab_goes_past_a_group_and_arrows_through_it() {
-    let (mut h, on) = with(Str::from("b"), |s| oi_ui::__component(Choices::props().on(s)));
+    let (mut h, on) = with(Str::from("b"), |s| oi_ui::__component(Choices::props().on(Mut(s))));
     let mut seen = Vec::new();
     for k in ["Tab", "Tab", "Tab", "Shift+Tab", "ArrowRight", "ArrowRight", "Tab"] {
         h.key(k);

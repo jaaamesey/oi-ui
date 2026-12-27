@@ -97,7 +97,7 @@ fn the_feed_looks_the_same_a_row_at_a_time() {
 }
 fn feed_looks_the_same(rows: Option<usize>) {
     let mut r = Random(77);
-    let (mine, theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
+    let (mine, mut theirs) = (List::from(posts(0, 2000)), List::from(posts(0, 2000)));
     let feed = |list, eager: bool| {
         Harness::new(window(105.0, 150.0), move |_| {
             component(Feed::props().posts(list).eager(eager))
@@ -296,7 +296,7 @@ fn nothing_moves_when_fonts_and_pictures_come() {
         },
     ];
     let mut h = Harness::slow(window(105.0, 150.0), &fonts, move |window| {
-        component(App::props().window(window))
+        component(App::props().window(oi_ui::reactive::Mut(window)))
     });
     assert!(h.find("Text:One moment").is_some() && h.find("Text:#0").is_none());
     h.arrive();

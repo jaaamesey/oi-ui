@@ -37,29 +37,29 @@ const CHECK_ALL: &str = "M1.5 12.5 L6.5 17.5 L15.5 7.5 M11.5 16.5 L12.5 17.5 L22
 oi_ui::launch!(App);
 
 ui! {
-    App(window: Window) =
-        todos := load()
+    App(mut window: Window) =
+        mut todos := load()
         effect(|| save(&todos.snapshot()))
 
         <page>
             <text role=heading style=display color=primary place=center>"todos"</>
-            <Card todos window />
+            <Card mut todos mut window />
             <text style=caption color=on_surface_faint place=center>
                 "Double-" {if window.touch { "tap" } else { "click" }} " a todo to edit it"
             </>
         </>
 
-    Card(todos: List<Todo>, window: Window) =
+    Card(mut todos: List<Todo>, mut window: Window) =
         active := window.route == "/active"
         completed := window.route == "/completed"
         visible := todos.filter(|t| if active { !t.done } else { t.done || !completed })
         left := todos.filter(|t| !t.done).len()
 
         <v bg=surface r=xl shadow=2 clip>
-            <NewTodo todos left />
-            for t in visible {
+            <NewTodo mut todos left />
+            for mut t in visible {
                 <divider />
-                <Row t onRemove={|| todos.remove(t)} />
+                <Row mut t onRemove={|| todos.remove(t)} />
             }
             if visible.is_empty() && !todos.is_empty() {
                 <divider />
@@ -69,13 +69,13 @@ ui! {
             }
             if !todos.is_empty() {
                 <divider />
-                <Footer todos left window />
+                <Footer mut todos left mut window />
             }
         </>
 
-    NewTodo(todos: List<Todo>, left: usize) =
-        draft := ""
-        focused := true
+    NewTodo(mut todos: List<Todo>, left: usize) =
+        mut draft := ""
+        mut focused := true
         add := || {
             if !draft.trim().is_empty() {
                 todos.push(Todo {
@@ -90,21 +90,21 @@ ui! {
             if todos.is_empty() {
                 <v w=10 />
             } else {
-                <ToggleAll todos left />
+                <ToggleAll mut todos left />
             }
             <input
-                value={draft}
+                value={mut draft}
                 placeholder="What needs to be done?"
                 style=title
                 weight=regular
                 w=fill
                 py=2.5
-                focus={focused}
+                focus={mut focused}
                 onEnter={add}
             />
         </>
 
-    ToggleAll(todos: List<Todo>, left: usize) =
+    ToggleAll(mut todos: List<Todo>, left: usize) =
         pal := ctx(Palette)
         all_done := left == 0
         <IconBtn
@@ -117,11 +117,11 @@ ui! {
             }}
         />
 
-    Row(t: Todo, on_remove: On) =
+    Row(mut t: Todo, on_remove: On) =
         pal := ctx(Palette)
-        hovered := false
-        editing := false
-        draft := ""
+        mut hover := false
+        mut editing := false
+        mut draft := ""
         gone := ease(t.done, 220)
         commit := || {
             if editing {
@@ -134,11 +134,11 @@ ui! {
             }
         }
 
-        <h role=listitem px=3 py=2 gap=2 bg={if hovered { pal.surface_low } else { pal.surface }} hover={hovered}>
-            <Check value={t.done} label={t.title} />
+        <h role=listitem px=3 py=2 gap=2 bg={if hover { pal.surface_low } else { pal.surface }} mut hover>
+            <Check value={mut t.done} label={t.title} />
             if editing {
                 <input
-                    value={draft}
+                    value={mut draft}
                     label="Edit todo"
                     w=fill
                     py=2
@@ -147,7 +147,7 @@ ui! {
                     bg=surface
                     border=0.5
                     border_color=primary
-                    focus={editing}
+                    focus={mut editing}
                     onEnter={commit}
                     onBlur={commit}
                     onEscape={|| editing = false}
@@ -164,12 +164,12 @@ ui! {
                     <text strike={gone} color={pal.on_surface.mix(pal.on_surface_faint, gone)}>{t.title}</>
                 </>
             }
-            <v opacity={if hovered { 1.0 } else { 0.55 }}>
+            <v opacity={if hover { 1.0 } else { 0.55 }}>
                 <IconBtn path={CROSS} label="Delete {t.title}" onClick={on_remove} />
             </>
         </>
 
-    Footer(todos: List<Todo>, left: usize, window: Window) =
+    Footer(mut todos: List<Todo>, left: usize, mut window: Window) =
         // The words depend on the room, not on the screen.
         roomy := space.w > 148
         noun := if left == 1 { "item" } else { "items" }
@@ -182,17 +182,17 @@ ui! {
                 <text w=fill style=label weight=regular color=on_surface_dim>
                     {if roomy { "{left} {noun} left" } else { "{left} left" }}
                 </>
-                if roomy { <Filters window /> }
+                if roomy { <Filters mut window /> }
                 <h w=fill justify=end opacity={if any_done { 1.0 } else { 0.0 }}>
                     <btn look=plain disabled={!any_done} onClick={clear}>
                         {if roomy { "Clear completed" } else { "Clear done" }}
                     </>
                 </>
             </>
-            if !roomy { <v place=center><Filters window /></> }
+            if !roomy { <v place=center><Filters mut window /></> }
         </>
 
-    Filters(window: Window) =
+    Filters(mut window: Window) =
         route := if window.route.is_empty() { "/" } else { window.route }
         <h gap=1>
             for f in FILTERS {

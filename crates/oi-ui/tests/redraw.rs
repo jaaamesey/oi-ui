@@ -125,7 +125,7 @@ ui! {
             </>
         </>
     /// Text set in every way there is.
-    Texts(a: f32, b: f32, n: i32, k: i32, on: bool, t: Str, f: Str) =
+    Texts(a: f32, b: f32, n: i32, k: i32, on: bool, t: Str, mut f: Str) =
         <v w=fill h=fill bg="#ffffff">
             <v h=8>
                 <text
@@ -162,10 +162,10 @@ ui! {
             <v h=8><text wrap=false stroke={if on { 0.25 } else { 0.0 }}>{t}</></>
             <v h=10><text wrap=false>"n = {n}, " <text weight=700>{k}</> " then " <text size=5>{t}</></></>
             <v h=10 w=50 bg="#eeeeee" r=2 clip>
-                <input value={f} placeholder="What?" w=fill label="field" />
+                <input value={mut f} placeholder="What?" w=fill label="field" />
             </>
             <v h=20 w=50 bg="#eeeeee">
-                <input value={f} multiline w=fill label="area" />
+                <input value={mut f} multiline w=fill label="area" />
             </>
             <v h=0>
                 <v dx=50 w={a} h={b} r=3 clip bg="#ddffdd">
@@ -204,7 +204,7 @@ fn scene(texts: bool, scale: f32) -> (Harness, State) {
             };
             to.set(Some(s));
             if texts {
-                oi_ui::__component(Texts::props().a(s.a).b(s.b).n(s.n).k(s.k).on(s.on).t(s.t).f(s.f))
+                oi_ui::__component(Texts::props().a(s.a).b(s.b).n(s.n).k(s.k).on(s.on).t(s.t).f(Mut(s.f)))
             } else {
                 oi_ui::__component(Boxes::props().a(s.a).b(s.b).c(s.c).n(s.n).k(s.k).on(s.on).t(s.t))
             }

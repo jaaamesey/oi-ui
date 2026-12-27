@@ -288,17 +288,17 @@ impl Stage {
             crate::task::forget();
             crate::slow::forget();
             let root = Scope::new().run(|| {
-                provide(window);
-                provide(Signal::named("palette", move || {
+                provide(Mut(window));
+                provide(Mut(Signal::named("palette", move || {
                     if window.it().dark {
                         Palette::dark()
                     } else {
                         Palette::light()
                     }
-                }));
-                provide(Signal::new(Radii::default()));
-                provide(Signal::new(Type::default()));
-                provide(Signal::new(Motions::default()));
+                })));
+                provide(Mut(Signal::new(Radii::default())));
+                provide(Mut(Signal::new(Type::default())));
+                provide(Mut(Signal::new(Motions::default())));
                 make(
                     Kind::V,
                     false,

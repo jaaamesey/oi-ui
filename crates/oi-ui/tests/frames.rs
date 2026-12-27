@@ -12,8 +12,8 @@ const BLUE: Color = Color::hex(0x0000ffff);
 
 ui! {
     Eases() =
-        on := false
-        n := 0
+        mut on := false
+        mut n := 0
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
             <v bg={RED} w=5 h=5 dx={ease(on, 600) * 60.0} />
@@ -25,7 +25,7 @@ ui! {
         </>
     /// One thing after another, each some time after the last.
     Chain() =
-        n := 0
+        mut n := 0
         effect(|| {
             if n > 0 && n < 8 {
                 after(37, || n += 1)
@@ -37,10 +37,10 @@ ui! {
         </>
     /// What goes by where something moving has got: an effect that counts, what's only there on part of the way, and an ease after an ease.
     Follows() =
-        on := false
+        mut on := false
         t := ease(on, 500)
-        steps := 0
-        past := 0
+        mut steps := 0
+        mut past := 0
         effect(|| {
             if t > 0.0 && t < 1.0 {
                 steps = *steps.peek() + 1
@@ -62,7 +62,7 @@ ui! {
             }
         </>
     Comes() =
-        on := false
+        mut on := false
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| on = !on} />
             if on {
@@ -77,7 +77,7 @@ ui! {
             }
         </>
     Moves() =
-        at := 0
+        mut at := 0
         <v>
             <v role=button label="Go" w=10 h=10 onClick={|| at += 1} />
             <v h=80 w=fill motion={spring(380, 0.2)} on={at}>
@@ -93,9 +93,9 @@ ui! {
         <v scroll h=100 w=100>
             for i in 0..500 { <v h={8.0 + (i * 7 % 13) as f32} bg={if i % 2 == 0 { RED } else { BLUE }} /> }
         </>
-    Snaps(at: usize = 0) =
+    Snaps(mut at: usize = 0) =
         <v>
-            <v scroll snap=start snapped={at} h=100 w=100>
+            <v scroll snap=start snapped={mut at} h=100 w=100>
                 for i in 0..60 eager { <v h=33 bg={if i % 2 == 0 { RED } else { BLUE }} /> }
             </>
             <v bg={RED} w=5 h=5 dx={ease(at as i32, 300) * 3.0} />
@@ -223,7 +223,7 @@ fn what_follows_something_that_moves() {
 fn an_ease_after_an_ease_keeps_up() {
     ui! {
         Twice() =
-            on := false
+            mut on := false
             t := ease(on, 300)
             <v>
                 <v role=button label="Go" w=10 h=10 onClick={|| on = true} />
@@ -457,8 +457,8 @@ fn a_motion_that_counts_is_told_on() {
     use std::{cell::Cell, rc::Rc};
     ui! {
         Counts(asked: Rc<Cell<f32>>) =
-            on := false
-            n := 0
+            mut on := false
+            mut n := 0
             by := asked.clone()
             seen := asked.clone()
             <v>
@@ -510,7 +510,7 @@ fn a_motion_that_counts_is_told_on() {
 fn time_goes_on() {
     ui! {
         Ticks() =
-            n := 0
+            mut n := 0
             effect(|| {
                 let _ = n;
                 after(0, || n += 1)

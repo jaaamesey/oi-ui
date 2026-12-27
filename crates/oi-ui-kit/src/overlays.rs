@@ -1,4 +1,4 @@
-//! What lies over the rest. `open` is a signal of yours: they're there while it's true, and set it to false themselves.
+//! What lies over the rest. `open` is lent to them with `mut`: they're there while it's true, and set it to false themselves.
 use crate::{buttons::*, kit, sizes::*};
 use oi_ui::prelude::*;
 
@@ -35,7 +35,7 @@ fn rises(t: Num) -> Pose {
 
 ui! {
     /// A question in the middle of the window, that has to be answered first.
-    Dialog(open: bool, title: Str = "", width = 100) =
+    Dialog(mut open: bool, title: Str = "", width = 100) =
         motion := ctx(Motions)
         made := ctx(Material)
         pal := ctx(Palette)
@@ -75,11 +75,11 @@ ui! {
         }
 
     /// Goes inside what opens it, and next to that on the screen. `wide` makes it as wide, at least.
-    Menu(open: bool, label: Str = "", wide = false) =
+    Menu(mut open: bool, label: Str = "", wide = false) =
         motion := ctx(Motions)
         made := ctx(Material)
         // Its items close it through this.
-        opened := Opened(open)
+        mut opened := Opened(open)
         effect(|| {
             if !opened.0 {
                 open = false
@@ -103,14 +103,14 @@ ui! {
                 onDismiss={|| open = false}
             >
                 <v scroll w=fill pad=1.5 role=menu label={label} arrows>
-                    <provide {opened}>{children}</>
+                    <provide {mut opened}>{children}</>
                 </>
             </>
         }
     MenuItem(on_click: On = || {}, on = false, danger = false, disabled = false) =
         pal := ctx(Palette)
-        opened := ctx(Opened)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
+        mut opened := ctx(Opened)
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
         ink := if danger { pal.danger } else { pal.on_surface }
         <h
             px={ctx(Sizes).pad - 1.0}
@@ -121,7 +121,7 @@ ui! {
             bg={if on {
                 pal.primary_soft.mix(ink, wash)
             } else {
-                ink.alpha(if ring { 0.1 } else { wash })
+                ink.alpha(if focus_ring { 0.1 } else { wash })
             }}
             ink={ink}
             opacity={if disabled { 0.4 } else { 1.0 }}
@@ -131,9 +131,9 @@ ui! {
                 opened = Opened(false);
                 on_click()
             }}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
+            mut hover
+            mut press
+            mut focusRing
         >
             {children}
         </>
@@ -141,9 +141,9 @@ ui! {
     /// What a right click brings up where it was, or staying on it with a finger, or the keyboard's menu key: `<context menu={<menuItem>"Copy"</>}>`.
     /// A finger that slides on from there picks what it's lifted on.
     Context(menu: Ui, label: Str = "") =
-        open := false
+        mut open := false
         // What the menu opens next to: a point, or under a finger all of it.
-        by := (0.0, 0.0, 0.0, 0.0)
+        mut by := (0.0, 0.0, 0.0, 0.0)
         <v
             onMenu={|s| {
                 by = if s.touch { (0.0, 0.0, s.w.0, s.h.0) } else { (s.x.0, s.y.0, 0.0, 0.0) };
@@ -151,7 +151,7 @@ ui! {
             }}
         >
             <v pin=start dx={by.0} dy={by.1} w={by.2} h={by.3} inert>
-                <menu open={open} label={label}>{menu}</>
+                <menu mut open label={label}>{menu}</>
             </>
             {children}
         </>
@@ -159,42 +159,42 @@ ui! {
     /// Says more about what's inside: once a mouse has been on it for a while, or straight away right after another one,
     /// when the keyboard gets to it, or when a finger stays on it.
     Tip(text: Str) =
-        tips := ctx(Tips)
-        over := false
-        pressed := false
-        ring := false
-        held := false
+        mut tips := ctx(Tips)
+        mut hover := false
+        mut press := false
+        mut focus_ring := false
+        mut held := false
         // Pressing it or Escape puts it away until next time.
-        hushed := false
-        up := held || (over || ring) && !hushed
-        soon := false
+        mut hushed := false
+        up := held || (hover || focus_ring) && !hushed
+        mut soon := false
         shown := ease(
             up,
             if !up {
                 Motion::from(120)
-            } else if held || ring || soon {
+            } else if held || focus_ring || soon {
                 Motion::from(90)
             } else {
                 lingering()
             },
         )
         effect(|| {
-            if over {
+            if hover {
                 soon = tips.peek().0 > 0
             }
         })
         effect(|| {
-            if !over && !ring {
+            if !hover && !focus_ring {
                 hushed = false
             }
         })
         effect(|| {
-            if pressed && !*held.peek() {
+            if press && !*held.peek() {
                 hushed = true
             }
         })
         effect(|| {
-            if held && !pressed {
+            if held && !press {
                 after(1500, || held = false)
             }
         })
@@ -213,9 +213,9 @@ ui! {
         })
         <v
             align=start
-            hover={over}
-            press={pressed}
-            focusRing={ring}
+            mut hover
+            mut press
+            mut focusRing
             onHold={|| held = true}
             onKey={|k| {
                 if &*k.key == "Escape" && up {
@@ -244,17 +244,17 @@ ui! {
         </>
 
     /// Says something for a while without getting in the way. What's inside goes next to it, such as a button to undo.
-    Toast(open: bool, text: Str, ms = 4000) =
+    Toast(mut open: bool, text: Str, ms = 4000) =
         motion := ctx(Motions)
         safe := ctx(Window).safe
         // The last time it opened, so that opening again starts the wait over.
-        time := 0
+        untracked mut time := 0
         effect(|| {
             if open {
-                let now = *time.peek() + 1;
+                let now = time + 1;
                 time = now;
                 after(ms, || {
-                    if *time.peek() == now {
+                    if time == now {
                         open = false
                     }
                 })

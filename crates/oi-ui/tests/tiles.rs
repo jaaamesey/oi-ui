@@ -38,7 +38,7 @@ fn tall(i: i32) -> f32 {
 
 ui! {
     Tile(i: i32) =
-        n := 0
+        mut n := 0
         <v h={tall(i)} onClick={|| n += 1} label="tile {i} {n}" role=button>
             <text>"{i}"</>
         </>
@@ -370,10 +370,10 @@ fn it_is_as_if_all_were_there() {
 }
 
 ui! {
-    Asked(items: Vec<i32>, to: Option<i32>) =
+    Asked(items: Vec<i32>, mut to: Option<i32>) =
         <v w=90 h=100 scroll>
             <layout by={masonry} gap=2>
-                for i in items key=i reveal={to} { <Tile i={i} /> }
+                for i in items key=i reveal={mut to} { <Tile i={i} /> }
             </>
         </>
 }
@@ -382,7 +382,7 @@ ui! {
 fn one_can_be_asked_for_and_tab_gets_to_all() {
     let (mut h, to) = app(|| {
         let (items, to) = (Signal::new((0..3000).collect::<Vec<i32>>()), Signal::new(None));
-        oi_ui::element::component(Asked::props().items(items).to(to));
+        oi_ui::element::component(Asked::props().items(items).to(Mut(to)));
         to
     });
     to.set(Some(2500));

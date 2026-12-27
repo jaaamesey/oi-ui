@@ -5,56 +5,56 @@ use oi_ui_kit::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
 ui! {
-    Buttons(n: i32) =
+    Buttons(mut n: i32) =
         <v pad=4 align=start gap=2>
             <btn look=outline onClick={|| n += 1}>"More"</>
             <btn look={if n > 0 { danger } else { soft }} disabled onClick={|| n += 10}>"No"</>
         </>
-    Switches(on: bool, n: i32) =
+    Switches(mut on: bool, mut n: i32) =
         <v pad=10 align=start>
-            <switch value={on} label="Wi-Fi" onChange={|| n += 1} />
+            <switch value={mut on} label="Wi-Fi" onChange={|| n += 1} />
         </>
-    Slides(v: f32) =
+    Slides(mut v: f32) =
         <v pad=10 w=100 scroll h=80>
-            <slider value={v} label="Volume" step=5 />
+            <slider value={mut v} label="Volume" step=5 />
             <v h=200 />
         </>
-    Picks(v: Str) =
+    Picks(mut v: Str) =
         <v pad=4 gap=4>
-            <segments names={["Day", "Week", "Month"]} value={v} label="Span" />
-            <radios options={["Day", "Week"]} value={v} />
+            <segments names={["Day", "Week", "Month"]} value={mut v} label="Span" />
+            <radios options={["Day", "Week"]} value={mut v} />
             <chip label="Weekend" on=false />
         </>
-    Fields(v: Str) =
+    Fields(mut v: Str) =
         <v pad=4 gap=4>
-            <field value={v} label="Name" error={if v.len() > 3 { "Too long" } else { "" }} onEnter={|| v = ""} />
-            <select options={["One", "Two", "Three"]} value={v} label="Number" />
+            <field value={mut v} label="Name" error={if v.len() > 3 { "Too long" } else { "" }} onEnter={|| v = ""} />
+            <select options={["One", "Two", "Three"]} value={mut v} label="Number" />
         </>
-    Dialogs(open: bool) =
+    Dialogs(mut open: bool) =
         <v h=fill>
             <btn onClick={|| open = true}>"Delete"</>
-            <dialog open={open} title="Sure?">
+            <dialog open={mut open} title="Sure?">
                 <btn onClick={|| open = false}>"Yes"</>
             </>
         </>
-    Toasts(open: bool, n: i32) =
+    Toasts(mut open: bool, mut n: i32) =
         <v h=fill>
             <btn onClick={|| n += 1}>"Under"</>
-            <toast open={open} text="Saved" ms=1000>
+            <toast open={mut open} text="Saved" ms=1000>
                 <btn look=plain onClick={|| n += 10}>"Undo"</>
             </>
         </>
-    Span3(v: Str) = <v pad=4><segments names={["Day", "Week", "Month"]} value={v} label="Span" /></>
+    Span3(mut v: Str) = <v pad=4><segments names={["Day", "Week", "Month"]} value={mut v} label="Span" /></>
     Tips() =
         <v pad=20 align=start>
             <tip text="Keeps it"><btn>"Save"</></>
         </>
-    Shown(v: f32, open: bool) =
+    Shown(v: f32, mut open: bool) =
         <v pad=4 gap=4>
             <progress value={v} />
             <dial value={v} label="Round" />
             <spinner />
-            <expand title="More" open={open}>
+            <expand title="More" open={mut open}>
                 <text>"Hidden until then"</>
             </>
             <v h=2 role=list label="end" />
@@ -80,7 +80,14 @@ fn with<T: Clone + PartialEq + 'static>(first: T, app: impl FnOnce(Signal<T>) + 
     let s = out.borrow().unwrap();
     (h, s)
 }
-macro_rules! app { ($first:expr, $c:ident.$prop:ident $(.$more:ident($v:expr))*) => { with($first, |s| oi_ui::__component($c::props().$prop(s)$(.$more($v))*)) }; }
+macro_rules! app {
+    ($first:expr, mut $c:ident.$prop:ident $(.$more:ident($v:expr))*) => {
+        with($first, |s| oi_ui::__component($c::props().$prop(Mut(s))$(.$more($v))*))
+    };
+    ($first:expr, $c:ident.$prop:ident $(.$more:ident($v:expr))*) => {
+        with($first, |s| oi_ui::__component($c::props().$prop(s)$(.$more($v))*))
+    };
+}
 fn drag(h: &mut Harness, from: (f32, f32), dx: f32, touch: bool) {
     h.send(Event::Down {
         id: 1,
@@ -117,7 +124,7 @@ fn focused(h: &Harness) -> Str {
 
 #[test]
 fn buttons_press_unless_disabled() {
-    let (mut h, n) = app!(0, Buttons.n);
+    let (mut h, n) = app!(0, mut Buttons.n);
     h.click("More");
     h.tap("More");
     h.click("No");
@@ -131,7 +138,7 @@ fn a_switch_taps_drags_and_flicks() {
     let (mut h, on) = with(false, move |s| {
         let n = Signal::new(0);
         *give.borrow_mut() = Some(n);
-        oi_ui::__component(Switches::props().on(s).n(n))
+        oi_ui::__component(Switches::props().on(Mut(s)).n(Mut(n)))
     });
     let n = n.borrow().unwrap();
     let state = |h: &Harness| (*on.peek(), *n.peek(), h.get("Switch:Wi-Fi").checked);
@@ -156,7 +163,7 @@ fn a_switch_taps_drags_and_flicks() {
 
 #[test]
 fn a_slider_goes_where_its_put() {
-    let (mut h, v) = app!(50.0, Slides.v);
+    let (mut h, v) = app!(50.0, mut Slides.v);
     assert_eq!(
         h.get("Slider:Volume").range.map(|r| (r.at, r.from, r.to)),
         Some((50.0, 0.0, 100.0))
@@ -185,7 +192,7 @@ fn a_slider_goes_where_its_put() {
 
 #[test]
 fn one_of_several() {
-    let (mut h, v) = app!(Str::from("Day"), Picks.v);
+    let (mut h, v) = app!(Str::from("Day"), mut Picks.v);
     h.click("Month");
     h.wait(800.0);
     assert_eq!((&**v.peek(), h.get("Month").checked), ("Month", Some(true)));
@@ -200,7 +207,7 @@ fn one_of_several() {
 
 #[test]
 fn fields_and_selects() {
-    let (mut h, v) = app!(Str::from(""), Fields.v);
+    let (mut h, v) = app!(Str::from(""), mut Fields.v);
     h.key("Tab");
     h.text("Anna");
     assert_eq!(&**v.peek(), "Anna");
@@ -225,7 +232,7 @@ fn fields_and_selects() {
 
 #[test]
 fn a_dialog_closes_every_way() {
-    let (mut h, open) = app!(false, Dialogs.open);
+    let (mut h, open) = app!(false, mut Dialogs.open);
     for how in 0..3 {
         h.click("Delete");
         h.wait(600.0);
@@ -249,7 +256,7 @@ fn a_toast_goes_by_itself_and_is_in_nobodys_way() {
     let (mut h, open) = with(false, move |s| {
         let n = Signal::new(0);
         *give.borrow_mut() = Some(n);
-        oi_ui::__component(Toasts::props().open(s).n(n))
+        oi_ui::__component(Toasts::props().open(Mut(s)).n(Mut(n)))
     });
     let n = n.borrow().unwrap();
     open.set(true);
@@ -350,40 +357,40 @@ fn tokens_come_from_whatevers_around() {
 }
 
 ui! {
-    Sheets(open: bool, n: i32) =
+    Sheets(mut open: bool, mut n: i32) =
         <v h=fill>
             <btn onClick={|| open = true}>"Open"</>
-            <sheet open={open} title="Places">
+            <sheet open={mut open} title="Places">
                 for i in 0..40 { <btn onClick={|| n += 1}>"Row {i}"</> }
             </>
         </>
-    Trips(at: usize) =
+    Trips(mut at: usize) =
         <v pad=4 w=80>
-            <carousel of=4 at={at} label="Trips">
+            <carousel of=4 at={mut at} label="Trips">
                 for i in 0..4 { <slide><card><text>"Trip {i}"</></></> }
             </>
         </>
-    TwoTips(n: i32) =
+    TwoTips(mut n: i32) =
         <h pad=20 gap=2 align=start>
             <tip text="Keeps it"><btn onClick={|| n += 1}>"Save"</></>
             <tip text="Drops it"><btn>"Bin"</></>
         </>
-    Contexts(n: i32) =
+    Contexts(mut n: i32) =
         <v h=fill pad=10 align=start>
             <context menu={<menuItem onClick={|| n += 1}>"Copy"</> <menuItem onClick={|| n += 10}>"Paste"</>}>
                 <btn onClick={|| n += 100}>"Target"</>
             </>
         </>
-    Folding(at: Str) =
+    Folding(mut at: Str) =
         <v pad=4>
-            <accordion at={at}>
+            <accordion at={mut at}>
                 <expand title="One"><text>"First"</></>
                 <expand title="Two"><text>"Second"</></>
             </>
         </>
-    Months(v: f32) =
+    Months(mut v: f32) =
         <v pad=10 h=80 scroll align=start>
-            <knob value={v} label="Months" min=1 max=12 step=1>
+            <knob value={mut v} label="Months" min=1 max=12 step=1>
                 <text>"{v}"</>
             </>
             <v h=100 />
@@ -418,7 +425,7 @@ fn swipe(h: &mut Harness, x: f32, y: f32, dy: f32, ms: f32) {
 
 #[test]
 fn a_sheet_goes_up_before_its_list_scrolls_and_down_once_that_is_at_its_top() {
-    let (mut h, open) = app!(false, Sheets.open.n(0));
+    let (mut h, open) = app!(false, mut Sheets.open.n(0));
     h.tap("Open");
     h.wait(1200.0);
     let top = |h: &Harness| h.get("Dialog:Places").rect.y;
@@ -451,7 +458,7 @@ fn a_sheet_goes_up_before_its_list_scrolls_and_down_once_that_is_at_its_top() {
 
 #[test]
 fn a_carousel_steps() {
-    let (mut h, at) = app!(0usize, Trips.at);
+    let (mut h, at) = app!(0usize, mut Trips.at);
     h.click("Next");
     h.wait(900.0);
     assert_eq!(*at.peek(), 1);
@@ -491,7 +498,7 @@ fn a_carousel_steps() {
 
 #[test]
 fn tips_wait_the_first_time_and_answer_a_finger() {
-    let (mut h, n) = app!(0, TwoTips.n);
+    let (mut h, n) = app!(0, mut TwoTips.n);
     let tip = |h: &Harness, t: &str| h.find(t).is_some();
     h.hover("Save");
     h.wait(200.0);
@@ -528,7 +535,7 @@ fn tips_wait_the_first_time_and_answer_a_finger() {
 
 #[test]
 fn a_context_menu_opens_by_mouse_finger_and_key() {
-    let (mut h, n) = app!(0, Contexts.n);
+    let (mut h, n) = app!(0, mut Contexts.n);
     h.menu("Target");
     h.wait(500.0);
     h.click("Copy");
@@ -580,7 +587,7 @@ fn a_context_menu_opens_by_mouse_finger_and_key() {
 
 #[test]
 fn an_accordion_has_one_open() {
-    let (mut h, at) = app!(Str::from("One"), Folding.at);
+    let (mut h, at) = app!(Str::from("One"), mut Folding.at);
     h.wait(600.0);
     assert!(h.find("First").is_some() && h.find("Second").is_none());
     h.click("Two");
@@ -597,7 +604,7 @@ fn an_accordion_has_one_open() {
 
 #[test]
 fn a_knob_goes_round_and_stops_at_its_ends() {
-    let (mut h, v) = app!(3.0f32, Months.v);
+    let (mut h, v) = app!(3.0f32, mut Months.v);
     let r = h.get("Slider:Months").rect;
     let at = |hours: f32| {
         let a = (hours / 12.0 - 0.25) * core::f32::consts::TAU;
@@ -671,17 +678,17 @@ fn a_knob_goes_round_and_stops_at_its_ends() {
 }
 
 ui! {
-    Deep(at: usize) =
+    Deep(mut at: usize) =
         <v w=fill h=80>
-            <pages at={at}>if at == 0 { <Counter /> } else { <v h=fill><text>"Page {at}"</></> }</>
+            <pages at={mut at}>if at == 0 { <Counter /> } else { <v h=fill><text>"Page {at}"</></> }</>
         </>
     Counter() =
-        n := 0
+        mut n := 0
         <btn onClick={|| n = n + 1}>"Pressed {n}"</>
 }
 #[test]
 fn a_page_is_swiped_back_or_left_where_it_is() {
-    let (mut h, at) = app!(0usize, Deep.at);
+    let (mut h, at) = app!(0usize, mut Deep.at);
     h.click("Pressed 0");
     at.set(1);
     h.wait(900.0);
@@ -710,7 +717,7 @@ fn segments_can_be_dragged_along() {
         move |_| {
             let v = Signal::new(Str::from("Day"));
             to.set(Some(v));
-            oi_ui::element::component(Span3::props().v(v))
+            oi_ui::element::component(Span3::props().v(Mut(v)))
         },
     );
     let v = out.get().unwrap();
@@ -746,9 +753,9 @@ fn segments_can_be_dragged_along() {
 }
 
 ui! {
-    Shares(at: f32, min: f32) =
+    Shares(mut at: f32, min: f32) =
         <h w=fill h=40>
-            <split at={at} min={min} aside={<text>"Right"</>} label="Share">
+            <split at={mut at} min={min} aside={<text>"Right"</>} label="Share">
                 <text>"Left"</>
             </>
         </>
@@ -762,7 +769,7 @@ fn a_split_keeps_both_sides_whatever_it_is_given() {
                 h: 100.0,
                 ..Default::default()
             },
-            move |_| oi_ui::element::component(Shares::props().at(Signal::new(at)).min(min)),
+            move |_| oi_ui::element::component(Shares::props().at(at).min(min)),
         );
         let r = h.get("Share").rect;
         assert!(r.x >= 0.0 && r.x + r.w <= 100.125, "{at} {min}: {r:?}");
@@ -788,7 +795,7 @@ fn a_drag_that_is_taken_away_chooses_nothing() {
         move |_| {
             let v = Signal::new(Str::from("Day"));
             to.set(Some(v));
-            oi_ui::element::component(Span3::props().v(v))
+            oi_ui::element::component(Span3::props().v(Mut(v)))
         },
     );
     let (a, b) = (h.get("Day").rect, h.get("Month").rect);

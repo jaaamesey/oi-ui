@@ -126,9 +126,9 @@ fn a_long_list_keeps_nothing_of_the_rows_it_has_shown() {
 }
 
 ui! {
-    Ticked(items: List<Item>) =
+    Ticked(mut items: List<Item>) =
         <v scroll h=fill>
-            for item in items key=item.id h=10 { <v h=10 label={item.name} onClick={|| item.name = "ticked"} /> }
+            for mut item in items key=item.id h=10 { <v h=10 label={item.name} onClick={|| item.name = "ticked"} /> }
         </>
 }
 /// What's written to an item isn't something only its row knows.
@@ -165,14 +165,15 @@ fn a_row_that_writes_to_its_item_can_go() {
 ui! {
     Pressed(on_press: On) = <v w=10 h=10 onClick={|| on_press()} />
     Unpressed() = <v w=10 h=10 />
-    Presses(called: i32, some: bool) = <v>if some { <Pressed on_press={|| called += 1} /> } else { <Unpressed /> }</>
+    Presses(mut called: i32, some: bool) =
+        <v>if some { <Pressed on_press={|| called += 1} /> } else { <Unpressed /> }</>
 }
 /// A callback can't change, so nothing waits for it, and it isn't part of the graph. It's still gone when what made it is.
 #[test]
 fn callbacks_take_no_nodes() {
     let ((called, some), held) = root(|| ((Signal::new(0), Signal::new(false)), Rc::new(())));
     let mut h = Harness::new(w(25.0), move |_| {
-        oi_ui::__component(Presses::props().called(called).some(some))
+        oi_ui::__component(Presses::props().called(Mut(called)).some(some))
     });
     let signals = || census().iter().find(|c| c.0 == "signal").map_or(0, |c| c.1);
     let without = signals();
@@ -228,13 +229,13 @@ fn a_callback_goes_when_what_made_it_runs_again() {
 }
 
 ui! {
-    Picks(x: bool, out: i32) = <v><Pressed on_press={|| if x { out = 1 } else { out = 2 }} /></>
+    Picks(x: bool, mut out: i32) = <v><Pressed on_press={|| if x { out = 1 } else { out = 2 }} /></>
 }
 /// The callback stays the same one, and goes by what's true when it's called.
 #[test]
 fn a_callback_goes_by_what_is_true_now() {
     let (x, out) = root(|| (Signal::new(true), Signal::new(0)));
-    let mut h = Harness::new(w(25.0), move |_| oi_ui::__component(Picks::props().x(x).out(out)));
+    let mut h = Harness::new(w(25.0), move |_| oi_ui::__component(Picks::props().x(x).out(Mut(out))));
     h.click_at(1.25, 1.25);
     assert_eq!(out.get(), 1);
     x.set(false);

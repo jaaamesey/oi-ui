@@ -70,19 +70,19 @@ fn update_saved() {
 oi_ui::launch!(App);
 
 ui! {
-    App(window: Window) =
+    App(mut window: Window) =
         effect(|| update_saved())
-        tab := storage("tab", "Counter")
-        source := storage("code/{tab}", example(tab))
-        followed := storage("link", "")
-        built := ""
-        status := Status::Idle
-        view := "Code"
-        selection := (0, 0)
-        typing := false
+        mut tab := storage("tab", "Counter")
+        mut source := storage("code/{tab}", example(tab))
+        mut followed := storage("link", "")
+        mut built := ""
+        mut status := Status::Idle
+        mut view := "Code"
+        mut selection := (0, 0)
+        mut typing := false
         wide := space.w > 200
         // How much of the width the code gets.
-        part: f32 := storage::load("part").and_then(|p| p.parse().ok()).unwrap_or(0.5)
+        mut part: f32 := storage::load("part").and_then(|p| p.parse().ok()).unwrap_or(0.5)
         effect(|| storage::save("part", "{part}"))
 
         // Once built, goes to where there's something to see, if someone asked for it.
@@ -108,7 +108,7 @@ ui! {
             }
             start(false)
         }
-        copied := ""
+        mut copied := ""
         share := || {
             window.route = share::write(source);
             followed = window.route;
@@ -137,9 +137,9 @@ ui! {
 
         <v h=fill bg=background ink=on_surface pt={window.safe[1]} pb={window.safe[3]} onSave={save}>
             <Bar
-                tab
-                source
-                view
+                mut tab
+                mut source
+                mut view
                 wide
                 shared={copied == source && !source.is_empty()}
                 onShare={share}
@@ -149,12 +149,12 @@ ui! {
             />
             <v h=fill px=2 pb=2>
                 if wide {
-                    <split at={part} label="Resize the code" aside={<Preview status />}>
+                    <split at={mut part} label="Resize the code" aside={<Preview status />}>
                         <Code
                             window
-                            source
-                            selection
-                            typing
+                            mut source
+                            mut selection
+                            mut typing
                             problems={status.problems()}
                             fresh={source == built}
                             onRun={run}
@@ -163,9 +163,9 @@ ui! {
                 } else if view == "Code" {
                     <Code
                         window
-                        source
-                        selection
-                        typing
+                        mut source
+                        mut selection
+                        mut typing
                         problems={status.problems()}
                         fresh={source == built}
                         onRun={run}
@@ -176,16 +176,26 @@ ui! {
             </>
         </>
 
-    Bar(tab: Str, source: Str, view: Str, wide: bool, shared: bool, on_share: On, doing: Str, fresh: bool, on_run: On) =
+    Bar(
+        mut tab: Str,
+        mut source: Str,
+        mut view: Str,
+        wide: bool,
+        shared: bool,
+        on_share: On,
+        doing: Str,
+        fresh: bool,
+        on_run: On,
+    ) =
         edited := tab != SHARED && source != example(tab)
 
         <h px=3 py=2 gap=2 wrap>
             if wide { <text style=title color=primary role=heading>"oi"</> }
-            <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={tab} />
+            <Tabs names={tabs(tab == SHARED || storage::load("code/{SHARED}").is_some())} value={mut tab} />
             if edited { <IconBtn path={BACK} label="Reset {tab}" size=8 onClick={|| source = example(tab)} /> }
             <h w=fill min_w={if wide { 0 } else { 75 }} justify=end gap=2>
                 if !wide {
-                    <v w=42><segments names={["Code", "Preview"]} value={view} label="Show" /></>
+                    <v w=42><segments names={["Code", "Preview"]} value={mut view} label="Show" /></>
                     <v w=fill />
                 }
                 <IconBtn
@@ -203,9 +213,9 @@ ui! {
 
     Code(
         window: Window,
-        source: Str,
-        selection: (usize, usize),
-        typing: bool,
+        mut source: Str,
+        mut selection: (usize, usize),
+        mut typing: bool,
         problems: Vec<Problem>,
         fresh: bool,
         on_run: On,
@@ -214,9 +224,9 @@ ui! {
 
         <v w=fill h=fill r=lg clip bg=surface border=hairline border_color=edge>
             <CodeEditor
-                value={source}
-                selection={selection}
-                focused={typing}
+                value={mut source}
+                selection={mut selection}
+                focused={mut typing}
                 label="Code editor"
                 onEnter={on_run}
                 inks={rust::colours(source, window.dark)}

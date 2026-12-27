@@ -39,20 +39,26 @@ fn built(id: usize) -> usize {
 }
 
 ui! {
-    Feed(items: List<Item>, to: Option<usize> = None, eager = false, forget = false, more: On = || {}) =
+    Feed(items: List<Item>, mut to: Option<usize> = None, eager = false, forget = false, more: On = || {}) =
         <v scroll h=fill onNearEnd={more}>
             <text>"Above"</>
             <v pad=2 gap=2>
-                for item in items key=item.id eager={eager} forget={forget} reveal={to} { <Row item /> }
+                for item in items key=item.id eager={eager} forget={forget} reveal={mut to} { <Row item /> }
             </>
             <text>"Below"</>
         </>
     Row(item: Item) =
-        open := false
-        seen := false
+        mut open := false
+        mut seen := false
         id := item.id
         effect(|| BUILT.with(|b| *b.borrow_mut().entry(id).or_default() += 1))
-        <v role=listitem label="{id}" hover={seen} onClick={|| open = !open} bg={if open { primary } else { surface }}>
+        <v
+            role=listitem
+            label="{id}"
+            hover={mut seen}
+            onClick={|| open = !open}
+            bg={if open { primary } else { surface }}
+        >
             <text>{"word ".repeat(item.words)}</>
             if open { <v h=20 /> }
         </>
@@ -61,8 +67,8 @@ ui! {
             for i in 0..n { <Field i /> }
         </>
     Field(i: usize) =
-        said := Str::from(i.to_string())
-        <input value={said} label="Field {i}" />
+        mut said := Str::from(i.to_string())
+        <input value={mut said} label="Field {i}" />
     Buttons(n: usize) =
         <v scroll h=fill>
             <btn>"First"</>
@@ -112,17 +118,17 @@ ui! {
             for i in 0..n { <v role=listitem label="{i}" h=10 /> }
         </>
     /// With something below the list that's in view at the end.
-    Footed(made: usize) =
+    Footed(mut made: usize) =
         <v scroll w=fill h=fill>
-            for i in 0..30 { <Counts i made /> }
+            for i in 0..30 { <Counts i mut made /> }
             <h h=40>for n in ["a", "b", "c"] { <v role=button label={n} w=10 h=10 onClick={|| ()} /> }</>
         </>
-    Counts(i: usize, made: usize) =
+    Counts(i: usize, mut made: usize) =
         effect(|| untrack(|| made += 1))
         <v role=listitem label="{i}" h=10 />
     Begins() =
-        at := 7usize
-        <v scroll snap=start snapped={at} w=fill h=60>
+        mut at := 7usize
+        <v scroll snap=start snapped={mut at} w=fill h=60>
             for i in 0..20 { <v role=listitem label="{i}" h=40 /> }
         </>
     Heavy(n: usize) =
@@ -161,7 +167,7 @@ fn feed(list: List<Item>, eager: bool) -> (Harness, Signal<Option<usize>>) {
     let to = Signal::new(None);
     (
         Harness::new(window(75.0, 100.0), move |_| {
-            component(Feed::props().items(list).to(to).eager(eager))
+            component(Feed::props().items(list).to(Mut(to)).eager(eager))
         })
         .exact(),
         to,
@@ -285,7 +291,7 @@ fn building_late_looks_the_same() {
                         6 => {
                             held = true;
                             let (at, count) = (r.below(n), 1 + r.below(60));
-                            for l in [mine, theirs] {
+                            for mut l in [mine, theirs] {
                                 l.splice(at, items(next..next + count))
                             }
                             next += count;
@@ -297,7 +303,7 @@ fn building_late_looks_the_same() {
                             held = true;
                             let (m, k) = (3 + r.below(9), r.below(3));
                             let seen = before.as_ref().map(|b| b.0.clone());
-                            for l in [mine, theirs] {
+                            for mut l in [mine, theirs] {
                                 l.retain(|i| i.id % m != k || Some(i.id.to_string()) == seen)
                             }
                             late.wait(16.0);
@@ -461,7 +467,7 @@ fn the_keyboard_reaches_every_row() {
 
 #[test]
 fn the_end_asks_for_more_once() {
-    let list = List::from(items(0..100));
+    let mut list = List::from(items(0..100));
     let asked = Signal::new(0);
     let mut h = Harness::new(window(75.0, 100.0), move |_| {
         component(
@@ -732,7 +738,7 @@ fn no_rows_are_built_for_nothing() {
             ahead,
             ..window(100.0, 60.0)
         };
-        let mut h = Harness::new(window, move |_| component(Footed::props().made(made)));
+        let mut h = Harness::new(window, move |_| component(Footed::props().made(Mut(made))));
         h.send(Event::Wheel {
             x: 10.0,
             y: 10.0,

@@ -25,13 +25,21 @@ fn stepped(v: f32, min: f32, max: f32, step: f32) -> f32 {
 }
 
 ui! {
-    /// A value between two others, set by dragging, tapping or arrow keys. Writes through to the signal it's given.
-    Slider(value: f32, min = 0.0, max = 100.0, step = 0.0, label: Str = "", disabled = false, on_change: On = || {}) =
+    /// A value between two others, set by dragging, tapping or arrow keys.
+    Slider(
+        mut value: f32,
+        min = 0.0,
+        max = 100.0,
+        step = 0.0,
+        label: Str = "",
+        disabled = false,
+        on_change: On = || {},
+    ) =
         motion := ctx(Motions)
-        (hovered, pressed, ring, _wash) := use_feel(disabled)
+        (mut hover, mut press, mut focus_ring, _wash) := use_feel(disabled)
         part := ((value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0)
-        t := ease(part, if pressed { at_once() } else { motion.quick })
-        thumb := ease(if pressed { 0.5 } else { 1.0 }, motion.quick)
+        t := ease(part, if press { at_once() } else { motion.quick })
+        thumb := ease(if press { 0.5 } else { 1.0 }, motion.quick)
         by := if step > 0.0 { step } else { (max - min) / 20.0 }
         go := |to: f32| {
             let to = stepped(to, min, max, step);
@@ -51,9 +59,9 @@ ui! {
             range={(value, min, max)}
             disabled={disabled}
             opacity={if disabled { 0.4 } else { 1.0 }}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
+            mut hover
+            mut press
+            mut focusRing
             cursor=pointer
             axis=x
             onDrag={|d| {
@@ -79,29 +87,29 @@ ui! {
             <h w=4 h=fill justify=center>
                 <v
                     w={thumb}
-                    h={if ring { 11.0 } else { 9.0 + thumb * 1.0 }}
+                    h={if focus_ring { 11.0 } else { 9.0 + thumb * 1.0 }}
                     r=full
                     bg=primary
-                    outline={halo(ring)}
+                    outline={halo(focus_ring)}
                     outlineColor=primary
                 />
             </>
             <v w={fr(1.0 - t)} min_w=1 h=4 r=sm bg=primary_soft />
         </>
 
-    /// A line to type in, with its label, and `hint` or `error` under it. Writes through to the signal it's given.
+    /// A line to type in, with its label, and `hint` or `error` under it.
     Field(
-        value: Str,
+        mut value: Str,
         label: Str = "",
         placeholder: Str = "",
         hint: Str = "",
         error: Str = "",
         disabled = false,
-        focused = false,
+        mut focused = false,
         on_enter: On = || {},
     ) =
         pal := ctx(Palette)
-        hovered := false
+        mut hover := false
         sizes := ctx(Sizes)
         wrong := !error.is_empty()
         t := ease(focused, 180)
@@ -111,8 +119,8 @@ ui! {
                 r=md
                 px={sizes.pad - 0.5}
                 py={sizes.gap}
-                bg={pal.surface_high.mix(pal.on_surface, ease(hovered, 150) * 0.05)}
-                hover={hovered}
+                bg={pal.surface_high.mix(pal.on_surface, ease(hover, 150) * 0.05)}
+                mut hover
                 role=decoration
                 focusable=false
                 onClick={|| {
@@ -127,13 +135,13 @@ ui! {
                     </>
                 }
                 <input
-                    value={value}
+                    mut value
                     label={if label.is_empty() { placeholder } else { label }}
                     placeholder={placeholder}
                     h=6
                     w=fill
                     disabled={disabled}
-                    focus={focused}
+                    focus={mut focused}
                     onEnter={on_enter}
                 />
                 <stroke w=0.5 color={if wrong { accent } else { accent.alpha(t) }} />
@@ -145,10 +153,10 @@ ui! {
             }
         </>
 
-    /// One of several, from a menu. Writes through to the signal it's given.
+    /// One of several, from a menu.
     Select(
         options: Vec<Str>,
-        value: Str,
+        mut value: Str,
         label: Str = "",
         placeholder: Str = "Choose",
         disabled = false,
@@ -156,8 +164,8 @@ ui! {
     ) =
         pal := ctx(Palette)
         motion := ctx(Motions)
-        (hovered, pressed, ring, wash) := use_feel(disabled)
-        open := false
+        (mut hover, mut press, mut focus_ring, wash) := use_feel(disabled)
+        mut open := false
         sizes := ctx(Sizes)
         <h
             r=md
@@ -171,10 +179,10 @@ ui! {
             disabled={disabled}
             opacity={if disabled { 0.4 } else { 1.0 }}
             onClick={|| open = true}
-            hover={hovered}
-            press={pressed}
-            focusRing={ring}
-            outline={halo(ring)}
+            mut hover
+            mut press
+            mut focusRing
+            outline={halo(focus_ring)}
             outlineColor=primary
         >
             <v w=fill>
@@ -184,7 +192,7 @@ ui! {
                 </>
             </>
             <icon path={DOWN} size={sizes.icon} stroke=2 color=on_surface_dim dy={ease(open, motion.lively) * 0.5} />
-            <Menu open={open} label={label} wide>
+            <Menu mut open label={label} wide>
                 for o in options key=o {
                     <MenuItem
                         on={o == value}
@@ -203,10 +211,10 @@ ui! {
     /// Code to edit, its lines numbered and scrolling sideways rather than wrapping. `inks` colours it and
     /// `marks` underlines it.
     CodeEditor(
-        value: Str,
+        mut value: Str,
         label: Str = "Code",
-        selection: (usize, usize) = (0, 0),
-        focused = false,
+        mut selection: (usize, usize) = (0, 0),
+        mut focused = false,
         inks: Inks = Inks::default(),
         marks: Marks = Marks::default(),
         on_enter: On = || {},
@@ -215,8 +223,8 @@ ui! {
             <h h=fill align=start py=3 gap=3>
                 <text role=decoration pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
                 <textarea
-                    value={value}
-                    selection={selection}
+                    mut value
+                    mut selection
                     label={label}
                     w=fill
                     h=fill
@@ -224,7 +232,7 @@ ui! {
                     indent="    "
                     inks={inks}
                     marks={marks}
-                    focus={focused}
+                    focus={mut focused}
                     onEnter={on_enter}
                 />
             </>

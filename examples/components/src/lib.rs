@@ -46,13 +46,13 @@ const VIEWS: [Place; 4] = [
 
 ui! {
     App(window: Window) =
-        saved := false
-        deleting := false
-        brand := "Cobalt"
-        dark := window.dark
-        mono := false
-        round := 1.0
-        dense := 1.0
+        mut saved := false
+        mut deleting := false
+        mut brand := "Cobalt"
+        mut dark := window.dark
+        mut mono := false
+        mut round := 1.0
+        mut dense := 1.0
         colour := match &*brand {
             "Moss" => 0x4a7c2f,
             "Rust" => 0xb0522a,
@@ -68,8 +68,8 @@ ui! {
             <Page width=240 gap=5 title="Components">
                 <text color=on_surface_dim>"Everything in oi-ui-kit, to press and drag."</>
                 <layout by={masonry(80)} gap=5>
-                    <Theme brand dark mono round dense />
-                    <Buttons saved={saved} deleting={deleting} />
+                    <Theme mut brand mut dark mut mono mut round mut dense />
+                    <Buttons saved={mut saved} deleting={mut deleting} />
                     <Choices />
                     <Fields />
                     <Showing />
@@ -85,14 +85,14 @@ ui! {
                     <Lettering />
                 </>
             </>
-            <dialog open={deleting} title="Delete this trip?">
+            <dialog open={mut deleting} title="Delete this trip?">
                 <text color=on_surface_dim>"Its 24 photos go too. This can't be undone."</>
                 <h justify=end gap=2>
                     <btn look=plain onClick={|| deleting = false}>"Keep it"</>
                     <btn look=danger onClick={|| deleting = false}>"Delete"</>
                 </>
             </>
-            <toast open={saved} text="Trip saved">
+            <toast open={mut saved} text="Trip saved">
                 <btn look=plain onClick={|| saved = false}>
                     <text color=on_inverse>"Undo"</>
                 </>
@@ -106,26 +106,26 @@ ui! {
         </>
 
     /// Everything above comes from tokens, so this changes all of it.
-    Theme(brand: Str, dark: bool, mono: bool, round: f32, dense: f32) =
+    Theme(mut brand: Str, mut dark: bool, mut mono: bool, mut round: f32, mut dense: f32) =
         <Group title="Theme">
-            <segments names={["Cobalt", "Moss", "Rust", "Plum"]} value={brand} label="Colour" />
+            <segments names={["Cobalt", "Moss", "Rust", "Plum"]} value={mut brand} label="Colour" />
             <h wrap gap=2>
-                <chip label="Dark" on={dark} />
-                <chip label="Monospace" on={mono} />
+                <chip label="Dark" on={mut dark} />
+                <chip label="Monospace" on={mut mono} />
             </>
             <v>
                 <text style=label>"Roundness"</>
-                <slider value={round} max=2 step=0.1 label="Roundness" />
+                <slider value={mut round} max=2 step=0.1 label="Roundness" />
             </>
             <v>
                 <text style=label>"Size"</>
-                <slider value={dense} min=0.8 max=1.3 step=0.05 label="Size" />
+                <slider value={mut dense} min=0.8 max=1.3 step=0.05 label="Size" />
             </>
         </>
 
-    Buttons(saved: bool, deleting: bool) =
-        liked := false
-        open := false
+    Buttons(mut saved: bool, mut deleting: bool) =
+        mut liked := false
+        mut open := false
         pal := ctx(Palette)
         <Group title="Buttons">
             <h wrap gap=2>
@@ -146,7 +146,7 @@ ui! {
                 />
                 <btn look=soft onClick={|| open = true}>
                     "More"
-                    <menu open={open} label="More">
+                    <menu mut open label="More">
                         <menuItem>"Rename"</>
                         <menuItem>"Duplicate"</>
                         <divider />
@@ -157,63 +157,63 @@ ui! {
         </>
 
     Choices() =
-        wifi := true
-        quiet := false
-        terms := true
-        size := "Medium"
-        span := "Week"
-        walks := true
-        food := false
+        mut wifi := true
+        mut quiet := false
+        mut terms := true
+        mut size := "Medium"
+        mut span := "Week"
+        mut walks := true
+        mut food := false
         <Group title="Choices">
             <v gap=2>
                 <h>
                     <text w=fill>"Wi-Fi"</>
-                    <switch value={wifi} label="Wi-Fi" />
+                    <switch value={mut wifi} label="Wi-Fi" />
                 </>
                 <h>
                     <text w=fill>"Do not disturb"</>
-                    <switch value={quiet} label="Do not disturb" />
+                    <switch value={mut quiet} label="Do not disturb" />
                 </>
             </>
-            <segments names={["Day", "Week", "Month"]} value={span} label="Span" />
+            <segments names={["Day", "Week", "Month"]} value={mut span} label="Span" />
             <h align=start>
-                <v w=fill><radios options={["Small", "Medium", "Large"]} value={size} label="Size" /></>
+                <v w=fill><radios options={["Small", "Medium", "Large"]} value={mut size} label="Size" /></>
                 <v w=fill gap=2>
                     <h gap=1>
-                        <check value={terms} label="Terms" />
+                        <check value={mut terms} label="Terms" />
                         <text>"I agree"</>
                     </>
                     <h wrap gap=2>
-                        <chip label="Walks" on={walks} />
-                        <chip label="Food" on={food} />
+                        <chip label="Walks" on={mut walks} />
+                        <chip label="Food" on={mut food} />
                     </>
                 </>
             </>
         </>
 
     Fields() =
-        name := ""
-        place := "Lisbon"
-        volume := 60.0
+        mut name := ""
+        mut place := "Lisbon"
+        mut volume := 60.0
         <Group title="Fields">
             <field
-                value={name}
+                value={mut name}
                 label="Name"
                 placeholder="Who's going?"
                 error={if name.len() > 12 { "That's a long one" } else { "" }}
             />
-            <select options={["Lisbon", "Oslo", "Kyoto", "Accra"]} value={place} label="Where" />
+            <select options={["Lisbon", "Oslo", "Kyoto", "Accra"]} value={mut place} label="Where" />
             <v>
                 <h>
                     <text w=fill style=label>"Budget"</>
                     <text style=label color=on_surface_dim>"£{volume * 10.0:.0}"</>
                 </>
-                <slider value={volume} label="Budget" step=5 />
+                <slider value={mut volume} label="Budget" step=5 />
             </>
         </>
 
     Showing() =
-        done := 0.6
+        mut done := 0.6
         <Group title="Progress">
             <progress value={done} />
             <h gap=5>
@@ -233,7 +233,7 @@ ui! {
         </>
 
     Rows() =
-        on := 0
+        mut on := 0
         <card pad=2 gap=1>
             for i in 0..2 {
                 <entry
@@ -260,10 +260,10 @@ ui! {
 
     /// The dial Airbnb had, which PanGui copied to show itself off.
     Months() =
-        months := 3.0
+        mut months := 3.0
         <Group title="How long for?">
             <v align=center>
-                <knob value={months} label="Months" min=1 max=12 step=1 size=64>
+                <knob value={mut months} label="Months" min=1 max=12 step=1 size=64>
                     <v align=center>
                         <text style=display size=16 leading=16 features="tnum">"{months}"</>
                         <text style=label color=on_surface_dim>{if months == 1.0 { "month" } else { "months" }}</>
@@ -274,8 +274,8 @@ ui! {
 
     /// Sheets, slides and what comes up on a right click or a long press.
     Sliding() =
-        open := false
-        note := "Right click or hold this"
+        mut open := false
+        mut note := "Right click or hold this"
         <Group title="Moving about">
             <carousel of=4 show=1.15 label="Places">
                 for i in 0..4 {
@@ -299,7 +299,7 @@ ui! {
                 </>
             </>
             <btn look=soft onClick={|| open = true}>"All places"</>
-            <sheet open={open} title="Places nearby">
+            <sheet mut open title="Places nearby">
                 for i in 0..30 {
                     <entry title={["Sintra", "Cascais", "Sesimbra", "Tomar", "Évora"][i % 5]} detail="{12 + i * 7} km">
                         <badge text="{i + 1}" look=plain />
@@ -310,15 +310,15 @@ ui! {
 
     /// One thing turns into another that has its name, and can be thrown back where it came from.
     Zooming() =
-        picked: Option<usize> := None
+        mut picked: Option<usize> := None
         // While it's dragged, and once it's let go: how far it has shrunk, and where the finger has it.
-        to := (1.0, 0.0, 0.0)
-        held := false
+        mut to := (1.0, 0.0, 0.0)
+        mut held := false
         go := if held { at_once() } else { spring(380, 0.1) }
         t: f32 := ease(to.0, go)
         x: f32 := ease(to.1, go)
         y: f32 := ease(to.2, go)
-        was: Option<usize> := None
+        untracked mut was: Option<usize> := None
         effect(|| {
             if !held && to.0 == 0.0 && t <= 0.001 {
                 picked = was;
@@ -398,8 +398,8 @@ ui! {
 
     /// Rows that move out of the way, and ones that fade although they're gone.
     Coming() =
-        rows: Vec<usize> := vec![0, 1, 2, 3]
-        next := 4
+        mut rows: Vec<usize> := vec![0, 1, 2, 3]
+        mut next := 4
         <Group title="Coming and going">
             <v h=52 clip gap=2 on={rows} motion={spring(380, 0.2)}>
                 for i in rows key=i {
@@ -441,11 +441,11 @@ ui! {
 
     /// Pages that a finger pulls back from the left edge.
     Paging() =
-        deep := 0
-        picked := 0
+        mut deep := 0
+        mut picked := 0
         <card pad=0>
             <v h=64 r=xl squircle clip>
-                <pages at={deep}>
+                <pages at={mut deep}>
                     match deep {
                         0 => <v h=fill bg=surface pt=4 gap=1>
                             <text px=4 role=heading style=title>"Places"</>
@@ -473,7 +473,7 @@ ui! {
 
     /// Drops that part and join.
     Liquid() =
-        open := false
+        mut open := false
         out := ease(open, spring(420, 0.35))
         late := ease(open, spring(620, 0.3))
         <v r=xl squircle h=44 clip bg={linear(140, ["#ff5f6d", "#ff9966", "#ffd86b"])} ink="#ffffff">
@@ -532,8 +532,8 @@ ui! {
     /// What text can do.
     Lettering() =
         turn := ease_from(0.0, 1.0, turning(20000))
-        on := false
-        read := false
+        mut on := false
+        mut read := false
         drawn := ease(on, 300)
         <Group title="Type">
             <text wrap=balance style=headline color={linear(100, ["#3a45ff", "#c0389e", "#ff7a3d"])}>
@@ -574,10 +574,10 @@ ui! {
     /// A lens to drag about.
     Effects() =
         turn := ease_from(0.0, 1.0, turning(9000))
-        x := 12.0
-        y := 14.0
-        from := (0.0, 0.0)
-        held := false
+        mut x := 12.0
+        mut y := 14.0
+        untracked mut from := (0.0, 0.0)
+        mut held := false
         t := ease(held, spring(400, 0.4))
         <v r=xl squircle h=64 clip bg={linear(120, ["#1b2cff", "#0a7ce0", "#7ad7f0"])} ink="#ffffff">
             <v pin=start w=36 h=36 r=full dx={14.0 + 16.0 * sway(turn)} dy=22 bg={radial(["#fff3d6", "#ffd08a00"])} />

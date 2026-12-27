@@ -4,14 +4,14 @@ oi_ui::launch!(App);
 
 ui! {
     App() =
-        text := "The quick brown fox jumps over the lazy dog."
+        mut text := "The quick brown fox jumps over the lazy dog."
         words := text.split_whitespace().count()
         longest := text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0)
 
         <page width=120>
             <text role=heading style=headline>"Word count"</>
             <v bg=surface r=xl shadow=2 pad=5>
-                <textarea value={text} label="Text" min_h=30 />
+                <textarea value={mut text} label="Text" min_h=30 />
             </>
             <h gap=3>
                 <Stat name="Words" value="{words}" />

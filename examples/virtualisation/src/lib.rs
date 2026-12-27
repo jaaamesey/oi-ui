@@ -83,7 +83,7 @@ oi_ui::launch!(App, fonts: [
 ]);
 
 ui! {
-    App(window: Window) =
+    App(mut window: Window) =
         sheet := window.route == "/sheet"
         <v h=fill bg=background ink=on_surface>
             <h px=4 py=2 gap=2 bg=surface>
@@ -106,9 +106,9 @@ ui! {
             </>
         </>
 
-    Feed(posts: List<Post>, eager = false) =
-        newest := 1_000_000
-        to := None::<usize>
+    Feed(mut posts: List<Post>, eager = false) =
+        untracked mut newest := 1_000_000
+        mut to := None::<usize>
         more := || {
             let next = posts.len();
             posts.extend(crate::posts(next, 50))
@@ -130,11 +130,11 @@ ui! {
         <divider />
         <v scroll h=fill px=4 onNearEnd={more}>
             <v w=fill max_w=140 place=center gap=3 py=4>
-                for post in posts key=post.id eager={eager} reveal={to} { <Entry post /> }
+                for mut post in posts key=post.id eager={eager} reveal={mut to} { <Entry mut post /> }
             </>
         </>
 
-    Entry(post: Post) =
+    Entry(mut post: Post) =
         id := post.id
         view := mix(id, 61) % 4
         <v role=listitem bg=surface r=xl pad=4 gap=3>
@@ -170,16 +170,16 @@ ui! {
         </>
 
     Sheet(rows: usize, columns: usize, eager = false) =
-        edits := BTreeMap::<(usize, usize), Str>::new()
+        mut edits := BTreeMap::<(usize, usize), Str>::new()
         <v scroll=both h=fill bg=surface style=label>
             for r in 0..rows h=8 eager={eager} {
-                <h align=stretch>for c in 0..columns w=width(c) eager={eager} { <Cell r c edits /> }</>
+                <h align=stretch>for c in 0..columns w=width(c) eager={eager} { <Cell r c mut edits /> }</>
             }
         </>
 
-    Cell(r: usize, c: usize, edits: BTreeMap<(usize, usize), Str>) =
-        editing := false
-        draft := ""
+    Cell(r: usize, c: usize, mut edits: BTreeMap<(usize, usize), Str>) =
+        mut editing := false
+        mut draft := ""
         shown := edits.get(&(r, c)).cloned().unwrap_or_else(|| formula(r, c))
         <h
             px=2
@@ -193,10 +193,10 @@ ui! {
         >
             if editing {
                 <input
-                    value={draft}
+                    value={mut draft}
                     label="Cell"
                     w=fill
-                    focus={editing}
+                    focus={mut editing}
                     onEnter={|| {
                         edits.update(|e| {
                             e.insert((r, c), draft.clone());

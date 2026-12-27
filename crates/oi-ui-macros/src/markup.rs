@@ -1,11 +1,12 @@
 //! Tags, text and control flow.
 use crate::{
     parse::{Tokens, fail},
-    rewrite::{self, Kind, Part, Scope, interpolate},
+    rewrite::{self, Kind, Part, Scope, Writes, interpolate},
     snake,
 };
 use proc_macro2::{Ident, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
+use std::rc::Rc;
 use syn::{Expr, LitStr, Pat, parse::Parser, spanned::Spanned};
 
 /// Children up to the closing tag or the end of the block.
@@ -56,8 +57,11 @@ fn string(t: &mut Tokens) -> Option<LitStr> {
     Some(s)
 }
 
-/// A value being passed along: markup becomes a slot, signals go by reference, the rest is derived.
+/// A value being passed along: markup becomes a slot, signals go by reference, the rest is derived. `mut x` is one to write to.
 pub fn handle(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
+    if t.eat_word("mut") {
+        return Ok(rewrite::lent(syn::parse2(t.rest())?, scope));
+    }
     if t.punct("<") {
         let c = children(t, scope)?;
         return Ok(quote!(::oi_ui::element::Ui::new(move || { #c })));
@@ -111,7 +115,7 @@ const SPAN: [&str; 12] = [
     "strike",
     "leading",
 ];
-/// Props bound to a signal, written as well as read.
+/// Props the library writes to, so they take a signal, as a component's do.
 const BOUND: [&str; 8] = [
     "snapped",
     "busy",
@@ -138,10 +142,15 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         t.expect(">")?;
         let mut given = Vec::new();
         let mut give = |t: TokenStream| {
-            let mut e = syn::parse2(t)?;
+            let mut t = Tokens::new(t);
+            if t.word("mut") {
+                given.push(handle(&mut t, scope)?);
+                return syn::Result::Ok(());
+            }
+            let mut e = syn::parse2(t.rest())?;
             rewrite::hexes(&mut e);
             given.push(rewrite::signal(e, scope));
-            syn::Result::Ok(())
+            Ok(())
         };
         let mut some = false;
         while let Some(mut g) = v.group('{') {
@@ -173,38 +182,20 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         if t.done() {
             return Err(fail(name.span(), "this tag is never closed"));
         }
-        // `mut todos` is short for `todos={mut todos}`.
-        let lent = t.eat_word("mut");
+        let mutable = t.eat_mut();
         let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop, `>` or `/>`"))?;
         let mut prop = snake(&raw);
-        if lent && (builtin || t.punct("=")) {
-            return Err(fail(
-                raw.span(),
-                &format!("write `{raw}={{mut x}}`, with the signal it may write to"),
-            ));
-        }
         scrolls |= prop == "scroll";
         if prop == "on_near_end" {
             near_end = Some(prop.span())
         }
-        let v = if lent {
-            let to = rewrite::lent(syn::parse_quote!(#prop), scope)?;
-            quote_spanned!(prop.span()=> ::oi_ui::reactive::Mut(#to))
-        } else if builtin {
-            if tag == "stroke" && prop == "align" {
-                prop = Ident::new("edge", prop.span())
-            }
-            if tag == "img" && prop == "alt" {
-                prop = Ident::new("label", prop.span())
-            }
-            builtin_value(t, scope, &prop)?
-        } else if t.eat("=") {
-            component_value(t, scope, &path, &prop)?
-        } else if scope.get(&prop).is_some() {
-            quote!(#prop)
-        } else {
-            quote!(true)
-        };
+        if tag == "stroke" && prop == "align" {
+            prop = Ident::new("edge", prop.span())
+        }
+        if tag == "img" && prop == "alt" {
+            prop = Ident::new("label", prop.span())
+        }
+        let v = value_of(t, scope, &raw, &prop, mutable, (!builtin).then_some(&path))?;
         props.extend(quote_spanned!(prop.span()=> .#prop(#v)));
     }
 
@@ -258,7 +249,9 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                         t.next();
                         let (mut props, mut press) = (TokenStream::new(), TokenStream::new());
                         while !t.punct(">") {
-                            let prop = snake(&t.ident().map_err(|_| fail(t.span(), "expected a prop or `>`"))?);
+                            let mutable = t.eat_mut();
+                            let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop or `>`"))?;
+                            let prop = snake(&raw);
                             let presses = PRESS.contains(&prop.to_string().as_str());
                             if !presses && !SPAN.contains(&prop.to_string().as_str()) {
                                 return Err(fail(
@@ -270,7 +263,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                                     ),
                                 ));
                             }
-                            let v = builtin_value(t, scope, &prop)?;
+                            let v = value_of(t, scope, &raw, &prop, mutable, None)?;
                             if presses { &mut press } else { &mut props }
                                 .extend(quote_spanned!(prop.span()=> .#prop(#v)));
                         }
@@ -335,6 +328,48 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         }
     }
     Ok(quote_spanned!(name.span()=> ::oi_ui::element::component(#path::props() #props);))
+}
+
+/// What a prop is given, for a component if there's one or else for one of the library's own: `x={..}`, `x=..`, or only `x`, which is
+/// short for `x={x}` if there's an `x` and `true` if there isn't. `mut x` is short for `x={mut x}`.
+fn value_of(
+    t: &mut Tokens,
+    scope: &Scope,
+    raw: &Ident,
+    prop: &Ident,
+    mutable: Option<syn::Token![mut]>,
+    of: Option<&TokenStream>,
+) -> syn::Result<TokenStream> {
+    let own = quote!(::oi_ui::element::Props);
+    let bound = BOUND.contains(&prop.to_string().as_str());
+    if t.punct("=") {
+        if mutable.is_some() {
+            return Err(fail(
+                raw.span(),
+                &format!("write `{raw}={{mut x}}`, with the signal it may write to"),
+            ));
+        }
+        t.eat("=");
+        return match of {
+            Some(of) => component_value(t, scope, of, prop),
+            None if bound => component_value(t, scope, &own, prop),
+            None => builtin_value(t, scope, prop),
+        };
+    }
+    let name = snake(raw);
+    if mutable.is_none() && scope.get(&name).is_none() {
+        return Ok(if of.is_some() || bound {
+            quote!(true)
+        } else {
+            quote!(::oi_ui::element::Val::Is(::core::convert::Into::into(true)))
+        });
+    }
+    let mut same = Tokens::new(quote!({ #mutable #name }));
+    match of {
+        Some(of) => component_value(&mut same, scope, of, prop),
+        None if bound => component_value(&mut same, scope, &own, prop),
+        None => builtin_value(&mut same, scope, prop),
+    }
 }
 
 fn close(t: &mut Tokens, scope: &Scope, name: &Ident) -> syn::Result<TokenStream> {
@@ -421,9 +456,8 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
         if g.punct("<") {
             return handle(&mut g, scope);
         }
-        if g.eat_word("mut") {
-            let to = rewrite::lent(syn::parse2(g.rest())?, scope)?;
-            return Ok(quote_spanned!(prop.span()=> ::oi_ui::reactive::Mut(#to)));
+        if g.word("mut") {
+            return handle(&mut g, scope);
         }
         let mut e = syn::parse2(g.rest())?;
         rewrite::words(&mut e, scope, &|i| syn::parse2(word(i, of, prop)).unwrap());
@@ -483,14 +517,16 @@ fn failed(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 .unwrap_or_else(|| Ident::new("_", Span::call_site()))
         })
         .collect();
+    let mut writes = Vec::new();
     for (n, kind) in given.iter().zip([Kind::Signal, Kind::Callback]) {
         if *n != "_" {
-            inner.add(n, kind)
+            writes.push(inner.add(n, kind))
         }
     }
     let (why, retry) = (&given[0], &given[1]);
     let body = children(t, &inner)?;
-    Ok(quote!(::oi_ui::element::Failed::new(move |#why, #retry| { #body })))
+    let checks = writes.iter().map(|w| w.check());
+    Ok(quote!(::oi_ui::element::Failed::new(move |#why, #retry| { #(#checks)* #body })))
 }
 
 fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<TokenStream> {
@@ -511,13 +547,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         None
     };
     let tokens = tokens.map(|t| Ident::new(t, Span::call_site()));
-    if !t.eat("=") {
-        return Ok(is(quote!(::core::convert::Into::into(true))));
-    }
     if let Some(mut g) = t.group('{') {
-        if BOUND.contains(&p.as_str()) {
-            return rewrite::bound(g, scope, false);
-        }
         if g.word("mut") {
             return Err(fail(
                 g.span(),
@@ -619,16 +649,16 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     loop {
         t.eat_word("if");
         let mut inner = scope.clone();
-        let mut binds = TokenStream::new();
+        let mut bound = Bound::default();
         if t.eat_word("let") {
             let mut pat = Pat::parse_multi.parse2(t.until(|t| t.punct("=") && !t.punct("==")))?;
-            let written = rewrite::written(&mut pat, scope);
+            let mutable = rewrite::immutable(&mut pat);
             t.expect("=")?;
             let of = t.until(Tokens::at_brace);
             let (of, uses) = rewrite::expression(syn::parse2(of)?, scope);
             hooks.extend(uses.hooks);
             keys.extend(quote!(if let #pat = #of { #n } else));
-            binds = bind(&pat, &of, None, &mut inner, &written);
+            bound = bind(&pat, &of, None, &mut inner, &mutable);
         } else {
             let cond = t.until(Tokens::at_brace);
             let (cond, uses) = rewrite::expression(syn::parse2(cond)?, scope);
@@ -636,8 +666,8 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             keys.extend(quote!(if #cond { #n } else));
         }
         let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
-        let body = children(&mut body, &inner)?;
-        arms.extend(quote!(#n => { #binds #body }));
+        let body = bound.before(children(&mut body, &inner)?);
+        arms.extend(quote!(#n => { #body }));
         n += 1;
         if !t.eat_word("else") {
             keys.extend(quote!({ #n }));
@@ -666,7 +696,7 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let mut n = 0usize;
     while !g.done() {
         let mut pat = Pat::parse_multi_with_leading_vert.parse2(g.until(|t| t.punct("=>") || t.word("if")))?;
-        let written = rewrite::written(&mut pat, scope);
+        let mutable = rewrite::immutable(&mut pat);
         let mut plain = scope.clone();
         plain.forget(&rewrite::bindings(&pat));
         let guard = if g.eat_word("if") {
@@ -679,24 +709,47 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         g.expect("=>")?;
         keys.extend(quote!(#pat #guard => #n,));
         let mut inner = scope.clone();
-        let binds = bind(&pat, &of, guard, &mut inner, &written);
+        let bound = bind(&pat, &of, guard, &mut inner, &mutable);
         let body = if g.at_brace() {
             children(&mut g.group('{').unwrap(), &inner)?
         } else {
             child(&mut g, &inner)?
         };
         g.eat(",");
-        arms.extend(quote!(#n => { #binds #body }));
+        let body = bound.before(body);
+        arms.extend(quote!(#n => { #body }));
         n += 1;
     }
     Ok(uses.before(quote!(::oi_ui::element::branch(#[allow(unused_variables)] move || match #of { #keys }, move |__arm| match __arm { #arms _ => {} });)))
 }
 
 /// Names bound by a pattern become signals, so the arm updates in place when only they change.
-fn bind(pat: &Pat, of: &Expr, guard: Option<TokenStream>, scope: &mut Scope, written: &[Ident]) -> TokenStream {
+#[derive(Default)]
+struct Bound {
+    made: TokenStream,
+    writes: Vec<Rc<Writes>>,
+}
+impl Bound {
+    fn before(self, body: TokenStream) -> TokenStream {
+        let (made, checks) = (self.made, self.writes.iter().map(|w| w.check()));
+        quote!(#made #(#checks)* #body)
+    }
+}
+fn bind(
+    pat: &Pat,
+    of: &Expr,
+    guard: Option<TokenStream>,
+    scope: &mut Scope,
+    mutable: &[(syn::Token![mut], Ident)],
+) -> Bound {
     let names = rewrite::bindings(pat);
-    names.iter().for_each(|n| scope.add_among(n, Kind::Signal, written));
-    quote!(#(let #names = ::oi_ui::element::bind(#[allow(unused_variables, unreachable_patterns)] move || match #of { #pat #guard => ::core::option::Option::Some(#names.clone()), _ => ::core::option::Option::None });)*)
+    let is: Vec<_> = mutable.iter().map(|(_, n)| n.clone()).collect();
+    let muts = names
+        .iter()
+        .map(|n| mutable.iter().find(|(_, m)| m == n).map(|(m, _)| m));
+    let made = quote!(#(let #muts #names = ::oi_ui::element::bind(#[allow(unused_variables, unreachable_patterns)] move || match #of { #pat #guard => ::core::option::Option::Some(#names.clone()), _ => ::core::option::Option::None });)*);
+    let writes = names.iter().map(|n| scope.add_among(n, Kind::Signal, &is)).collect();
+    Bound { made, writes }
 }
 
 /// What a `for` can say about its rows.
@@ -705,7 +758,7 @@ const OPTIONS: [&str; 6] = ["key", "h", "w", "eager", "forget", "reveal"];
 fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
     // A row that's written to: `for mut t in todos`.
-    let mutable = t.eat_word("mut");
+    let item_mut = t.eat_mut();
     // A pattern takes each item apart: `for (name, colour) in ..`.
     let (item, mut pat) = match t.peek(0) {
         Some(TokenTree::Ident(i)) if i.to_string().starts_with(|c: char| c.is_lowercase() || c == '_') => {
@@ -723,13 +776,11 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             )
         }
     };
-    let written = match &mut pat {
-        Some(p) if mutable => return Err(fail(p.span(), "`mut` goes ahead of a name: `for (mut a, b) in ..`")),
-        Some(p) => rewrite::written(p, scope),
-        None if mutable => {
-            scope.marks();
-            vec![item.clone()]
+    let mutable = match &mut pat {
+        Some(p) if item_mut.is_some() => {
+            return Err(fail(p.span(), "`mut` goes ahead of a name: `for (mut a, b) in ..`"));
         }
+        Some(p) => rewrite::immutable(p),
         None => Vec::new(),
     };
     let names = pat.as_ref().map_or_else(|| vec![item.clone()], rewrite::bindings);
@@ -739,9 +790,16 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     // A name right after a whole expression can only be an option.
     let option = |t: &Tokens| t.after_value() && !t.word("as") && matches!(t.peek(0), Some(TokenTree::Ident(_)));
     let of = t.until(|t| t.at_brace() || option(t));
-    let (list, hooks) = rewrite::expression(syn::parse2(of.clone())?, scope);
+    let list: Expr = syn::parse2(of.clone())?;
+    // Rows are written to where they are, so whatever list they're in has to be `mut` as well.
+    if item_mut.is_some() {
+        scope.writes_items(&list)
+    }
+    let (list, hooks) = rewrite::expression(list, scope);
     let mut plain = scope.clone();
-    names.iter().for_each(|n| plain.add(n, Kind::Item));
+    names.iter().for_each(|n| {
+        plain.add(n, Kind::Item);
+    });
     let apart = pat.as_ref().map(|p| quote!(let #p = #item;));
     let mut uses = of;
     let (mut key, mut sizes, mut single, mut eager, mut forget) =
@@ -787,8 +845,8 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         };
         // It's taken out again once it's been scrolled to.
         if word == "reveal" {
-            let h = rewrite::bound(Tokens::new(v), scope, true)?;
-            reveal = quote!(::core::option::Option::Some(#h));
+            let h = handle(&mut Tokens::new(v), scope)?;
+            reveal = quote_spanned!(name.span()=> ::core::option::Option::Some(::oi_ui::reactive::IntoMut::<::core::option::Option<_>>::signal(#h)));
             continue;
         }
         if flag {
@@ -817,13 +875,14 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let source = scope
         .hoist(&Tokens::new(uses), &source)
         .map_or(source, |n| n.into_token_stream());
-    let mut inner = scope.row(&item, &written);
+    let own = item_mut.map(|_| item.clone());
+    let (mut inner, writes) = scope.row(&item, own.as_slice());
     let apart = match &pat {
         Some(p) => {
             let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner);
-            bind(p, &of, None, &mut inner, &written)
+            bind(p, &of, None, &mut inner, &mutable)
         }
-        None => TokenStream::new(),
+        None => Bound::default(),
     };
     let mut body = t.group('{').ok_or_else(|| fail(t.span(), "expected `{`"))?;
     let made = if let Some(name) = single {
@@ -843,8 +902,8 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         children(&mut body, &inner)
     };
     let ahead = inner.leave();
-    let made = made?;
+    let (made, check) = (apart.before(made?), writes.check());
     Ok(
-        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }),
+        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item_mut #item| { #check #made }); }),
     )
 }

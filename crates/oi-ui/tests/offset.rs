@@ -5,7 +5,7 @@ use oi_ui::{headless::Harness, prelude::*, reactive::census, stage::Event};
 
 ui! {
     Zoo(n: i32, tall: bool, open: bool, count: i32) =
-        typed := "some"
+        mut typed := "some"
         <v h=fill w=fill bg={Color::hex(0xeef0f4ff)} pad=2.3 gap=1.1>
             <h gap=2>
                 <v w=9 h=3 bg={Color::hex(0xcc4444ff)} r=1 />
@@ -69,7 +69,7 @@ ui! {
                                     <text>"in"</>
                                 </>
                             }
-                            if i == 1 { <input value={typed} w=16 /> }
+                            if i == 1 { <input value={mut typed} w=16 /> }
                             if i % 5 == 2 {
                                 <v w=20 h=8 scroll bg={Color::hex(0xffffffff)}>
                                     for j in 0..6 { <text>"{i}.{j}"</> }

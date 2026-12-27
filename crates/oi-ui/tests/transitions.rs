@@ -5,7 +5,7 @@ use oi_ui::prelude::*;
 
 ui! {
     /// A box that goes away for real, with a signal of its own in how it does.
-    Leaving(on: bool) =
+    Leaving(mut on: bool) =
         <v w=fill h=fill bg="#000000" onClick={|| on = !on} label="toggle" role=button>
             if on { <Own /> }
         </>
@@ -21,7 +21,7 @@ ui! {
         />
 
     /// Two places for the same thing.
-    Hero(open: bool, r: Num = Num(0.0)) =
+    Hero(mut open: bool, r: Num = Num(0.0)) =
         <v w=100 h=100 bg="#000000" on={open} motion={over(100, |t| t)}>
             if open {
                 <v shared="it" w=80 h=80 r={r} bg="#0000ff" onClick={|| open = false} label="big" role=button />
@@ -51,7 +51,7 @@ ui! {
             }
         </>
     Count() =
-        n := 0
+        mut n := 0
         <v onClick={|| n = n + 1} label="{n} times" role=button w=10 h=10 />
 
     Shown(pose: Pose) =
@@ -114,7 +114,7 @@ fn is(h: &mut Harness, x: u32, y: u32, want: [u8; 3]) {
 fn what_is_gone_still_fades() {
     let mut h = Harness::new(window(), |_| {
         let on = Signal::new(true);
-        oi_ui::element::component(Leaving::props().on(on))
+        oi_ui::element::component(Leaving::props().on(Mut(on)))
     });
     // Nothing plays as the app opens.
     is(&mut h, 20, 20, [255, 0, 0]);
@@ -137,7 +137,7 @@ fn what_is_gone_still_fades() {
 fn what_has_the_same_name_turns_into_the_other() {
     let mut h = Harness::new(window(), |_| {
         let open = Signal::new(false);
-        oi_ui::element::component(Hero::props().open(open))
+        oi_ui::element::component(Hero::props().open(Mut(open)))
     });
     is(&mut h, 40, 240, [255, 0, 0]);
     h.click("small");

@@ -16,7 +16,7 @@ pub enum Kind {
     Call,
 }
 
-const KEYWORDS: &str = " as async await break const continue crate else enum extern false fn for if impl in key let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while ";
+const KEYWORDS: &str = " as async await break const continue crate else enum extern false fn for if impl in key let loop match mod move mut pub ref return self Self static struct super trait true type unsafe untracked use where while ";
 
 /// Every stretch of the source and what it is, with nothing left out.
 pub fn tokens(source: &str) -> Vec<(Range<usize>, Kind)> {

@@ -366,7 +366,11 @@ impl Printer {
             Some(Value::Plain(s)) => s.clone(),
             Some(Value::Bare(code)) => self.code(code).into(),
             Some(Value::Code(code)) => format!("{{{}}}", self.code(code)),
-            Some(Value::Mut(code)) => format!("{{mut {}}}", self.code(code)),
+            Some(Value::Mut(code)) => {
+                let code = self.code(code);
+                let gap = if code.starts_with('\n') { "" } else { " " };
+                format!("{{mut{gap}{code}}}")
+            }
             Some(Value::Markup(given, kids)) => {
                 format!("{{{given}{}", self.block(kids, depth).trim_start_matches('{'))
             }

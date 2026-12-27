@@ -80,15 +80,26 @@ fn text_fills_its_lines() {
 #[test]
 fn what_is_written_to_says_so() {
     becomes(
-        "A(mut  on:bool,mut n=0) =\nmut  x:i32:=1\n(mut a , b):=use_two( )\nmut y := 2\n<B  mut  on n={ mut   t . n } x={mut x /* Why */}/>\nfor mut  t in  ts reveal={mut  to}{<C t={mut  t}/>}",
+        "A(mut  on:bool,mut n=0) =\nmut  x:i32:=1\n(mut a , b):=use_two( )\nmut y := 2\nuntracked   mut  z:i32:=use_x( &mut  y)\n<provide {mut  y}{ 1 }><B  mut  on n={ mut   t . n } x={mut x /* Why */}/>\nfor mut  t in  ts reveal={mut  to}{<C t={mut  t}/>}</>",
         "
     A(mut on: bool, mut n = 0) =
         mut x: i32 := 1
         (mut a, b) := use_two()
         mut y := 2
-        <B mut on n={mut t.n} x={mut x /* Why */} />
-        for mut t in ts reveal={mut to} { <C t={mut t} /> }",
+        untracked mut z: i32 := use_x(&mut y)
+        <provide {mut y} {1}>
+            <B mut on n={mut t.n} x={mut x /* Why */} />
+            for mut t in ts reveal={mut to} { <C t={mut t} /> }
+        </>",
     );
+}
+
+#[test]
+fn what_is_lent_may_take_several_lines() {
+    let part = "some_long_name_for_what_is_written_to.with_a_field_in_it.and_another_after_that.that_make_it_too_long";
+    let lent = formatted(&format!("A() = <B x={{mut {part}}} />"));
+    assert!(lent.contains("x={mut\n"), "{lent}");
+    assert!(!lent.contains(" \n"), "{lent}");
 }
 
 #[test]

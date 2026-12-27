@@ -226,7 +226,7 @@ fn blur_redrawn_in_parts_is_the_same_as_all_at_once() {
 
 ui! {
     /// Rows of things, with something that only moves in one of them.
-    Movers(n: usize, x: f32, on: bool, up: f32) =
+    Movers(n: usize, x: f32, mut on: bool, up: f32) =
         <v h=fill scroll>
             <v h={up} />
             for i in 0..n {
@@ -255,7 +255,7 @@ ui! {
 fn moving_takes_no_walk() {
     let (x, on) = (Signal::new(0.0f32), Signal::new(false));
     let mut h = Harness::new(Window::default(), move |_| {
-        oi_ui::element::component(Movers::props().n(5usize).x(x).on(on).up(0.0f32))
+        oi_ui::element::component(Movers::props().n(5usize).x(x).on(Mut(on)).up(0.0f32))
     });
     let before = h.last.as_ref().unwrap().frame.laid.clone();
     let was = h.get("mover 0").rect;
@@ -348,7 +348,7 @@ fn only_what_differs_is_drawn_again() {
 ui! {
     /// Things that are out of view, all but for something in them.
     Beyond(by: f32, look: i32) =
-        hits := 0
+        mut hits := 0
         <v w=fill h=fill bg="#ffffff">
             <v h=0>
                 <v h=102 />
@@ -426,7 +426,7 @@ fn what_reaches_into_view_from_outside_is_there() {
 ui! {
     /// Enough rows that a frame doesn't look at each, with something far above the last one, and something in a list in that.
     Rows(by: f32, eager: bool) =
-        hits := 0
+        mut hits := 0
         <v scroll w=fill h=fill bg="#ffffff">
             for i in 0..12 eager={eager} {
                 <v h=20>

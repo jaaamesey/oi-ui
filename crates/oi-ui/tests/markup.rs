@@ -22,8 +22,8 @@ ui! {
 
     Words(on: bool, plain: bool) =
         soft := false
-        text := "here"
-        maybe: Option<Str> := None
+        mut text := "here"
+        mut maybe: Option<Str> := None
         <v
             label="box"
             role=button
@@ -57,7 +57,7 @@ ui! {
         >
             "call"
         </>
-        <check value={if on { soft } else { plain }} label="mine" />
+        <check value=false disabled={if on { soft } else { plain }} label="mine" />
         <text>{maybe.unwrap_or("nothing".into())}</>
 
     Pairs(items: Vec<(Str, i32)>) =
@@ -105,11 +105,7 @@ fn bare_words_work_inside_an_if_and_names_win() {
         |_| oi_ui::element::component(Words::props().on(true).plain(true)),
     );
     assert_eq!(h.get("box").rect.w, 100.0);
-    assert_eq!(
-        h.get("mine").checked,
-        Some(false),
-        "`soft` is a variable here, not a look"
-    );
+    assert!(!h.get("mine").disabled, "`soft` is a variable here, not a look");
     h.click("const");
     assert!(texts(&mut h).contains(&"nothing".into()));
     assert_eq!(h.get("box").label, *"box");

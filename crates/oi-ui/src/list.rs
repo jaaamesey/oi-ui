@@ -2,7 +2,7 @@
 use crate::reactive::{Scope, Signal, dispose_later};
 use alloc::vec::Vec;
 
-/// A Copy handle. Editing one item never wakes readers of the length, and a push wakes no items.
+/// A Copy handle, so a copy of it is the same list. Editing one item never wakes readers of the length, and a push wakes no items.
 pub struct List<T: 'static> {
     items: Signal<Vec<Signal<T>>>,
     scope: Scope,
@@ -46,21 +46,21 @@ impl<T: 'static> List<T> {
         self.signals().into_iter().map(|s| s.get()).collect()
     }
 
-    pub fn push(&self, item: T) {
+    pub fn push(&mut self, item: T) {
         let end = self.items.peek().len();
         self.insert(end, item)
     }
-    pub fn insert(&self, at: usize, item: T) {
+    pub fn insert(&mut self, at: usize, item: T) {
         let s = self.scope.run(|| Signal::new(item));
         self.items.edit(|v| v.insert(at, s))
     }
     /// Adds any number at the end, in one go.
-    pub fn extend(&self, items: impl IntoIterator<Item = T>) {
+    pub fn extend(&mut self, items: impl IntoIterator<Item = T>) {
         let end = self.items.peek().len();
         self.splice(end, items)
     }
     /// The same, ahead of the item that's at `at` now.
-    pub fn splice(&self, at: usize, items: impl IntoIterator<Item = T>) {
+    pub fn splice(&mut self, at: usize, items: impl IntoIterator<Item = T>) {
         let new: Vec<_> = self.scope.run(|| items.into_iter().map(Signal::new).collect());
         if !new.is_empty() {
             self.items.edit(|v| {
@@ -69,7 +69,7 @@ impl<T: 'static> List<T> {
         }
     }
     /// Removes one item, and only that one, however alike others are.
-    pub fn remove(&self, item: Signal<T>) {
+    pub fn remove(&mut self, item: Signal<T>) {
         let Some(at) = self.items.peek().iter().position(|s| *s == item) else {
             return;
         };
@@ -79,7 +79,7 @@ impl<T: 'static> List<T> {
         self.discard(item)
     }
     /// Keeps the items `f` accepts and removes the rest.
-    pub fn retain(&self, f: impl Fn(&T) -> bool) {
+    pub fn retain(&mut self, f: impl Fn(&T) -> bool) {
         let (keep, gone): (Vec<_>, Vec<_>) = self.items.peek().iter().partition(|s| f(&s.peek()));
         if gone.is_empty() {
             return;
@@ -104,7 +104,7 @@ impl<T: 'static> List<T> {
         self.signals().iter().all(|s| f(&s.it()))
     }
     /// Edits every item in place.
-    pub fn each(&self, f: impl Fn(&mut T))
+    pub fn each(&mut self, f: impl Fn(&mut T))
     where
         T: Clone + PartialEq,
     {
@@ -178,3 +178,20 @@ where
         self.map(Row::Value).collect()
     }
 }
+
+/// What `x.remove(item)` is given: from a list, the item itself. Rust looks for this one first.
+#[doc(hidden)]
+pub trait FromList {
+    fn which<U>(&self, item: Signal<U>) -> Signal<U> {
+        item
+    }
+}
+impl<T> FromList for List<T> {}
+/// From anything else, what's in it, such as the place in a `Vec`.
+#[doc(hidden)]
+pub trait FromOther {
+    fn which<U: Clone>(&self, item: Signal<U>) -> U {
+        item.get()
+    }
+}
+impl<T> FromOther for &T {}
