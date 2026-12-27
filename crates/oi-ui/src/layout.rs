@@ -34,19 +34,28 @@ use crate::{
     theme::Motions,
     window::{Live, Window},
 };
-use alloc::{rc::Rc, vec::Vec};
-use core::{cell::Cell, ops::Range};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use core::{
+    cell::{Cell, OnceCell},
+    ops::Range,
+};
 
-/// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 20]);
-impl Default for Slots {
-    fn default() -> Self {
-        Slots([const { Cell::new(Id::NONE) }; 20])
-    }
-}
+/// The nodes behind an element's properties, made when first asked for. Few elements have any of the second half, so there's
+/// only room for those once one does.
+#[derive(Default)]
+pub struct Slots([Cell<Id>; HALF], OnceCell<Box<[Cell<Id>; HALF]>>);
+const HALF: usize = 10;
 impl Slots {
     pub(crate) fn get(&self, slot: Slot) -> Option<Id> {
-        Some(self.0[slot as usize].get()).filter(|id| *id != Id::NONE)
+        let at = slot as usize;
+        let of = self.0.get(at).or_else(|| self.1.get()?.get(at - HALF))?;
+        Some(of.get()).filter(|id| *id != Id::NONE)
+    }
+    fn at(&self, slot: Slot) -> &Cell<Id> {
+        let at = slot as usize;
+        self.0
+            .get(at)
+            .unwrap_or_else(|| &self.1.get_or_init(Default::default)[at - HALF])
     }
 }
 #[derive(Clone, Copy)]
@@ -56,16 +65,17 @@ pub(crate) enum Slot {
     max_w,
     w,
     nat_h,
-    h,
-    offer_w,
-    offer_h,
     children,
     main,
     positions,
     shaped,
     lines,
-    rows,
     paint,
+    // Few have these.
+    h,
+    offer_w,
+    offer_h,
+    rows,
     suspended,
     measured,
     solved,
@@ -153,7 +163,7 @@ macro_rules! property {
     ($(#[$doc:meta])* $vis:vis $name:ident -> f32 = $slot:ident $compute:ident) => {
         $(#[$doc])*
         $vis fn $name(self: &Rc<Self>) -> f32 {
-            let v = property(&self.slots.0[Slot::$slot as usize], stringify!($slot), self, |el, old| {
+            let v = property(self.slots.at(Slot::$slot), stringify!($slot), self, |el, old| {
                 let new = el.$compute();
                 (!matches!(old, Some(Value::Size(o)) if o == new)).then_some(Value::Size(new))
             });
@@ -163,7 +173,7 @@ macro_rules! property {
     ($(#[$doc:meta])* $vis:vis $name:ident -> Rc<$t:ty> = $slot:ident $compute:ident) => {
         $(#[$doc])*
         $vis fn $name(self: &Rc<Self>) -> Rc<$t> {
-            let v = property(&self.slots.0[Slot::$slot as usize], stringify!($slot), self, |el, old| {
+            let v = property(self.slots.at(Slot::$slot), stringify!($slot), self, |el, old| {
                 let new = el.$compute();
                 (!matches!(&old, Some(Value::Shared(o)) if o.downcast_ref::<$t>() == Some(&new))).then(|| Value::Shared(Rc::new(new)))
             });
@@ -232,7 +242,7 @@ impl El {
 
     /// The text on one line.
     pub(crate) fn shaped(self: &Rc<Self>) -> Rc<Shaped> {
-        let v = property(&self.slots.0[Slot::shaped as usize], "shaped", self, |el, old| {
+        let v = property(self.slots.at(Slot::shaped), "shaped", self, |el, old| {
             let old = old.as_ref().and_then(|o| match o {
                 Value::Shared(o) => o.downcast_ref::<Shaped>(),
                 _ => None,
@@ -550,10 +560,7 @@ impl El {
             ("positions", positions),
             ("paint", paint),
         ];
-        all.iter()
-            .find(|p| p.0 == name)
-            .map(|p| self.slots.0[p.1 as usize].get())
-            .filter(|id| *id != Id::NONE)
+        all.iter().find(|p| p.0 == name).and_then(|p| self.slots.get(p.1))
     }
 
     /// How far it's drawn from where it was laid out, along with all that's in it.
@@ -620,6 +627,7 @@ impl El {
     /// when it's another page that shows: see `late`.
     /// A picture's own fallback is only about that picture, so it comes back for the next one.
     fn compute_suspended(self: &Rc<Self>) -> f32 {
+        let Some(cover) = &self.cover else { return 0.0 };
         let now = if self.kind == Kind::Img {
             self.waits(true) as u8 as f32
         } else if !self.is_ready() {
@@ -628,17 +636,17 @@ impl El {
             2.0
         } else if self.style.fallback().is_none() {
             0.0
-        } else if self.settled.get() {
+        } else if cover.settled.get() {
             self.has_late() as u8 as f32
         } else {
             let waits = self.waits(true);
-            self.settled.set(!waits);
+            cover.settled.set(!waits);
             waits as u8 as f32
         };
         if now > 0.0 {
-            self.opened.set(f64::INFINITY)
-        } else if self.opened.get() == f64::INFINITY {
-            self.opened.set(*clocks().now.peek())
+            cover.opened.set(f64::INFINITY)
+        } else if cover.opened.get() == f64::INFINITY {
+            cover.opened.set(*clocks().now.peek())
         }
         // What it was still shows while it's only being measured, unless there's something else in it now.
         let late = self.keeps();
@@ -1133,7 +1141,9 @@ impl El {
         };
         let now = *clocks().now.peek();
         let mut around = core::iter::successors(self.parent.upgrade(), |e| e.parent.upgrade());
-        if since.is_none() && around.any(|e| e.style.fallback().is_some() && e.opened.get() >= now) {
+        if since.is_none()
+            && around.any(|e| e.style.fallback().is_some() && e.cover.as_ref().is_some_and(|c| c.opened.get() >= now))
+        {
             late.set(None);
             return h;
         }

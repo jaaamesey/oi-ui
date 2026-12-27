@@ -616,15 +616,35 @@ pub(crate) enum Content {
     Live(Rc<[Child]>),
 }
 
+/// How far what's inside an element is.
+enum Inside {
+    /** Builds it, the first time anyone asks. By then everything around it is in place, so it can ask for its room straight away. */
+    Later(Box<dyn FnOnce()>),
+    Building,
+    Built(Content),
+}
+
+/// What only those have that may show something else instead of what's inside, or say when they're `busy`.
+pub(crate) struct Cover {
+    /// The `fallback`, once it has been needed, and whether that's over.
+    fallback: OnceCell<Rc<El>>,
+    pub settled: Cell<bool>,
+    /// The same for `failed`.
+    failed: OnceCell<Rc<El>>,
+    /** Since when what's in it shows rather than its fallback. Infinite while it doesn't. */
+    pub opened: Cell<f64>,
+    /// Why it's `busy`.
+    pub why: Cell<u8>,
+    /** How many branches in it show what's out of date. */
+    pub held: Cell<u32>,
+}
+
 pub struct El {
     pub kind: Kind,
     pub id: u32,
     pub style: Style,
     pub parent: Weak<El>,
-    content: RefCell<Option<Content>>,
-    /// Builds what's inside, the first time anyone asks. By then everything around it is in place, so
-    /// it can ask for its room straight away.
-    build: Cell<Option<Box<dyn FnOnce()>>>,
+    inside: RefCell<Inside>,
     /// Position among the parent's elements, kept current by `El::children`.
     pub index: Cell<usize>,
     /** Which of the last frame's commands was its, or which of the sets, if any. More than that can hold are made again. */
@@ -633,20 +653,11 @@ pub struct El {
     pub(crate) slots: Slots,
     /// Boxed, as few elements are fields.
     pub(crate) edit: Option<Box<crate::input::Edit>>,
-    /// The `fallback`, once it has been needed, and whether that's over.
-    cover: OnceCell<Rc<El>>,
-    /// The same for `failed`.
-    broken: OnceCell<Rc<El>>,
-    /// How far measuring it is, if that may take more than one frame, and why it's `busy`.
+    pub(crate) cover: Option<Box<Cover>>,
+    /// How far measuring it is, if that may take more than one frame.
     pub(crate) slow: Option<Box<Slow>>,
-    pub(crate) why: Cell<u8>,
     /** When it was last measured that way, and how far. */
     pub(crate) turn: Cell<u32>,
-    /** How many branches in it show what's out of date. */
-    pub(crate) held: Cell<u32>,
-    pub(crate) settled: Cell<bool>,
-    /** Since when what's in it shows rather than its fallback. Infinite while it doesn't. */
-    pub(crate) opened: Cell<f64>,
     /// Whether this is a fallback, laid over its container.
     pub(crate) covers: bool,
     /// Whether it's a `<layer>`.
@@ -715,6 +726,17 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         .deferred()
         .is_some_and(|g| untrack(|| g.get()))
         .then(|| Box::new(Slow::new()));
+    let covered = slow.is_some() || style.fallback().is_some() || style.failed().is_some() || style.busy().is_some();
+    let cover = covered.then(|| {
+        Box::new(Cover {
+            fallback: OnceCell::new(),
+            settled: Cell::new(false),
+            failed: OnceCell::new(),
+            opened: Cell::new(f64::INFINITY),
+            why: Cell::new(0),
+            held: Cell::new(0),
+        })
+    });
     let (layer, mask) = (kind == Kind::Layer, kind == Kind::Mask);
     let kind = if layer || mask { Kind::V } else { kind };
     if mask && let Some(p) = parent.upgrade() {
@@ -725,22 +747,16 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         id,
         style,
         parent,
-        content: RefCell::default(),
-        build: Cell::new(Some(kids)),
+        inside: RefCell::new(Inside::Later(kids)),
         index: Cell::new(0),
         found: Cell::new(0),
         scope,
         slots: Slots::default(),
         edit,
         scroll,
-        cover: OnceCell::new(),
-        broken: OnceCell::new(),
+        cover,
         slow,
-        why: Cell::new(0),
         turn: Cell::new(0),
-        held: Cell::new(0),
-        settled: Cell::new(false),
-        opened: Cell::new(f64::INFINITY),
         covers: covers || mask,
         layer,
         mask,
@@ -774,49 +790,48 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
 
 impl El {
     pub(crate) fn content(self: &Rc<Self>) -> Content {
-        if let Some(build) = self.build.take() {
-            let kids = collect(
-                Place {
-                    parent: Rc::downgrade(self),
-                    set: None,
-                },
-                || self.scope.run(build),
-            );
-            let fixed = kids
-                .iter()
-                .map(|c| match c {
-                    Child::El(e) => Some(e.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>();
-            *self.content.borrow_mut() = Some(match fixed {
-                Some(k) => Content::Fixed(Kids::new(k, Vec::new())),
-                None => Content::Live(kids.into()),
-            });
+        if let Inside::Built(c) = &*self.inside.borrow() {
+            return c.clone();
         }
-        self.content
-            .borrow()
-            .clone()
-            .expect("oi-ui: content read its own container while being built")
+        let Inside::Later(build) = self.inside.replace(Inside::Building) else {
+            panic!("oi-ui: content read its own container while being built")
+        };
+        let kids = collect(
+            Place {
+                parent: Rc::downgrade(self),
+                set: None,
+            },
+            || self.scope.run(build),
+        );
+        let fixed = kids
+            .iter()
+            .map(|c| match c {
+                Child::El(e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        let content = match fixed {
+            Some(k) => Content::Fixed(Kids::new(k, Vec::new())),
+            None => Content::Live(kids.into()),
+        };
+        self.inside.replace(Inside::Built(content.clone()));
+        content
     }
     /// Whether it's known what's in it, or that's still to be built.
     pub(crate) fn is_built(&self) -> bool {
-        self.content.borrow().is_some()
+        matches!(*self.inside.borrow(), Inside::Built(_))
     }
     /// Lets go of all that's in it, now that it's gone. The last frame may still point at some of it, which would keep the rest.
     pub(crate) fn empty(&self) {
-        self.build.take();
-        match self
-            .content
-            .replace(Some(Content::Fixed(Kids::new(Vec::new(), Vec::new()))))
-        {
-            Some(Content::Fixed(k)) => k.0.iter().for_each(|e| e.empty()),
-            Some(Content::Live(c)) => c.iter().for_each(|c| {
+        let nothing = Content::Fixed(Kids::new(Vec::new(), Vec::new()));
+        match self.inside.replace(Inside::Built(nothing)) {
+            Inside::Built(Content::Fixed(k)) => k.0.iter().for_each(|e| e.empty()),
+            Inside::Built(Content::Live(c)) => c.iter().for_each(|c| {
                 if let Child::El(e) = c {
                     e.empty()
                 }
             }),
-            None => {}
+            Inside::Later(_) | Inside::Building => {}
         }
     }
 }
@@ -844,13 +859,14 @@ impl El {
         if !self.is_covered() || self.keeps() {
             return None;
         }
+        let cover = self.cover.as_ref()?;
         let (of, build): (_, Box<dyn FnOnce()>) = if self.suspended() > 1.0 {
-            (&self.broken, {
+            (&cover.failed, {
                 let (el, f) = (Rc::downgrade(self), self.style.failed()?);
                 Box::new(move || f.place(el))
             })
         } else {
-            (&self.cover, {
+            (&cover.fallback, {
                 let f = self.style.fallback()?;
                 Box::new(move || f.place())
             })

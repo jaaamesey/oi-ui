@@ -30,6 +30,7 @@ type Half = u32;
 #[cfg(bare)]
 type Half = u16;
 
+/// `NONE` until it's given one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Id {
     ix: Half,
@@ -40,6 +41,11 @@ impl Id {
         ix: Half::MAX,
         generation: 0,
     };
+}
+impl Default for Id {
+    fn default() -> Self {
+        Id::NONE
+    }
 }
 
 type Shared = Rc<dyn Any>;
@@ -112,24 +118,30 @@ enum What {
     Ease,
 }
 
+/// What a node either is or isn't. They're a bit each, as there's a node for nearly everything.
+#[derive(Clone, Copy)]
+enum Flag {
+    /** Depends on what a unit is worth, which isn't tracked. */
+    Scaled = 1,
+    /** Being evaluated right now. */
+    Running = 2,
+    /** On a row, that the app has written to something in it since. On an effect, that it ever ran. */
+    Touched = 4,
+    /** Some `Kept` was made in it. */
+    Keeps = 8,
+    /** Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
+    differs from last time. Layout and the frame are, and it hardly ever does. */
+    Steady = 16,
+    /** Only while something goes through many of them: it has come by this one. */
+    Marked = 32,
+    /** A row of a `for` showed it once. Few signals are what one shows. */
+    Shown = 64,
+}
+
 struct Node {
     generation: Half,
     what: What,
-    /// Depends on what a unit is worth, which isn't tracked.
-    scaled: bool,
-    /// Being evaluated right now.
-    running: bool,
-    /// On a row, whether the app has written to anything in it since. On an effect, whether it ever ran.
-    touched: bool,
-    /// Whether any `Kept` was made in it.
-    keeps: bool,
-    /// Never writes what it reads, so what it reads is noted down and only signed up for afterwards, where it
-    /// differs from last time. Layout and the frame are, and it hardly ever does.
-    steady: bool,
-    /// Only while something goes through many of them: whether it has come by this one.
-    marked: bool,
-    /// Whether a row of a `for` ever showed it. Few signals are what one shows.
-    shown: bool,
+    flags: u8,
     state: State,
     /// Only for people to read, so it's left out where memory is short.
     #[cfg(not(bare))]
@@ -162,6 +174,19 @@ struct Rare {
     stays: Option<Rc<dyn Fn() -> bool>>,
 }
 impl Node {
+    fn has(&self, f: Flag) -> bool {
+        self.flags & f as u8 != 0
+    }
+    /// Whether it had it before.
+    fn set(&mut self, f: Flag, on: bool) -> bool {
+        let had = self.has(f);
+        if on {
+            self.flags |= f as u8
+        } else {
+            self.flags &= !(f as u8)
+        }
+        had
+    }
     fn name(&self) -> &'static str {
         #[cfg(not(bare))]
         return self.name;
@@ -183,7 +208,7 @@ impl Node {
     }
     /// Whether running it again takes anything apart. Mostly it doesn't.
     fn owns(&self) -> bool {
-        self.newest != Half::MAX || self.keeps || self.rare.as_ref().is_some_and(|r| !r.cleanups.is_empty())
+        self.newest != Half::MAX || self.has(Flag::Keeps) || self.rare.as_ref().is_some_and(|r| !r.cleanups.is_empty())
     }
     fn rare(&mut self) -> &mut Rare {
         self.rare.get_or_insert_default()
@@ -270,13 +295,11 @@ impl Runtime {
         let node = Node {
             generation,
             what: What::Any,
-            scaled: matches!(compute, Compute::Of(..)),
-            running: false,
-            touched: false,
-            keeps: false,
-            steady: matches!(compute, Compute::Of(..)),
-            marked: false,
-            shown: false,
+            flags: if matches!(compute, Compute::Of(..)) {
+                Flag::Scaled as u8 | Flag::Steady as u8
+            } else {
+                0
+            },
             state,
             #[cfg(not(bare))]
             name,
@@ -335,7 +358,7 @@ impl Runtime {
     fn spread(&mut self, todo: &mut Vec<(Id, State)>) {
         while let Some((id, state)) = todo.pop() {
             let Some(n) = self.try_node(id) else { continue };
-            if n.running && n.state != State::Clean && !self.late.contains(&id) {
+            if n.has(Flag::Running) && n.state != State::Clean && !self.late.contains(&id) {
                 self.late.push(id);
                 let n = self.node(id);
                 if state == State::Check || n.state == State::Dirty {
@@ -367,14 +390,16 @@ impl Runtime {
     fn touch(&mut self, id: Id) {
         let mut at = Some(id);
         while let Some(n) = at.and_then(|id| self.try_node(id)) {
-            n.touched |= n.what == What::Row;
+            if n.what == What::Row {
+                n.set(Flag::Touched, true);
+            }
             at = Some(n.owner)
         }
     }
     /// What keeps the parts of a signal that are asked for: the row that shows it if that's where, so that they go along with it
     /// however long the list is. Or else the signal.
     fn keeper(&mut self, id: Id) -> Id {
-        let mut at = self.owner.filter(|_| self.node(id).shown);
+        let mut at = self.owner.filter(|_| self.node(id).has(Flag::Shown));
         while let Some(o) = at
             && let Some(n) = self.try_node(o)
         {
@@ -437,17 +462,17 @@ impl Runtime {
         if !gone.is_empty() {
             for s in &new {
                 if let Some(n) = self.try_node(*s) {
-                    n.marked = true
+                    n.set(Flag::Marked, true);
                 }
             }
             for s in gone {
-                if let Some(n) = self.try_node(*s).filter(|n| !n.marked) {
+                if let Some(n) = self.try_node(*s).filter(|n| !n.has(Flag::Marked)) {
                     n.subs.remove(id)
                 }
             }
             for s in &new {
                 if let Some(n) = self.try_node(*s) {
-                    n.marked = false
+                    n.set(Flag::Marked, false);
                 }
             }
         }
@@ -466,7 +491,7 @@ fn read(id: Id) -> Value {
             return Some(v.clone());
         }
         let n = r.node(id);
-        if n.state != State::Clean || n.running {
+        if n.state != State::Clean || n.has(Flag::Running) {
             return None;
         }
         let v = n.value.clone();
@@ -486,9 +511,9 @@ fn read(id: Id) -> Value {
 fn refresh(id: Id) {
     let (state, running) = rt(|r| {
         let n = r.node(id);
-        let was = (n.state, n.running);
+        let was = (n.state, n.has(Flag::Running));
         if was == (State::Check, false) {
-            n.running = true;
+            n.set(Flag::Running, true);
             r.stack.push(id)
         }
         was
@@ -525,7 +550,7 @@ fn refresh(id: Id) {
             r.stack.pop();
             let late = r.was_late(id);
             let Some(n) = r.try_node(id) else { return false };
-            n.running = false;
+            n.set(Flag::Running, false);
             if n.state == State::Check && !late {
                 n.state = State::Clean
             } else if n.state == State::Check && n.is_effect() {
@@ -563,7 +588,7 @@ fn run(id: Id) {
 #[inline(never)]
 fn begin(id: Id) -> (Compute, Option<Value>, Before) {
     let (steady, owns) = rt(|r| {
-        let room = (!r.node(id).steady).then(|| r.unsubscribe(id));
+        let room = (!r.node(id).has(Flag::Steady)).then(|| r.unsubscribe(id));
         let n = r.node(id);
         let steady = room.is_none();
         if let Some(room) = room {
@@ -598,8 +623,8 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
             }
         }
         let n = r.node(id);
-        before.first = n.is_effect() && !core::mem::replace(&mut n.touched, true);
-        n.running = true;
+        before.first = n.is_effect() && !n.set(Flag::Touched, true);
+        n.set(Flag::Running, true);
         // Up to date from here on, so an effect that writes what it read goes stale and runs again.
         // A steady one doesn't, and is still subscribed to what's only now being brought up to date.
         n.state = if steady { State::Dirty } else { State::Clean };
@@ -628,7 +653,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
         r.stack.pop();
         let late = r.was_late(id);
         let Some(n) = r.try_node(id) else { return };
-        n.running = false;
+        n.set(Flag::Running, false);
         if before.is_steady {
             n.state = if late { State::Check } else { State::Clean }
         }
@@ -694,7 +719,7 @@ fn empty(id: Id) {
     }) {
         remove(last)
     }
-    if rt(|r| r.try_node(id).is_some_and(|n| core::mem::take(&mut n.keeps))) {
+    if rt(|r| r.try_node(id).is_some_and(|n| n.set(Flag::Keeps, false))) {
         // Letting go of one runs whatever code it needs for that, which may ask for something here.
         while let Some(k) = rt(|r| {
             let last = *r.kept.range((id, 0)..=(id, u32::MAX)).next_back()?.0;
@@ -872,7 +897,11 @@ pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<
 /// Solves every element property and container query again, for when what a unit means has changed.
 pub(crate) fn invalidate_layout() {
     rt(|r| {
-        let all = r.nodes.iter().enumerate().filter(|(_, n)| n.is_live() && n.scaled);
+        let all = r
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.is_live() && n.has(Flag::Scaled));
         let all = all
             .map(|(ix, n)| {
                 (
@@ -905,12 +934,15 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
             let mut nth = 0;
             while let Some(s) = r.try_node(id).and_then(|n| n.subs.0.get(nth).copied()) {
                 nth += 1;
-                let Some(n) = r.try_node(s).filter(|n| n.state == State::Clean && !n.steady) else {
+                let Some(n) = r
+                    .try_node(s)
+                    .filter(|n| n.state == State::Clean && !n.has(Flag::Steady))
+                else {
                     continue;
                 };
                 // Every ease follows the clock itself.
                 let is = matches!(n.what, What::Effect | What::Branch) || n.what == What::Ease && id != of;
-                let ends = n.subs.is_empty() || core::mem::replace(&mut n.marked, true);
+                let ends = n.subs.is_empty() || n.set(Flag::Marked, true);
                 if is && !found.contains(&s) {
                     found.push(s)
                 }
@@ -921,7 +953,7 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
         }
         for id in all.drain(..) {
             if let Some(n) = r.try_node(id) {
-                n.marked = false
+                n.set(Flag::Marked, false);
             }
         }
         r.follow = all;
@@ -959,8 +991,10 @@ pub(crate) fn tell_all() -> bool {
         }
         for id in all.drain(..) {
             // Whether it may can be what takes it away.
-            if rt(|r| r.try_node(id).is_some_and(|n| n.state != State::Clean && !n.running))
-                && may_run(id)
+            if rt(|r| {
+                r.try_node(id)
+                    .is_some_and(|n| n.state != State::Clean && !n.has(Flag::Running))
+            }) && may_run(id)
                 && rt(|r| r.try_node(id).is_some())
             {
                 let was = arm(id);
@@ -1174,11 +1208,11 @@ impl Scope {
     pub(crate) fn shows<T>(self, item: Signal<T>) {
         rt(|r| {
             r.node(self.0).value = Some(Value::Shared(Rc::new(item.id)));
-            r.node(item.id).shown = true
+            r.node(item.id).set(Flag::Shown, true);
         })
     }
     pub(crate) fn touched(self) -> bool {
-        rt(|r| r.try_node(self.0).is_some_and(|n| n.touched))
+        rt(|r| r.try_node(self.0).is_some_and(|n| n.has(Flag::Touched)))
     }
     pub(crate) fn is_live(self) -> bool {
         rt(|r| r.try_node(self.0).is_some())
@@ -1217,7 +1251,7 @@ impl<T> Kept<T> {
         let v: Shared = Rc::new(v);
         let nth = rt(|r| {
             r.nth = r.nth.wrapping_add(1);
-            r.node(home.0).keeps = true;
+            r.node(home.0).set(Flag::Keeps, true);
             r.kept.insert((home.0, r.nth), v);
             r.nth
         });
@@ -1452,12 +1486,12 @@ impl<T: 'static> Signal<T> {
     }
     /// Signs up for what it read only once it's done. For what never writes to what it reads.
     pub(crate) fn steady(self) -> Self {
-        rt(|r| r.node(self.id).steady = true);
+        rt(|r| r.node(self.id).set(Flag::Steady, true));
         self
     }
     /// Solved again whenever how large text or a pixel is changes.
     pub(crate) fn rescaled(self) -> Self {
-        rt(|r| r.node(self.id).scaled = true);
+        rt(|r| r.node(self.id).set(Flag::Scaled, true));
         self
     }
 

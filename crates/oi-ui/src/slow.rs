@@ -21,7 +21,7 @@
 //! The `fallback` shows in the meantime, as what was there may be wrong by now. With `keepOld` that stays instead, once there is any.
 //! Until then the container is as large as it last was, or as its `fallback`.
 use crate::{
-    element::{Child, Content, El, Val},
+    element::{Child, Content, Cover, El, Val},
     layout::{
         Axis::{self, *},
         Slot,
@@ -544,10 +544,15 @@ pub(crate) enum Why {
     Slow = 4,
 }
 impl El {
+    fn why(&self) -> u8 {
+        self.cover.as_ref().map_or(0, |c| c.why.get())
+    }
     pub(crate) fn waits_for(self: &Rc<Self>, why: Why, on: bool) {
-        let Some(signal) = self.style.busy() else { return };
-        let (was, bit) = (self.why.get(), why as u8);
-        self.why.set(if on { was | bit } else { was & !bit });
+        let (Some(signal), Some(cover)) = (self.style.busy(), &self.cover) else {
+            return;
+        };
+        let (was, bit) = (cover.why.get(), why as u8);
+        cover.why.set(if on { was | bit } else { was & !bit });
         if was == 0 && on {
             BUSY.with(|b| {
                 b.borrow_mut().push(Busy {
@@ -559,9 +564,11 @@ impl El {
     }
     /// An `if` or `match` right inside starts or stops showing what's out of date. There may be several.
     pub(crate) fn holds(self: &Rc<Self>, on: bool) {
-        self.held
-            .set(if on { self.held.get() + 1 } else { self.held.get() - 1 });
-        self.waits_for(Why::Old, self.held.get() > 0);
+        let Some(Cover { held, .. }) = self.cover.as_deref() else {
+            return;
+        };
+        held.set(if on { held.get() + 1 } else { held.get() - 1 });
+        self.waits_for(Why::Old, held.get() > 0);
     }
 }
 /// Tells `busy`, now that it's safe to write.
@@ -574,7 +581,7 @@ pub(crate) fn tell() {
         }
         let of = b.of.upgrade().filter(|e| e.scope.is_live());
         // What's gone or put away isn't busy. The latter may be again.
-        let why = of.as_ref().filter(|e| e.is_kept_up()).map_or(0, |e| e.why.get());
+        let why = of.as_ref().filter(|e| e.is_kept_up()).map_or(0, |e| e.why());
         // There's another frame soon, as it isn't done.
         let early = why == Why::Slow as u8
             && of
@@ -584,7 +591,7 @@ pub(crate) fn tell() {
         if !early {
             b.signal.sync(why != 0)
         }
-        of.is_some_and(|e| e.why.get() != 0)
+        of.is_some_and(|e| e.why() != 0)
     });
     BUSY.with(|b| b.borrow_mut().extend(list));
 }
