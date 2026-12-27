@@ -268,7 +268,7 @@ struct Cut {
     /** Leant over by this much for want of an axis. */
     lean: f32,
     /** Glyph and width of each ASCII character. */
-    ascii: Box<[Option<(u16, u16)>; 128]>,
+    ascii: Box<[Option<(u16, u16)>]>,
 }
 #[derive(Default)]
 struct Context {
@@ -398,7 +398,8 @@ impl Cut {
             swaps,
             hard,
             lean: libm::tanf(lean.to_radians()),
-            ascii: Box::new([None; 128]),
+            // An array would be on the stack first.
+            ascii: alloc::vec![None; 128].into(),
         }))
     }
     fn glyph(&mut self, c: char) -> Option<(u16, u16)> {
