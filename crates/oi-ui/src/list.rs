@@ -22,7 +22,7 @@ impl<T> PartialEq for List<T> {
 
 impl<T: 'static> List<T> {
     fn of(items: Vec<Signal<T>>) -> Self {
-        let scope = Scope::apart();
+        let scope = Scope::new();
         List {
             items: scope.run(|| Signal::new(items)),
             scope,

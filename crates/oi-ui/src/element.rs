@@ -922,7 +922,7 @@ pub trait NoWindow: Sized {
 }
 impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) {
-    inside(|| c.build())
+    Scope::new().run(|| c.build())
 }
 
 /// Part of a text, and how it differs from the rest.
@@ -1004,22 +1004,23 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     let kept: RefCell<Vec<Arm>> = RefCell::default();
     // One that isn't ready to take over yet.
     let next: RefCell<Option<Arm>> = RefCell::default();
-    // Whether it's this that has its container show what's out of date.
-    let held = Rc::new(Cell::new(false));
-    let hold = {
-        let (held, of) = (held.clone(), at.parent.clone());
-        move |on: bool| {
-            if held.replace(on) != on
-                && let Some(p) = of.upgrade()
+    /// Has its container show what's out of date, for as long as it's there itself.
+    struct Hold(Cell<bool>, Weak<El>);
+    impl Hold {
+        fn set(&self, on: bool) {
+            if self.0.replace(on) != on
+                && let Some(p) = self.1.upgrade()
             {
                 p.holds(on)
             }
         }
-    };
-    {
-        let hold = hold.clone();
-        on_cleanup(move || hold(false))
     }
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.set(false)
+        }
+    }
+    let hold = Hold(Cell::new(false), at.parent.clone());
     push(Child::Slot(
         Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
             let k = key();
@@ -1033,7 +1034,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 if a.key == k {
                     return Some(a);
                 }
-                hold(false);
+                hold.set(false);
                 if keeps() {
                     put(&a.kids, true);
                     kept.borrow_mut().push(a)
@@ -1072,11 +1073,11 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 let mut failed = Vec::new();
                 crate::slow::failures(kids.iter(), &mut failed);
                 if failed.is_empty() && El::any_waits(&kids) {
-                    hold(true);
+                    hold.set(true);
                     *next.borrow_mut() = Some(Arm { key: k, scope, kids });
                     return None;
                 }
-                hold(false)
+                hold.set(false)
             }
             if let Some((of, old)) = shown.take() {
                 if let Some(was) = was

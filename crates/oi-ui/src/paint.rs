@@ -1267,7 +1267,6 @@ pub(crate) struct Rested {
     row: usize,
     looks: Rc<Likeness>,
     corner: (f64, f64),
-    size: (f32, f32),
     clip: Clip,
     ride: Option<Rc<Ride>>,
 }
@@ -1306,8 +1305,8 @@ impl Hits<'_> {
                 Press::Set(s) => s.at(there),
                 Press::Resting(r) => {
                     let (x, y) = (there.0 - r.corner.0 as f32, there.1 - r.corner.1 as f32);
-                    let own = Rect::new(0.0, 0.0, r.size.0, r.size.1);
-                    let on = own.contains(x, y) && r.clip.rect.contains(there.0, there.1);
+                    let on =
+                        r.looks.pressed.is_some_and(|p| p.contains(x, y)) && r.clip.rect.contains(there.0, there.1);
                     on.then(|| untrack(|| r.list.in_resting(r.row, &r.looks, (x, y))))
                         .flatten()
                 }
@@ -2394,18 +2393,12 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
                 };
                 let (x, y) = (w.x + x - dx, w.y + y - dy);
                 picture.draw((x, y), &mut w);
-                if !w.inert {
-                    let along = (s.list.above(i + 1) - s.list.above(i)) as f32;
+                if !w.inert && picture.pressed.is_some() {
                     w.out.hits.push(Press::Resting(Box::new(Rested {
                         list: s.list.clone(),
                         row: i,
                         looks: picture,
                         corner: (x, y),
-                        size: if el.along() == X {
-                            (along, rect.h)
-                        } else {
-                            (rect.w, along)
-                        },
                         clip,
                         ride: ride.as_ref().or(w.ride).cloned(),
                     })))
@@ -2640,13 +2633,19 @@ impl core::ops::Deref for Held {
 pub(crate) struct Likeness {
     /** Each thing in the row, and where that is from the row's own corner. */
     things: Vec<((f64, f64), Parts, Rc<Faces>)>,
+    /** Around all that can be pressed. */
+    pressed: Option<Rect>,
 }
 impl Likeness {
     /// Of some elements that are next to each other, if there's nothing more to them than how they look.
-    pub fn of(els: &[Rc<El>], at: impl Fn(&Rc<El>) -> (f64, f64)) -> Option<Self> {
-        let one = |el: &Rc<El>| {
+    pub fn of(els: &[Rc<El>], at: &[(f64, f64)]) -> Option<Self> {
+        let one = |(el, at): (&Rc<El>, &(f64, f64))| {
             // Only a container has these at hand, and a row can also be a text.
             let parts = el.compute_parts()?;
+            // A list looks further for what sticks out of its rows, but only at those that are there.
+            if el.is_stray() {
+                return None;
+            }
             // Those can have a field of the system's own over them.
             if parts
                 .all
@@ -2656,11 +2655,15 @@ impl Likeness {
                 return None;
             }
             let faces = Rc::new(parts.faces());
-            Some((at(el), parts.alone(), faces))
+            Some((*at, parts.alone(), faces))
         };
-        Some(Likeness {
-            things: els.iter().map(one).collect::<Option<_>>()?,
-        })
+        let things = els.iter().zip(at).map(one).collect::<Option<Vec<_>>>()?;
+        let pressed = things.iter().flat_map(|(at, parts, _)| {
+            let here = parts.all.iter().filter(|p| p.pressed);
+            here.map(|p| p.rect(*at).intersect(parts.clip(p, Clip::NONE, *at).rect))
+        });
+        let pressed = pressed.reduce(Rect::union);
+        Some(Likeness { things, pressed })
     }
     pub fn texts(&self) -> Vec<Rc<Shaped>> {
         let items = self.things.iter().flat_map(|t| &t.2.0).flat_map(|l| l.items.iter());

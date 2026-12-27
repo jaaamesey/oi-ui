@@ -710,7 +710,7 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let (mut key, mut sizes, mut single) = (quote!(__i), TokenStream::new(), None);
     let (mut eager, mut forget, mut atomic) = (quote!(false), quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
-    let (mut said, mut forgets) = (Vec::<String>::new(), None);
+    let (mut said, mut forgets, mut rests) = (Vec::<String>::new(), None, None);
     while !t.at_brace() {
         let name = t.ident().map_err(|_| fail(t.span(), "expected `{`"))?;
         let word = name.to_string();
@@ -741,6 +741,9 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         said.push(word.clone());
         if word == "forget" {
             forgets = Some(name.span())
+        }
+        if word == "atomic" {
+            rests = Some(name.span())
         }
         if word == "atomic" && scope.in_atomic() {
             return Err(fail(
@@ -784,6 +787,12 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         return Err(fail(
             at,
             "an `eager` loop keeps every row, so there's nothing to forget",
+        ));
+    }
+    if let (Some(at), "true", "true") = (rests, &*eager.to_string(), &*atomic.to_string()) {
+        return Err(fail(
+            at,
+            "an `eager` loop has all there is to every row at hand, so none can be `atomic`",
         ));
     }
     let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| { #apart #key })#sizes);

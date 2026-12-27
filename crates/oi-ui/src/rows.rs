@@ -7,7 +7,7 @@
 //! written to anything in it.
 //!
 //! What makes no sense doesn't compile: a size for each row when a row is two things, a size both ways, forgetting
-//! rows that are all kept, or asking for the end of something that doesn't scroll.
+//! rows that are all kept, having those be `atomic`, or asking for the end of something that doesn't scroll.
 //! ```compile_fail
 //! oi_ui::ui! { A() = <v>for i in 0..9 h=8 { <v /> <v /> }</> }
 //! ```
@@ -18,11 +18,17 @@
 //! oi_ui::ui! { A() = <v>for i in 0..9 eager forget { <v /> }</> }
 //! ```
 //! ```compile_fail
+//! oi_ui::ui! { A() = <v>for i in 0..9 eager atomic { <v /> }</> }
+//! ```
+//! ```compile_fail
+//! oi_ui::ui! { A() = <v>for i in 0..9 atomic { for j in 0..9 atomic { <v /> } }</> }
+//! ```
+//! ```compile_fail
 //! oi_ui::ui! { A() = <v onNearEnd={|| ()} /> }
 //! ```
 //! ```
 //! use oi_ui::prelude::*;
-//! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget { <v label="{i}" /> }</> }
+//! ui! { A() = <v scroll onNearEnd={|| ()}>for i in 0..9 key=i h=8 forget atomic { <v label="{i}" /> }</> }
 //! ```
 use crate::window::Live;
 use crate::{
@@ -127,29 +133,27 @@ pub fn source<S: Each, K: Clone + 'static>(
 where
     S::Item: Clone + PartialEq,
 {
-    let items = apart(|| {
-        Signal::memo("each", move |old: Option<&Items<S::Item, K>>| {
-            let rows = list().rows();
-            let (head, tail) = old.map_or((0, 0), |o| shared(&o.rows, &rows, same));
-            if old.is_some_and(|o| head == o.rows.len() && head == rows.len()) {
-                return None;
+    let items = Signal::memo("each", move |old: Option<&Items<S::Item, K>>| {
+        let rows = list().rows();
+        let (head, tail) = old.map_or((0, 0), |o| shared(&o.rows, &rows, same));
+        if old.is_some_and(|o| head == o.rows.len() && head == rows.len()) {
+            return None;
+        }
+        let of = |(i, r): (usize, &Row<S::Item>)| match r {
+            Row::Item(s) => key(&s.peek(), Nth::Item(s.id)),
+            Row::Value(v) => key(v, Nth::At(i)),
+        };
+        let keys = match old {
+            Some(o) if matches!(rows.first(), Some(Row::Item(_))) => {
+                let mut keys = Vec::with_capacity(rows.len());
+                keys.extend_from_slice(&o.keys[..head]);
+                keys.extend(rows.iter().enumerate().take(rows.len() - tail).skip(head).map(of));
+                keys.extend_from_slice(&o.keys[o.keys.len() - tail..]);
+                keys
             }
-            let of = |(i, r): (usize, &Row<S::Item>)| match r {
-                Row::Item(s) => key(&s.peek(), Nth::Item(s.id)),
-                Row::Value(v) => key(v, Nth::At(i)),
-            };
-            let keys = match old {
-                Some(o) if matches!(rows.first(), Some(Row::Item(_))) => {
-                    let mut keys = Vec::with_capacity(rows.len());
-                    keys.extend_from_slice(&o.keys[..head]);
-                    keys.extend(rows.iter().enumerate().take(rows.len() - tail).skip(head).map(of));
-                    keys.extend_from_slice(&o.keys[o.keys.len() - tail..]);
-                    keys
-                }
-                _ => rows.iter().enumerate().map(of).collect(),
-            };
-            Some(Items { rows, keys })
-        })
+            _ => rows.iter().enumerate().map(of).collect(),
+        };
+        Some(Items { rows, keys })
     });
     Source { items, set: None }
 }
@@ -166,26 +170,24 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     fn set(self, axis: Axis, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
         let (items, of) = (self.items, Rc::new(of) as Of<T>);
         let size = of.clone();
-        let known = apart(|| {
-            Signal::named("set", move || {
-                let (items, mut end) = (items.it(), 0.0);
-                let ask = |r: &Row<T>| {
-                    units(match r {
-                        Row::Item(s) => size(&s.it()),
-                        Row::Value(v) => size(v),
-                    }) as f64
-                };
-                if !each {
-                    return Known::Same(items.rows.first().map_or(0.0, ask));
-                }
-                let ends = items.rows.iter().map(|r| {
-                    end += ask(r);
-                    end
-                });
-                Known::Each(core::iter::once(0.0).chain(ends).collect())
-            })
-            .rescaled()
-        });
+        let known = Signal::named("set", move || {
+            let (items, mut end) = (items.it(), 0.0);
+            let ask = |r: &Row<T>| {
+                units(match r {
+                    Row::Item(s) => size(&s.it()),
+                    Row::Value(v) => size(v),
+                }) as f64
+            };
+            if !each {
+                return Known::Same(items.rows.first().map_or(0.0, ask));
+            }
+            let ends = items.rows.iter().map(|r| {
+                end += ask(r);
+                end
+            });
+            Known::Each(core::iter::once(0.0).chain(ends).collect())
+        })
+        .rescaled();
         Source {
             items,
             set: Some(Set {
@@ -196,8 +198,8 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         }
     }
 
-    /// The loop itself. `eager` builds every row, `forget` lets rows go whatever was written in them, and those made while it's `atomic` keep
-    /// their values without a graph of their own. A key put in `reveal` is scrolled to, and taken out again.
+    /// The loop itself. `eager` builds every row, `forget` lets rows go whatever was written in them, and those made while it's `atomic`
+    /// are only how they look while nothing goes on in them. A key put in `reveal` is scrolled to, and taken out again.
     pub fn each(
         self,
         eager: impl Fn() -> bool + 'static,
@@ -206,25 +208,13 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         reveal: Option<Signal<Option<K>>>,
         build: impl Fn(Signal<T>) + 'static,
     ) {
-        let home = Scope::current().unwrap();
-        // It goes by all of its rows, so in an atomic one it doesn't belong to that.
-        apart(|| self.loop_in(home, Box::new(eager), Box::new(forget), Box::new(atomic), reveal, build))
-    }
-    fn loop_in(
-        self,
-        home: Scope,
-        eager: Box<dyn Fn() -> bool>,
-        forget: Box<dyn Fn() -> bool>,
-        atomic: Box<dyn Fn() -> bool>,
-        reveal: Option<Signal<Option<K>>>,
-        build: impl Fn(Signal<T>) + 'static,
-    ) {
-        let place = place();
+        let (home, place) = (Scope::current().unwrap(), place());
         let parent = place
             .parent
             .upgrade()
             .expect("oi-ui: a `for` needs an element around it");
         let axis = parent.along();
+        let (eager, forget, atomic) = (Box::new(eager), Box::new(forget), Box::new(atomic));
         let set = self.set.filter(|s| s.axis == axis);
         if self.set.is_some() && set.is_none() {
             warn(alloc::format!(
@@ -287,6 +277,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 moved: true,
                 forget,
                 atomic,
+                enlisted: false,
                 known: None,
                 solved: false,
                 middle: 0..0,
@@ -297,6 +288,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 taken: 0.0,
                 top: 0.0,
                 view: 0.0,
+                cut: false,
                 ahead: true,
             })
         });
@@ -316,7 +308,6 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         }
         let me: Rc<dyn Rests> = own.clone();
         let _ = list.rests.set(Rc::downgrade(&me));
-        clocks().atomic.borrow_mut().push(Rc::downgrade(&me));
         let all = list.clone();
         let built = Signal::memo("rows", move |was| {
             all.rested.it();
@@ -829,10 +820,20 @@ impl Rows {
             top + self.before(i) - self.before(from)
         })
     }
-    /// Where the first row about is while none are built, as after a long way in one go. What the scroller holds on to is the row, so being
-    /// a little off moves nothing once it's there.
+    /// Where the first row is while none are built, as after a long way in one go or when all of them rest: where the room for them starts. What
+    /// the scroller holds on to is the row, so being a little off moves nothing once it's there.
     fn guessed(&self, built: &Built, of: &Rc<El>) -> Option<(usize, f64)> {
-        (built.rows.is_empty() && built.n > 0).then_some((0, self.origin(of)?))
+        if !built.rows.is_empty() || built.n == 0 {
+            return None;
+        }
+        let home = self.home.upgrade()?;
+        let (all, placed) = (home.children(), home.positions());
+        let mut room = all.skips().iter().zip(&placed.skips);
+        match room.find(|r| core::ptr::eq(&*r.0.list, self)) {
+            Some((s, at)) => Some((s.rows.start, scroll::place_in(&home, of, self.axis)? + at)),
+            _ if home.is_only(self) => Some((0, self.origin(of)?)),
+            _ => None,
+        }
     }
     fn start(&self, kids: &[Child], of: &Rc<El>) -> Option<f64> {
         let (mut els, mut skips) = (Vec::new(), Vec::new());
@@ -953,6 +954,8 @@ impl Resting {
 pub(crate) trait Rests {
     /// Has the rows rest that nothing goes on in. Whether there were any.
     fn rest(&self) -> bool;
+    /// Builds a row that rests next to one that's in use, as that's likely to be next. Whether there was one.
+    fn ready(&self) -> bool;
     /// Builds a row that rests, if it's still the one that looks like this, or all that do. Whether there was one.
     fn rouse(&self, row: Option<(usize, &Rc<Likeness>)>) -> bool;
 }
@@ -966,6 +969,8 @@ struct Kept {
     coming: bool,
     /** Whether that has begun. */
     begun: bool,
+    /** Whether it's new, and not one that rested until something went on in it. */
+    fresh: bool,
 }
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
@@ -1066,6 +1071,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             owned,
             coming: false,
             begun: false,
+            fresh: false,
         }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
@@ -1145,6 +1151,8 @@ struct Own {
     forget: Box<dyn Fn() -> bool>,
     /** Whether rows that are made now are. */
     atomic: Box<dyn Fn() -> bool>,
+    /** Whether the stage knows that some of its rows could rest. */
+    enlisted: bool,
     /** As it was last time. */
     known: Option<Rc<Known>>,
     /// Whether there have been rows before. Those in the middle weren't there until now, but for some that stayed.
@@ -1161,6 +1169,8 @@ struct Own {
     top: f64,
     /// How much of it the view took in.
     view: f64,
+    /** Whether it's to be full, as the list got shorter or the view taller there. */
+    cut: bool,
     ahead: bool,
 }
 
@@ -1189,17 +1199,26 @@ impl Own {
     }
     fn begin(&mut self, i: usize) {
         if !self.kept.contains_key(&i) {
+            self.wake(i);
             // Only looked for among a screenful or so, or it would be most of the work.
             if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) {
                 warn("two rows of a `for` share a key, so either may end up with the other's state".into())
             }
             let atomic = untrack(|| (self.atomic)());
-            let scope = self.home.run(|| Scope::row(atomic));
-            if let Some(b) = self.before.remove(&i) {
+            let scope = self.home.run(Scope::row);
+            if atomic {
+                scope.is_atomic();
+                if !core::mem::replace(&mut self.enlisted, true) {
+                    clocks().atomic.borrow_mut().extend(self.list.rests.get().cloned())
+                }
+            }
+            let before = self.before.remove(&i);
+            let fresh = before.is_none();
+            if let Some(b) = before {
                 scope.was(b)
             }
             let mut row = self.items.make(i, scope, self.place.clone());
-            row.coming = true;
+            (row.coming, row.fresh) = (true, fresh && atomic);
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -1233,14 +1252,10 @@ impl Own {
         }
     }
     /// Has a row be nothing but how it looks, if that's all there is to it.
-    fn lay_down(&mut self, i: usize, home: &Rc<El>, held: &mut Option<Vec<Rc<El>>>) -> bool {
+    fn lay_down(&mut self, i: usize, home: &Rc<El>) -> bool {
         let row = &self.kept[&i];
-        let waits = |a: &Alarm| a.scope.is_live() && a.scope.is_in_row(row.scope);
-        if row.coming
-            || !self.is_let_go(i, home, held)
-            || row.scope.sources(clocks().now, Vec::new()).is_none()
-            || clocks().alarms.borrow().iter().any(waits)
-        {
+        let waits = |a: &Alarm| a.scope.is_live() && a.scope.is_in(row.scope);
+        if row.coming || row.scope.sources(clocks().now, &[]).is_none() || clocks().alarms.borrow().iter().any(waits) {
             return false;
         }
         let (mut els, mut skips) = (Vec::new(), Vec::new());
@@ -1251,33 +1266,27 @@ impl Own {
         // Some of how it looks is only read when it's drawn, so what it goes by is all that's read for that.
         let (a, of, all) = (self.list.axis, home.clone(), els.clone());
         let (picture, read) = reads_of(move || {
-            if els.iter().any(|e| !e.in_flow() || !e.is_its_own_size(a)) {
+            let spread = els.len() > 1 && of.style.justify().is_some_and(|j| j.get() == Align::Between);
+            if spread || of.wraps() || els.iter().any(|e| !e.in_flow() || !e.is_its_own_size(a)) {
                 return None;
             }
-            let placed = untrack(|| of.positions());
-            let at = |e: &Rc<El>| placed.at.get(e.index.get()).copied();
-            let first = at(&els[0])?;
-            let from = |e: &Rc<El>| {
-                let p = at(e).unwrap_or(first);
-                if a == Axis::X {
-                    (p.0 - first.0, p.1)
-                } else {
-                    (p.0, p.1 - first.1)
-                }
-            };
-            Likeness::of(&els, from)
+            // From how large they are, as going by where they are would be going by the rows before them.
+            let (mut next, gap) = (0.0, of.gap() as f64);
+            let at = els.iter().map(|e| {
+                let (along, across) = (next, of.across(e));
+                next += taken(core::slice::from_ref(e), &[], gap, a);
+                if a == Axis::X { (along, across) } else { (across, along) }
+            });
+            let at: Vec<_> = at.collect();
+            Likeness::of(&els, &at)
         });
-        let sources = row.scope.sources(clocks().now, read);
+        let sources = row.scope.sources(clocks().now, &read);
         let (Some(picture), Some(mut sources)) = (picture, sources) else {
             return false;
         };
         // Where it is among the others doesn't change how it looks, as long as it's as large as it wants to be. If anything else goes by
         // which rows there are, it can't be one of the things that say whether this one has to be.
-        let own = |id: &Id| {
-            ["children", "main", "positions"]
-                .iter()
-                .any(|n| home.property_id(n) == Some(*id))
-        };
+        let own = |id: &Id| ["children", "main"].iter().any(|n| home.property_id(n) == Some(*id));
         sources.retain(|id| !own(id));
         if go_by(&sources, home) {
             return false;
@@ -1287,7 +1296,7 @@ impl Own {
             ids.push(e.id);
             todo.extend(e.children().0.iter().cloned())
         }
-        let scope = self.home.run(Scope::apart);
+        let scope = self.home.run(Scope::new);
         let changes = scope.run(|| changes_of(sources));
         let since = changes.get();
         self.drop(i);
@@ -1477,18 +1486,30 @@ impl Own {
         self.down = Some((across, known, down));
     }
     fn can_go(&self, i: usize, home: &Rc<El>, held: &mut Option<Vec<Rc<El>>>) -> bool {
-        ((self.forget)() || !self.kept[&i].scope.touched()) && self.is_let_go(i, home, held)
+        ((self.forget)() || !self.kept[&i].scope.touched())
+            && !self.is_in_use(i, held.get_or_insert_with(|| holding(home)))
     }
-    /// Whether nothing has the focus or the pointer in there.
-    fn is_let_go(&self, i: usize, home: &Rc<El>, held: &mut Option<Vec<Rc<El>>>) -> bool {
-        let row = &self.kept[&i];
-        !held.get_or_insert_with(|| holding(home)).iter().any(|e| {
-            row.kids.iter().any(|c| {
+    /// Whether one of these is in there: what has the focus or the pointer.
+    fn is_in_use(&self, i: usize, held: &[Rc<El>]) -> bool {
+        held.iter().any(|e| {
+            self.kept[&i].kids.iter().any(|c| {
                 let mut els = Vec::new();
                 c.flatten(&mut els, &mut Vec::new());
                 els.iter().any(|x| Rc::ptr_eq(x, e))
             })
         })
+    }
+    fn in_use(&self, home: &Rc<El>) -> Vec<usize> {
+        let held = holding(home);
+        let all = self.kept.keys().copied();
+        all.filter(|i| !held.is_empty() && self.is_in_use(*i, &held)).collect()
+    }
+    /// Has rows that rest be there again.
+    fn rise(&mut self, rows: &[usize]) {
+        for i in rows {
+            self.wake(*i);
+            self.build(*i)
+        }
     }
     /// What a row that's built takes up, with the gap that follows.
     fn size(&self, i: usize, gap: f64) -> f64 {
@@ -1514,6 +1535,22 @@ impl Own {
         let was = self.list.now.replace(Some((edge, row)));
         let size = self.build_slowly(i, whole).then(|| self.size(i, gap));
         *self.list.now.borrow_mut() = was;
+        // A new one rests as soon as it's known what it looks like, so that there's never more than one of those at a time. Side by side, how
+        // wide each is hangs on all of them, so those have to wait.
+        if size.is_some()
+            && self.list.axis == Axis::Y
+            && !clocks().read.get()
+            && core::mem::take(&mut self.kept.get_mut(&i).unwrap().fresh)
+            && !self.list.also.peek().contains(&i)
+            && let Some(home) = self.list.home.upgrade()
+            && !self.in_use(&home).iter().any(|u| u.abs_diff(i) <= 1)
+        {
+            untrack(|| self.lay_down(i, &home));
+            // The list goes by it from here on, as by any that rests.
+            if let Some(r) = self.resting.get(&i) {
+                r.changes.get();
+            }
+        }
         size
     }
 
@@ -1768,7 +1805,8 @@ impl Own {
             }
             for i in self.resting.keys().copied().collect::<Vec<_>>() {
                 if far(&self.list, i, top) {
-                    self.wake(i)
+                    self.wake(i);
+                    self.before.remove(&i);
                 }
             }
             let (rows, (at, past)) = if let Some((at, past)) = pin {
@@ -1777,7 +1815,8 @@ impl Own {
                 }
                 let moved = self.spot != (at, past);
                 // Otherwise it's where it was scrolled to, and whatever else is in the view is something below the list.
-                let cut = n < had || view > self.view;
+                let cut = n < had || view > self.view || self.cut && !moved;
+                self.cut = cut;
                 let slowly = was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred();
                 self.spot = (at, past);
                 self.outwards((at, past), view, more, gap, cut, slowly)
@@ -1858,16 +1897,35 @@ impl Rests for RefCell<Own> {
         };
         let is = |i: &usize, r: &Resting| row.is_none_or(|(at, l)| at == *i && Rc::ptr_eq(l, &r.picture));
         let rows: Vec<_> = own.resting.iter().filter(|(i, r)| is(i, r)).map(|r| *r.0).collect();
-        for i in &rows {
-            own.wake(*i);
-            own.build(*i)
-        }
+        own.rise(&rows);
         let rested = own.list.rested;
         drop(own);
         if !rows.is_empty() {
             quietly(|| rested.sync(*rested.peek() + 1))
         }
         !rows.is_empty()
+    }
+    fn ready(&self) -> bool {
+        let Ok(mut own) = self.try_borrow_mut() else {
+            return false;
+        };
+        let Some(home) = own
+            .list
+            .home
+            .upgrade()
+            .filter(|_| !own.resting.is_empty() && own.list.scope.is_live())
+        else {
+            return false;
+        };
+        let near = own.in_use(&home).into_iter().flat_map(|i| [i + 1, i.wrapping_sub(1)]);
+        let Some(i) = near.into_iter().find(|i| own.resting.contains_key(i)) else {
+            return false;
+        };
+        own.rise(&[i]);
+        let rested = own.list.rested;
+        drop(own);
+        quietly(|| rested.sync(*rested.peek() + 1));
+        true
     }
     fn rest(&self) -> bool {
         let Ok(list) = self.try_borrow().map(|o| o.list.clone()) else {
@@ -1883,9 +1941,10 @@ impl Rests for RefCell<Own> {
         };
         home.positions();
         let mut own = self.borrow_mut();
-        let (mut held, mut any) = (None, false);
+        let used = own.in_use(&home);
+        let mut any = false;
         for i in own.kept.keys().copied().collect::<Vec<_>>() {
-            any |= own.lay_down(i, &home, &mut held)
+            any |= !used.iter().any(|u| u.abs_diff(i) <= 1) && own.lay_down(i, &home)
         }
         if any {
             let rested = own.list.rested;
@@ -1902,6 +1961,11 @@ pub(crate) fn rouse(clocks: &Clocks) -> bool {
 }
 /// How long nothing has to happen for that, in milliseconds.
 pub(crate) const QUIET: f64 = 300.0;
+/// Gets a row ready that's likely to be next. Whether there was one.
+pub(crate) fn ready(clocks: &Clocks) -> bool {
+    let all: Vec<_> = clocks.atomic.borrow().iter().filter_map(Weak::upgrade).collect();
+    untrack(|| all.iter().any(|l| l.ready()))
+}
 /// Has all rows rest that can, now that a frame shows what they look like.
 pub(crate) fn rest(clocks: &Clocks) {
     let all = core::mem::take(&mut *clocks.atomic.borrow_mut());

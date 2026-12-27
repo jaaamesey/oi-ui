@@ -418,6 +418,10 @@ impl Stage {
         if self.clocks.atomic.borrow().is_empty() {
             return;
         }
+        // One at a time, each in a frame that has nothing else to do.
+        if !read && !self.is_dirty() && crate::rows::ready(&self.clocks) {
+            return;
+        }
         match self.rests.get() {
             Some((at, then)) if then == writes && !read && !self.is_dirty() => {
                 if now >= at {
@@ -851,6 +855,10 @@ impl Stage {
         }
         self.leave_as_it_looks();
         for e in self.scrollers() {
+            // The row it was in can rest since, or go as what's around it catches up.
+            if !e.scope.is_live() {
+                continue;
+            }
             scroll::catch_up(&e);
             self.tend(&e)
         }

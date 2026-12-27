@@ -857,6 +857,23 @@ impl El {
             .map_or(f32::INFINITY, |p| if a == X { p.offer_w() } else { p.offer_h() });
         self.limit(a, offer)
     }
+    /// How far it's from where its parent's line of them starts, with so much room to spare.
+    fn aside(&self, parent: &El, room: impl FnOnce() -> f32) -> f32 {
+        match self.cross_align(parent) {
+            Align::Center => room() / 2.0,
+            Align::End => room(),
+            _ => 0.0,
+        }
+    }
+    /// Where something that's in here without being wrapped is across it, which is the same wherever it's along it.
+    pub(crate) fn across(self: &Rc<Self>, k: &Rc<El>) -> f64 {
+        let [left, top, ..] = self.pad();
+        (if self.along() == X {
+            top + k.aside(self, || self.inner_h() - k.h())
+        } else {
+            left + k.aside(self, || self.inner_w() - k.w())
+        }) as f64
+    }
     /// How this element sits across its parent.
     pub(crate) fn cross_align(&self, parent: &El) -> Align {
         let own = self.style.place().map(Val::get);
@@ -1535,16 +1552,10 @@ impl El {
                     out.skips.push(at);
                     at += s.size
                 }
-                let room = || if row { height - k.h() } else { self.inner_w() - k.w() };
-                let cross = match k.cross_align(self) {
-                    Align::Center => room() / 2.0,
-                    Align::End => room(),
-                    _ => 0.0,
-                };
                 out.at[k.index.get()] = if row {
-                    (at, (top + cross_at + cross) as f64)
+                    (at, (top + cross_at + k.aside(self, || height - k.h())) as f64)
                 } else {
-                    ((left + cross) as f64, at)
+                    (self.across(k), at)
                 };
                 at += size(k) as f64 + step;
                 out.end = out.end.max(at - step);

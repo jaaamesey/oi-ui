@@ -633,31 +633,42 @@ fn snaps(el: &Rc<El>) -> Option<(Axis, Align)> {
     let s = el.style.snap()?.get();
     Some((if el.scrolls(X) && !el.scrolls(Y) { X } else { Y }, s))
 }
-/// Where each child that's built would be at rest, and which that is.
+/// Where each child that's built would be at rest, or each row that's only how it looks, and which that is.
 fn rests(el: &Rc<El>, a: Axis, to: Align) -> Vec<(usize, f64)> {
     let (kids, placed, pad, end) = (el.children(), el.positions(), el.pad(), max(el, a));
-    let mut skips = kids.skips().iter().peekable();
-    let mut n = 0;
-    kids.0
-        .iter()
-        .enumerate()
-        .filter_map(|(i, k)| {
-            while skips.peek().is_some_and(|s| s.before <= i) {
-                n += skips.next().unwrap().rows.len()
-            }
-            if !k.in_flow() {
-                return None;
-            }
-            let (at, size, view) = (a.of(placed.at[i]), k.size(a) as f64, el.size(a) as f64);
-            let at = match to {
-                Align::Center => at + size / 2.0 - view / 2.0,
-                Align::End => at + size - view + pad[a as usize + 2] as f64,
-                _ => at - pad[a as usize] as f64,
-            };
-            n += 1;
-            Some((n - 1, at.clamp(0.0, end)))
-        })
-        .collect()
+    let (view, gap) = (el.size(a) as f64, el.gap() as f64);
+    let rest = |at: f64, size: f64| {
+        let at = match to {
+            Align::Center => at + size / 2.0 - view / 2.0,
+            Align::End => at + size - view + pad[a as usize + 2] as f64,
+            _ => at - pad[a as usize] as f64,
+        };
+        at.clamp(0.0, end)
+    };
+    let mut skips = kids.skips().iter().zip(&placed.skips).peekable();
+    let (mut n, mut all) = (0, Vec::new());
+    let mut skip = |before: usize, n: &mut usize, all: &mut Vec<_>| {
+        while let Some((s, at)) = skips.next_if(|s| s.0.before <= before) {
+            let above = |i| s.list.above(i) - s.list.above(s.rows.start);
+            let resting = s.list.resting(&s.rows).into_iter();
+            all.extend(resting.map(|(i, _)| {
+                (
+                    *n + i - s.rows.start,
+                    rest(at + above(i), above(i + 1) - above(i) - gap),
+                )
+            }));
+            *n += s.rows.len()
+        }
+    };
+    for (i, k) in kids.0.iter().enumerate() {
+        skip(i, &mut n, &mut all);
+        if k.in_flow() {
+            all.push((n, rest(a.of(placed.at[i]), k.size(a) as f64)));
+            n += 1
+        }
+    }
+    skip(usize::MAX, &mut n, &mut all);
+    all
 }
 fn rest_near(el: &Rc<El>, a: Axis, to: Align, at: f64) -> Option<(usize, f64)> {
     rests(el, a, to)

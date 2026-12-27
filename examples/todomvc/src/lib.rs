@@ -57,7 +57,7 @@ ui! {
 
         <v bg=surface r=xl shadow=2 clip>
             <NewTodo todos left />
-            for t in visible {
+            for t in visible atomic {
                 <divider />
                 <Row t onRemove={|| todos.remove(t)} />
             }
