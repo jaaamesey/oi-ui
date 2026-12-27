@@ -2808,6 +2808,7 @@ pub(crate) fn pressed_in(el: &Rc<El>, (x, y): (f32, f32)) -> Option<Rc<El>> {
     parts.all.iter().rev().find(on)?.el.upgrade()
 }
 
+type InRow = (Rc<Rows>, u32, (f64, f64));
 /// An element that's in a frame with all that's in it at once. As long as that's the same and in the same place, which it is wherever
 /// it's scrolled to, the next frame takes all of it over as it is.
 pub(crate) struct Set {
@@ -2824,7 +2825,7 @@ pub(crate) struct Set {
     /** How it looks in those. */
     faces: RefCell<Rc<Faces>>,
     /** The row it's of if that rests, by its list and number, and where in there it is. */
-    rests: Option<Box<(Rc<Rows>, u32, (f64, f64))>>,
+    rests: Option<Box<InRow>>,
 }
 impl Set {
     fn parts(&self) -> Held {
@@ -2837,13 +2838,7 @@ impl Set {
             (self.at.1 + p.at.1 + l.by.1) as f32,
         )
     }
-    fn put(
-        el: &impl Kept,
-        parts: Rc<Option<Parts>>,
-        size: (f32, f32),
-        rests: Option<(Rc<Rows>, u32, (f64, f64))>,
-        w: Walk,
-    ) {
+    fn put(el: &impl Kept, parts: Rc<Option<Parts>>, size: (f32, f32), rests: Option<InRow>, w: Walk) {
         // None of these make an entrance.
         if let Some(el) = el.el() {
             el.quiet.take();

@@ -1733,7 +1733,9 @@ impl Own {
         let had = was.map_or(0, |w| w.n);
         self.turn();
         // What all of them go by has changed, so they all have to be made again.
-        if !self.sources.iter().fold(true, |all, s| s.holds() && all) || self.resting.is_empty() {
+        // Each is asked, as that's also what has this go by it.
+        let changed = self.sources.iter().filter(|s| !s.holds()).count();
+        if changed > 0 || self.resting.is_empty() {
             for i in self.resting.keys().copied().collect::<Vec<_>>() {
                 self.wake(i)
             }
