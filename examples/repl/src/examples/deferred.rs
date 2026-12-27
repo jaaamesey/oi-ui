@@ -35,7 +35,7 @@ ui! {
             <v h=90 bg=surface r=lg shadow=1 clip>
                 <v scroll h=fill pad=4>
                     if deferred {
-                        <v deferred busy={slow} fallback={<text>"One moment"</>}>
+                        <v deferred keepOld busy={slow} fallback={<text>"One moment"</>}>
                             <Lines size />
                         </>
                     } else {

@@ -7,20 +7,19 @@
 //!
 //! What changes all the time mustn't keep it from ever being done, which four things see to:
 //!
-//! - It's measured for the room there was at the start, however that changes meanwhile. Once done it shows, a little out
-//!   of date if need be, and then goes again for what room there is now. So a window that's being resized, or a width
-//!   that's animated, never has it start over.
+//! - It's measured for the room there was at the start, however that changes meanwhile, and then goes again for what room there
+//!   is now. With `keepOld` it shows in between, so a window that's being resized, or a width that's animated, never has it
+//!   start over. Without, it only shows once it's as wide as there's room for.
 //! - The one that has waited longest goes first, and gets a slice of the frame whatever else that was spent on.
 //! - Anything else it reads can still undo what was done. Once it has waited for its `deadline`, and half of all that time or
 //!   more was spent in vain, the rest is done in one go. If less than half always is in vain it gets there by itself.
 //!   Either way it takes no more than twice the time it needs, or its `deadline`, before that.
 //! - More rows can come in than fit in a slice, which is all new work. So past the `deadline` its slices grow.
 //!
-//! What was there stays in the meantime. The `fallback` is for the first time, and for when an `if` or `match` right
-//! inside shows something else, which the old picture would be wrong about rather than late.
+//! The `fallback` shows in the meantime, as what was there may be wrong by now. With `keepOld` that stays instead, once there is any.
 //! Until then the container is as large as it last was, or as its `fallback`.
 use crate::{
-    element::{Child, Content, El},
+    element::{Child, Content, El, Val},
     layout::{
         Axis::{self, *},
         Slot,
@@ -41,7 +40,7 @@ const SLICE: f64 = 8.0;
 const ROWS: f64 = 4.0;
 /// Milliseconds after which something that keeps changing is done in one go, unless `deadline` says otherwise.
 const PATIENCE: f64 = 500.0;
-/// The same while the last picture shows. Being late with the next is better than holding up everything else for it: someone
+/// The same while the last picture shows, with `keepOld`. Being late with the next is better than holding up everything else for it: someone
 /// dragging a slider changes this in every frame, and stops soon enough.
 const LATE: f64 = 5000.0;
 /// How much longer its slices get for every millisecond past that, if it changed at all: more may come in than fits in one.
@@ -69,9 +68,6 @@ pub(crate) struct Slow {
     pub room: Signal<Option<(f32, f32)>>,
     /// Whether that's settled for this time.
     fixed: Cell<bool>,
-    /// Whether something else is inside now, so that the old picture is wrong. And whether that has to go.
-    pub swapped: Cell<bool>,
-    pub wrong: Signal<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
     done: Cell<u32>,
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
@@ -92,8 +88,6 @@ impl Slow {
             old: RefCell::default(),
             room: Signal::new(None),
             fixed: Cell::new(false),
-            swapped: Cell::new(false),
-            wrong: Signal::new(false),
             done: Cell::new(0),
             turn: Cell::new(0),
             since: Cell::new(0.0),
@@ -318,7 +312,11 @@ impl El {
             && self
                 .slow
                 .as_ref()
-                .is_some_and(|s| !*s.wrong.it() && s.old.borrow().is_some())
+                .is_some_and(|s| self.keeps_old() && s.old.borrow().is_some())
+    }
+    /// Whether it may show what's out of date, for which whoever wrote it has to ask.
+    pub(crate) fn keeps_old(&self) -> bool {
+        self.style.keep_old().is_some_and(Val::get)
     }
     /// Whether everything in here has its size, or gets that as usual. One that doesn't is seen to from the next frame on.
     pub(crate) fn is_ready(self: &Rc<Self>) -> bool {
@@ -417,17 +415,18 @@ pub(crate) fn run(root: &Rc<El>) {
             all(|a| a.until = u)
         }
         if done {
-            s.phase.sync(Phase::Done);
-            s.done.set(frame);
             s.turn.set(0);
             s.spent.set(0.0);
             s.vain.set(0.0);
             s.took.take();
-            s.swapped.set(false);
+            // For other room than there is by now, it'd show for no longer than it takes to begin again.
+            if !is_behind(&el, s) || untrack(|| el.keeps_old()) {
+                s.phase.sync(Phase::Done);
+                s.done.set(frame);
+            }
         } else if was == Phase::Done {
             s.phase.sync(Phase::Unknown)
         }
-        s.wrong.sync(s.swapped.get());
     }
 }
 fn stale(el: &El, slot: Slot) -> bool {

@@ -2418,6 +2418,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     // Not when it's only to check, or that would put right what it's looking for.
     if let Some(s) = &el.slow
         && !w.out.all
+        && el.keeps_old()
     {
         *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect))
     }

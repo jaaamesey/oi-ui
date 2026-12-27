@@ -363,19 +363,19 @@ fn without_a_fallback_the_one_around_it_waits() {
     assert_eq!(has(&h, &["Outer", "line 1"]), [false, true]);
 }
 
-/// The room it's in changing all the time doesn't have it start over. Every one it finishes shows.
+ui! {
+    Moving(w: f32, busy: bool, keep: bool) =
+        <v w={w}>
+            <v deferred keepOld={keep} busy={busy} fallback={<text>"One moment"</>}>
+                for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }
+            </>
+        </>
+}
+/// The room it's in changing all the time doesn't have it start over. Every one it finishes shows, if it may be out of date.
 #[test]
 fn it_keeps_up_with_a_width_that_never_stops_changing() {
-    ui! {
-        Moving(w: f32, busy: bool) =
-            <v w={w}>
-                <v deferred busy={busy} fallback={<text>"One moment"</>}>
-                    for i in 0..900 eager { <text>"line {i} has some words in it that may wrap"</> }
-                </>
-            </>
-    }
     let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
-    let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy)));
+    let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy).keep(true)));
     frames(&mut h, "line 1");
     let mut seen = Vec::new();
     for i in 0..60 {
@@ -394,6 +394,27 @@ fn it_keeps_up_with_a_width_that_never_stops_changing() {
     assert_eq!(h.get("line 1").rect.w, h.get("line 2").rect.w);
 }
 
+/// Nothing out of date shows unless that was asked for, and nothing flickers: it's the fallback until it's as wide as it should be.
+#[test]
+fn without_being_told_to_it_keeps_nothing_old() {
+    let (w, busy) = oi_ui::reactive::root(|| (Signal::new(60.0f32), Signal::new(false)));
+    let mut h = full(move || oi_ui::element::component(Moving::props().w(w).busy(busy).keep(false)));
+    frames(&mut h, "line 1");
+    for i in 0..90 {
+        w.set(61.0 + (i % 20) as f32);
+        h.wait(16.0);
+        assert_eq!(has(&h, &["One moment", "line 1"]), [true, false], "frame {i}")
+    }
+    assert!(*busy.peek());
+    // Changing for long is no reason to hold up a frame for all of it.
+    assert!(!oi_ui::reactive::warnings().iter().any(|w| w.contains("deferred")));
+    let took = frames(&mut h, "line 1");
+    assert!((2..30).contains(&took), "{took}");
+    let whole = h.get("line 1").rect;
+    h.wait(500.0);
+    assert_eq!((h.get("line 1").rect, *busy.peek()), (whole, false));
+}
+
 ui! {
     Words(tail: Str, deadline: f32 = 500) =
         <v deferred deadline={deadline} fallback={<text>"One moment"</>}>
@@ -401,7 +422,7 @@ ui! {
         </>
     // None of it's what it was before.
     Others(of: Vec<usize>) =
-        <v deferred deadline=500 fallback={<text>"One moment"</>}>
+        <v deferred keepOld deadline=500 fallback={<text>"One moment"</>}>
             for i in of key=i eager { <text>"line {i} has some words"</> }
         </>
 }
@@ -431,7 +452,7 @@ fn what_shows_already_is_given_longer() {
     let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
     ui! {
         Usual(tail: Str) =
-            <v deferred fallback={<text>"One moment"</>}>
+            <v deferred keepOld fallback={<text>"One moment"</>}>
                 for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
             </>
     }
@@ -481,7 +502,7 @@ fn one_does_not_keep_another_from_its_turn() {
     }));
 }
 
-/// Something else inside, which the last picture would be wrong about.
+/// Something else inside, which what was there before says nothing about.
 #[test]
 fn another_thing_inside_brings_the_fallback_back() {
     ui! {
@@ -594,7 +615,7 @@ fn a_picture_that_is_cut_off_less_shows_more() {
         Cut(tall: f32, n: i32) =
             <v>
                 <v h={tall} clip>
-                    <v deferred>
+                    <v deferred keepOld>
                         <v h=100 bg="#ff0000" />
                         for i in 0..900 eager { <text>"line {i} {n}"</> }
                     </>
@@ -717,7 +738,7 @@ fn a_change_of_mind_loses_nothing() {
 fn the_picture_that_stays_is_what_showed_last() {
     ui! {
         Lit(on: bool, tail: Str) =
-            <v deferred>
+            <v deferred keepOld>
                 <v w=20 h=20 bg={if on { Color::hex(0xff0000ff) } else { Color::hex(0x0000ffff) }} />
                 for i in 0..900 eager { <text>"line {i}{tail}"</> }
             </>

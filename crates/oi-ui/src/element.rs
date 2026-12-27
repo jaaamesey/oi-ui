@@ -1077,12 +1077,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 hold(false)
             }
             if let Some((of, old)) = shown.take() {
-                if let Some(p) = at.parent.upgrade()
-                    && let Some(s) = &p.slow
-                    && !p.style.keep_old().is_some_and(|k| untrack(|| k.get()))
-                {
-                    s.swapped.set(true)
-                }
                 if let Some(was) = was
                     && keeps()
                 {
