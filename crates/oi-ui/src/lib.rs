@@ -148,10 +148,10 @@ macro_rules! launch {
         #[cfg(target_family = "wasm")]
         #[unsafe(no_mangle)]
         #[allow(unsafe_code)] // A name of its own is what the page calls it by, and could clash with another's.
-        pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
+        pub extern "C" fn oi_main() { $crate::web::run($fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window($crate::element::Root(window))) }) }
         /// Opens the app in a window, until that's closed.
         #[cfg(not(any(target_family = "wasm", target_os = "none")))]
-        pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window(window)) }) }
+        pub fn main() { $crate::native::run(env!("CARGO_PKG_NAME"), concat!(env!("CARGO_MANIFEST_DIR"), "/web"), $fonts, |window| { #[allow(unused_imports)] use $crate::element::NoWindow; $crate::__component($app::props().window($crate::element::Root(window))) }) }
     };
 }
 

@@ -341,6 +341,7 @@ impl Printer {
             Some(Value::Plain(s)) => Some(s.as_str()).filter(|s| !s.contains('\n'))?.into(),
             Some(Value::Bare(code)) => self.flat_code(code)?.into(),
             Some(Value::Code(code)) => format!("{{{}}}", self.flat_code(code)?),
+            Some(Value::Mut(code)) => format!("{{mut {}}}", self.flat_code(code)?),
             Some(Value::Markup(given, kids)) => {
                 let kids = if kids.spread {
                     None
@@ -365,6 +366,7 @@ impl Printer {
             Some(Value::Plain(s)) => s.clone(),
             Some(Value::Bare(code)) => self.code(code).into(),
             Some(Value::Code(code)) => format!("{{{}}}", self.code(code)),
+            Some(Value::Mut(code)) => format!("{{mut {}}}", self.code(code)),
             Some(Value::Markup(given, kids)) => {
                 format!("{{{given}{}", self.block(kids, depth).trim_start_matches('{'))
             }

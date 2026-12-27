@@ -1375,6 +1375,112 @@ impl From<Signal<&'static str>> for Signal<Str> {
     }
 }
 
+/// A signal that's lent to a component to write to: `<Check value={mut done} />`, or `Check::props().value(Mut(done))`.
+/// A prop that's declared `mut` takes nothing less.
+///
+/// ```
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Flip(mut on: bool) = <v onClick={|| on = !on} />
+///     Lights() =
+///         mut lit := false
+///         <Flip on={mut lit} />
+///     Same(mut on: bool) = <Flip mut on />
+/// }
+/// ```
+/// It has to be said at both ends:
+/// ```compile_fail,E0277
+/// # use oi_ui::prelude::*;
+/// # ui! { Flip(mut on: bool) = <v onClick={|| on = !on} /> }
+/// ui! {
+///     Lights() =
+///         mut lit := false
+///         <Flip on={lit} />
+/// }
+/// ```
+/// ```compile_fail
+/// # use oi_ui::prelude::*;
+/// # ui! { Flip(mut on: bool) = <v onClick={|| on = !on} /> }
+/// ui! {
+///     Lights() =
+///         lit := false
+///         <Flip on={mut lit} />
+/// }
+/// ```
+/// What's written to has to be `mut` where it's declared, whether that's done by hand or by the library:
+/// ```compile_fail
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Counts() =
+///         mut n := 0
+///         twice := n * 2
+///         <v onClick={|| twice = n} />
+/// }
+/// ```
+/// ```compile_fail
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Field() =
+///         mut draft := ""
+///         <input value={draft} />
+/// }
+/// ```
+/// Until everything has moved over, a component with no `mut` anywhere in it isn't held to any of this:
+/// ```
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Counts() =
+///         n := 0
+///         <v onClick={|| n += 1} />
+/// }
+/// ```
+/// Nothing can be lent to a prop that isn't `mut`:
+/// ```compile_fail,E0277
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Lamp(on: bool) = <v opacity={if on { 1 } else { 0 }} />
+///     Lights() =
+///         mut lit := false
+///         <Lamp on={mut lit} />
+/// }
+/// ```
+pub struct Mut<T: 'static>(pub Signal<T>);
+
+/// What a `mut` prop takes: a signal it may write to, or a value to start with, which is then its own.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this is written to, so it takes a signal of `{T}` that's lent with `mut`",
+    label = "`{Self}` isn't",
+    note = "write `{{mut x}}`, where `x` is declared as `mut x := ..`"
+)]
+pub trait IntoMut<T: 'static> {
+    fn signal(self) -> Signal<T>;
+}
+impl<T> IntoMut<T> for Mut<T> {
+    fn signal(self) -> Signal<T> {
+        self.0
+    }
+}
+impl<T: 'static> IntoMut<T> for T {
+    fn signal(self) -> Signal<T> {
+        self.into()
+    }
+}
+impl<T: 'static, const N: usize> IntoMut<Vec<T>> for [T; N] {
+    fn signal(self) -> Signal<Vec<T>> {
+        self.into()
+    }
+}
+/// The same values that other props turn into what they need.
+macro_rules! starts {
+    ($($from:ty => $to:ty),*) => { $(impl IntoMut<$to> for $from {
+        fn signal(self) -> Signal<$to> {
+            self.into()
+        }
+    })* };
+}
+starts!(i32 => f32, i32 => Num, f64 => Num, &str => Str);
+
 /// What `ui!` calls a method on when it's written on a signal. Options and results are mostly used up by their
 /// methods, as in `name.unwrap_or_default()`, so those come as a copy; anything else is only looked at.
 #[doc(hidden)]

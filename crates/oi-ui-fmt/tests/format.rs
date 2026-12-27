@@ -78,6 +78,20 @@ fn text_fills_its_lines() {
 }
 
 #[test]
+fn what_is_written_to_says_so() {
+    becomes(
+        "A(mut  on:bool,mut n=0) =\nmut  x:i32:=1\n(mut a , b):=use_two( )\nmut y := 2\n<B  mut  on n={ mut   t . n } x={mut x /* Why */}/>\nfor mut  t in  ts reveal={mut  to}{<C t={mut  t}/>}",
+        "
+    A(mut on: bool, mut n = 0) =
+        mut x: i32 := 1
+        (mut a, b) := use_two()
+        mut y := 2
+        <B mut on n={mut t.n} x={mut x /* Why */} />
+        for mut t in ts reveal={mut to} { <C t={mut t} /> }",
+    );
+}
+
+#[test]
 fn choices_and_loops_stay_as_open_as_they_were() {
     becomes(
         "A(on: bool) =\nif on {<a />}else{ <b/> }\nif on {\n<a /> }\nfor i in 0 .. 3   key = i h={ 2 }{ <a/> }\nmatch on{ true=><a/>, false if x=>{} _ => {<b/>\n<c/>} }",

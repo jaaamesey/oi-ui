@@ -32,6 +32,8 @@ struct Param {
     name: Ident,
     ty: Type,
     kind: Kind,
+    /** Whether it's written to, which whoever passes it then has to say too. */
+    written: bool,
     default: Option<TokenStream>,
 }
 
@@ -70,11 +72,25 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         body.push(t.next().unwrap())
     }
 
+    let is_component = name.to_string().starts_with(char::is_uppercase);
     let mut scope = Scope::default();
     for p in &params {
-        scope.add(&p.name, p.kind)
+        // What a hook is given can't be said to be `mut`, so it isn't held to that either.
+        if p.written || !is_component {
+            scope.add_written(&p.name, p.kind)
+        } else {
+            scope.add(&p.name, p.kind)
+        }
     }
-    let is_component = name.to_string().starts_with(char::is_uppercase);
+    if let Some(p) = params.iter().find(|p| p.written) {
+        if !is_component {
+            return Err(fail(
+                p.name.span(),
+                "only what a component is given can be `mut`, not what a hook is",
+            ));
+        }
+        scope.marks()
+    }
     if is_component {
         scope.add(&Ident::new("children", Span::call_site()), Kind::Ui)
     }
@@ -84,7 +100,8 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     }
     let uses_space = !shadowed && body.mentions("space");
     let uses_children = body.mentions("children");
-    let body = statements(&mut body, &mut scope, is_component)?;
+    let mut body = statements(&mut body, &mut scope, is_component)?;
+    body.extend(scope.broken());
     let space = uses_space.then(|| {
         let s = Ident::new("space", name.span());
         quote!(let #s = ::oi_ui::element::space();)
@@ -141,8 +158,15 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         let (n, ty) = (&p.name, field_ty(p));
         let after = flags.iter().map(|f| if *f == flag(p) { quote!(true) } else { quote!(#f) });
         let others = names.iter().filter(|o| **o != n);
-        let arg = if p.kind == Kind::Signal { quote!(impl ::core::convert::Into<#ty>) } else { quote!(#ty) };
-        quote!(pub fn #n(self, v: #arg) -> #name<#(#after),*> { #name { #n: Some(v.into()), #(#others: self.#others,)* __children: self.__children } })
+        let of = &p.ty;
+        let (arg, v) = if p.written {
+            (quote!(impl ::oi_ui::reactive::IntoMut<#of>), quote!(::oi_ui::reactive::IntoMut::signal(v)))
+        } else if p.kind == Kind::Signal {
+            (quote!(impl ::core::convert::Into<#ty>), quote!(v.into()))
+        } else {
+            (quote!(#ty), quote!(v))
+        };
+        quote!(pub fn #n(self, v: #arg) -> #name<#(#after),*> { #name { #n: Some(#v), #(#others: self.#others,)* __children: self.__children } })
     });
     let unpack = params.iter().map(|p| {
         let (n, ty) = (&p.name, field_ty(p));
@@ -183,6 +207,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
 fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
     let mut out: Vec<Param> = Vec::new();
     while !t.done() {
+        let written = t.eat_word("mut");
         let name = t.ident()?;
         let ty = if t.eat(":") {
             let tokens = t.until_type_end();
@@ -209,6 +234,9 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
             }
         };
         let kind = Kind::of(&ty);
+        if written && kind != Kind::Signal {
+            return Err(fail(name.span(), ONLY_SIGNALS));
+        }
         let mut scope = Scope::default();
         for p in &out {
             scope.add(&p.name, p.kind)
@@ -218,11 +246,14 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
             name,
             ty,
             kind,
+            written,
             default,
         });
     }
     Ok(out)
 }
+
+const ONLY_SIGNALS: &str = "only signals can be `mut`, and callbacks and markup aren't";
 
 /// `x := ..` declarations, then the markup or, for hooks, the returned value.
 fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result<TokenStream> {
@@ -261,9 +292,13 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 t.expect(":")?;
             }
             t.expect("=")?;
-            let pat = syn::parse::Parser::parse2(Pat::parse_single, pat)?;
+            let mut pat = syn::parse::Parser::parse2(Pat::parse_single, pat)?;
+            let written = rewrite::written(&mut pat, scope);
             let ty = ty.map(|ty| quote!(: ::oi_ui::Signal<#ty>));
             let value = if t.punct("<") {
+                if let Some(n) = written.first() {
+                    return Err(fail(n.span(), ONLY_SIGNALS));
+                }
                 let e = markup::element(t, scope)?;
                 rewrite::bindings(&pat).iter().for_each(|b| scope.add(b, Kind::Ui));
                 quote!(::oi_ui::element::Ui::new(move || { #e }))
@@ -300,7 +335,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                     ));
                     needs.push(task.clone());
                     tasks.push(task);
-                    scope.add(&name.ident, Kind::Signal);
+                    scope.add_among(&name.ident, Kind::Signal, &written);
                     late.push((name.ident.to_string(), needs));
                     continue;
                 }
@@ -311,8 +346,11 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                 } else {
                     (Kind::Signal, rewrite::declaration(e, scope))
                 };
+                if let Some(n) = written.first().filter(|_| kind != Kind::Signal) {
+                    return Err(fail(n.span(), ONLY_SIGNALS));
+                }
                 rewrite::bindings(&pat).iter().for_each(|b| {
-                    scope.add(b, kind);
+                    scope.add_among(b, kind, &written);
                     if !needs.is_empty() {
                         late.push((b.to_string(), needs.clone()))
                     }

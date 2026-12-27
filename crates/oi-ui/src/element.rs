@@ -931,8 +931,20 @@ const fn hash(s: &str) -> u64 {
 }
 /// Lets an app that has no use for the window leave it out. One that has it as a prop uses that instead.
 pub trait NoWindow: Sized {
-    fn window(self, _: Signal<crate::prelude::Window>) -> Self {
+    fn window(self, _: Root) -> Self {
         self
+    }
+}
+/// The window as `launch!` gives it to an app, which may write to it or not: `App(window: Window)` or `App(mut window: Window)`.
+pub struct Root(pub Signal<crate::prelude::Window>);
+impl From<Root> for Signal<crate::prelude::Window> {
+    fn from(r: Root) -> Self {
+        r.0
+    }
+}
+impl IntoMut<crate::prelude::Window> for Root {
+    fn signal(self) -> Signal<crate::prelude::Window> {
+        self.0
     }
 }
 impl<T: Component> NoWindow for T {}

@@ -29,18 +29,64 @@ impl Kind {
     }
 }
 
+/// A name in scope.
+#[derive(Clone, Copy)]
+struct Known {
+    kind: Kind,
+    /** How many loops it's in. */
+    depth: usize,
+    /** Whether it was declared `mut`. */
+    written: bool,
+}
+
+/// What a definition says about what it writes to.
+#[derive(Default)]
+struct Writes {
+    /** Whether there's a `mut` anywhere in it. If there isn't, it's from before there was one, and may write to anything. */
+    marked: bool,
+    /** What's written to without one. */
+    broken: Vec<syn::Error>,
+}
+
 /// Names in scope that stand for something reactive.
 #[derive(Clone, Default)]
 pub struct Scope {
-    names: HashMap<String, (Kind, usize)>,
+    names: HashMap<String, Known>,
     /** How many loops this is in. */
     depth: usize,
     /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */
     ahead: Rc<RefCell<Vec<Vec<TokenStream>>>>,
+    writes: Rc<RefCell<Writes>>,
 }
 impl Scope {
     pub fn add(&mut self, name: &Ident, kind: Kind) {
-        self.names.insert(name.to_string(), (kind, self.depth));
+        self.add_among(name, kind, &[])
+    }
+    /// One that may be written to.
+    pub fn add_written(&mut self, name: &Ident, kind: Kind) {
+        self.add_among(name, kind, core::slice::from_ref(name))
+    }
+    /// One that may be written to if it's one of `written`.
+    pub fn add_among(&mut self, name: &Ident, kind: Kind, written: &[Ident]) {
+        let known = Known {
+            kind,
+            depth: self.depth,
+            written: written.contains(name),
+        };
+        self.names.insert(name.to_string(), known);
+    }
+    /// Notes that there's a `mut`, so whatever's written to needs one.
+    pub fn marks(&self) {
+        self.writes.borrow_mut().marked = true
+    }
+    /// What's wrong with what's written to, once all of the definition has been gone through.
+    pub fn broken(&self) -> TokenStream {
+        let writes = self.writes.borrow();
+        let broken = writes.broken.iter().filter(|_| writes.marked);
+        broken.map(syn::Error::to_compile_error).collect()
+    }
+    fn breaks(&self, e: syn::Error) {
+        self.writes.borrow_mut().broken.push(e)
     }
     pub fn forget(&mut self, names: &[Ident]) {
         for n in names {
@@ -48,15 +94,15 @@ impl Scope {
         }
     }
     pub fn get(&self, name: &Ident) -> Option<Kind> {
-        self.names.get(&name.to_string()).map(|n| n.0)
+        self.names.get(&name.to_string()).map(|n| n.kind)
     }
 
     /// The scope inside a loop.
-    pub fn row(&self, item: &Ident) -> Self {
+    pub fn row(&self, item: &Ident, written: &[Ident]) -> Self {
         let mut s = self.clone();
         s.depth += 1;
         s.ahead.borrow_mut().push(Vec::new());
-        s.add(item, Kind::Signal);
+        s.add_among(item, Kind::Signal, written);
         s
     }
     /// What has to go ahead of the loop whose rows this is the scope of.
@@ -69,7 +115,7 @@ impl Scope {
             .names
             .iter()
             .filter(|(n, _)| uses.mentions(n))
-            .map(|(_, (_, depth))| *depth)
+            .map(|(_, known)| known.depth)
             .max()
             .unwrap_or(0);
         if needs >= self.depth {
@@ -108,6 +154,25 @@ pub fn bindings(pat: &Pat) -> Vec<Ident> {
     f.0
 }
 
+/// Takes the `mut`s out of a pattern, and says which names had one.
+pub fn written(pat: &mut Pat, scope: &Scope) -> Vec<Ident> {
+    struct Find(Vec<Ident>);
+    impl VisitMut for Find {
+        fn visit_pat_ident_mut(&mut self, p: &mut syn::PatIdent) {
+            if p.by_ref.is_none() && p.mutability.take().is_some() {
+                self.0.push(p.ident.clone())
+            }
+            visit_mut::visit_pat_ident_mut(self, p)
+        }
+    }
+    let mut f = Find(Vec::new());
+    f.visit_pat_mut(pat);
+    if !f.0.is_empty() {
+        scope.marks()
+    }
+    f.0
+}
+
 /// What's taken out of a list is a copy: `names[i]`.
 pub fn item(e: Expr) -> Expr {
     if matches!(&e, Expr::Index(i) if !matches!(*i.index, Expr::Range(_))) {
@@ -124,6 +189,20 @@ fn name(e: &Expr) -> Option<&Ident> {
         None
     }
 }
+
+/// The `x` in `x.a.b`.
+fn root(e: &Expr) -> Option<&Ident> {
+    match e {
+        Expr::Field(f) => root(&f.base),
+        Expr::Paren(p) => root(&p.expr),
+        _ => name(e),
+    }
+}
+
+/// Methods that write to what they're called on: a signal's own, and those of a `List`. Macros can't tell what has them.
+const WRITES: [&str; 8] = [
+    "update", "push", "insert", "extend", "splice", "remove", "retain", "each",
+];
 
 impl Rewriter {
     fn new(scope: &Scope) -> Self {
@@ -168,6 +247,19 @@ impl Rewriter {
             .join(".");
         let span = e.span();
         Some(quote_spanned!(span=> #root.at(#key, |v| &v #(.#path)*, |v| &mut v #(.#path)*)))
+    }
+    /// Notes that `x` or `x.a.b` is written to, which takes a `mut` where `x` is declared.
+    fn writes(&self, e: &Expr) {
+        if let Some(n) = root(e)
+            && let Some(known) = self.scope.names.get(&n.to_string())
+            && known.kind == Kind::Signal
+            && !known.written
+        {
+            self.scope.breaks(fail(
+                e.span(),
+                &format!("`{n}` is written to here, so it has to be declared as `mut {n}`"),
+            ))
+        }
     }
     /// `x` or `x.a.b`, if `x` is a row's item.
     fn part(&self, e: &Expr) -> Option<TokenStream> {
@@ -226,6 +318,7 @@ impl VisitMut for Rewriter {
                 *e = parse_quote!(#base.#member());
             }
             Expr::Assign(a) => {
+                self.writes(&a.left);
                 strings(&mut a.right);
                 let typed = is_typed(&a.right);
                 self.visit_expr_mut(&mut a.right);
@@ -241,6 +334,7 @@ impl VisitMut for Rewriter {
                 }
             }
             Expr::Binary(b) if is_assign(&b.op) => {
+                self.writes(&b.left);
                 self.visit_expr_mut(&mut b.right);
                 let (op, right) = (&b.op, &b.right);
                 match self.place(&b.left) {
@@ -252,6 +346,9 @@ impl VisitMut for Rewriter {
             }
             Expr::MethodCall(m) => {
                 self.calls = true;
+                if WRITES.contains(&m.method.to_string().as_str()) {
+                    self.writes(&m.receiver)
+                }
                 // Lists take out the item itself, not whatever equals it.
                 let whole = m.method == "remove"
                     && self.place(&m.receiver).is_some()
@@ -867,6 +964,37 @@ pub fn handle(e: Expr, scope: &Scope) -> TokenStream {
 /// Like `handle`, but fixed values are wrapped in a signal too.
 pub fn signal(e: Expr, scope: &Scope) -> TokenStream {
     pass(e, scope, true)
+}
+/// `mut x` or `mut x.y`: a signal for something else to write to. What's given comes without the `mut`.
+pub fn lent(e: Expr, scope: &Scope) -> syn::Result<TokenStream> {
+    scope.marks();
+    let r = Rewriter::new(scope);
+    let place = r.place(&e).ok_or_else(|| {
+        fail(
+            e.span(),
+            "only a signal can be `mut`, or part of one: `{mut x}` or `{mut x.y}`",
+        )
+    })?;
+    r.writes(&e);
+    Ok(place)
+}
+/// Something for the library to write to as well as read: `{mut x}`, or a fixed value.
+/// Fixed ones are wrapped in a signal if `wrap` says so.
+pub fn bound(mut t: Tokens, scope: &Scope, wrap: bool) -> syn::Result<TokenStream> {
+    if t.eat_word("mut") {
+        return lent(syn::parse2(t.rest())?, scope);
+    }
+    let e: Expr = syn::parse2(t.rest())?;
+    let span = e.span();
+    let reads =
+        Rewriter::new(scope).place(&e).is_some() || hook(&e, scope).is_some() || expression(e.clone(), scope).1.reads;
+    if reads {
+        scope.breaks(fail(
+            span,
+            "this is written to as well as read, so it takes a signal: `{mut x}`",
+        ))
+    }
+    Ok(pass(e, scope, wrap))
 }
 fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
     let r = Rewriter::new(scope);

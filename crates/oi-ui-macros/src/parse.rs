@@ -214,11 +214,12 @@ impl Tokens {
             args && (assigns || self.punct_at(n, "->"))
         }
     }
-    /// `name :=`, `name: Type :=` or `(a, b) :=`.
+    /// `name :=`, `name: Type :=` or `(a, b) :=`, where any name may have a `mut` ahead of it.
     pub fn declares(&self) -> bool {
-        match self.peek(0) {
-            Some(TokenTree::Ident(_)) if self.punct_at(1, ":") && !self.punct_at(1, "::") => true,
-            Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Parenthesis && self.punct_at(1, ":="),
+        let n = self.word("mut") as usize;
+        match self.peek(n) {
+            Some(TokenTree::Ident(_)) if self.punct_at(n + 1, ":") && !self.punct_at(n + 1, "::") => true,
+            Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Parenthesis && self.punct_at(n + 1, ":="),
             _ => false,
         }
     }

@@ -173,13 +173,24 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         if t.done() {
             return Err(fail(name.span(), "this tag is never closed"));
         }
+        // `mut todos` is short for `todos={mut todos}`.
+        let lent = t.eat_word("mut");
         let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop, `>` or `/>`"))?;
         let mut prop = snake(&raw);
+        if lent && (builtin || t.punct("=")) {
+            return Err(fail(
+                raw.span(),
+                &format!("write `{raw}={{mut x}}`, with the signal it may write to"),
+            ));
+        }
         scrolls |= prop == "scroll";
         if prop == "on_near_end" {
             near_end = Some(prop.span())
         }
-        let v = if builtin {
+        let v = if lent {
+            let to = rewrite::lent(syn::parse_quote!(#prop), scope)?;
+            quote_spanned!(prop.span()=> ::oi_ui::reactive::Mut(#to))
+        } else if builtin {
             if tag == "stroke" && prop == "align" {
                 prop = Ident::new("edge", prop.span())
             }
@@ -410,6 +421,10 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
         if g.punct("<") {
             return handle(&mut g, scope);
         }
+        if g.eat_word("mut") {
+            let to = rewrite::lent(syn::parse2(g.rest())?, scope)?;
+            return Ok(quote_spanned!(prop.span()=> ::oi_ui::reactive::Mut(#to)));
+        }
         let mut e = syn::parse2(g.rest())?;
         rewrite::words(&mut e, scope, &|i| syn::parse2(word(i, of, prop)).unwrap());
         return Ok(rewrite::prop(e, scope, of, hash(&prop.to_string())));
@@ -500,6 +515,15 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         return Ok(is(quote!(::core::convert::Into::into(true))));
     }
     if let Some(mut g) = t.group('{') {
+        if BOUND.contains(&p.as_str()) {
+            return rewrite::bound(g, scope, false);
+        }
+        if g.word("mut") {
+            return Err(fail(
+                g.span(),
+                &format!("`{prop}` is only read, so it doesn't take a `mut`"),
+            ));
+        }
         if p.starts_with("on_") {
             return Ok(rewrite::prop(
                 syn::parse2(g.rest())?,
@@ -511,7 +535,7 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
         if p == "failed" {
             return failed(&mut g, scope);
         }
-        if BOUND.contains(&p.as_str()) || MARKUP.contains(&p.as_str()) {
+        if MARKUP.contains(&p.as_str()) {
             return handle(&mut g, scope);
         }
         let mut e = syn::parse2(g.rest())?;
@@ -597,13 +621,14 @@ fn branch_if(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let mut inner = scope.clone();
         let mut binds = TokenStream::new();
         if t.eat_word("let") {
-            let pat = Pat::parse_multi.parse2(t.until(|t| t.punct("=") && !t.punct("==")))?;
+            let mut pat = Pat::parse_multi.parse2(t.until(|t| t.punct("=") && !t.punct("==")))?;
+            let written = rewrite::written(&mut pat, scope);
             t.expect("=")?;
             let of = t.until(Tokens::at_brace);
             let (of, uses) = rewrite::expression(syn::parse2(of)?, scope);
             hooks.extend(uses.hooks);
             keys.extend(quote!(if let #pat = #of { #n } else));
-            binds = bind(&pat, &of, None, &mut inner);
+            binds = bind(&pat, &of, None, &mut inner, &written);
         } else {
             let cond = t.until(Tokens::at_brace);
             let (cond, uses) = rewrite::expression(syn::parse2(cond)?, scope);
@@ -640,7 +665,8 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let (mut keys, mut arms) = (TokenStream::new(), TokenStream::new());
     let mut n = 0usize;
     while !g.done() {
-        let pat = Pat::parse_multi_with_leading_vert.parse2(g.until(|t| t.punct("=>") || t.word("if")))?;
+        let mut pat = Pat::parse_multi_with_leading_vert.parse2(g.until(|t| t.punct("=>") || t.word("if")))?;
+        let written = rewrite::written(&mut pat, scope);
         let mut plain = scope.clone();
         plain.forget(&rewrite::bindings(&pat));
         let guard = if g.eat_word("if") {
@@ -653,7 +679,7 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         g.expect("=>")?;
         keys.extend(quote!(#pat #guard => #n,));
         let mut inner = scope.clone();
-        let binds = bind(&pat, &of, guard, &mut inner);
+        let binds = bind(&pat, &of, guard, &mut inner, &written);
         let body = if g.at_brace() {
             children(&mut g.group('{').unwrap(), &inner)?
         } else {
@@ -667,9 +693,9 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
 }
 
 /// Names bound by a pattern become signals, so the arm updates in place when only they change.
-fn bind(pat: &Pat, of: &Expr, guard: Option<TokenStream>, scope: &mut Scope) -> TokenStream {
+fn bind(pat: &Pat, of: &Expr, guard: Option<TokenStream>, scope: &mut Scope, written: &[Ident]) -> TokenStream {
     let names = rewrite::bindings(pat);
-    names.iter().for_each(|n| scope.add(n, Kind::Signal));
+    names.iter().for_each(|n| scope.add_among(n, Kind::Signal, written));
     quote!(#(let #names = ::oi_ui::element::bind(#[allow(unused_variables, unreachable_patterns)] move || match #of { #pat #guard => ::core::option::Option::Some(#names.clone()), _ => ::core::option::Option::None });)*)
 }
 
@@ -678,8 +704,10 @@ const OPTIONS: [&str; 6] = ["key", "h", "w", "eager", "forget", "reveal"];
 
 fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
+    // A row that's written to: `for mut t in todos`.
+    let mutable = t.eat_word("mut");
     // A pattern takes each item apart: `for (name, colour) in ..`.
-    let (item, pat) = match t.peek(0) {
+    let (item, mut pat) = match t.peek(0) {
         Some(TokenTree::Ident(i)) if i.to_string().starts_with(|c: char| c.is_lowercase() || c == '_') => {
             (t.ident()?, None)
         }
@@ -694,6 +722,15 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 ),
             )
         }
+    };
+    let written = match &mut pat {
+        Some(p) if mutable => return Err(fail(p.span(), "`mut` goes ahead of a name: `for (mut a, b) in ..`")),
+        Some(p) => rewrite::written(p, scope),
+        None if mutable => {
+            scope.marks();
+            vec![item.clone()]
+        }
+        None => Vec::new(),
     };
     let names = pat.as_ref().map_or_else(|| vec![item.clone()], rewrite::bindings);
     if !t.eat_word("in") {
@@ -748,17 +785,18 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             Some(mut g) => g.rest(),
             None => t.until(|t| t.at_brace() || option(t)),
         };
+        // It's taken out again once it's been scrolled to.
+        if word == "reveal" {
+            let h = rewrite::bound(Tokens::new(v), scope, true)?;
+            reveal = quote!(::core::option::Option::Some(#h));
+            continue;
+        }
         if flag {
             let v = rewrite::alone(syn::parse2(v)?, scope);
             *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v);
             continue;
         }
         let own = names.iter().any(|n| Tokens::new(v.clone()).mentions(&n.to_string()));
-        if word == "reveal" {
-            let h = rewrite::signal(syn::parse2(v)?, scope);
-            reveal = quote!(::core::option::Option::Some(#h));
-            continue;
-        }
         uses.extend(v.clone());
         let v = rewrite::alone(syn::parse2(v)?, &plain);
         if word == "key" {
@@ -779,11 +817,11 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let source = scope
         .hoist(&Tokens::new(uses), &source)
         .map_or(source, |n| n.into_token_stream());
-    let mut inner = scope.row(&item);
+    let mut inner = scope.row(&item, &written);
     let apart = match &pat {
         Some(p) => {
             let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner);
-            bind(p, &of, None, &mut inner)
+            bind(p, &of, None, &mut inner, &written)
         }
         None => TokenStream::new(),
     };

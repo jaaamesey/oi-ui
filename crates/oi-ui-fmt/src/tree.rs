@@ -66,6 +66,8 @@ pub enum Value {
     /// A word, a number or a text.
     Plain(String),
     Code(Code),
+    /// `{mut value}`
+    Mut(Code),
     /// Rust with no braces around it.
     Bare(Code),
     /// Markup, and the `|names|` it's given if there are any.
@@ -245,9 +247,10 @@ impl Cursor<'_> {
         }
     }
     fn is_declaration(&self) -> bool {
-        match self.peek(0) {
-            Some(TokenTree::Ident(_)) => self.signs_at(1, ":") && !self.signs_at(1, "::"),
-            _ => self.is_group(0, Delimiter::Parenthesis) && self.signs_at(1, ":="),
+        let n = self.is_word("mut") as usize;
+        match self.peek(n) {
+            Some(TokenTree::Ident(_)) => self.signs_at(n + 1, ":") && !self.signs_at(n + 1, "::"),
+            _ => self.is_group(n, Delimiter::Parenthesis) && self.signs_at(n + 1, ":="),
         }
     }
 
@@ -404,8 +407,13 @@ impl Cursor<'_> {
             body: body.block(|_| false, |c| c.statement(is_component))?,
         })
     }
+    /// A name that may have a `mut` ahead of it.
+    fn mut_name(&mut self) -> Result<String> {
+        let is_mut = self.eat_word("mut");
+        Ok(if is_mut { "mut " } else { "" }.to_string() + &self.name()?)
+    }
     fn param(&mut self) -> Result<Param> {
-        let name = self.name()?;
+        let name = self.mut_name()?;
         let ty = if self.eat(":") { Some(self.param_type()?) } else { None };
         let default = if !self.eat("=") {
             None
@@ -503,6 +511,14 @@ impl Cursor<'_> {
         }
         Ok(self.note(self.source[self.read..self.end].trim(), shape))
     }
+    /// The same for the value of `of`, which may be lent with `mut`.
+    fn braced(mut self, of: &str) -> Result<Value> {
+        let first = of.len() + 1;
+        if self.eat_word("mut") {
+            return Ok(Value::Mut(self.all(Shape::Braces(first + 4))?));
+        }
+        Ok(Value::Code(self.all(Shape::Braces(first))?))
+    }
     /// The whole of a pair of brackets as markup, one deeper than what they're in.
     fn kids(mut self) -> Result<Block<Node>> {
         self.depth += 1;
@@ -554,7 +570,7 @@ impl Cursor<'_> {
         })
     }
     fn attribute(&mut self) -> Result<Attribute> {
-        let name = self.name()?;
+        let name = self.mut_name()?;
         let value = if self.eat("=") { Some(self.value(&name)?) } else { None };
         Ok(Attribute { name, value })
     }
@@ -585,7 +601,7 @@ impl Cursor<'_> {
         if inside.signs("<") || !given.is_empty() {
             return Ok(Value::Markup(given, inside.kids()?));
         }
-        Ok(Value::Code(inside.all(Shape::Braces(of.len() + 1))?))
+        inside.braced(of)
     }
 
     fn branches(&mut self) -> Result<Node> {
@@ -626,7 +642,7 @@ impl Cursor<'_> {
             let value = if !c.eat("=") {
                 None
             } else if let Some(inside) = c.group(Delimiter::Brace, c.depth) {
-                Some(Value::Code(inside.all(Shape::Braces(name.len() + 1))?))
+                Some(inside.braced(&name)?)
             } else {
                 let from = c.at;
                 let shape = Shape::Value(name.len());

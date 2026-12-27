@@ -59,6 +59,22 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 **State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
 
+**What's written to is `mut`.** `mut x := 0` can be written to, and so can `mut y := x * 2`, which then stays as it was written until `x` changes. Props are the same, and whoever passes one that's written to says so too, with `{mut x}`, or `mut x` if it has the same name:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Flip(mut on: bool) = <v role=switch checked={on} onClick={|| on = !on} />
+    Lights(mut on: bool) =
+        mut name := ""
+        <Flip mut on />
+        <input value={mut name} />
+        <text>{name} " is " {if on { "on" } else { "off" }}</>
+}
+```
+
+`for mut t in todos` does it for rows. For now, only components with a `mut` in them are checked: others can still write to anything. What's given to hooks and to `<provide>` isn't checked either.
+
 **Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
