@@ -958,6 +958,8 @@ pub(crate) trait Rests {
     fn ready(&self) -> bool;
     /// Builds a row that rests, if it's still the one that looks like this, or all that do. Whether there was one.
     fn rouse(&self, row: Option<(usize, &Rc<Likeness>)>) -> bool;
+    /// A screen reader was told of the rows there are.
+    fn tell(&self);
 }
 struct Kept {
     scope: Scope,
@@ -971,6 +973,8 @@ struct Kept {
     begun: bool,
     /** Whether it's new, and not one that rested until something went on in it. */
     fresh: bool,
+    /** Whether something outside was told what's in it, and can ask for that by name. */
+    told: Cell<bool>,
 }
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
@@ -1072,6 +1076,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             coming: false,
             begun: false,
             fresh: false,
+            told: Cell::new(false),
         }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
@@ -1255,7 +1260,7 @@ impl Own {
     fn lay_down(&mut self, i: usize, home: &Rc<El>) -> bool {
         let row = &self.kept[&i];
         let waits = |a: &Alarm| a.scope.is_live() && a.scope.is_in(row.scope);
-        if row.coming || clocks().alarms.borrow().iter().any(waits) {
+        if row.coming || row.told.get() || clocks().alarms.borrow().iter().any(waits) {
             return false;
         }
         let (mut els, mut skips) = (Vec::new(), Vec::new());
@@ -1891,6 +1896,9 @@ impl Own {
 }
 
 impl Rests for RefCell<Own> {
+    fn tell(&self) {
+        self.borrow().kept.values().for_each(|k| k.told.set(true))
+    }
     fn rouse(&self, row: Option<(usize, &Rc<Likeness>)>) -> bool {
         let Ok(mut own) = self.try_borrow_mut() else {
             return false;
@@ -1962,6 +1970,9 @@ pub(crate) fn rouse(clocks: &Clocks) -> bool {
 /// How long nothing has to happen for that, in milliseconds.
 pub(crate) const QUIET: f64 = 300.0;
 /// Gets a row ready that's likely to be next. Whether there was one.
+pub(crate) fn tell(clocks: &Clocks) {
+    clocks.atomic.borrow().iter().filter_map(Weak::upgrade).for_each(|l| l.tell())
+}
 pub(crate) fn ready(clocks: &Clocks) -> bool {
     let all: Vec<_> = clocks.atomic.borrow().iter().filter_map(Weak::upgrade).collect();
     untrack(|| all.iter().any(|l| l.ready()))

@@ -131,7 +131,10 @@ fn collect(stage: &Stage, view: View) -> Vec<Node> {
     // Rows with a field in them don't rest.
     if !view.fields {
         while crate::rows::rouse(&stage.clocks) {}
-        stage.clocks.read.set(true)
+        stage.clocks.read.set(true);
+        if view.rect.is_some() {
+            crate::rows::tell(&stage.clocks)
+        }
     }
     crate::reactive::untrack(|| {
         // While something has to be dealt with first, there's nothing behind it.

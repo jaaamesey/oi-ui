@@ -196,7 +196,7 @@ pub struct Stage {
     now: f64,
     focus: Option<Rc<El>>,
     /// What had it last, from where Tab goes on. And the field and caret that were last scrolled to.
-    left: Option<u32>,
+    left: Option<Weak<El>>,
     followed: Option<(u32, usize)>,
     hovered: Vec<Rc<El>>,
     press: Option<Press>,
@@ -685,7 +685,10 @@ impl Stage {
                 )
                 .chain(self.hovered.first())
                 .chain(self.fling.iter().flat_map(|f| f.all()))
-                .cloned(),
+                .cloned()
+                // Where the focus goes on from, or back to.
+                .chain(self.left.iter().filter_map(Weak::upgrade))
+                .chain(self.traps.iter().filter_map(|t| t.1.clone())),
         );
     }
 
@@ -1093,7 +1096,7 @@ impl Stage {
         if el.as_ref().map(|e| e.id) == self.focus.as_ref().map(|e| e.id) {
             return;
         }
-        let old_id = self.focus.as_ref().map(|e| e.id);
+        let was = self.focus.as_ref().map(Rc::downgrade);
         let old = core::mem::replace(&mut self.focus, el.clone());
         batch(|| {
             input::focused().set(el.as_ref().map(|e| e.id));
@@ -1129,7 +1132,7 @@ impl Stage {
                     self.show(el, true)
                 }
             }
-            None => self.left = old_id,
+            None => self.left = was,
         }
     }
 
@@ -1925,7 +1928,7 @@ impl Stage {
             }
             out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
         }
-        let from = self.focus.as_ref().map(|f| f.id).or(self.left);
+        let from = self.focus.clone().or_else(|| self.left.as_ref()?.upgrade()).map(|f| f.id);
         loop {
             let mut all = Vec::new();
             go(self.trap().unwrap_or(&self.root), &mut all);
