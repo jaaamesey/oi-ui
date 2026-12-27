@@ -43,19 +43,22 @@ use core::{
 /// The nodes behind an element's properties, made when first asked for. Few elements have any of the second half, so there's
 /// only room for those once one does.
 #[derive(Default)]
-pub struct Slots([Cell<Id>; HALF], OnceCell<Box<[Cell<Id>; HALF]>>);
+pub struct Slots {
+    usual: [Cell<Id>; HALF],
+    rare: OnceCell<Box<[Cell<Id>; HALF]>>,
+}
 const HALF: usize = 10;
 impl Slots {
     pub(crate) fn get(&self, slot: Slot) -> Option<Id> {
         let at = slot as usize;
-        let of = self.0.get(at).or_else(|| self.1.get()?.get(at - HALF))?;
+        let of = self.usual.get(at).or_else(|| self.rare.get()?.get(at - HALF))?;
         Some(of.get()).filter(|id| *id != Id::NONE)
     }
     fn at(&self, slot: Slot) -> &Cell<Id> {
         let at = slot as usize;
-        self.0
+        self.usual
             .get(at)
-            .unwrap_or_else(|| &self.1.get_or_init(Default::default)[at - HALF])
+            .unwrap_or_else(|| &self.rare.get_or_init(Default::default)[at - HALF])
     }
 }
 #[derive(Clone, Copy)]
@@ -71,7 +74,7 @@ pub(crate) enum Slot {
     shaped,
     lines,
     paint,
-    // Few have these.
+    // The first `HALF` are up to here, and few elements have any of the rest.
     h,
     offer_w,
     offer_h,

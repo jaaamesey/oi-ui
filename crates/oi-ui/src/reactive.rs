@@ -30,7 +30,6 @@ type Half = u32;
 #[cfg(bare)]
 type Half = u16;
 
-/// `NONE` until it's given one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Id {
     ix: Half,
@@ -42,6 +41,7 @@ impl Id {
         generation: 0,
     };
 }
+/// `NONE`, until there is one.
 impl Default for Id {
     fn default() -> Self {
         Id::NONE

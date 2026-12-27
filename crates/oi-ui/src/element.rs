@@ -726,6 +726,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         .deferred()
         .is_some_and(|g| untrack(|| g.get()))
         .then(|| Box::new(Slow::new()));
+    // `is_covered` counts on there being one for the first three.
     let covered = slow.is_some() || style.fallback().is_some() || style.failed().is_some() || style.busy().is_some();
     let cover = covered.then(|| {
         Box::new(Cover {
