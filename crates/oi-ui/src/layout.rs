@@ -38,10 +38,10 @@ use alloc::{rc::Rc, vec::Vec};
 use core::{cell::Cell, ops::Range};
 
 /// The nodes behind an element's properties, made when first asked for.
-pub struct Slots([Cell<Id>; 18]);
+pub struct Slots([Cell<Id>; 20]);
 impl Default for Slots {
     fn default() -> Self {
-        Slots([const { Cell::new(Id::NONE) }; 18])
+        Slots([const { Cell::new(Id::NONE) }; 20])
     }
 }
 impl Slots {
@@ -70,6 +70,8 @@ pub(crate) enum Slot {
     measured,
     solved,
     faces,
+    spill,
+    strays,
 }
 
 /// The elements inside another, and where rows that aren't built would be between them.
@@ -217,11 +219,14 @@ impl El {
     property!(pub(crate) solved -> f32 = solved compute_solved);
     property!(/// 1 while the `fallback` shows instead of what's inside, and 2 while `failed` does.
         pub(crate) suspended -> f32 = suspended compute_suspended);
-    property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
-    property!(/// What all in it looks like, and how far that reaches.
+    property!(pub(crate) painted -> Rc<crate::paint::Items> = paint compute_paint);
+    property!(/// What all in it looks like, if it's a row that a frame can take over whole.
         pub(crate) faces -> Rc<crate::paint::Faces> = faces compute_faces);
-    property!(/// The children something sticks far out of. A container has no lines, so it uses that place.
-        pub(crate) strays -> Rc<Vec<u32>> = lines compute_strays);
+    property!(/// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
+        /// through than that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it.
+        pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+    property!(/// 1 if something sticks further out of it than a list looks for by itself, the way its siblings go. 0 if not.
+        strays -> f32 = strays compute_strays);
     property!(/// All that a walk finds in it, from its own corner. A container has no text to shape, so it uses that place.
         pub(crate) parts -> Rc<Option<crate::paint::Parts>> = shaped compute_parts);
 
@@ -499,13 +504,15 @@ impl El {
                 _ => false,
             }
     }
-    fn compute_strays(self: &Rc<Self>) -> Vec<u32> {
-        let (kids, a) = (self.children().0, self.along());
-        let far = |k: &Rc<El>| {
-            let by = k.sticks_out(a, self.is_whole(k, false));
-            by.0.max(by.1) as f64 > SLACK
-        };
-        (0..kids.len() as u32).filter(|i| far(&kids[*i as usize])).collect()
+    fn compute_strays(self: &Rc<Self>) -> f32 {
+        let by = self
+            .parent
+            .upgrade()
+            .map(|p| self.sticks_out(p.along(), p.is_whole(self, false)));
+        by.is_some_and(|by| by.0.max(by.1) as f64 > SLACK) as u8 as f32
+    }
+    pub(crate) fn is_stray(self: &Rc<Self>) -> bool {
+        self.strays() > 0.0
     }
 
     /// Only heights that share space need their siblings.

@@ -7,7 +7,7 @@ use crate::{
     animate::{Grabbed, clocks},
     element::*,
     layout::Axis::{self, *},
-    paint::{Item, Rect},
+    paint::{Item, Items, Rect},
     reactive::{Signal, batch, historians, notice, untrack},
     rows::Rows,
     theme::Color,
@@ -186,33 +186,32 @@ pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, 
         }
     }
 }
-/// From an element up to one around it, if it's still in there. That's asked from the outside in: it settles which rows
-/// there are, and nothing in one that has gone may be read.
-fn path(el: &Rc<El>, of: &Rc<El>) -> Option<Vec<Rc<El>>> {
-    let mut path = alloc::vec![el.clone()];
-    while !Rc::ptr_eq(path.last().unwrap(), of) {
-        let up = path.last().unwrap().parent.upgrade()?;
-        path.push(up)
-    }
-    path.windows(2)
-        .rev()
-        .all(|p| {
-            p[0].scope.is_live()
-                && (p[0].covers
-                    || p[1]
-                        .children()
-                        .0
-                        .get(p[0].index.get())
-                        .is_some_and(|e| Rc::ptr_eq(e, &p[0])))
-        })
-        .then_some(path)
+/// What an element is in, if that's in `of` itself and still has it. That's asked from the outside in: it settles which rows there are,
+/// and nothing in one that has gone may be read.
+fn still_in(el: &Rc<El>, of: impl FnOnce(&Rc<El>) -> bool) -> Option<Rc<El>> {
+    let p = el.parent.upgrade()?;
+    let there = |e: &Rc<El>| Rc::ptr_eq(e, el);
+    (of(&p) && el.scope.is_live() && (el.covers || p.children().0.get(el.index.get()).is_some_and(there))).then_some(p)
 }
 pub(crate) fn is_in(el: &Rc<El>, of: &Rc<El>) -> bool {
-    path(el, of).is_some()
+    Rc::ptr_eq(el, of) || still_in(el, |p| crate::deep(|| is_in(p, of))).is_some()
 }
 /// Where an element starts in one around it, if it's still in there.
 pub(crate) fn place_in(el: &Rc<El>, of: &Rc<El>, a: Axis) -> Option<f64> {
-    Some(path(el, of)?.split_last()?.1.iter().map(|e| a.of(e.offset())).sum())
+    let mut at = Some(0.0);
+    if Rc::ptr_eq(el, of) {
+        return at;
+    }
+    let p = still_in(el, |p| {
+        at = crate::deep(|| place_in(p, of, a));
+        at.is_some()
+    })?;
+    let by = if el.covers {
+        0.0
+    } else {
+        a.of(p.positions().at[el.index.get()])
+    };
+    at.map(|at| at + by)
 }
 
 /// The text of a field goes sideways under a finger as content does.
@@ -283,28 +282,32 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
         at.clamp(0.0, max(el, a))
     }
 }
-/// How much of that is from what has changed above. Nothing on screen goes anywhere for that, and while nothing does change it's the very
-/// same number however far it scrolls, or all that's drawn would have to be made again for a rounding error.
-pub(crate) fn grown(el: &Rc<El>, a: Axis) -> f64 {
-    let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
-        return 0.0;
-    };
-    let spot = s.spots[a as usize].it();
-    let more = offset(el, a) - spot.at;
-    // Sums can differ in their last bits.
-    if more.abs() < 1e-6 {
-        spot.grown
-    } else {
-        spot.grown + more
-    }
+/// How far the content has moved, and what that's made of.
+#[derive(Default)]
+pub(crate) struct Place {
+    pub offset: f64,
+    /** How much of that is from what has changed above. Nothing on screen goes anywhere for that, and while nothing does change it's the
+    very same number however far it scrolls, or all that's drawn would have to be made again for a rounding error. */
+    pub grown: f64,
+    /** And how much is from being scrolled. */
+    pub travel: f64,
 }
-/// And how much is from being scrolled.
-pub(crate) fn travel(el: &El, a: Axis) -> f64 {
-    let s = el.scroll.as_ref().filter(|_| el.scrolls(a));
-    s.map_or(0.0, |s| {
-        let spot = s.spots[a as usize].it();
-        spot.at - spot.grown
-    })
+pub(crate) fn place(el: &Rc<El>, a: Axis) -> Place {
+    let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
+        return Place::default();
+    };
+    let (spot, offset) = (s.spots[a as usize].it(), offset(el, a));
+    let more = offset - spot.at;
+    Place {
+        offset,
+        // Sums can differ in their last bits.
+        grown: if more.abs() < 1e-6 {
+            spot.grown
+        } else {
+            spot.grown + more
+        },
+        travel: spot.at - spot.grown,
+    }
 }
 /// Between which two places the content is until it takes hold again. Whatever only has to know what could be in view asks for this, and
 /// has nothing to do while it scrolls from one to the other.
@@ -347,10 +350,10 @@ pub(crate) fn max(el: &Rc<El>, a: Axis) -> f64 {
 }
 
 /// Moves the content, and picks what to hold on to there.
-fn go(el: &Rc<El>, a: Axis, to: f64) {
+fn go(el: &Rc<El>, a: Axis, to: f64, step: bool) {
     let mut both = [None; 2];
     both[a as usize] = Some(to);
-    go_both(el, both, false)
+    go_both(el, both, step)
 }
 /// Both ways in one go, so no rows are built for a place that's only passed through. One of many steps goes on with what it has hold of
 /// for as long as that will do.
@@ -376,7 +379,7 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
 /// Where that puts it, and what to hold on to from then on if that's something else.
 fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Option<Hold>) {
     // At the very start it's right there, whatever has changed since.
-    let grown = if to == 0.0 { 0.0 } else { grown(el, a) };
+    let grown = if to == 0.0 { 0.0 } else { place(el, a).grown };
     let now = s.holds[a as usize].peek();
     let by = to - held(el, s, a).unwrap_or(now.at);
     let on = Spot { at: to, by, grown };
@@ -423,14 +426,11 @@ fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
 }
 /// The first thing in a row that starts in view, going down through whatever reaches into it from above. None if all that
 /// shows is the space at the row's end: then it's the next one that shouldn't move.
-fn within(mut els: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Option<(Weak<El>, f64)> {
-    let mut found = None;
+fn within(row: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Option<(Weak<El>, f64)> {
+    let (mut found, mut is_empty) = (None, row.is_empty());
+    let own = row.into_iter().filter(|e| e.in_flow());
+    let mut at: Vec<_> = own.filter_map(|e| Some((place_in(&e, el, a)?, e))).collect();
     for _ in 0..16 {
-        let at: Vec<_> = els
-            .iter()
-            .filter(|e| e.in_flow())
-            .filter_map(|e| Some((place_in(e, el, a)?, e)))
-            .collect();
         if let Some((y, e)) = at.iter().find(|e| e.0 >= to) {
             return Some((Rc::downgrade(e), y - top));
         }
@@ -439,13 +439,18 @@ fn within(mut els: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Opti
             .filter(|(y, e)| y + e.size(a) as f64 > to)
             .max_by(|x, y| (x.0 + x.1.size(a) as f64).total_cmp(&(y.0 + y.1.size(a) as f64)))
         else {
-            if !els.is_empty() {
+            if !is_empty {
                 found = None
             }
             break;
         };
-        found = Some((Rc::downgrade(e), y - top));
-        els = e.shown().0.to_vec();
+        found = Some((Rc::downgrade(&e), y - top));
+        let kids = e.shown().0;
+        is_empty = kids.is_empty();
+        let placed = kids.iter().any(|k| !k.covers).then(|| e.positions());
+        let by = |i: usize| placed.as_ref().map_or(0.0, |p| a.of(p.at[i]));
+        let new = kids.iter().enumerate().filter(|(_, k)| k.in_flow());
+        at = new.map(|(i, k)| (y + by(i), k.clone())).collect()
     }
     found
 }
@@ -499,7 +504,7 @@ pub(crate) fn catch_up(el: &Rc<El>) {
     if !is_moved(el) {
         for a in BOTH {
             if let Some(to) = astray(el, s, a) {
-                go(el, a, to)
+                go(el, a, to, false)
             }
         }
     }
@@ -683,10 +688,10 @@ fn thumb(el: &Rc<El>, a: Axis, at: f64) -> Option<(f32, f32, f64)> {
         )
     })
 }
-pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Vec<Item> {
+pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Items {
     // Where it's bound to which child it's at, something else says so.
     if el.scroll.is_none() || el.style.snapped().is_some() {
-        return Vec::new();
+        return Items::new();
     }
     BOTH.into_iter()
         .filter(|a| el.scrolls(*a))
@@ -1101,7 +1106,7 @@ impl Fling {
                 ways.extend(going.map(|w| (w.el.clone(), w.a, None, w.course)))
             }
             // From where it's going, if it is, as what shows there need go nowhere else.
-            place(el, |p, a, least, most| {
+            show(el, |p, a, least, most| {
                 let was = ways.iter().position(|w| w.1 == a && Rc::ptr_eq(&w.0, p));
                 let bound = was.and_then(|i| ways[i].3?.spring);
                 let from = bound.map_or_else(|| offset(p, a), |s| s.0);
@@ -1175,7 +1180,7 @@ impl Fling {
             for (w, at) in self.ways.iter_mut().zip(at).filter(|(w, _)| w.goes) {
                 let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
                 if raw(&w.el, w.a) != at {
-                    go(&w.el, w.a, at)
+                    go(&w.el, w.a, at, false)
                 }
                 w.pulled = if at < 0.0 {
                     -unband(-at, view)
@@ -1346,7 +1351,7 @@ impl Fling {
                     *to = Some(w.course.and_then(|c| c.spring).map_or(w.at, |s| s.0))
                 }
                 if el.scope.is_live() {
-                    place(el, |p, a, least, most| {
+                    show(el, |p, a, least, most| {
                         let Some(i) = self.ways.iter().position(|w| w.is(p, a)) else {
                             return offset(p, a);
                         };
@@ -1383,7 +1388,7 @@ impl Fling {
         if !moving {
             self.moves(false);
             // From here on, whatever's in view is to stay where it is.
-            untrack(|| self.ways().for_each(|w| go(&w.el, w.a, raw(&w.el, w.a))))
+            untrack(|| self.ways().for_each(|w| go(&w.el, w.a, raw(&w.el, w.a), true)))
         }
         moving
     }
@@ -1524,7 +1529,7 @@ pub(crate) fn under(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
 
 /// Scrolls so `el` is in view, or if that's a text field, its caret.
 pub(crate) fn reveal(el: &Rc<El>) {
-    place(el, |p, a, least, most| {
+    show(el, |p, a, least, most| {
         let old = offset(p, a);
         let to = old.clamp(least, most);
         if to != old {
@@ -1535,7 +1540,7 @@ pub(crate) fn reveal(el: &Rc<El>) {
 }
 /// Goes through every scroller around `el`, from the inside out. `put` is told the least and the most each can have moved with `el` in
 /// view, and says how far it has or will have.
-fn place(el: &Rc<El>, mut put: impl FnMut(&Rc<El>, Axis, f64, f64) -> f64) {
+fn show(el: &Rc<El>, mut put: impl FnMut(&Rc<El>, Axis, f64, f64) -> f64) {
     let mut part = [(0.0, el.w() as f64), (0.0, el.h() as f64)];
     if let Some(edit) = &el.edit {
         let (c, room, left) = (el.caret_rect(), el.room(), el.pad()[0]);

@@ -889,7 +889,7 @@ impl Soft {
             shapes: Vec::new(),
             ramps: Vec::new(),
         };
-        let mut old = old.filter(|o| Rc::ptr_eq(&o.place, place) && is_there(&o.cmd, c));
+        let mut old = old.filter(|o| Rc::ptr_eq(&o.place, place) && is_there(&o.cmd, c) && o.cmd.clip == c.clip);
         let snap = |v: f32| snap(v, scale);
         let whole = |r: Rect| near(r, scale);
         let (cx, cy) = (c.x + dx, c.y + dy);
@@ -1180,9 +1180,9 @@ fn ending(frame: &Frame, at: usize) -> Option<Layer> {
     }
     None
 }
-/// Whether one is where another is and shows as much, whatever is in it.
+/// Whether one is where another is and shows as much, whatever is in it and around it.
 fn is_there(a: &Cmd, b: &Cmd) -> bool {
-    (a.x, a.y, a.opacity) == (b.x, b.y, b.opacity) && a.clip == b.clip
+    (a.x, a.y, a.opacity) == (b.x, b.y, b.opacity)
 }
 /// To the nearest pixel. Things stand on 1024ths of a unit, and a pixel is hundreds of those, so this decides for what's right in the
 /// middle and nothing else.
@@ -1213,6 +1213,8 @@ struct Along {
     by: [f32; 2],
     whole: Option<[i16; 2]>,
     clip: Rect,
+    /** What the last clip was in, and whether that scrolls. */
+    on: Option<(Rc<Place>, bool)>,
     inside: Small,
 }
 impl Along {
@@ -1223,6 +1225,7 @@ impl Along {
             by: [0.0; 2],
             whole: Some([0; 2]),
             clip: Rect::new(0.0, 0.0, 0.0, 0.0),
+            on: None,
             inside: [0; 4],
         }
     }
@@ -1237,10 +1240,14 @@ impl Along {
         }
         self.whole
     }
-    fn inside(&mut self, clip: Rect, (dx, dy, _, within): &Place) -> Small {
-        if self.clip != clip {
-            let all = clip.at(*dx, *dy).intersect(within.rect);
-            (self.clip, self.inside) = (clip, small(near(all, self.scale).cut(self.screen)))
+    /// What a clip leaves of the screen, or of all there is where it may still scroll into that.
+    fn inside(&mut self, clip: Rect, place: &Rc<Place>, scrolls: bool) -> Small {
+        let same = |on: &(Rc<Place>, bool)| Rc::ptr_eq(&on.0, place) && on.1 == scrolls;
+        if self.clip != clip || !self.on.as_ref().is_some_and(same) {
+            let all = clip.at(place.0, place.1).intersect(place.3.rect);
+            let screen = if scrolls { FAR } else { self.screen };
+            self.inside = small(near(all, self.scale).cut(screen));
+            (self.clip, self.on) = (clip, Some((place.clone(), scrolls)))
         }
         self.inside
     }
@@ -1252,7 +1259,17 @@ impl Made {
             return true;
         }
         let was = self.cmd.clone();
-        let goes = Rc::ptr_eq(&was.items, &new.items) && (is_there(&was, new) || self.scroll(&was, new, along));
+        let goes = Rc::ptr_eq(&was.items, &new.items)
+            && if is_there(&was, new) && was.cut_as(new) {
+                // It can be cut off further along.
+                if was.clip.rect != new.clip.rect {
+                    self.inside = along.inside(new.clip.rect, &self.place, self.along != STILL);
+                    self.find_area()
+                }
+                true
+            } else {
+                self.scroll(&was, new, along)
+            };
         if goes {
             self.cmd = new.clone()
         }
@@ -1281,7 +1298,7 @@ impl Made {
             self.free = free
         }
         if a.rect != b.rect {
-            self.inside = along.inside(b.rect, &self.place)
+            self.inside = along.inside(b.rect, &self.place, self.along != STILL)
         }
         let [x, y] = whole;
         for o in &mut self.ops {

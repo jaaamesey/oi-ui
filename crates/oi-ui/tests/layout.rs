@@ -512,7 +512,7 @@ fn damage_covers_every_difference() {
     use oi_ui::paint::{Clip, Cmd, Rect, damage};
     // As low as they are, or two that are close would be cheaper as one.
     let screen = Rect::new(0.0, 0.0, 250.0, 2.5);
-    let items = std::rc::Rc::new(vec![]);
+    let items = std::rc::Rc::new(oi_ui::paint::Items::new());
     let cmd = |id: u32, x: f32| {
         let r = Rect::new(x, 0.0, 2.5, 2.5);
         Cmd {

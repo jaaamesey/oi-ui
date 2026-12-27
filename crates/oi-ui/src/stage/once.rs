@@ -25,9 +25,9 @@ pub(super) struct Layout {
     frame: Signal<Rc<paint::Laid>>,
     /// What was laid out last. What's drawn goes by this, as going by `frame` could have that laid out again.
     current: Signal<Rc<paint::Laid>>,
-    looks: Signal<paint::Looks>,
+    looks: paint::LooksOf,
     laid: Rc<paint::Laid>,
-    look: Rc<paint::Looks>,
+    look: paint::Looks,
 }
 impl Layout {
     pub fn new(root: Rc<El>) -> Self {
@@ -36,9 +36,9 @@ impl Layout {
         Layout {
             frame: paint::frame_node(root),
             current,
-            looks: paint::looks_node(current),
+            looks: paint::LooksOf::new(current),
             laid,
-            look: Rc::default(),
+            look: paint::Looks::default(),
         }
     }
     /// Whether any of it is out of date.
@@ -66,7 +66,7 @@ impl Layout {
     pub fn laid(&self) -> &Rc<paint::Laid> {
         &self.laid
     }
-    pub fn look(&self) -> &Rc<paint::Looks> {
+    pub fn look(&self) -> &paint::Looks {
         &self.look
     }
 }

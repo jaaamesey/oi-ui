@@ -176,7 +176,7 @@ pub struct Stage {
     layout: Layout,
     /// What the host last put on screen, and how that looked.
     shown: Rc<paint::Frame>,
-    styled: Rc<paint::Looks>,
+    styled: paint::Looks,
     /// What has come of it since, if anything has, and whether the host has yet to hear of it as something is about to move there.
     next: Option<Rc<paint::Frame>>,
     waits: Wait,
@@ -311,7 +311,7 @@ impl Stage {
                 scope,
                 window,
                 layout: Layout::new(root.clone()),
-                styled: Rc::default(),
+                styled: paint::Looks::default(),
                 root,
                 shown: Rc::default(),
                 next: None,
@@ -388,7 +388,7 @@ impl Stage {
             || crate::task::woken()
             || clocks().now.is_followed()
             || self.next.is_some()
-            || !Rc::ptr_eq(&self.styled, self.layout.look())
+            || !self.styled.is(self.layout.look())
             || clocks().slices.is_followed()
             || crate::slow::waits(&self.root)
     }
@@ -730,7 +730,7 @@ impl Stage {
     fn compare(&mut self) -> Option<Drawn> {
         let (looks, screen) = (self.layout.look().clone(), self.screen());
         let size = (screen.w, screen.h, self.scale);
-        if Some(size) == self.last_size && self.next.is_none() && Rc::ptr_eq(&self.styled, &looks) {
+        if Some(size) == self.last_size && self.next.is_none() && self.styled.is(&looks) {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
@@ -792,9 +792,7 @@ impl Stage {
     /// What scrolls there, but for what's covered.
     fn scrollers(&self) -> Vec<Rc<El>> {
         let frame = self.layout.laid();
-        let hits = frame.hits();
-        let all = hits.iter().filter(|h| h.el.scroll.is_some() && !h.el.is_covered());
-        all.map(|h| h.el.clone()).collect()
+        frame.hits().scrollers().filter(|e| !e.is_covered()).cloned().collect()
     }
     fn fling_of(&self, el: &Rc<El>) -> Option<&Fling> {
         self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, el))
@@ -886,7 +884,7 @@ impl Stage {
         }
         self.layout.look_again();
         let look = self.layout.look();
-        if !self.latest().laid.marks.is_empty() && (self.next.is_some() || !Rc::ptr_eq(&self.styled, look)) {
+        if !self.latest().laid.marks.is_empty() && (self.next.is_some() || !self.styled.is(look)) {
             let screen = Rect::new(0.0, 0.0, self.fits.0, self.fits.1);
             self.next
                 .get_or_insert_with(|| self.shown.clone())

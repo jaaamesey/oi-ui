@@ -603,9 +603,15 @@ impl El {
     }
     /// Has whatever it's in work out what's in there by now, from the outside in, so that it's gone if it should be.
     pub(crate) fn look_for(self: &Rc<Self>) {
-        let around: Vec<_> = core::iter::successors(self.parent.upgrade(), |e| e.parent.upgrade()).collect();
-        for e in around.iter().rev().take_while(|e| e.scope.is_live()) {
-            untrack(|| e.children());
+        fn is_there(e: &Rc<El>) -> bool {
+            let there = e.parent.upgrade().is_none_or(|p| is_there(&p)) && e.scope.is_live();
+            if there {
+                untrack(|| e.children());
+            }
+            there
+        }
+        if let Some(p) = self.parent.upgrade() {
+            is_there(&p);
         }
     }
     /// Whether it exists and isn't put away, even if something shows instead of it.
@@ -1136,7 +1142,7 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
         c.items
             .iter()
             .map(|i| i.sized(at.w - p.rect.w, at.h - p.rect.h, r - p.r))
-            .collect::<Vec<_>>()
+            .collect::<Items>()
     };
     // Boxes made of the same things turn into each other, so their corners and outlines are always right.
     let body = match (a, b) {
@@ -1236,7 +1242,7 @@ fn flown(id: u32, mut w: Walk, from: &Picture, to: &Picture, at: Rect, t: f32) {
         |w| rest(w, id | 1 << 24, to, b_rest),
     )
 }
-fn boxed(id: u32, items: Vec<Item>, at: Rect, w: &Walk, opacity: f32) -> Cmd {
+fn boxed(id: u32, items: Items, at: Rect, w: &Walk, opacity: f32) -> Cmd {
     let bounds = items
         .iter()
         .map(Item::bounds)

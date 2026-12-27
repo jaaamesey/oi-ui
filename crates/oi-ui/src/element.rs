@@ -799,6 +799,10 @@ impl El {
             .clone()
             .expect("oi-ui: content read its own container while being built")
     }
+    /// Whether it's known what's in it, or that's still to be built.
+    pub(crate) fn is_built(&self) -> bool {
+        self.content.borrow().is_some()
+    }
     /// Lets go of all that's in it, now that it's gone. The last frame may still point at some of it, which would keep the rest.
     pub(crate) fn empty(&self) {
         self.build.take();

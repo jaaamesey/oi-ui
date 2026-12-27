@@ -221,9 +221,9 @@ pub(crate) fn has_room() -> bool {
 }
 /// Goes on with getting a row of a list ready that isn't in there yet, for as long as the time for rows lasts. Whether it is. The graph
 /// remembers what's done, so this only asks for one thing after the other, from the inside out: how large it is, as the list will, and what
-/// it draws. Nothing may be asked that goes by what else is in the list, as that hangs on this.
-pub(crate) fn ready(els: &[Rc<El>], a: Axis) -> bool {
-    let mut went = false;
+/// it draws. Nothing may be asked that goes by what else is in the list, as that hangs on this. `went` says whether some of the time was
+/// spent already.
+pub(crate) fn ready(els: &[Rc<El>], a: Axis, mut went: bool) -> bool {
     untrack(|| {
         els.iter().filter(|e| e.in_flow()).all(|e| match a {
             X => each(e, Slot::max_w, &mut went, &|e| {
@@ -237,7 +237,12 @@ pub(crate) fn ready(els: &[Rc<El>], a: Axis) -> bool {
                         if e.draws() {
                             e.painted();
                         }
-                    }))
+                    }) && (!e.is_row()
+                        || one(e, Slot::shaped, &mut went, &|e| {
+                            e.parts();
+                        }) && one(e, Slot::faces, &mut went, &|e| {
+                            e.faces();
+                        })))
             }
         })
     })
@@ -247,13 +252,25 @@ fn each(el: &Rc<El>, slot: Slot, went: &mut bool, ask: &dyn Fn(&Rc<El>)) -> bool
     if !stale(el, slot) {
         return true;
     }
+    // Building what's in it is as much as asking for most things.
+    if !el.is_built() {
+        if *went && !has_time() {
+            return false;
+        }
+        el.children();
+        *went = true;
+        all(|a| a.pieces += 1)
+    }
     let kids = el.children().0;
-    if !kids
-        .iter()
-        .filter(|k| k.slow.is_none())
-        .all(|k| each(k, slot, went, ask))
-        || *went && !has_time()
-    {
+    let mut kids = kids.iter().filter(|k| k.slow.is_none());
+    kids.all(|k| each(k, slot, went, ask)) && one(el, slot, went, ask)
+}
+/// The same for just that.
+fn one(el: &Rc<El>, slot: Slot, went: &mut bool, ask: &dyn Fn(&Rc<El>)) -> bool {
+    if !stale(el, slot) {
+        return true;
+    }
+    if *went && !has_time() {
         return false;
     }
     ask(el);

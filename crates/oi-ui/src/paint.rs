@@ -5,10 +5,7 @@ use crate::{
     blocks::Blocks,
     element::*,
     image::Fit,
-    layout::{
-        Axis::{self, *},
-        units, val,
-    },
+    layout::{Axis::*, units, val},
     morph::{self, Field, Form, Mark},
     reactive::{Signal, untrack},
     scroll,
@@ -387,7 +384,7 @@ impl Item {
         new
     }
     /// Something in between two lots of the same kinds of things.
-    pub(crate) fn mixed(a: &[Item], b: &[Item], t: f32) -> Option<Vec<Item>> {
+    pub(crate) fn mixed(a: &[Item], b: &[Item], t: f32) -> Option<Items> {
         if a.len() != b.len() {
             return None;
         }
@@ -540,8 +537,8 @@ pub(crate) fn shadows(depth: f32, glow: bool) -> impl Iterator<Item = (f32, f32,
     .skip(glow as usize)
 }
 
-/// What an element draws, while that's being put together.
-pub(crate) type Items = smallvec::SmallVec<[Item; 4]>;
+/// What an element draws. Nearly always that's one thing.
+pub type Items = SmallVec<[Item; 1]>;
 
 impl El {
     /// Whether this element draws anything itself.
@@ -642,14 +639,7 @@ impl El {
     }
 
     /// Kept for as long as the element is, so it takes no more room than there are items: usually one.
-    pub(crate) fn compute_paint(self: &Rc<Self>) -> Vec<Item> {
-        let items = self.items();
-        // What `collect` makes has room for four at least.
-        let mut out = Vec::with_capacity(items.len());
-        out.extend(items);
-        out
-    }
-    fn items(self: &Rc<Self>) -> Items {
+    pub(crate) fn compute_paint(self: &Rc<Self>) -> Items {
         let s = &self.style;
         let mut out = Items::new();
         let full = || Rect::new(0.0, 0.0, self.w(), self.h());
@@ -957,7 +947,7 @@ pub enum Layer {
 #[derive(Clone)]
 pub struct Cmd {
     pub id: u32,
-    pub items: Rc<Vec<Item>>,
+    pub items: Rc<Items>,
     pub x: f32,
     pub y: f32,
     pub clip: Clip,
@@ -989,8 +979,16 @@ impl Cmd {
             && self.cut_as(o)
     }
     /// Whether what's around it cuts it off in the same way, however large that is elsewhere.
-    fn cut_as(&self, o: &Cmd) -> bool {
-        self.clip == o.clip || self.cut().is_some_and(|c| o.cut() == Some(c))
+    pub fn cut_as(&self, o: &Cmd) -> bool {
+        // Most things are nowhere near an edge.
+        let clear = |c: &Cmd| {
+            let (b, s, far) = (c.bounds, c.clip.shape, c.clip.r * ROUND + 0.5);
+            // A corner is only reached by what's near two sides.
+            let across = b.x >= s.x + far && b.right() <= s.right() - far;
+            let down = b.y >= s.y + far && b.bottom() <= s.bottom() - far;
+            b.area() > 0.0 && c.clip.rect.grow(-0.5).holds(b) && (c.clip.r == 0.0 || across || down)
+        };
+        self.clip == o.clip || clear(self) && clear(o) || self.cut().is_some_and(|c| o.cut() == Some(c))
     }
     /// The sides and corners of its clip that reach it: left, top, right and bottom, then where each corner is and how round.
     pub fn cut(&self) -> Option<Cut> {
@@ -1098,7 +1096,8 @@ impl Cmd {
     }
     /// What has to be drawn again now that this is `new`.
     fn changed(&self, new: &Cmd, may_spread: bool, dirty: &mut Dirty) {
-        if dirty.is_all() || self.same(new) {
+        // Where it's all drawn again anyway, or none of it shows, it doesn't matter what's different.
+        if dirty.is_all || [self.bounds, new.bounds].into_iter().all(|b| dirty.has(b)) || self.same(new) {
             return;
         }
         // Only what's different in it, such as the caret of a field, if it's all where it was.
@@ -1164,12 +1163,11 @@ impl Ride {
         (by(X, self.from.0), by(Y, self.from.1))
     }
     fn step(&self) -> Step {
-        let on = |f: fn(&Rc<El>, Axis) -> f64| (f(&self.el, X), f(&self.el, Y));
-        let (at, grown) = (on(scroll::offset), on(scroll::grown));
+        let (x, y) = (scroll::place(&self.el, X), scroll::place(&self.el, Y));
         Step {
-            start: (self.from.0 - grown.0, self.from.1 - grown.1),
-            travel: on(|el, a| scroll::travel(el, a)),
-            bars: Rc::new(scroll::bars(&self.el, at)),
+            start: (self.from.0 - x.grown, self.from.1 - y.grown),
+            travel: (x.travel, y.travel),
+            bars: Rc::new(scroll::bars(&self.el, (x.offset, y.offset))),
         }
     }
     /// Where a clip in it is on screen.
@@ -1209,7 +1207,7 @@ pub(crate) struct Step {
     start: (f64, f64),
     /** How far back from there it is, which is what whatever draws may round. */
     travel: (f64, f64),
-    bars: Rc<Vec<Item>>,
+    bars: Rc<Items>,
 }
 #[derive(Clone)]
 struct Ridden {
@@ -1273,10 +1271,32 @@ impl Hits<'_> {
     }
     /// The topmost at a point that's still here.
     pub(crate) fn at(&self, x: f32, y: f32) -> Option<Rc<El>> {
-        let on = |h: &Hit| h.rect().contains(x, y) && h.clip().contains(x, y) && h.el.is_here();
-        self.0.iter().rev().find_map(|p| match p {
-            Press::One(h) => on(h).then(|| h.el.clone()),
-            Press::Set(s) => s.hits().rev().find(on).map(|h| h.el),
+        let (mut last, mut there) = (None, (x, y));
+        self.0.iter().rev().find_map(|p| {
+            // Rather than where each is, where the point is among those that scroll along with this one.
+            let ride = match p {
+                Press::One(h) => &h.ride,
+                Press::Set(s) => &s.ride,
+            };
+            let ride = ride.as_deref();
+            if last.map(core::ptr::from_ref) != ride.map(core::ptr::from_ref) {
+                let by = ride.map_or((0.0, 0.0), |r| untrack(|| r.by()));
+                (last, there) = (ride, (x - by.0 as f32, y - by.1 as f32))
+            }
+            if ride.is_some_and(|r| !r.view.rect.contains(x, y)) {
+                return None;
+            }
+            match p {
+                Press::One(h) => h.is_on(there).then(|| h.el.clone()),
+                Press::Set(s) => s.at(there),
+            }
+        })
+    }
+    /// What can scroll. That's never in one of those.
+    pub(crate) fn scrollers(&self) -> impl Iterator<Item = &Rc<El>> {
+        self.0.iter().filter_map(|p| match p {
+            Press::One(h) => h.el.scroll.is_some().then_some(&h.el),
+            Press::Set(_) => None,
         })
     }
 }
@@ -1290,12 +1310,19 @@ impl Clip {
     }
 }
 impl Hit {
-    pub fn rect(&self) -> Rect {
-        let mut at = self.rect;
-        if self.loose {
-            let (x, y) = untrack(|| self.el.moved());
-            at = at.at(x as f32, y as f32)
+    /// Where it is among what scrolls along with it.
+    fn own(&self) -> Rect {
+        if !self.loose {
+            return self.rect;
         }
+        let (x, y) = untrack(|| self.el.moved());
+        self.rect.at(x as f32, y as f32)
+    }
+    fn is_on(&self, (x, y): (f32, f32)) -> bool {
+        self.own().contains(x, y) && self.clip.contains(x, y) && self.el.is_here()
+    }
+    pub fn rect(&self) -> Rect {
+        let mut at = self.own();
         if let Some(r) = &self.ride {
             let (x, y) = untrack(|| r.by());
             at = at.at(x as f32, y as f32)
@@ -1326,8 +1353,9 @@ struct Own {
     from: Option<(f64, f64)>,
 }
 /// What something looks like now, and how far it has moved by itself.
+#[derive(Default)]
 pub(crate) struct Look {
-    items: Rc<Vec<Item>>,
+    items: Rc<Items>,
     by: (f64, f64),
 }
 impl PartialEq for Look {
@@ -1340,10 +1368,16 @@ enum Seen {
     Set(Rc<Faces>),
 }
 /// All that can be different in a frame while everything is where it was. Those that scroll are apart from the rest, as a step changes only those.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Looks {
     late: Rc<Vec<Seen>>,
-    steps: Vec<Step>,
+    steps: Rc<SmallVec<[Step; 1]>>,
+}
+impl Looks {
+    /// Whether it's the very same, so that nothing can look different.
+    pub(crate) fn is(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.late, &o.late) && Rc::ptr_eq(&self.steps, &o.steps)
+    }
 }
 impl Look {
     fn of(el: &Rc<El>, loose: bool) -> Self {
@@ -1373,7 +1407,8 @@ impl Late {
         match self {
             Late::One(o) => find(o.cmd, o.el.id).map(|at| o.cmd = at).is_some(),
             Late::Set(_, s) => {
-                let ids = || s.parts().drawn().map(|p| p.id);
+                let parts = s.parts();
+                let ids = || parts.drawn().map(|p| p.id);
                 let at = ids().next().and_then(|id| find(s.cmd.get(), id));
                 let at = at.filter(|at| cmds[*at..].iter().map(|c| c.id).take(ids().count()).eq(ids()));
                 s.cmd.set(at.unwrap_or(usize::MAX));
@@ -1439,6 +1474,8 @@ pub struct Frame {
     in common that are the same in each. */
     found: Vec<Rc<Cmd>>,
     rides: Vec<Ridden>,
+    /** How far what scrolls was when it was last told, unless that was only when it was found. */
+    steps: Option<Rc<SmallVec<[Step; 1]>>>,
     /** What those that can look different were last given. */
     late: Option<Rc<Vec<Seen>>>,
     pub laid: Rc<Laid>,
@@ -1492,20 +1529,26 @@ impl Laid {
         }
     }
     pub(crate) fn first(self: &Rc<Self>) -> Frame {
-        let cmds = self.cmds.borrow().clone();
-        let rides = self.rides.borrow();
-        let rides = rides.iter().filter(|r| r.at.end < cmds.len()).map(|r| {
-            let Step { start, travel, .. } = untrack(|| r.step());
-            Ridden {
+        let mut found = self.cmds.borrow().clone();
+        let (mut rides, many) = (Vec::new(), found.len());
+        for r in self.rides.borrow().iter().filter(|r| r.at.end < many) {
+            let Step { start, travel, bars } = untrack(|| r.step());
+            rides.push(Ridden {
                 start,
                 travel,
-                apart: cmds[r.at.clone()].iter().any(|c| c.layer.is_some()),
+                apart: found[r.at.clone()].iter().any(|c| c.layer.is_some()),
                 ride: r.clone(),
+            });
+            let c = &found[r.at.end];
+            if let Some((bounds, _)) = extent(&bars, c.x, c.y, 0.0, c.clip.rect) {
+                let c = Rc::make_mut(&mut found[r.at.end]);
+                (c.items, c.bounds) = (bars, bounds)
             }
-        });
+        }
         Frame {
-            rides: rides.collect(),
-            found: cmds,
+            rides,
+            found,
+            steps: None,
             late: None,
             laid: self.clone(),
         }
@@ -1766,7 +1809,8 @@ impl Frame {
     pub(crate) fn restyle(self: &mut Rc<Self>, looks: &Looks, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
         let mut dirty = Dirty::new(screen);
         let mut moved = None;
-        for (i, new) in looks.steps.iter().enumerate() {
+        let same = self.steps.as_ref().is_some_and(|s| Rc::ptr_eq(s, &looks.steps));
+        for (i, new) in looks.steps.iter().enumerate().filter(|_| !same) {
             let Some(r) = self.rides.get(i) else { break };
             let (bars, el) = (r.ride.at.end, r.ride.el.clone());
             let same = is_there(r.start, new.start);
@@ -1790,6 +1834,9 @@ impl Frame {
                 self.relook(bars, &new.bars, at, &mut dirty)
             }
         }
+        if !same {
+            Rc::make_mut(self).steps = Some(looks.steps.clone())
+        }
         // A step changes none of these.
         if !self.late.as_ref().is_some_and(|l| Rc::ptr_eq(l, &looks.late)) {
             let laid = self.laid.clone();
@@ -1803,7 +1850,7 @@ impl Frame {
                         self.relook(o.cmd, items, at, &mut dirty)
                     }
                     (Late::Set(_, s), Seen::Set(new)) if !Rc::ptr_eq(&s.faces.borrow(), new) => {
-                        for (i, (p, l)) in s.parts().drawn().zip(&new.looks).enumerate() {
+                        for (i, (p, l)) in s.parts().drawn().zip(&new.0).enumerate() {
                             self.relook(s.cmd.get() + i, &l.items, s.place(p, l), &mut dirty)
                         }
                         s.faces.replace(new.clone());
@@ -1816,7 +1863,7 @@ impl Frame {
         dirty.slack = self.scrolls();
         (moved, dirty.with(|| self.wholes()))
     }
-    fn relook(self: &mut Rc<Self>, i: usize, items: &Rc<Vec<Item>>, (x, y): (f32, f32), dirty: &mut Dirty) {
+    fn relook(self: &mut Rc<Self>, i: usize, items: &Rc<Items>, (x, y): (f32, f32), dirty: &mut Dirty) {
         let c = &self.found[i];
         if (c.x, c.y) == (x, y) && (Rc::ptr_eq(&c.items, items) || c.items == *items) {
             return;
@@ -1919,6 +1966,15 @@ impl Walk<'_> {
             out: self.out,
             ..*self
         }
+    }
+    /// What's in an element if a frame can have all of it at once. Scrolling moves all of these, and what's in them stays as it was. One
+    /// that's larger than the view is gone through instead, as most of it doesn't show.
+    fn whole(&self, el: &Rc<El>, size: (f32, f32)) -> Option<Rc<Option<Parts>>> {
+        let can = self.can_have_all() && size.0 <= self.seen.w && size.1 <= self.seen.h && el.is_row();
+        can.then(|| el.parts()).filter(|p| p.is_some())
+    }
+    fn can_have_all(&self) -> bool {
+        self.scrolls && self.late && self.opacity == 1.0 && !self.out.all
     }
 }
 
@@ -2040,21 +2096,8 @@ fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) {
     crate::deep(|| visiting(el, w, size))
 }
 fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
-    // Scrolling moves all of these, and what's in them stays as it was. One that's larger than the view is gone through instead,
-    // as most of it doesn't show.
-    if w.scrolls
-        && w.late
-        && w.opacity == 1.0
-        && size.0 <= w.seen.w
-        && size.1 <= w.seen.h
-        && matches!(el.kind, Kind::V | Kind::H | Kind::Grid)
-        && !el.children().0.is_empty()
-        && !w.out.all
-    {
-        let parts = el.parts();
-        if parts.is_some() {
-            return Set::put(el, parts, w);
-        }
+    if let Some(parts) = w.whole(el, size) {
+        return Set::put(el, parts, size, w);
     }
     let s = &el.style;
     let loose = w.late && el.is_loose();
@@ -2164,10 +2207,10 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
     }
     w.out.cmds.push(edge(&w, el.id | 3 << 30, Layer::Close(blur), all));
 }
-pub(crate) fn nothing() -> Rc<Vec<Item>> {
+pub(crate) fn nothing() -> Rc<Items> {
     NOTHING.with(|n| n.clone())
 }
-crate::local!(static NOTHING: Rc<Vec<Item>> = Rc::default());
+crate::local!(static NOTHING: Rc<Items> = Rc::default());
 
 /// What says that a command is the scroll bars of an element, rather than itself.
 const BARS: u32 = 1 << 31;
@@ -2270,11 +2313,17 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         // All that can be seen until it's in another stretch, as if it had never been scrolled.
         seen = seen.at((x.0 - from.0) as f32, (y.0 - from.1) as f32);
         (seen.w, seen.h) = (seen.w + (x.1 - x.0) as f32, seen.h + (y.1 - y.0) as f32);
-        Rc::new(Ride {
-            el: el.clone(),
-            from,
-            view: core::mem::replace(&mut clip, Clip::NONE),
-            at: 0..0,
+        let view = core::mem::replace(&mut clip, Clip::NONE);
+        // The same as in the last walk, if it is, so that what's in it can be.
+        let same = |r: &&Rc<Ride>| Rc::ptr_eq(&r.el, el) && r.from == from && r.view == view;
+        let last = w.out.last.1.iter().find_map(|s| s.ride.as_ref().filter(same));
+        last.cloned().unwrap_or_else(|| {
+            Rc::new(Ride {
+                el: el.clone(),
+                from,
+                view,
+                at: 0..0,
+            })
         })
     });
     if let Some(r) = &ride {
@@ -2302,7 +2351,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
                 .push((kids[i].clone(), kids[i].beside(rect.at(x as f32, y as f32))));
             continue;
         }
-        let w = Walk {
+        let mut w = Walk {
             x: w.x + x - dx,
             y: w.y + y - dy,
             clip: &clip,
@@ -2311,11 +2360,19 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             ride: ride.as_ref().or(w.ride),
             ..w.also()
         };
+        if Set::again(&kids[i], &mut w) {
+            continue;
+        }
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
         let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
-        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].faces().reach.is_some_and(outside) {
-            continue;
+        let own = Rect::new(0.0, 0.0, size.0, size.1);
+        if !w.out.all && outside(own) {
+            // A row that's this near is likely to be next, and then it's there already. Nothing has to be known of it for that.
+            let next = !outside(own.grow(SLACK as f32)) && w.whole(&kids[i], size).is_some();
+            if !next && kids[i].spill().is_some_and(outside) {
+                continue;
+            }
         }
         visit(&kids[i], w, size);
     }
@@ -2338,18 +2395,15 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             at: begun..w.out.cmds.len(),
             ..*r
         }));
-        // There's a place for its scroll bars even if none show now.
-        let items = untrack(|| r.step()).bars;
-        let (bounds, _) =
-            extent(&items, rect.x, rect.y, 0.0, w.clip.rect).unwrap_or((Rect::new(rect.x, rect.y, 0.0, 0.0), None));
+        // There's a place for its scroll bars, which the first frame that shows this puts there.
         w.out.cmds.push(Rc::new(Cmd {
             id: el.id | BARS,
-            items,
+            items: nothing(),
             x: rect.x,
             y: rect.y,
             clip: *w.clip,
             opacity: w.opacity,
-            bounds,
+            bounds: Rect::new(rect.x, rect.y, 0.0, 0.0),
             layer: None,
             whole: None,
             spread: 0.0,
@@ -2470,23 +2524,32 @@ impl Parts {
     }
 }
 
-/// How everything in an element looks.
-#[derive(PartialEq)]
-pub(crate) struct Faces {
-    /** Of each of its parts that draws something, if that's all there is to it. */
-    looks: Vec<Look>,
-    /** Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone through than
-    that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it. */
-    pub reach: Option<Rect>,
+/// What the element of a `Set` has. Nothing once that's gone.
+struct Held(Option<Rc<Option<Parts>>>);
+impl core::ops::Deref for Held {
+    type Target = Parts;
+    fn deref(&self) -> &Parts {
+        const GONE: &Parts = &Parts {
+            all: Vec::new(),
+            cuts: Vec::new(),
+        };
+        self.0.as_deref().and_then(Option::as_ref).unwrap_or(GONE)
+    }
 }
+
+/// How everything in an element looks.
+/// That's each of its parts that draws something.
+#[derive(Default, PartialEq)]
+pub(crate) struct Faces(SmallVec<[Look; 1]>);
 
 /// An element that's in a frame with all that's in it at once. As long as that's the same and in the same place, which it is wherever
 /// it's scrolled to, the next frame takes all of it over as it is.
 pub(crate) struct Set {
     id: u32,
-    /** Some, or it wouldn't be one of these. */
-    parts: Rc<Option<Parts>>,
+    /** The element has these. Once it's gone so are they, as they'd keep the memory of all that was in it. */
+    parts: Weak<Option<Parts>>,
     at: (f64, f64),
+    size: (f32, f32),
     clip: Clip,
     inert: bool,
     ride: Option<Rc<Ride>>,
@@ -2496,8 +2559,8 @@ pub(crate) struct Set {
     faces: RefCell<Rc<Faces>>,
 }
 impl Set {
-    fn parts(&self) -> &Parts {
-        (*self.parts).as_ref().unwrap()
+    fn parts(&self) -> Held {
+        Held(self.parts.upgrade())
     }
     /// Where a part is drawn.
     fn place(&self, p: &Part, l: &Look) -> (f32, f32) {
@@ -2506,76 +2569,95 @@ impl Set {
             (self.at.1 + p.at.1 + l.by.1) as f32,
         )
     }
-    fn put(el: &Rc<El>, parts: Rc<Option<Parts>>, w: Walk) {
+    fn put(el: &Rc<El>, parts: Rc<Option<Parts>>, size: (f32, f32), w: Walk) {
         // None of these make an entrance.
         el.quiet.take();
-        let Draft {
-            cmds, sets, last, late, ..
-        } = w.out;
-        let (from, at) = (cmds.len(), (w.x, w.y));
-        let last = last.1.get(el.found.get() as usize).and_then(|s| {
-            let same = s.id == el.id && Rc::ptr_eq(&s.parts, &parts) && s.at == at && s.clip == *w.clip;
-            let there = last.0.get(s.cmd.get()..)?.get(..s.parts().drawn().count())?;
-            same.then(|| (s.faces.borrow().clone(), there))
-        });
-        let mut set = Set {
+        let faces = untrack(|| el.faces());
+        let set = Set {
             id: el.id,
-            parts,
-            at,
+            parts: Rc::downgrade(&parts),
+            at: (w.x, w.y),
+            size,
             clip: *w.clip,
             inert: w.inert,
             ride: w.ride.cloned(),
-            cmd: Cell::new(from),
-            faces: Rc::new(Faces {
-                looks: Vec::new(),
-                reach: None,
-            })
-            .into(),
+            cmd: Cell::new(w.out.cmds.len()),
+            faces: faces.clone().into(),
         };
-        if let Some((faces, there)) = last {
-            cmds.extend(there.iter().cloned());
-            set.faces = faces.into()
-        } else {
-            let faces = untrack(|| el.faces());
-            let parts = set.parts();
-            for (p, l) in parts.drawn().zip(&faces.looks) {
-                let ((x, y), clip) = (set.place(p, l), parts.clip(p, set.clip, at));
-                let (bounds, whole) =
-                    extent(&l.items, x, y, 0.0, clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
-                cmds.push(Rc::new(Cmd {
-                    id: p.id,
-                    items: l.items.clone(),
-                    x,
-                    y,
-                    clip,
-                    opacity: p.opacity,
-                    bounds,
-                    layer: None,
-                    whole,
-                    spread: 0.0,
-                }))
-            }
-            set.faces = faces.into()
+        let parts = set.parts();
+        for (p, l) in parts.drawn().zip(&faces.0) {
+            let ((x, y), clip) = (set.place(p, l), parts.clip(p, set.clip, set.at));
+            let (bounds, whole) = extent(&l.items, x, y, 0.0, clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
+            w.out.cmds.push(Rc::new(Cmd {
+                id: p.id,
+                items: l.items.clone(),
+                x,
+                y,
+                clip,
+                opacity: p.opacity,
+                bounds,
+                layer: None,
+                whole,
+                spread: 0.0,
+            }))
         }
-        el.found.set(sets.len() as u16);
-        let set = Rc::new(set);
-        if cmds.len() > from {
-            late.push(Late::Set(el.clone(), set.clone()))
+        Rc::new(set).add(el, w.out)
+    }
+    /// Takes over what the last walk found, if that's what this one would, before anything else is asked of the element.
+    fn again(el: &Rc<El>, w: &mut Walk) -> bool {
+        let last = &w.out.last;
+        let Some(s) = last.1.get(el.found.get() as usize).filter(|s| s.id == el.id) else {
+            return false;
+        };
+        let near = || {
+            let own = Rect::new(w.x as f32, w.y as f32, s.size.0, s.size.1);
+            own.meets(w.seen.grow(SLACK as f32))
+        };
+        let same = w.can_have_all()
+            && s.ride.as_ref().map(Rc::as_ptr) == w.ride.map(Rc::as_ptr)
+            && s.inert == w.inert
+            && s.at == (w.x, w.y)
+            && s.clip == *w.clip
+            && near()
+            && s.parts.as_ptr() == Rc::as_ptr(&el.parts());
+        let many = s.faces.borrow().0.len();
+        let there = last.0.get(s.cmd.get()..).and_then(|c| c.get(..many));
+        let (Some(there), true) = (there, same) else {
+            return false;
+        };
+        let set = s.clone();
+        set.cmd.set(w.out.cmds.len());
+        w.out.cmds.extend(there.iter().cloned());
+        set.add(el, w.out);
+        true
+    }
+    fn add(self: Rc<Self>, el: &Rc<El>, out: &mut Draft) {
+        el.found.set(out.sets.len() as u16);
+        if !self.faces.borrow().0.is_empty() {
+            out.late.push(Late::Set(el.clone(), self.clone()))
         }
-        w.out.hits.push(Press::Set(set.clone()));
-        sets.push(set)
+        out.hits.push(Press::Set(self.clone()));
+        out.sets.push(self)
+    }
+    fn hit(&self, all: &Parts, p: &Part) -> Option<Hit> {
+        Some(Hit {
+            el: p.el.upgrade().filter(|_| p.pressed && !self.inert)?,
+            rect: p.rect(self.at),
+            clip: all.clip(p, self.clip, self.at).rect,
+            ride: self.ride.clone(),
+            loose: p.loose,
+        })
     }
     fn hits(&self) -> impl DoubleEndedIterator<Item = Hit> {
-        let parts = self.parts().all.iter().filter(|p| p.pressed && !self.inert);
-        parts.filter_map(|p| {
-            Some(Hit {
-                el: p.el.upgrade()?,
-                rect: p.rect(self.at),
-                clip: self.parts().clip(p, self.clip, self.at).rect,
-                ride: self.ride.clone(),
-                loose: p.loose,
-            })
-        })
+        let parts = self.parts();
+        (0..parts.all.len()).filter_map(move |i| self.hit(&parts, &parts.all[i]))
+    }
+    /// The topmost at a point.
+    fn at(&self, at: (f32, f32)) -> Option<Rc<El>> {
+        let parts = self.parts();
+        let near = |p: &&Part| p.loose || p.rect(self.at).contains(at.0, at.1);
+        let mut all = parts.all.iter().rev().filter(near).filter_map(|p| self.hit(&parts, p));
+        all.find(|h| h.is_on(at)).map(|h| h.el)
     }
 }
 
@@ -2616,17 +2698,27 @@ impl El {
         !more && !self.is_covered()
     }
     pub(crate) fn compute_faces(self: &Rc<Self>) -> Faces {
-        if !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || self.children().0.is_empty() {
-            return Faces {
-                looks: Vec::new(),
-                reach: self.spill(),
-            };
+        let (parts, mut looks) = (self.parts(), SmallVec::new());
+        if let Some(parts) = &*parts {
+            looks.reserve_exact(parts.drawn().count());
+            // One that's gone leaves its place to nothing, so that the others keep theirs.
+            looks.extend(parts.drawn().map(|p| {
+                let el = p.el.upgrade();
+                el.map_or_else(Look::default, |e| Look::of(&e, p.loose))
+            }))
         }
-        let (parts, mut looks) = (self.parts(), Vec::new());
-        let Some(parts) = &*parts else {
-            return Faces { looks, reach: None };
-        };
-        looks.reserve_exact(parts.drawn().count());
+        Faces(looks)
+    }
+    /// Whether it's something a frame can take over whole: see `Set`.
+    pub(crate) fn is_row(self: &Rc<Self>) -> bool {
+        matches!(self.kind, Kind::V | Kind::H | Kind::Grid)
+    }
+    pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+        if !self.is_row() {
+            return self.spill_of_all();
+        }
+        let parts = self.parts();
+        let parts = (*parts).as_ref()?;
         // It isn't there itself if it's see-through.
         let mut reach = Rect::new(0.0, 0.0, self.w(), self.h());
         if parts.all.is_empty() {
@@ -2644,14 +2736,10 @@ impl El {
                 let all = all.at(rect.x + look.by.0 as f32, rect.y + look.by.1 as f32);
                 reach = reach.union(all.intersect(parts.clip(p, Clip::NONE, (0.0, 0.0)).rect))
             }
-            looks.push(look)
         }
-        Faces {
-            looks,
-            reach: Some(reach),
-        }
+        Some(reach)
     }
-    fn spill(self: &Rc<Self>) -> Option<Rect> {
+    fn spill_of_all(self: &Rc<Self>) -> Option<Rect> {
         if !self.is_plain() {
             return None;
         }
@@ -2664,7 +2752,8 @@ impl El {
         let (kids, placed) = (self.children().0, self.positions());
         let mut inner = rect;
         for (k, (x, y)) in kids.iter().zip(&placed.at) {
-            inner = inner.union(crate::deep(|| k.faces().reach)?.at(*x as f32, *y as f32))
+            let reach = crate::deep(|| *k.spill());
+            inner = inner.union(reach?.at(*x as f32, *y as f32))
         }
         let (dx, dy) = self.moved();
         Some(
@@ -2680,35 +2769,29 @@ impl El {
 
 /// With fewer children than this, all of them are looked at. That's less to do than to find out how far each sticks out, which has to be
 /// done again for all of them once any is different.
-const FEW: usize = 32;
+const FEW: usize = 8;
 /// The children of a column or row that reach into the part between two corners, with some slack for what they draw around them.
 /// A frame reads nothing about the others, so a long list costs what's on screen.
-pub(crate) fn near(
+pub(crate) fn near<'a>(
     el: &Rc<El>,
-    kids: &[Rc<El>],
+    kids: &'a [Rc<El>],
     at: &[(f64, f64)],
     (from, to): ((f64, f64), (f64, f64)),
-) -> impl Iterator<Item = usize> + use<> {
-    let (mut near, mut strays) = (0..kids.len(), None);
+) -> impl Iterator<Item = usize> + use<'a> {
+    let mut near = 0..kids.len();
     if kids.len() >= FEW && !el.wraps() && el.kind != Kind::Grid && kids.iter().all(|k| k.in_flow()) {
         let a = el.along();
         let first = at.partition_point(|p| a.of(*p) <= a.of(from) - SLACK).saturating_sub(1);
-        near = first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first);
-        strays = (near.len() < kids.len() && el.kind != Kind::Text).then(|| el.strays())
+        near = first..at.partition_point(|p| a.of(*p) < a.of(to) + SLACK).max(first)
     }
-    let within = near.clone();
-    let far = move |before: bool| {
-        let (near, strays) = (within.clone(), strays.clone());
-        let n = strays.as_ref().map_or(0, |s| s.len());
-        (0..n)
-            .map(move |i| strays.as_ref().unwrap()[i] as usize)
-            .filter(move |i| if before { *i < near.start } else { *i >= near.end })
-    };
+    // Of the others, those that something sticks far out of. That's never so in a text.
+    let text = el.kind == Kind::Text;
+    let far = move |of: Range<usize>| of.filter(move |i| !text && kids[*i].is_stray());
     // In order, as that's how they're drawn over each other.
-    far(true).chain(near).chain(far(false))
+    far(0..near.start).chain(near.clone()).chain(far(near.end..kids.len()))
 }
 
-fn push(w: &mut Walk, (x, y): (f32, f32), el: &El, items: Rc<Vec<Item>>) {
+fn push(w: &mut Walk, (x, y): (f32, f32), el: &El, items: Rc<Items>) {
     // Mostly nothing about it changed, and then there's nothing to work out.
     let last = w.out.last.0.get(el.found.get() as usize).filter(|c| {
         c.id == el.id
@@ -2726,7 +2809,7 @@ fn push(w: &mut Walk, (x, y): (f32, f32), el: &El, items: Rc<Vec<Item>>) {
     }
     w.out.cmds.push(cmd)
 }
-fn made(w: &Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) -> Option<Rc<Cmd>> {
+fn made(w: &Walk, (x, y): (f32, f32), id: u32, items: Rc<Items>) -> Option<Rc<Cmd>> {
     let (bounds, whole) = extent(&items, x, y, w.spread, w.clip.rect)?;
     Some(Rc::new(Cmd {
         id,
@@ -2763,24 +2846,22 @@ pub fn damage(old: &[Cmd], new: &[Cmd], screen: Rect) -> Vec<Rect> {
 }
 fn between(old: &Frame, new: &Frame, dirty: Dirty) -> Vec<Rect> {
     // Where things are on screen takes some working out, which most of what's still there doesn't need.
+    let rests =
+        |(a, b): (&Ridden, &Ridden)| is_there(a.start, b.start) && (a.travel, a.ride.view) == (b.travel, b.ride.view);
+    let rests: SmallVec<[bool; 4]> = old.rides.iter().zip(&new.rides).map(rests).collect();
     let still = |i: usize, j: usize| {
         let on = |f: &Frame, i: usize| f.rides.iter().position(|r| r.ride.at.contains(&i));
-        let same = match (on(old, i), on(new, j)) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                let (a, b) = (&old.rides[a], &new.rides[b]);
-                is_there(a.start, b.start) && (a.travel, a.ride.view) == (b.travel, b.ride.view)
-            }
-            _ => false,
-        };
-        same && (Rc::ptr_eq(&old.found[i], &new.found[j]) || old.found[i].same(&new.found[j]))
+        let on = (on(old, i), on(new, j));
+        on.0 == on.1
+            && on.0.is_none_or(|r| rests[r])
+            && (Rc::ptr_eq(&old.found[i], &new.found[j]) || old.found[i].same(&new.found[j]))
     };
     differ(old, new, dirty, still)
 }
 fn differ<S: Shown + ?Sized>(old: &S, new: &S, mut dirty: Dirty, still: impl Fn(usize, usize) -> bool) -> Vec<Rect> {
     let screen = dirty.screen;
     let both = |i: usize, j: usize, dirty: &mut Dirty| {
-        if !dirty.is_all() && !still(i, j) {
+        if !dirty.is_all && !still(i, j) {
             old.at(i).changed(&new.at(j), true, dirty)
         }
     };
@@ -2869,6 +2950,8 @@ struct Dirty {
     screen: Rect,
     /** Whether whatever draws may go a pixel further than each. */
     slack: bool,
+    /** Whether one of them is nearly the whole screen. They only ever grow, so nothing else that's found makes a difference. */
+    is_all: bool,
 }
 impl Dirty {
     const MOST: usize = 8;
@@ -2877,11 +2960,11 @@ impl Dirty {
             all: Vec::new(),
             screen,
             slack: false,
+            is_all: false,
         }
     }
-    /// Whether one of them is nearly the whole screen. They only ever grow, so nothing else that's found makes a difference.
-    fn is_all(&self) -> bool {
-        self.all.iter().any(|r| r.area() > self.screen.area() * 0.9)
+    fn has(&self, r: Rect) -> bool {
+        r.area() <= 0.0 || self.all.iter().any(|d| d.holds(r))
     }
     fn add(&mut self, mut d: Rect) {
         // What another region costs, however small it is.
@@ -2893,6 +2976,7 @@ impl Dirty {
                 d = d.union(all.swap_remove(i))
             }
             all.push(d);
+            self.is_all |= d.area() > self.screen.area() * 0.9;
             if all.len() <= Self::MOST {
                 return;
             }
@@ -2944,21 +3028,31 @@ pub(crate) fn frame_node(root: Rc<El>) -> Signal<Rc<Laid>> {
     })
     .steady()
 }
-/// How each of what's `late` in there looks now, and how far what scrolls has.
-pub(crate) fn looks_node(frame: Signal<Rc<Laid>>) -> Signal<Looks> {
-    let late = Signal::memo("late", move |_| {
-        Some(Rc::new(
-            frame.it().late.borrow().iter().map(Late::look).collect::<Vec<_>>(),
-        ))
-    })
-    .steady();
-    Signal::memo("looks", move |_| {
-        let laid = frame.it();
-        let steps = laid.rides.borrow().iter().map(|r| r.step()).collect();
-        Some(Looks {
-            late: (*late.it()).clone(),
-            steps,
-        })
-    })
-    .steady()
+/// How each of what's `late` in there looks now, and how far what scrolls has: mostly only one of them changes.
+pub(crate) struct LooksOf {
+    late: Signal<Vec<Seen>>,
+    steps: Signal<SmallVec<[Step; 1]>>,
+}
+impl LooksOf {
+    pub(crate) fn new(frame: Signal<Rc<Laid>>) -> Self {
+        let late = Signal::memo("late", move |_| {
+            Some(frame.it().late.borrow().iter().map(Late::look).collect())
+        });
+        let steps = Signal::memo("steps", move |_| {
+            Some(frame.it().rides.borrow().iter().map(|r| r.step()).collect())
+        });
+        LooksOf {
+            late: late.steady(),
+            steps: steps.steady(),
+        }
+    }
+    pub(crate) fn peek(&self) -> Looks {
+        Looks {
+            late: self.late.peek(),
+            steps: self.steps.peek(),
+        }
+    }
+    pub(crate) fn is_stale(&self) -> bool {
+        self.late.is_stale() || self.steps.is_stale()
+    }
 }

@@ -944,11 +944,12 @@ impl Own {
         if !crate::slow::has_room() {
             return false;
         }
+        let is_new = !self.kept.contains_key(&i);
         self.begin(i);
         let row = &self.kept[&i];
         let mut els = Vec::new();
         row.kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-        let there = crate::slow::ready(&els, self.list.axis);
+        let there = crate::slow::ready(&els, self.list.axis, is_new);
         if there {
             self.build(i)
         }
