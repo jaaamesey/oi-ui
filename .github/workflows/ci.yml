@@ -75,10 +75,11 @@ jobs:
       - uses: actions/cache/restore@v4
         id: cache
         with: { path: "~/.cargo/registry\ntarget", key: "gameboy-${{ hashFiles('Cargo.lock', 'examples/gameboy/web/*') }}", restore-keys: gameboy- }
-      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi mesa-vulkan-drivers libmgba-dev
       - run: git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk && ~/emsdk/emsdk install 7.0.5 && ~/emsdk/emsdk activate 7.0.5
       - run: . ~/emsdk/emsdk_env.sh && examples/gameboy/web/build.sh
         shell: bash
+      - run: examples/gameboy/check.sh
       - uses: actions/upload-artifact@v4
         with: { name: gameboy, path: dist/gameboy, if-no-files-found: error }
       - uses: actions/cache/save@v4

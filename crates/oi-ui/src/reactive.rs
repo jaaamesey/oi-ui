@@ -494,11 +494,7 @@ fn refresh(id: Id) {
         was
     });
     if running {
-        rt(|r| {
-            let from = r.stack.iter().position(|s| *s == id).unwrap_or(0);
-            let on = r.stack[from..].to_vec();
-            panic!("oi-ui: a value depends on itself: {}", r.describe(&on))
-        })
+        rt(|r| r.goes_round(id))
     }
     if state == State::Clean {
         return;
@@ -545,7 +541,27 @@ fn refresh(id: Id) {
     run(id);
 }
 
+/// What was running before a node, whether that's an effect's first time, and whether it's steady.
+struct Before {
+    observer: Option<Id>,
+    owner: Option<Id>,
+    steady: Option<usize>,
+    first: bool,
+    is_steady: bool,
+}
+/// One node's value often takes many others that are made in here, each within the last. So all that's left waiting on the stack is what
+/// it takes to go on.
 fn run(id: Id) {
+    let (compute, prev, before) = begin(id);
+    let new = crate::deep(|| match compute {
+        Compute::Held => None,
+        Compute::Of(el, f) => el.upgrade().and_then(|e| f(&e, prev)),
+        Compute::By(f) => f(prev.map(Value::shared)).map(Value::Shared),
+    });
+    end(id, new, before)
+}
+#[inline(never)]
+fn begin(id: Id) -> (Compute, Option<Value>, Before) {
     let (steady, owns) = rt(|r| {
         let room = (!r.node(id).steady).then(|| r.unsubscribe(id));
         let n = r.node(id);
@@ -558,12 +574,14 @@ fn run(id: Id) {
     if owns {
         clear(id)
     }
-    let (compute, prev, saved) = rt(|r| {
-        let saved = (
-            r.observer.replace(id),
-            r.owner.replace(id),
-            core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
-        );
+    rt(|r| {
+        let mut before = Before {
+            observer: r.observer.replace(id),
+            owner: r.owner.replace(id),
+            steady: core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
+            first: false,
+            is_steady: steady,
+        };
         r.stack.push(id);
         r.computed += 1;
         #[cfg(feature = "headless")]
@@ -580,24 +598,21 @@ fn run(id: Id) {
             }
         }
         let n = r.node(id);
-        let first = n.is_effect() && !core::mem::replace(&mut n.touched, true);
+        before.first = n.is_effect() && !core::mem::replace(&mut n.touched, true);
         n.running = true;
         // Up to date from here on, so an effect that writes what it read goes stale and runs again.
         // A steady one doesn't, and is still subscribed to what's only now being brought up to date.
         n.state = if steady { State::Dirty } else { State::Clean };
-        let of = (n.compute.clone(), n.value.clone(), (saved, first));
-        r.starting += first as u32;
-        of
-    });
-    let new = crate::deep(|| match compute {
-        Compute::Held => None,
-        Compute::Of(el, f) => el.upgrade().and_then(|e| f(&e, prev)),
-        Compute::By(f) => f(prev.map(Value::shared)).map(Value::Shared),
-    });
+        let of = (n.compute.clone(), n.value.clone());
+        r.starting += before.first as u32;
+        (of.0, of.1, before)
+    })
+}
+#[inline(never)]
+fn end(id: Id, new: Option<Value>, before: Before) {
     rt(|r| {
-        let ((observer, owner, outer), first) = saved;
-        let from = core::mem::replace(&mut r.steady, outer);
-        (r.observer, r.owner) = (observer, owner);
+        let from = core::mem::replace(&mut r.steady, before.steady);
+        (r.observer, r.owner) = (before.observer, before.owner);
         if let Some(from) = from {
             // Read for the first time, and out of date since: it wasn't there to be told.
             let late = (from..r.reads.len()).any(|i| {
@@ -609,12 +624,12 @@ fn run(id: Id) {
             }
             r.subscribe(id, from)
         }
-        r.starting -= first as u32;
+        r.starting -= before.first as u32;
         r.stack.pop();
         let late = r.was_late(id);
         let Some(n) = r.try_node(id) else { return };
         n.running = false;
-        if steady {
+        if before.is_steady {
             n.state = if late { State::Check } else { State::Clean }
         }
         if let Some(v) = new {
@@ -625,6 +640,13 @@ fn run(id: Id) {
 }
 
 impl Runtime {
+    #[cold]
+    #[inline(never)]
+    fn goes_round(&mut self, id: Id) -> ! {
+        let from = self.stack.iter().position(|s| *s == id).unwrap_or(0);
+        let on = self.stack[from..].to_vec();
+        panic!("oi-ui: a value depends on itself: {}", self.describe(&on))
+    }
     /// The node at `ix`, if there's one.
     fn at(&mut self, ix: Half) -> Option<Id> {
         self.nodes.get_mut(ix as usize).map(|n| Id {
@@ -837,11 +859,13 @@ pub(crate) fn writes() -> u64 {
 
 /// A property of an element, as a node. `slot` remembers it.
 pub(crate) fn property(slot: &core::cell::Cell<Id>, name: &'static str, el: &Rc<El>, f: Solve) -> Value {
+    #[inline(never)]
+    fn first(name: &'static str, el: &Rc<El>, f: Solve) -> Id {
+        el.scope
+            .run(|| rt(|r| r.create(name, None, Compute::Of(Rc::downgrade(el), f))))
+    }
     if slot.get() == Id::NONE {
-        let id = el
-            .scope
-            .run(|| rt(|r| r.create(name, None, Compute::Of(Rc::downgrade(el), f))));
-        slot.set(id);
+        slot.set(first(name, el, f))
     }
     read(slot.get())
 }
