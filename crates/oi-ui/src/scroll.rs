@@ -393,9 +393,7 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
     }
     let Some(s) = &el.scroll else { return };
     let new = BOTH.map(|a| to[a as usize].map(|to| untrack(|| spot(el, s, a, to, step))));
-    if new.iter().flatten().any(|n| n.1.is_some()) {
-        crate::slow::scrolls(el)
-    }
+    let builds = new.iter().flatten().any(|n| n.1.is_some());
     batch(|| {
         for (i, new) in new.into_iter().enumerate() {
             let Some((spot, hold)) = new else { continue };
@@ -404,7 +402,10 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
                 s.holds[i].set(hold)
             }
         }
-    })
+    });
+    if builds {
+        crate::slow::scrolls(el)
+    }
 }
 /// Where that puts it, and what to hold on to from then on if that's something else.
 fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Option<Hold>) {

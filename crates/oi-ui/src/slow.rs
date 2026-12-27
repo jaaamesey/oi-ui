@@ -72,8 +72,6 @@ pub(crate) struct Slow {
     fixed: Cell<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
     done: Cell<u32>,
-    /// Whether all that's different is how far something in it was scrolled.
-    scrolled: Cell<bool>,
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
     turn: Cell<u32>,
     since: Cell<f64>,
@@ -93,7 +91,6 @@ impl Slow {
             room: Signal::new(None),
             fixed: Cell::new(false),
             done: Cell::new(0),
-            scrolled: Cell::new(false),
             turn: Cell::new(0),
             since: Cell::new(0.0),
             spent: Cell::new(0.0),
@@ -129,6 +126,8 @@ struct All {
     now: f64,
     frame: u32,
     until: Option<f64>,
+    /** What was scrolled since the last one. */
+    scrolled: Vec<Weak<El>>,
     /** How many rows of lists were built in it, when there's no more time for that, and in tests how many there's time for. */
     built: usize,
     rows: Option<f64>,
@@ -356,18 +355,19 @@ fn is_behind(el: &Rc<El>, s: &Slow) -> bool {
     untrack(|| *s.room.peek() != Some(el.free_room()))
 }
 
-/// What's in `el` is about to be scrolled. That puts nothing out of date, so the rows that takes are there in the same frame, as anywhere
-/// else, unless something was before.
+/// What's in `el` has been scrolled. That puts nothing out of date, so the rows that takes are there in the same frame, as anywhere else.
 pub(crate) fn scrolls(el: &Rc<El>) {
-    for e in core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()) {
-        if let Some(s) = &e.slow
-            && *s.phase.peek() == Phase::Done
-            && !stale(&e, Slot::solved)
-            && !stale(&e, Slot::measured)
-        {
-            s.scrolled.set(true)
-        }
+    if el.is_deferred() {
+        all(|a| a.scrolled.push(Rc::downgrade(el)))
     }
+}
+/// How long something takes that's done however long that is: it's not what the others have their slice for.
+fn whole<T>(f: impl FnOnce() -> T) -> T {
+    let (from, until) = (clock(), all(|a| a.until.replace(f64::INFINITY)));
+    let done = f();
+    let took = clock() - from;
+    all(|a| a.until = until.map(|u| u + took));
+    done
 }
 
 /// Goes on with all that aren't done, and with those where something has changed.
@@ -382,7 +382,6 @@ pub(crate) fn run(root: &Rc<El>) {
         if between && was != Phase::Done {
             continue;
         }
-        let scrolled = s.scrolled.take() && was == Phase::Done;
         if was == Phase::Done
             && (s.done.get() == frame || !is_behind(&el, s) && !stale(&el, Slot::solved) && !stale(&el, Slot::measured))
         {
@@ -414,9 +413,8 @@ pub(crate) fn run(root: &Rc<El>) {
             a.until.get_or_insert(slice);
         });
         let stuck = s.is_stuck(waited);
-        let whole = stuck || scrolled && !is_behind(&el, s);
         // The others get what's left of it.
-        let until = whole.then(|| all(|a| a.until.replace(f64::INFINITY)));
+        let until = stuck.then(|| all(|a| a.until.replace(f64::INFINITY)));
         if stuck && !s.warned.replace(true) {
             crate::reactive::warn(alloc::format!(
                 "`deferred` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.",
@@ -449,6 +447,7 @@ pub(crate) fn run(root: &Rc<El>) {
             s.phase.sync(Phase::Unknown)
         }
     }
+    all(|a| a.scrolled.clear())
 }
 fn stale(el: &El, slot: Slot) -> bool {
     el.slots
@@ -462,6 +461,11 @@ fn solve(el: &Rc<El>, slot: Slot, s: &Slow) -> bool {
     }
     if spent() {
         return false;
+    }
+    if el.scroll.is_some()
+        && all(|a| a.until != Some(f64::INFINITY) && a.scrolled.iter().any(|e| e.as_ptr() == Rc::as_ptr(el)))
+    {
+        return whole(|| solve(el, slot, s));
     }
     let from = clock();
     let kids = el.children();

@@ -423,6 +423,7 @@ ui! {
                     <v h=10>for j in 0..40 eager { <text>"row {i} {j}{tail}"</> }</>
                 }
             </>
+            for i in 0..900 eager { <text>"line {i}{tail}"</> }
         </>
 }
 /// What scrolls into view isn't out of date. What has changed since is.
@@ -442,10 +443,25 @@ fn scrolling_in_there_brings_no_fallback() {
             assert!(h.find("One moment").is_none(), "by {dy}")
         }
     }
-    h.wait(16.0);
-    tail.set(" more".into());
-    h.wait(16.0);
-    assert!(h.find("One moment").is_some());
+    // Neither does scrolling along with a change have all of that done in one frame.
+    for (i, dy) in [None, Some(20.0)].into_iter().enumerate() {
+        if let Some(dy) = dy {
+            h.stage.event(
+                Event::Wheel {
+                    x: 50.0,
+                    y: 40.0,
+                    dx: 0.0,
+                    dy,
+                },
+                h.now,
+            )
+        }
+        tail.set(format!(" {i}").into());
+        h.next(None);
+        assert!(h.find("One moment").is_some(), "scrolled by {dy:?}");
+        h.wait(3000.0);
+        assert!(h.find("One moment").is_none())
+    }
 }
 
 ui! {
