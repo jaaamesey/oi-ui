@@ -185,9 +185,10 @@ pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
     let hold = el.scroll.as_ref().map(|s| s.holds[a as usize].it());
     hold.and_then(|h| h.room).unwrap_or_else(|| (0.0, wide(el.view(a))))
 }
-/// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often.
+/// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often, but there
+/// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more.
 fn wide(view: f32) -> f64 {
-    libm::ceil((view as f64 / 8.0).max(1.0))
+    libm::ceil((view as f64 * (Live::ahead() as f64).min(1.0) / 8.0).max(1.0))
 }
 fn by_hand(el: &El, on: bool) {
     if let Some(s) = &el.scroll {

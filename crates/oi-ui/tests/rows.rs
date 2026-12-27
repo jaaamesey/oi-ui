@@ -4,7 +4,7 @@ use oi_ui::{
     element::{Role, component},
     headless::Harness,
     paint::{Item as Paint, Rect},
-    reactive::{effect, root, untrack, warnings},
+    reactive::{effect, on_cleanup, root, untrack, warnings},
     semantics::{Node, semantics},
     stage::Event,
 };
@@ -787,4 +787,83 @@ fn one_that_begins_at_a_child_shows_that_at_once() {
         .filter(|n| n.rect.y == 0.0 && !n.label.is_empty())
         .collect();
     assert_eq!(seen.iter().map(|n| &*n.label).collect::<Vec<_>>(), ["7"])
+}
+
+thread_local! {
+    /// How many rows of `Between` there are, the most there were, and how many were made. An effect would only be told once the old
+    /// ones are gone.
+    static THERE: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+fn counted() -> usize {
+    let [now, most, made] = THERE.get();
+    THERE.set([now + 1, most.max(now + 1), made + 1]);
+    on_cleanup(|| {
+        let [now, most, made] = THERE.get();
+        THERE.set([now - 1, most, made])
+    });
+    now + 1
+}
+ui! {
+    Between(h: f32) =
+        <v scroll w=fill h=fill>
+            <v h={h} />
+            for i in 0..100 { <Counted i /> }
+            <v h={h} />
+        </>
+    Counted(i: usize) =
+        _ = counted()
+        <v role=listitem label="{i}" h=10 />
+}
+/// The old rows go before the new ones come, or for a moment it takes twice the memory, which not everything it runs on has.
+#[test]
+fn a_long_way_in_one_go_never_has_both_the_old_rows_and_the_new() {
+    let window = Window {
+        ahead: 0.0,
+        ..window(100.0, 60.0)
+    };
+    let mut h = Harness::new(window, |_| component(Between::props().h(45.0)));
+    // Above the list, below it and in the middle, from each of the others.
+    for dy in [500.0, 4000.0, -4000.0, 4000.0, -480.0, -4000.0] {
+        THERE.set([THERE.get()[0], 0, 0]);
+        h.send(Event::Wheel {
+            x: 10.0,
+            y: 10.0,
+            dx: 0.0,
+            dy,
+        });
+        h.wait(300.0);
+        let [now, most, _] = THERE.get();
+        assert!((1..=9).contains(&now), "{now} after {dy}");
+        assert!(most <= 9, "{most} at once on the way {dy}, where {now} are enough")
+    }
+}
+/// One of its rows is there all the same, for its size. It has to be the same one.
+#[test]
+fn scrolling_towards_a_list_and_away_from_it_builds_nothing() {
+    for ahead in [0.0, 0.5, 1.0] {
+        let window = Window {
+            ahead,
+            ..window(100.0, 60.0)
+        };
+        let mut h = Harness::new(window, |_| component(Between::props().h(3000.0)));
+        let mut scroll = |dy| {
+            h.send(Event::Wheel {
+                x: 10.0,
+                y: 10.0,
+                dx: 0.0,
+                dy,
+            });
+            h.wait(100.0)
+        };
+        // Before it, and then past its end.
+        for to in [0.0, 9000.0] {
+            scroll(to);
+            let now = THERE.get()[0];
+            assert!(now > 0, "none at {to}, with {ahead} of a view ahead");
+            THERE.set([now, 0, 0]);
+            let dy = if to == 0.0 { 20.0 } else { -20.0 };
+            (0..30).for_each(|_| scroll(dy));
+            assert_eq!(THERE.get()[2], 0, "made from {to} on, with {ahead} of a view ahead")
+        }
+    }
 }

@@ -1753,19 +1753,25 @@ impl Own {
             let pin = pin
                 .or(edge.is_none().then_some((0, 0.0)))
                 .map(|(at, past)| (at.min(n - 1), past));
+            // The row it's built around, which stays, and where the view starts.
+            let (first, top) = match (pin, edge) {
+                (Some((at, past)), _) => (at, self.list.before(at) + past),
+                (None, Some(Edge::End(y))) => (n - 1, self.list.before(n) + y - gap),
+                (None, Some(Edge::Start(y))) => (self.list.find(y.max(0.0), n), y),
+                (None, None) => unreachable!(),
+            };
+            // What's far off goes first, so that there are never the old rows and the new ones at once.
+            for i in self.kept.keys().copied().collect::<Vec<_>>() {
+                if i != first && far(&self.list, i, top) && self.can_go(i, &home, &mut held) {
+                    self.drop(i)
+                }
+            }
+            for i in self.resting.keys().copied().collect::<Vec<_>>() {
+                if far(&self.list, i, top) {
+                    self.wake(i)
+                }
+            }
             let (rows, (at, past)) = if let Some((at, past)) = pin {
-                let top = self.list.before(at) + past;
-                // What's far off goes first, so that there are never the old rows and the new ones at once.
-                for i in self.kept.keys().copied().collect::<Vec<_>>() {
-                    if i != at && far(&self.list, i, top) && self.can_go(i, &home, &mut held) {
-                        self.drop(i)
-                    }
-                }
-                for i in self.resting.keys().copied().collect::<Vec<_>>() {
-                    if far(&self.list, i, top) {
-                        self.wake(i)
-                    }
-                }
                 if top != self.top {
                     self.ahead = top > self.top
                 }
