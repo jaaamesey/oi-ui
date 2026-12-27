@@ -1255,7 +1255,7 @@ impl Own {
     fn lay_down(&mut self, i: usize, home: &Rc<El>) -> bool {
         let row = &self.kept[&i];
         let waits = |a: &Alarm| a.scope.is_live() && a.scope.is_in(row.scope);
-        if row.coming || row.scope.sources(clocks().now, &[]).is_none() || clocks().alarms.borrow().iter().any(waits) {
+        if row.coming || clocks().alarms.borrow().iter().any(waits) {
             return false;
         }
         let (mut els, mut skips) = (Vec::new(), Vec::new());

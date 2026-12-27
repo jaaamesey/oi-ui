@@ -271,6 +271,9 @@ ui! {
 > **Rows off screen may not exist.** A row is built when it first comes near the screen, and may be dropped once it's far away. Its effects and awaits only run while it exists. Put work that must happen for every item outside the loop, or write `for m in messages eager { .. }` to build every row and keep it.
 
 - A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
+- `for m in messages atomic { .. }` has a row that nothing goes on in be only how it looks, instead of everything it's made of. Nothing changes in the row itself, or in the components it uses. It's made again, as a whole, once it's pressed or pointed at, or something it shows has changed.
+  - It's for lists with many rows in view or little memory: a row of the [todo list](examples/todomvc/src/lib.rs) then takes 6 KB instead of 30. It doesn't make rows faster to build, and what changes all the time is better off without it.
+  - Rows that are more than that stay whole: those in use and next to those, with state that isn't what it was at first, an effect, a text field, or something that moves. So do all rows of an `eager` list, in a `<grid>`, or where nothing scrolls.
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.
 - What's in view is always there. Rows further on are built ahead, for at most 4 ms of each frame. One that scrolls into view before it's ready is finished in that frame, so a row that takes long can hold that up: put `deferred` in it.
 - `eager` is for effects that must run for every row. It doesn't make anything faster.

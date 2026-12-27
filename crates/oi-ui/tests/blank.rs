@@ -61,6 +61,16 @@ ui! {
             for i in 0..n { <Row i={i + 5} /> }
             <v h=21 w=fill bg={RED} />
         </>
+    /// The same, and a list in each section, of rows that are only how they look.
+    Atomic(n: usize) =
+        <v scroll w=fill h=fill>
+            <v h=33 w=fill bg={RED} />
+            for i in 0..n atomic { <Row i={i} /> }
+            for s in 0..n {
+                <v h=5 w=fill bg={RED} />
+                for i in 0..many(s) atomic { <Row i={i + s} /> }
+            }
+        </>
     Sections(n: usize) =
         <v scroll w=fill h=fill>
             for s in 0..n {
@@ -250,6 +260,7 @@ all! {
     rows_side_by_side Sideways true
     rows_of_known_height Known false
     two_lists Two false
+    atomic_lists Atomic false
     sections Sections false
     sections_without_a_box Loose false
     sections_in_sections Deep false

@@ -39,20 +39,21 @@ pub(crate) struct Before {
 }
 
 impl Runtime {
-    /// Everything that a node owns, however deep.
-    fn all_in(&self, id: Id) -> BTreeSet<Id> {
-        let (mut all, mut todo) = (BTreeSet::new(), alloc::vec![id]);
-        while let Some(id) = todo.pop() {
-            all.insert(id);
+    /// Everything that a node owns, however deep, and itself, in order.
+    fn all_in(&self, id: Id) -> Vec<Id> {
+        let (mut all, mut at) = (alloc::vec![id], 0);
+        while let Some(&id) = all.get(at) {
+            at += 1;
             let mut next = self.nodes.get(id.ix as usize).map_or(Half::MAX, |n| n.newest);
             while let Some(n) = self.nodes.get(next as usize) {
-                todo.push(Id {
+                all.push(Id {
                     ix: next,
                     generation: n.generation,
                 });
                 next = n.before
             }
         }
+        all.sort_unstable();
         all
     }
     /// What was in the row before that `id` is in.
@@ -122,7 +123,8 @@ impl Scope {
     pub(crate) fn sources(self, now: Signal<f64>, also: &[Id]) -> Option<Vec<Id>> {
         rt(|r| {
             let all = r.all_in(self.0);
-            let mut out = BTreeSet::new();
+            let outside = |s: &&Id| all.binary_search(s).is_err();
+            let mut out: Vec<Id> = also.iter().filter(outside).copied().collect();
             for id in &all {
                 let n = r.try_node(*id)?;
                 let more = n
@@ -132,10 +134,12 @@ impl Scope {
                 if more || n.is_effect() {
                     return None;
                 }
-                out.extend(n.sources.iter().filter(|s| !all.contains(s)))
+                out.extend(n.sources.iter().filter(outside))
             }
-            out.extend(also.iter().filter(|s| !all.contains(s)));
-            (!out.contains(&now.id)).then(|| out.into_iter().collect())
+            out.sort_unstable();
+            out.dedup();
+            out.shrink_to_fit();
+            (!out.contains(&now.id)).then_some(out)
         })
     }
 }
