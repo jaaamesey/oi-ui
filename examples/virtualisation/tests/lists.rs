@@ -209,14 +209,14 @@ fn sheet_looks_the_same(rows: Option<usize>) {
     }
 }
 
-/// Rows that come a frame or more late fill in what's empty. What's already there only ever moves with the scrolling.
+/// However little time there is for rows, none in view is ever missing, and what's there only ever moves with the scrolling.
 #[test]
-fn rows_that_come_late_move_nothing() {
+fn rows_built_ahead_leave_no_gap_and_move_nothing() {
     let list = List::from(posts(0, 3000));
     let mut h = Harness::new(window(105.0, 150.0), move |_| component(Feed::props().posts(list)));
     h.rows_per_frame(1);
     let mut r = Random(3);
-    let (mut late, mut old) = (0, seen(&h, 15.0));
+    let (mut gaps, mut old) = (0, seen(&h, 15.0));
     for step in 0..400 {
         if step % 25 == 0 {
             wheel(&mut h, 0.0, r.below(1600) as f32 - 600.0)
@@ -236,10 +236,10 @@ fn rows_that_come_late_move_nothing() {
             "step {step} moved by itself: {by:?}"
         );
         // Between two that are there it's never as much as this to the end of the view.
-        late += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 125.0) as usize;
+        gaps += (new.iter().map(|n| n.1.y + n.1.h).fold(0.0, f32::max) < 125.0) as usize;
         old = new
     }
-    assert!(late > 0, "nothing was ever late")
+    assert_eq!(gaps, 0, "frames with nothing where a row should be")
 }
 
 #[test]

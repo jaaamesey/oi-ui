@@ -617,10 +617,18 @@ extern "C" fn main() -> ! {
                 unsafe { ptr::read_volatile(&raw const __bottom as *const u32) } == 0xaaaa_aaaa,
                 "out of stack"
             );
-            if c.frame(from, &mut Lcd) && cfg!(feature = "times") {
+            let drew = c.frame(from, &mut Lcd);
+            if cfg!(feature = "times") {
+                // A press, something else to draw, or only work.
                 log(&format!(
                     "T{} {:.1} {} {}",
-                    if repeats != 0 { '!' } else { ' ' },
+                    if repeats != 0 {
+                        '!'
+                    } else if drew {
+                        ' '
+                    } else {
+                        '.'
+                    },
                     now() - at,
                     unsafe { USED }.0,
                     deepest()

@@ -936,9 +936,14 @@ impl Own {
         self.begin(i);
         self.moved |= core::mem::take(&mut self.kept.get_mut(&i).unwrap().coming)
     }
-    /// The same, but only for as long as this frame has time. Whether it's there.
-    fn build_slowly(&mut self, i: usize) -> bool {
+    /// The same, but only for as long as this frame has time. Whether it's there. One that's `seen` is built whole, however long
+    /// that takes, or its place would show empty. Those further on can take a few frames.
+    fn build_slowly(&mut self, i: usize, seen: bool) -> bool {
         if self.kept.get(&i).is_some_and(|k| !k.coming) {
+            return true;
+        }
+        if seen {
+            self.build(i);
             return true;
         }
         if !crate::slow::has_room() {
@@ -1111,15 +1116,18 @@ impl Own {
             (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top - by
         };
         let slow = !all && scroll::can_be_late(scroller) && !home.is_deferred();
+        // What can come into view before anyone looks at its rows again is there, however long that takes.
+        let (back, on) = scroll::slack(scroller, Axis::Y);
+        let seen = back.max(on);
         'all: loop {
             let mut new: Vec<usize> = (0..n)
                 .filter(|i| !self.kept.contains_key(i) && near(&down, *i, more))
                 .collect();
             // Those in view before the ones around it.
-            new.sort_by_key(|i| !near(&down, *i, 0.0));
+            new.sort_by_key(|i| !near(&down, *i, seen));
             let mut stale = false;
             for i in new {
-                if slow && !crate::slow::has_room() {
+                if slow && !near(&down, i, seen) && !crate::slow::has_room() {
                     clocks().slices.it();
                     self.list.late.set(true);
                     if stale {
@@ -1183,19 +1191,25 @@ impl Own {
         let (mut from, mut to) = (near, near);
         let (mut up, mut down) = (list.before(near) - top, list.before(near) - top);
         let more = |forward: bool| (if forward { on } else { back }, forward);
-        for (by, forward) in [
-            (0.0, self.ahead),
-            (0.0, !self.ahead),
+        // How far it can scroll before anyone looks at its rows again, so all of that counts as seen.
+        let seen = scroll::around(&list.home, list.axis).map_or((0.0, 0.0), |s| scroll::slack(&s, list.axis));
+        let shown = |forward: bool| (if forward { seen.1 } else { seen.0 }, forward);
+        for (nth, (by, forward)) in [
+            shown(self.ahead),
+            shown(!self.ahead),
             more(self.ahead),
             more(!self.ahead),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             while if forward {
                 to < self.n && (down < view + by || to == near)
             } else {
                 from > 0 && up > -by
             } {
                 let i = if forward { to } else { from - 1 };
-                if !self.build_slowly(i) {
+                if !self.build_slowly(i, nth < 2) {
                     clocks().slices.it();
                     list.late.set(true);
                     return (from, to);

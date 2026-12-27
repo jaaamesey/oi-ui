@@ -693,6 +693,76 @@ fn rows_that_take_several_frames_all_get_there() {
     }
 }
 
+/// Neither while it's scrolled by hand, nor in a glide, nor far away in one go.
+#[test]
+fn nothing_in_view_is_ever_empty() {
+    fn check(h: &Harness, across: bool, what: &str) {
+        let all = semantics(&h.stage).into_iter();
+        let mut rows: Vec<(f32, f32)> = all
+            .filter(|n| n.label.starts_with("Card") || n.label.starts_with("Row"))
+            .map(|n| {
+                if across {
+                    (n.rect.x, n.rect.w)
+                } else {
+                    (n.rect.y, n.rect.h)
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A label ends some way before the next begins, which is as far as they're ever apart.
+        let (view, most) = if across { (100.0, 7.0) } else { (60.0, 25.0) };
+        let mut to = 0.0;
+        for (at, long) in rows {
+            if at < view && at + long > 0.0 {
+                assert!(at - to <= most, "{what}: nothing from {to} to {at}");
+            }
+            to = f32::max(to, at + long)
+        }
+        assert!(view - to <= most, "{what}: nothing from {to} on")
+    }
+    for across in [false, true] {
+        for pieces in [1, 3] {
+            let mut h = Harness::new(window(100.0, 60.0), move |_| {
+                if across {
+                    component(Across::props().n(2000))
+                } else {
+                    component(Heavy::props().n(2000))
+                }
+            });
+            h.pieces_per_frame(pieces);
+            let step = |h: &mut Harness, by: f32| {
+                let (dx, dy) = if across { (by, 0.0) } else { (0.0, by) };
+                h.send(Event::Wheel {
+                    x: 10.0,
+                    y: 10.0,
+                    dx,
+                    dy,
+                });
+                h.wait(16.0);
+                check(h, across, &format!("across: {across}, {pieces} at a time, by {by}"))
+            };
+            for by in [3.0, 11.0, 29.0, -7.0, -40.0, 300.0, 5000.0, 2.0, -900.0] {
+                for _ in 0..12 {
+                    step(&mut h, by)
+                }
+            }
+            if across {
+                h.swipe(90.0, 20.0, -80.0, 0.0)
+            } else {
+                h.swipe(50.0, 55.0, 0.0, -50.0)
+            }
+            for i in 0..90 {
+                h.wait(16.0);
+                check(
+                    &h,
+                    across,
+                    &format!("across: {across}, {pieces} at a time, gliding for {i}"),
+                )
+            }
+        }
+    }
+}
+
 /// Where the rows in view are, from the top.
 fn in_view(h: &Harness) -> Vec<(String, f32)> {
     let all = semantics(&h.stage).into_iter();
