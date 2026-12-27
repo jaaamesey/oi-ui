@@ -932,18 +932,20 @@ impl Way {
     }
     /// Goes on to where it is by `now`, one course after the other. `to` is where it's to be, if it's on its way somewhere.
     fn go_on(&mut self, now: f64, to: Option<f64>) {
-        let max = max(&self.el, self.a);
+        // Only asked where it matters: that has the rows be solved for where this was, and right after that for where it's going.
+        let (el, a) = (self.el.clone(), self.a);
+        let max = || max(&el, a);
         while let Some(c) = self.course {
             let (at, speed) = c.at(now);
             self.at = at;
             let next = match c.spring {
                 // What it's on its way to has turned out to be somewhere else, or the edge has.
                 Some((was, stiff)) => {
-                    let aim = to.unwrap_or(if was <= 0.0 { 0.0 } else { max });
+                    let aim = to.unwrap_or_else(|| if was <= 0.0 { 0.0 } else { max() });
                     if (aim - was).abs() > 1e-3 {
                         self.course = Some(match to {
                             Some(to) => Course::toward(now, at, speed, to, stiff, f64::INFINITY),
-                            None => Course::free(now, at, speed, max),
+                            None => Course::free(now, at, speed, max()),
                         });
                         return;
                     }
@@ -954,6 +956,7 @@ impl Way {
                     None
                 }
                 None => {
+                    let max = max();
                     let edge = if c.speed > 0.0 { max } else { 0.0 };
                     if let Some(t) = c.reaches(edge).filter(|t| *t <= now.min(c.until)) {
                         Some(Course::spring(t, edge, c.at(t).1, edge, STIFF))
@@ -974,8 +977,8 @@ impl Way {
     /// When it goes on some other way.
     fn turns(&self) -> Option<f64> {
         let c = self.course?;
-        let edge = if c.speed > 0.0 { max(&self.el, self.a) } else { 0.0 };
-        let edge = c.spring.is_none().then(|| c.reaches(edge)).flatten();
+        let edge = |c: &Course| c.reaches(if c.speed > 0.0 { max(&self.el, self.a) } else { 0.0 });
+        let edge = c.spring.is_none().then(|| edge(&c)).flatten();
         Some(edge.map_or(c.until, |t| t.min(c.until)))
     }
 }
@@ -1348,7 +1351,13 @@ impl Fling {
                             return offset(p, a);
                         };
                         let from = self.ways[i].side.or(goals[i]).unwrap_or(0.0);
-                        let to = from.clamp(least, most).clamp(0.0, max(p, a));
+                        let to = from.clamp(least, most);
+                        // Only where there may not be that much is there anything to ask.
+                        let to = if to > least.max(self.ways[i].at) {
+                            to.min(max(p, a))
+                        } else {
+                            to
+                        };
                         goals[i] = Some(to);
                         to
                     })
@@ -1369,7 +1378,6 @@ impl Fling {
                 w.go_on(now, to)
             }
             self.put();
-            self.next = self.turns(now);
             self.ways().any(|w| w.course.is_some())
         });
         if !moving {
@@ -1378,6 +1386,12 @@ impl Fling {
             untrack(|| self.ways().for_each(|w| go(&w.el, w.a, raw(&w.el, w.a))))
         }
         moving
+    }
+    /// Finds out when to look again. That needs the rows there are, so it's for once everything has moved.
+    pub fn look_ahead(&mut self, now: f64) {
+        if !self.held {
+            self.next = untrack(|| self.turns(now))
+        }
     }
     /// When to look again, whatever the frames do: when a way goes on differently, and when it comes past what someone wants to know of.
     fn turns(&self, now: f64) -> f64 {

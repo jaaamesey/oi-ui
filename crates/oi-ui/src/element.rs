@@ -627,6 +627,8 @@ pub struct El {
     build: Cell<Option<Box<dyn FnOnce()>>>,
     /// Position among the parent's elements, kept current by `El::children`.
     pub index: Cell<usize>,
+    /** Which of the last frame's commands was its, or which of the sets, if any. More than that can hold are made again. */
+    pub(crate) found: Cell<u16>,
     pub(crate) scope: Scope,
     pub(crate) slots: Slots,
     /// Boxed, as few elements are fields.
@@ -726,6 +728,7 @@ pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kid
         content: RefCell::default(),
         build: Cell::new(Some(kids)),
         index: Cell::new(0),
+        found: Cell::new(0),
         scope,
         slots: Slots::default(),
         edit,

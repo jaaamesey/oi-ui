@@ -199,6 +199,10 @@ pub(crate) fn between(now: f64) {
     begin(now);
     all(|a| a.between = true)
 }
+/// Which frame this is. There's time for more once in each, however much happens in it.
+pub(crate) fn turn() -> u32 {
+    all(|a| a.frame)
+}
 /// Whether this frame has time for another row of a list that's being scrolled. There's always time for one, so that it gets
 /// there, and none between frames. Where elements are counted instead, as in tests, there's no end to it.
 pub(crate) fn has_room() -> bool {

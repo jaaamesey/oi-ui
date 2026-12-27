@@ -363,7 +363,7 @@ impl Stage {
     }
     /// Everything foreign, where it is now.
     pub fn foreign(&self) -> Vec<Foreign> {
-        let of = |h: &paint::Hit| {
+        let of = |h: paint::Hit| {
             h.el.style.foreign().map(|f| Foreign {
                 name: f.get(),
                 rect: h.rect(),
@@ -546,7 +546,10 @@ impl Stage {
         }
         // Only now that everything has moved, so that rows are built for where it is.
         if clock.slices.has_subscribers() {
-            quietly(|| clock.slices.set(*clock.slices.peek() + 1))
+            quietly(|| clock.slices.set(crate::slow::turn()))
+        }
+        if let Some(f) = &mut self.fling {
+            f.look_ahead(now)
         }
     }
     /// Takes note of what has been asked for since the last time, without laying anything out.
@@ -1095,14 +1098,8 @@ impl Stage {
     /// The element under a point, then its ancestors.
     fn path_at(&self, x: f32, y: f32) -> Vec<Rc<El>> {
         let frame = self.layout.laid();
-        let hit = frame
-            .hits()
-            .iter()
-            .rev()
-            // Some may have gone since.
-            .find(|h| h.rect().contains(x, y) && h.clip().contains(x, y) && h.el.is_here())
-            .map(|h| h.el.clone());
-        around(hit)
+        // Some may have gone since.
+        around(frame.hits().at(x, y))
     }
     fn rect_of(&self, el: &Rc<El>) -> Option<Rect> {
         self.layout

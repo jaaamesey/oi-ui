@@ -2,34 +2,44 @@
 //   apt install libmgba-dev && cc -O2 -o target/gba tools/gba.c -lmgba
 // Commands: `wait FRAMES`, `press BUTTONS` with some time after each (A B L R, S for start, s for select, < > ^ v),
 // `down BUTTON` which holds it until `down ''`, `shot FILE.ppm`, `registers`, and `profile FILE`, which from there on writes
-// where the processor is every so often, and `profile -`, which stops that.
+// where the processor is every so often, and what it logs, and `profile -`, which stops that.
 #include <mgba/flags.h>
 #include <mgba/core/core.h>
 #include <mgba/core/config.h>
 #include <mgba/core/log.h>
+#include <mgba/core/timing.h>
 #include <mgba-util/vfs.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static FILE* profile;
 static void say(struct mLogger* l, int category, enum mLogLevel level, const char* format, va_list args) {
     const char* of = mLogCategoryId(category);
     if (level > mLOG_WARN && strcmp(of, "gba.debug")) return;
+    va_list again;
+    va_copy(again, args);
     fprintf(stderr, "[%s] ", of); vfprintf(stderr, format, args); fputc('\n', stderr);
+    // In between, so that what it says of a frame tells which of these were in it.
+    if (profile) { fputs("# ", profile); vfprintf(profile, format, again); fputc('\n', profile); }
+    va_end(again);
 }
 static struct mLogger logger = { .log = say };
 static color_t pixels[256 * 256];
 
-static FILE* profile;
 static int gba;
 // Goes on for some frames. With `profile`, that notes down where the processor is every so often, and who called that.
 static void run(struct mCore* c, int frames) {
     if (!profile) { while (frames-- > 0) c->runFrame(c); return; }
-    uint32_t end = c->frameCounter(c) + frames, k = 0;
+    uint32_t end = c->frameCounter(c) + frames;
+    int32_t last = mTimingCurrentTime(c->timing);
     while (c->frameCounter(c) < end) {
         c->step(c);
-        if (++k % 97) continue;
+        // By time and not by steps, as what's in the cartridge takes several times as long as what isn't.
+        int32_t now = mTimingCurrentTime(c->timing);
+        if (now - last < 997) continue;
+        last = now;
         uint32_t pc = 0, lr = 0, at = 0;
         c->readRegister(c, "pc", &pc);
         fprintf(profile, "%x", pc);

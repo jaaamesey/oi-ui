@@ -353,6 +353,8 @@ struct Sizes {
     blocks: Vec<(f64, u32)>,
     sum: f64,
     count: u32,
+    /** A row, and what those before it in its block come to: who asks about one asks about the next. */
+    near: Cell<(usize, f64)>,
 }
 impl Sizes {
     const BLOCK: usize = 256;
@@ -371,10 +373,15 @@ impl Sizes {
             blocks,
             sum,
             count,
+            near: Cell::default(),
         }
     }
     fn set(&mut self, i: usize, size: f32) {
         let old = core::mem::replace(&mut self.all[i], size);
+        if old == size {
+            return;
+        }
+        self.near.take();
         let (by, n) = if old.is_nan() {
             (size as f64, 1)
         } else {
@@ -401,7 +408,12 @@ impl Sizes {
     }
     fn before(&self, i: usize) -> f64 {
         let b = i / Self::BLOCK;
-        (0..b).map(|b| self.block(b)).sum::<f64>() + (b * Self::BLOCK..i).map(|i| self.one(i)).sum::<f64>()
+        let (from, sum) = Some(self.near.get())
+            .filter(|n| n.0 / Self::BLOCK == b && n.0 <= i)
+            .unwrap_or((b * Self::BLOCK, 0.0));
+        let sum = (from..i).fold(sum, |sum, i| sum + self.one(i));
+        self.near.set((i, sum));
+        (0..b).map(|b| self.block(b)).sum::<f64>() + sum
     }
     /// The last row that starts at `y` or above.
     fn find(&self, y: f64) -> usize {
@@ -1323,13 +1335,13 @@ impl Own {
             let (mut from, mut to, mut y) = (at, at, -past);
             let (more, keep) = around(&scroller, a, view);
             // What's far off goes first, so that there are never the old rows and the new ones at once.
-            let far = |list: &Rows, i: usize| {
-                let zero = list.before(at) + past;
-                list.before(i + 1) - zero < -keep[0] || list.before(i) - zero > view + keep[1]
+            let far = |list: &Rows, i: usize, zero: f64| {
+                list.before(i) - zero > view + keep[1] || list.before(i + 1) - zero < -keep[0]
             };
-            let mut held = None;
+            let zero = |list: &Rows| list.before(at) + past;
+            let (mut held, start) = (None, zero(&self.list));
             for i in self.kept.keys().copied().collect::<Vec<_>>() {
-                if i != at && far(&self.list, i) && self.can_go(i, &home, &mut held) {
+                if i != at && far(&self.list, i, start) && self.can_go(i, &home, &mut held) {
                     self.drop(i)
                 }
             }
@@ -1367,8 +1379,9 @@ impl Own {
                 .copied()
                 .filter(|i| !(from..to).contains(i) && !also.contains(i))
                 .collect();
+            let start = zero(&self.list);
             for i in others {
-                if far(&self.list, i) && self.can_go(i, &home, &mut held) {
+                if far(&self.list, i, start) && self.can_go(i, &home, &mut held) {
                     self.drop(i)
                 } else if !self.kept[&i].coming {
                     self.size(i, gap);

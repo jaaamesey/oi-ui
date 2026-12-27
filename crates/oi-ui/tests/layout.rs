@@ -530,6 +530,7 @@ fn damage_covers_every_difference() {
             bounds: r,
             layer: None,
             whole: None,
+            spread: 0.0,
         }
     };
     let old: Vec<Cmd> = (0..6).map(|i| cmd(i, i as f32 * 25.0)).collect();

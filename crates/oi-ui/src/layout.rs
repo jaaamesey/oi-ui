@@ -69,7 +69,7 @@ pub(crate) enum Slot {
     suspended,
     measured,
     solved,
-    spill,
+    faces,
 }
 
 /// The elements inside another, and where rows that aren't built would be between them.
@@ -218,8 +218,8 @@ impl El {
     property!(/// 1 while the `fallback` shows instead of what's inside, and 2 while `failed` does.
         pub(crate) suspended -> f32 = suspended compute_suspended);
     property!(pub(crate) painted -> Rc<Vec<crate::paint::Item>> = paint compute_paint);
-    property!(/// How far everything in it reaches, only asked of what may be out of view.
-        pub(crate) spill -> Rc<Option<crate::paint::Rect>> = spill compute_spill);
+    property!(/// What all in it looks like, and how far that reaches.
+        pub(crate) faces -> Rc<crate::paint::Faces> = faces compute_faces);
     property!(/// The children something sticks far out of. A container has no lines, so it uses that place.
         pub(crate) strays -> Rc<Vec<u32>> = lines compute_strays);
     property!(/// All that a walk finds in it, from its own corner. A container has no text to shape, so it uses that place.

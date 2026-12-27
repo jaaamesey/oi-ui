@@ -532,13 +532,13 @@ pub(crate) struct Mark {
     is: Option<Is>,
 }
 impl Mark {
-    /// What it says of where things are.
+    /// What it says of where things are, with what `nth` counts each command as.
     #[cfg(all(feature = "headless", debug_assertions))]
-    pub(crate) fn told(&self) -> (u32, u32, Range<usize>, Rect, Rect, bool) {
+    pub(crate) fn told(&self, nth: impl Fn(usize) -> usize) -> (u32, u32, Range<usize>, Rect, Rect, bool) {
         (
             self.el.id,
             self.field,
-            self.at.clone(),
+            nth(self.at.start)..nth(self.at.end),
             self.clip.rect,
             self.rect,
             self.over,
@@ -937,6 +937,7 @@ fn end(id: u32, w: &Walk, all: Rect, whole: Rect, opacity: f32, layer: Layer) ->
         bounds: all,
         layer: Some(alloc::boxed::Box::new(layer)),
         whole: Some(whole),
+        spread: 0.0,
     })
 }
 
@@ -961,7 +962,10 @@ fn formed(id: u32, mut w: Walk, form: Form, opacity: f32, blur: f32, draw: impl 
     });
     // Pressed where it's drawn, as well as boxes can say.
     for h in w.out.hits.iter_mut().skip(hits) {
-        h.put(|r| form.bounds(r), w.clip.rect)
+        // There are no sets where what's drawn is apart from the rest.
+        if let Press::One(h) = h {
+            h.put(|r| form.bounds(r), w.clip.rect)
+        }
     }
     // What shows what's behind it has to be there itself. It may be larger or smaller, but not turned.
     let k = form.m[0];
@@ -1059,6 +1063,7 @@ fn again(p: &[Rc<Cmd>], was: Clip, (dx, dy): (f32, f32), w: Walk) {
         let still = deep == 0 && c.clip.rect == was.rect;
         c.clip.rect = if still { w.clip.rect } else { c.clip.rect.at(dx, dy) };
         c.bounds = c.bounds.at(dx, dy).grow(w.spread);
+        c.spread = w.spread;
         if deep == 0 {
             c.clip.rect = c.clip.rect.intersect(w.clip.rect)
         }
@@ -1253,6 +1258,7 @@ fn boxed(id: u32, items: Vec<Item>, at: Rect, w: &Walk, opacity: f32) -> Cmd {
         bounds: bounds.intersect(w.clip.rect),
         layer: None,
         whole,
+        spread: w.spread,
     }
 }
 

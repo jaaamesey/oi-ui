@@ -24,7 +24,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     ops::Range,
 };
 use smallvec::SmallVec;
@@ -967,6 +967,8 @@ pub struct Cmd {
     pub layer: Option<boxed::Box<Layer>>,
     /// What has to be drawn again as a whole when any of it is, as each pixel depends on many others.
     pub whole: Option<Rect>,
+    /** How much further than its items `bounds` go, by what's around it being blurred. */
+    pub spread: f32,
 }
 /// How far the smoothest corner reaches along the edges, for how round it is.
 const ROUND: f32 = 1.3;
@@ -1253,6 +1255,31 @@ pub struct Hit {
     /** Whether it has to be asked how far it has moved, which `rect` leaves out. */
     loose: bool,
 }
+/// What was found to press: one thing, or all in one of these.
+pub(crate) enum Press {
+    One(Hit),
+    Set(Rc<Set>),
+}
+pub struct Hits<'a>(Ref<'a, Blocks<Press>>);
+impl Hits<'_> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = Hit> {
+        self.0.iter().flat_map(|p| {
+            let (one, set) = match p {
+                Press::One(h) => (Some(h.clone()), None),
+                Press::Set(s) => (None, Some(s.hits())),
+            };
+            one.into_iter().chain(set.into_iter().flatten())
+        })
+    }
+    /// The topmost at a point that's still here.
+    pub(crate) fn at(&self, x: f32, y: f32) -> Option<Rc<El>> {
+        let on = |h: &Hit| h.rect().contains(x, y) && h.clip().contains(x, y) && h.el.is_here();
+        self.0.iter().rev().find_map(|p| match p {
+            Press::One(h) => on(h).then(|| h.el.clone()),
+            Press::Set(s) => s.hits().rev().find(on).map(|h| h.el),
+        })
+    }
+}
 impl Clip {
     fn at(self, x: f32, y: f32) -> Self {
         Clip {
@@ -1286,32 +1313,72 @@ impl Hit {
         (self.rect, self.clip) = (to(self.rect), to(self.clip).intersect(clip))
     }
 }
-/// What can look different, which command it is, and where that goes before it's moved, if that's all that moving it changes.
-#[derive(Clone)]
-struct Late {
+/// What can look different.
+enum Late {
+    One(Own),
+    /** All that's in one of these, which is asked for in one go. */
+    Set(Rc<El>, Rc<Set>),
+}
+/// An element, which command it is, and where that goes before it's moved, if that's all that moving it changes.
+struct Own {
     cmd: usize,
     el: Rc<El>,
     from: Option<(f64, f64)>,
 }
+/// What something looks like now, and how far it has moved by itself.
 pub(crate) struct Look {
     items: Rc<Vec<Item>>,
     by: (f64, f64),
 }
+impl PartialEq for Look {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.items, &o.items) && self.by == o.by
+    }
+}
+enum Seen {
+    One(Look),
+    Set(Rc<Faces>),
+}
 /// All that can be different in a frame while everything is where it was. Those that scroll are apart from the rest, as a step changes only those.
 #[derive(Default)]
 pub(crate) struct Looks {
-    late: Rc<Vec<Look>>,
+    late: Rc<Vec<Seen>>,
     steps: Vec<Step>,
 }
-impl Late {
-    fn look(&self) -> Look {
+impl Look {
+    fn of(el: &Rc<El>, loose: bool) -> Self {
         Look {
-            items: self.el.painted(),
-            by: if self.from.is_some() {
-                self.el.moved()
+            items: el.painted(),
+            by: if loose { el.moved() } else { (0.0, 0.0) },
+        }
+    }
+}
+impl Late {
+    fn look(&self) -> Seen {
+        match self {
+            Late::One(o) => Seen::One(Look::of(&o.el, o.from.is_some())),
+            Late::Set(el, _) => Seen::Set(el.faces()),
+        }
+    }
+    /// Finds where its commands are, in case transitions have moved them. False if they aren't there as they were painted.
+    fn find(&mut self, cmds: &[Rc<Cmd>]) -> bool {
+        let find = |at: usize, id: u32| {
+            let there = cmds.get(at).is_some_and(|c| c.id == id);
+            if there {
+                Some(at)
             } else {
-                (0.0, 0.0)
-            },
+                cmds.iter().position(|c| c.id == id)
+            }
+        };
+        match self {
+            Late::One(o) => find(o.cmd, o.el.id).map(|at| o.cmd = at).is_some(),
+            Late::Set(_, s) => {
+                let ids = || s.parts().drawn().map(|p| p.id);
+                let at = ids().next().and_then(|id| find(s.cmd.get(), id));
+                let at = at.filter(|at| cmds[*at..].iter().map(|c| c.id).take(ids().count()).eq(ids()));
+                s.cmd.set(at.unwrap_or(usize::MAX));
+                at.is_some()
+            }
         }
     }
 }
@@ -1320,14 +1387,10 @@ impl Late {
 #[derive(Default)]
 pub(crate) struct Draft {
     pub cmds: Vec<Rc<Cmd>>,
-    /** What the last walk found, and how far this one has come in there. Most of it is found again. */
-    last: Vec<Rc<Cmd>>,
-    past: usize,
-    /** How many more it may look through for ones that aren't there, so that a lot of new ones don't each go through all of it. */
-    patience: usize,
-    /** Whether anything in it is blurred. */
-    spreads: bool,
-    pub hits: Blocks<Hit>,
+    sets: Vec<Rc<Set>>,
+    /** What the last walk found. Most of it is found again: each element knows which it was. */
+    last: (Vec<Rc<Cmd>>, Vec<Rc<Set>>),
+    pub hits: Blocks<Press>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
     /// What takes part in transitions, and what's on its way over the rest of what it's in.
@@ -1342,16 +1405,6 @@ pub(crate) struct Draft {
     all: bool,
 }
 impl Draft {
-    /// The command the last walk found for the same, if it did. They mostly come in the same order.
-    fn again(&mut self, id: u32) -> Option<Rc<Cmd>> {
-        let left = &self.last[self.past..];
-        let Some(i) = left.iter().take(self.patience + 1).position(|c| c.id == id) else {
-            self.patience -= self.patience.min(left.len());
-            return None;
-        };
-        self.past += i + 1;
-        Some(left[i].clone())
-    }
     #[cfg(all(feature = "headless", debug_assertions))]
     pub fn of_all(as_in: &Laid) -> Self {
         Draft {
@@ -1365,7 +1418,7 @@ impl Draft {
 /// without another walk over all there is.
 pub struct Laid {
     /** Empty once it's being worked out again. */
-    hits: RefCell<Blocks<Hit>>,
+    hits: RefCell<Blocks<Press>>,
     late: RefCell<Vec<Late>>,
     rides: RefCell<Vec<Rc<Ride>>>,
     #[cfg_attr(
@@ -1375,9 +1428,9 @@ pub struct Laid {
     busy: bool,
     pub layers: Vec<Rc<El>>,
     pub(crate) marks: Vec<Rc<Mark>>,
-    spreads: bool,
-    /** All that was found, for the first frame that shows it and for the next walk. */
+    /** All that was found, for the first frame that shows it and for the next walk, as it looks by now. */
     cmds: RefCell<Vec<Rc<Cmd>>>,
+    sets: RefCell<Vec<Rc<Set>>>,
 }
 /// What's on screen.
 #[derive(Clone)]
@@ -1387,7 +1440,7 @@ pub struct Frame {
     found: Vec<Rc<Cmd>>,
     rides: Vec<Ridden>,
     /** What those that can look different were last given. */
-    late: Option<Rc<Vec<Look>>>,
+    late: Option<Rc<Vec<Seen>>>,
     pub laid: Rc<Laid>,
 }
 /// Each is only itself.
@@ -1414,13 +1467,13 @@ impl Laid {
             late: d.late.into(),
             rides: d.rides.into(),
             busy: d.busy,
-            spreads: d.spreads,
-            cmds: RefCell::new(d.cmds),
+            cmds: d.cmds.into(),
+            sets: d.sets.into(),
         })
     }
     /// What can be pressed and where, lowest first. A frame that's no longer the one on screen has let go of it.
-    pub fn hits(&self) -> Ref<'_, Blocks<Hit>> {
-        self.hits.borrow()
+    pub fn hits(&self) -> Hits<'_> {
+        Hits(self.hits.borrow())
     }
     /// Lets go of what was where, and makes room for the next one, which will have much the same. The two are still to be compared,
     /// but only by what they look like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
@@ -1429,11 +1482,11 @@ impl Laid {
         self.hits.take();
         let late = self.late.take().len();
         self.rides.take();
-        let last = self.cmds.take();
+        let last = (self.cmds.take(), self.sets.take());
         Draft {
-            cmds: Vec::with_capacity(last.len() + 8),
-            patience: last.len() * 4,
-            last: if self.spreads { Vec::new() } else { last },
+            cmds: Vec::with_capacity(last.0.len() + 8),
+            sets: Vec::with_capacity(last.1.len() + 1),
+            last,
             late: Vec::with_capacity(late + 8),
             ..Draft::default()
         }
@@ -1670,13 +1723,25 @@ impl Frame {
                 .collect()
         };
         let late = |f: &Frame| {
-            let late = f.laid.late.borrow();
-            late.iter()
-                .filter(|l| shows(&&*f.at(l.cmd)))
-                .map(|l| (f.id(l.cmd), l.el.id, l.from))
-                .collect::<Vec<_>>()
+            let (late, mut all) = (f.laid.late.borrow(), Vec::new());
+            for l in late.iter() {
+                match l {
+                    Late::One(o) => all.push((o.cmd, o.el.id, o.from)),
+                    Late::Set(_, s) => all.extend(s.parts().drawn().enumerate().map(|(i, p)| {
+                        let from = p.loose.then_some((s.at.0 + p.at.0, s.at.1 + p.at.1));
+                        (s.cmd.get() + i, p.id, from)
+                    })),
+                }
+            }
+            all.retain(|l| shows(&&*f.at(l.0)));
+            all.into_iter().map(|l| (f.id(l.0), l.1, l.2)).collect::<Vec<_>>()
         };
-        let marks = |f: &Frame| f.laid.marks.iter().map(|m| m.told()).collect();
+        // Among those that show, as above: which others are there hangs on how they were gone through.
+        let marks = |f: &Frame| {
+            let all: Vec<bool> = f.cmds().map(|c| shows(&&*c)).collect();
+            let nth = |i: usize| all.iter().take(i).filter(|s| **s).count();
+            f.laid.marks.iter().map(|m| m.told(nth)).collect()
+        };
         let cut = || {
             let (a, b) = (self.cmds().filter(|c| shows(&&**c)), o.cmds().filter(|c| shows(&&**c)));
             a.zip(b).find(|(a, b)| !a.same(b)).map(|(a, b)| {
@@ -1728,12 +1793,23 @@ impl Frame {
         // A step changes none of these.
         if !self.late.as_ref().is_some_and(|l| Rc::ptr_eq(l, &looks.late)) {
             let laid = self.laid.clone();
-            for (l, Look { items, by }) in laid.late.borrow().iter().zip(&*looks.late) {
-                let c = &self.found[l.cmd];
-                let at = l
-                    .from
-                    .map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
-                self.relook(l.cmd, items, at, &mut dirty)
+            for (l, new) in laid.late.borrow().iter().zip(&*looks.late) {
+                match (l, new) {
+                    (Late::One(o), Seen::One(Look { items, by })) => {
+                        let c = &self.found[o.cmd];
+                        let at = o
+                            .from
+                            .map_or((c.x, c.y), |at| ((at.0 + by.0) as f32, (at.1 + by.1) as f32));
+                        self.relook(o.cmd, items, at, &mut dirty)
+                    }
+                    (Late::Set(_, s), Seen::Set(new)) if !Rc::ptr_eq(&s.faces.borrow(), new) => {
+                        for (i, (p, l)) in s.parts().drawn().zip(&new.looks).enumerate() {
+                            self.relook(s.cmd.get() + i, &l.items, s.place(p, l), &mut dirty)
+                        }
+                        s.faces.replace(new.clone());
+                    }
+                    _ => {}
+                }
             }
             Rc::make_mut(self).late = Some(looks.late.clone())
         }
@@ -1754,8 +1830,11 @@ impl Frame {
             whole,
             ..Cmd::clone(c)
         };
-        let was = self.at(i).into_owned();
-        Rc::make_mut(self).found[i] = Rc::new(new);
+        let (was, new) = (self.at(i).into_owned(), Rc::new(new));
+        if let Some(c) = self.laid.cmds.borrow_mut().get_mut(i) {
+            *c = new.clone()
+        }
+        Rc::make_mut(self).found[i] = new;
         let new = self.at(i);
         was.changed(&new, false, dirty);
         dirty.extend(
@@ -1947,17 +2026,11 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
     // Transitions may have moved some along. What isn't there as it was painted is asked for as part of all this.
     let Draft { late, cmds, .. } = &mut out;
     late.retain_mut(|l| {
-        let id = l.el.id;
-        if cmds.get(l.cmd).is_none_or(|c| c.id != id) {
-            match cmds.iter().position(|c| c.id == id) {
-                Some(at) => l.cmd = at,
-                None => {
-                    l.look();
-                    return false;
-                }
-            }
+        let there = l.find(cmds);
+        if !there {
+            l.look();
         }
-        true
+        there
     });
     Laid::of(out)
 }
@@ -1977,9 +2050,11 @@ fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         && matches!(el.kind, Kind::V | Kind::H | Kind::Grid)
         && !el.children().0.is_empty()
         && !w.out.all
-        && let Some(parts) = &*el.parts()
     {
-        return parts.put(w);
+        let parts = el.parts();
+        if parts.is_some() {
+            return Set::put(el, parts, w);
+        }
     }
     let s = &el.style;
     let loose = w.late && el.is_loose();
@@ -2040,17 +2115,12 @@ fn apart(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>], blur: Haze, mask
             bounds: all,
             layer: Some(boxed::Box::new(layer)),
             whole: (reach > 0.0).then_some(all),
+            spread: 0.0,
         })
     };
     // Its place, until what's in it has shown how large it is.
     w.out.cmds.push(edge(&w, el.id | 1 << 30, Layer::Open, rect));
     let spread = w.spread + reach;
-    // How far each thing in there reaches hangs on this too, and a command doesn't say what it was.
-    w.out.spreads |= reach > 0.0;
-    if w.out.spreads {
-        w.out.last = Vec::new();
-        w.out.past = 0
-    }
     inside(
         el,
         Walk {
@@ -2106,24 +2176,23 @@ const BARS: u32 = 1 << 31;
 /// while that goes on to what's in it.
 #[inline(never)]
 fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
-    let s = &el.style;
     let loose = w.late && el.is_loose();
     if el.draws() {
         let (cmd, from) = (w.out.cmds.len(), loose.then_some((w.x, w.y)));
         let put = |w: &mut Walk| {
             let (dx, dy) = if loose { el.moved() } else { (0.0, 0.0) };
-            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el.id, el.painted())
+            push(w, ((w.x + dx) as f32, (w.y + dy) as f32), el, el.painted())
         };
         if w.late {
             untrack(|| put(w))
         }
         // Something that doesn't show may once it's painted or moved differently, and then has to find its place among the rest.
         if w.out.cmds.len() > cmd {
-            w.out.late.push(Late {
+            w.out.late.push(Late::One(Own {
                 cmd,
                 el: el.clone(),
                 from,
-            })
+            }))
         } else {
             put(w)
         }
@@ -2133,26 +2202,25 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
         let at = el.offset();
         if !w.inert && el.style.on_click().is_some() {
             for r in el.pieces() {
-                w.out.hits.push(Hit {
+                w.out.hits.push(Press::One(Hit {
                     el: el.clone(),
                     rect: r.at((w.x - at.0) as f32, (w.y - at.1) as f32),
                     clip: w.clip.rect,
                     ride: w.ride.cloned(),
                     loose: false,
-                })
+                }))
             }
         }
         return;
     }
-    // What's around the things on a layer that fills the window is only something if pressing it is.
-    if (el.in_flow() || el.pinned() || el.layer && (s.at().is_some() || s.on_dismiss().is_some())) && !w.inert {
-        w.out.hits.push(Hit {
+    if el.is_pressed() && !w.inert {
+        w.out.hits.push(Press::One(Hit {
             el: el.clone(),
             rect,
             clip: w.clip.rect,
             ride: w.ride.cloned(),
             loose,
-        })
+        }))
     }
 }
 fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
@@ -2246,7 +2314,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
         let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
-        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].spill().is_some_and(outside) {
+        if !w.out.all && outside(Rect::new(0.0, 0.0, size.0, size.1)) && kids[i].faces().reach.is_some_and(outside) {
             continue;
         }
         visit(&kids[i], w, size);
@@ -2284,12 +2352,14 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
             bounds,
             layer: None,
             whole: None,
+            spread: 0.0,
         }));
         return;
     }
     let bars = scroll::bars(el, (dx, dy));
     if !bars.is_empty() {
-        push(&mut w, (rect.x, rect.y), el.id | BARS, Rc::new(bars))
+        let new = made(&w, (rect.x, rect.y), el.id | BARS, Rc::new(bars));
+        w.out.cmds.extend(new)
     }
     // Not when it's only to check, or that would put right what it's looking for.
     if let Some(s) = &el.slow
@@ -2310,18 +2380,21 @@ pub(crate) struct Parts {
 struct Part {
     /** Its own element is among them, which couldn't go if this kept it. */
     el: Weak<El>,
+    id: u32,
     /** Where its corner is, as a walk would add it up, and its size. */
     at: (f64, f64),
     size: (f32, f32),
+    opacity: f32,
     /** Which of the `cuts` it's in, or 0 for none. */
     clip: u16,
-    inert: bool,
-    opacity: f32,
+    draws: bool,
+    loose: bool,
+    pressed: bool,
 }
 impl PartialEq for Part {
     fn eq(&self, o: &Self) -> bool {
-        Weak::ptr_eq(&self.el, &o.el)
-            && (self.at, self.size, self.clip, self.inert, self.opacity) == (o.at, o.size, o.clip, o.inert, o.opacity)
+        let all = |p: &Part| ((p.id, p.at, p.size, p.opacity), (p.clip, p.draws, p.loose, p.pressed));
+        all(self) == all(o)
     }
 }
 impl Part {
@@ -2348,8 +2421,8 @@ impl Parts {
         if !el.is_plain() {
             return false;
         }
-        let s = &el.style;
-        if !el.is_loose() {
+        let (s, loose) = (&el.style, el.is_loose());
+        if !loose {
             let (dx, dy) = el.moved();
             (x, y) = (x + dx, y + dy)
         }
@@ -2361,11 +2434,14 @@ impl Parts {
         let rect = Rect::new(x as f32, y as f32, el.w(), el.h());
         found.push(Part {
             el: Rc::downgrade(el),
+            id: el.id,
             at: (x, y),
             size: (rect.w, rect.h),
-            clip,
-            inert,
             opacity,
+            clip,
+            draws: el.draws(),
+            loose,
+            pressed: !inert && el.is_pressed(),
         });
         let kids = el.children().0;
         if kids.is_empty() {
@@ -2381,6 +2457,10 @@ impl Parts {
             .zip(&placed.at)
             .all(|(k, at)| crate::deep(|| self.find(found, k, (x + at.0, y + at.1), clip, inert, opacity)))
     }
+    /// Those that have something to draw. Each has a command, even while there's nothing to see of it.
+    fn drawn(&self) -> impl Iterator<Item = &Part> {
+        self.all.iter().filter(|p| p.draws)
+    }
     /// What cuts one of them off if `around` cuts off all of it, and it's all this much further on.
     fn clip(&self, p: &Part, around: Clip, by: (f64, f64)) -> Clip {
         let Some(i) = p.clip.checked_sub(1) else { return around };
@@ -2388,42 +2468,124 @@ impl Parts {
         let of = &self.all[of as usize];
         self.clip(of, around, by).cut_to(of.rect(by), r, smooth)
     }
-    /// Around what one of them draws.
-    fn reach(&self, p: &Part) -> Rect {
-        let rect = p.rect((0.0, 0.0));
-        let Some(el) = p.el.upgrade().filter(|e| e.draws()) else {
-            return rect;
-        };
-        let (dx, dy) = if el.is_loose() { el.moved() } else { (0.0, 0.0) };
-        let items = el.painted();
-        let drawn = items.iter().map(Item::bounds).reduce(Rect::union);
-        let all = drawn.map_or(rect, |d| d.at(rect.x + dx as f32, rect.y + dy as f32).union(rect));
-        all.intersect(self.clip(p, Clip::NONE, (0.0, 0.0)).rect)
+}
+
+/// How everything in an element looks.
+#[derive(PartialEq)]
+pub(crate) struct Faces {
+    /** Of each of its parts that draws something, if that's all there is to it. */
+    looks: Vec<Look>,
+    /** Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone through than
+    that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it. */
+    pub reach: Option<Rect>,
+}
+
+/// An element that's in a frame with all that's in it at once. As long as that's the same and in the same place, which it is wherever
+/// it's scrolled to, the next frame takes all of it over as it is.
+pub(crate) struct Set {
+    id: u32,
+    /** Some, or it wouldn't be one of these. */
+    parts: Rc<Option<Parts>>,
+    at: (f64, f64),
+    clip: Clip,
+    inert: bool,
+    ride: Option<Rc<Ride>>,
+    /** Which command is its first, if they're all where it left them. */
+    cmd: Cell<usize>,
+    /** How it looks in those. */
+    faces: RefCell<Rc<Faces>>,
+}
+impl Set {
+    fn parts(&self) -> &Parts {
+        (*self.parts).as_ref().unwrap()
     }
-    /// Draws them where a walk is.
-    fn put(&self, mut w: Walk) {
-        let (around, by) = (*w.clip, (w.x, w.y));
-        for p in &self.all {
-            let Some(el) = p.el.upgrade() else { continue };
-            // None of these make an entrance.
-            el.quiet.take();
-            alone(
-                &el,
-                &mut Walk {
-                    clip: &self.clip(p, around, by),
-                    inert: w.inert || p.inert,
+    /// Where a part is drawn.
+    fn place(&self, p: &Part, l: &Look) -> (f32, f32) {
+        (
+            (self.at.0 + p.at.0 + l.by.0) as f32,
+            (self.at.1 + p.at.1 + l.by.1) as f32,
+        )
+    }
+    fn put(el: &Rc<El>, parts: Rc<Option<Parts>>, w: Walk) {
+        // None of these make an entrance.
+        el.quiet.take();
+        let Draft {
+            cmds, sets, last, late, ..
+        } = w.out;
+        let (from, at) = (cmds.len(), (w.x, w.y));
+        let last = last.1.get(el.found.get() as usize).and_then(|s| {
+            let same = s.id == el.id && Rc::ptr_eq(&s.parts, &parts) && s.at == at && s.clip == *w.clip;
+            let there = last.0.get(s.cmd.get()..)?.get(..s.parts().drawn().count())?;
+            same.then(|| (s.faces.borrow().clone(), there))
+        });
+        let mut set = Set {
+            id: el.id,
+            parts,
+            at,
+            clip: *w.clip,
+            inert: w.inert,
+            ride: w.ride.cloned(),
+            cmd: Cell::new(from),
+            faces: Rc::new(Faces {
+                looks: Vec::new(),
+                reach: None,
+            })
+            .into(),
+        };
+        if let Some((faces, there)) = last {
+            cmds.extend(there.iter().cloned());
+            set.faces = faces.into()
+        } else {
+            let faces = untrack(|| el.faces());
+            let parts = set.parts();
+            for (p, l) in parts.drawn().zip(&faces.looks) {
+                let ((x, y), clip) = (set.place(p, l), parts.clip(p, set.clip, at));
+                let (bounds, whole) =
+                    extent(&l.items, x, y, 0.0, clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
+                cmds.push(Rc::new(Cmd {
+                    id: p.id,
+                    items: l.items.clone(),
+                    x,
+                    y,
+                    clip,
                     opacity: p.opacity,
-                    x: by.0 + p.at.0,
-                    y: by.1 + p.at.1,
-                    ..w.also()
-                },
-                p.rect(by),
-            )
+                    bounds,
+                    layer: None,
+                    whole,
+                    spread: 0.0,
+                }))
+            }
+            set.faces = faces.into()
         }
+        el.found.set(sets.len() as u16);
+        let set = Rc::new(set);
+        if cmds.len() > from {
+            late.push(Late::Set(el.clone(), set.clone()))
+        }
+        w.out.hits.push(Press::Set(set.clone()));
+        sets.push(set)
+    }
+    fn hits(&self) -> impl DoubleEndedIterator<Item = Hit> {
+        let parts = self.parts().all.iter().filter(|p| p.pressed && !self.inert);
+        parts.filter_map(|p| {
+            Some(Hit {
+                el: p.el.upgrade()?,
+                rect: p.rect(self.at),
+                clip: self.parts().clip(p, self.clip, self.at).rect,
+                ride: self.ride.clone(),
+                loose: p.loose,
+            })
+        })
     }
 }
 
 impl El {
+    /// Whether it's something to press, if only to find what it's in. What's around the things on a layer that fills the window is only
+    /// something if pressing it is.
+    fn is_pressed(&self) -> bool {
+        let s = &self.style;
+        self.in_flow() || self.pinned() || self.layer && (s.at().is_some() || s.on_dismiss().is_some())
+    }
     pub(crate) fn compute_parts(self: &Rc<Self>) -> Option<Parts> {
         let (mut found, mut parts) = (SmallVec::new(), Parts::default());
         parts.find(&mut found, self, (0.0, 0.0), 0, false, 1.0).then(|| {
@@ -2453,20 +2615,45 @@ impl El {
             || s.snapped().is_some();
         !more && !self.is_covered()
     }
-    /// Around everything in it that can be seen or pressed, from where it was placed. `None` if more hangs on it being gone
-    /// through than that, as for what scrolls, is on its way somewhere, takes several frames, or has a layer in it.
-    pub(crate) fn compute_spill(self: &Rc<Self>) -> Option<Rect> {
+    pub(crate) fn compute_faces(self: &Rc<Self>) -> Faces {
+        if !matches!(self.kind, Kind::V | Kind::H | Kind::Grid) || self.children().0.is_empty() {
+            return Faces {
+                looks: Vec::new(),
+                reach: self.spill(),
+            };
+        }
+        let (parts, mut looks) = (self.parts(), Vec::new());
+        let Some(parts) = &*parts else {
+            return Faces { looks, reach: None };
+        };
+        looks.reserve_exact(parts.drawn().count());
+        // It isn't there itself if it's see-through.
+        let mut reach = Rect::new(0.0, 0.0, self.w(), self.h());
+        if parts.all.is_empty() {
+            let (x, y) = self.moved();
+            reach = reach.at(x as f32, y as f32)
+        }
+        for (i, p) in parts.all.iter().enumerate() {
+            let rect = p.rect((0.0, 0.0));
+            reach = if i == 0 { rect } else { reach.union(rect) };
+            let Some(el) = p.el.upgrade().filter(|_| p.draws) else {
+                continue;
+            };
+            let look = Look::of(&el, p.loose);
+            if let Some(all) = look.items.iter().map(Item::bounds).reduce(Rect::union) {
+                let all = all.at(rect.x + look.by.0 as f32, rect.y + look.by.1 as f32);
+                reach = reach.union(all.intersect(parts.clip(p, Clip::NONE, (0.0, 0.0)).rect))
+            }
+            looks.push(look)
+        }
+        Faces {
+            looks,
+            reach: Some(reach),
+        }
+    }
+    fn spill(self: &Rc<Self>) -> Option<Rect> {
         if !self.is_plain() {
             return None;
-        }
-        let s = &self.style;
-        if matches!(self.kind, Kind::V | Kind::H | Kind::Grid) && !self.children().0.is_empty() {
-            // Once it comes into view that's what's asked for, so it's only gone through once.
-            let parts = self.parts();
-            let parts = (*parts).as_ref()?;
-            let (x, y) = self.moved();
-            let own = Rect::new(x as f32, y as f32, self.w(), self.h());
-            return Some(parts.all.iter().fold(own, |all, p| all.union(parts.reach(p))));
         }
         let rect = Rect::new(0.0, 0.0, self.w(), self.h());
         let own = if self.draws() {
@@ -2477,15 +2664,23 @@ impl El {
         let (kids, placed) = (self.children().0, self.positions());
         let mut inner = rect;
         for (k, (x, y)) in kids.iter().zip(&placed.at) {
-            inner = inner.union(crate::deep(|| k.compute_spill())?.at(*x as f32, *y as f32))
+            inner = inner.union(crate::deep(|| k.faces().reach)?.at(*x as f32, *y as f32))
         }
         let (dx, dy) = self.moved();
-        Some(if val(s.clip(), false) { own } else { own.union(inner) }.at(dx as f32, dy as f32))
+        Some(
+            if val(self.style.clip(), false) {
+                own
+            } else {
+                own.union(inner)
+            }
+            .at(dx as f32, dy as f32),
+        )
     }
 }
 
-/// With fewer children than this, all of them are looked at.
-const FEW: usize = 8;
+/// With fewer children than this, all of them are looked at. That's less to do than to find out how far each sticks out, which has to be
+/// done again for all of them once any is different.
+const FEW: usize = 32;
 /// The children of a column or row that reach into the part between two corners, with some slack for what they draw around them.
 /// A frame reads nothing about the others, so a long list costs what's on screen.
 pub(crate) fn near(
@@ -2513,32 +2708,38 @@ pub(crate) fn near(
     far(true).chain(near).chain(far(false))
 }
 
-fn push(w: &mut Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) {
-    if items.is_empty() {
-        return;
-    }
+fn push(w: &mut Walk, (x, y): (f32, f32), el: &El, items: Rc<Vec<Item>>) {
     // Mostly nothing about it changed, and then there's nothing to work out.
-    let last = w.out.again(id).filter(|c| {
-        Rc::ptr_eq(&c.items, &items)
+    let last = w.out.last.0.get(el.found.get() as usize).filter(|c| {
+        c.id == el.id
+            && Rc::ptr_eq(&c.items, &items)
             && c.layer.is_none()
-            && (c.x, c.y, c.opacity) == (x, y, w.opacity)
+            && (c.x, c.y, c.opacity, c.spread) == (x, y, w.opacity, w.spread)
             && c.clip == *w.clip
     });
-    let cmd = last.or_else(|| {
-        let (bounds, whole) = extent(&items, x, y, w.spread, w.clip.rect)?;
-        Some(Rc::new(Cmd {
-            id,
-            items,
-            x,
-            y,
-            clip: *w.clip,
-            opacity: w.opacity,
-            bounds,
-            layer: None,
-            whole,
-        }))
-    });
-    w.out.cmds.extend(cmd.filter(|c| c.bounds.meets(w.seen)))
+    let cmd = last.cloned().or_else(|| made(w, (x, y), el.id, items));
+    let Some(cmd) = cmd.filter(|c| c.bounds.meets(w.seen)) else {
+        return;
+    };
+    if !w.out.all {
+        el.found.set(w.out.cmds.len() as u16)
+    }
+    w.out.cmds.push(cmd)
+}
+fn made(w: &Walk, (x, y): (f32, f32), id: u32, items: Rc<Vec<Item>>) -> Option<Rc<Cmd>> {
+    let (bounds, whole) = extent(&items, x, y, w.spread, w.clip.rect)?;
+    Some(Rc::new(Cmd {
+        id,
+        items,
+        x,
+        y,
+        clip: *w.clip,
+        opacity: w.opacity,
+        bounds,
+        layer: None,
+        whole,
+        spread: w.spread,
+    }))
 }
 /// Where some of these can be seen, if anywhere, and what has to be drawn as a whole.
 pub(crate) fn extent(items: &[Item], x: f32, y: f32, spread: f32, clip: Rect) -> Option<(Rect, Option<Rect>)> {
