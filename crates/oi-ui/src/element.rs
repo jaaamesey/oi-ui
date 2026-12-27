@@ -702,12 +702,14 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
-    let id = CURSOR.with(|k| {
-        let mut k = k.borrow_mut();
-        k.next += 1;
-        k.next
-    });
     let scope = Scope::current().expect("oi-ui: elements must be created inside a component");
+    let id = scope.id_again().unwrap_or_else(|| {
+        CURSOR.with(|k| {
+            let mut k = k.borrow_mut();
+            k.next += 1;
+            k.next
+        })
+    });
     let style = props.done();
     let edit = (kind == Kind::Input).then(|| Box::new(crate::input::Edit::new(style.selection())));
     let scroll = style.scroll().is_some().then(Box::default);
@@ -920,7 +922,7 @@ pub trait NoWindow: Sized {
 }
 impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) {
-    Scope::new().run(|| c.build())
+    inside(|| c.build())
 }
 
 /// Part of a text, and how it differs from the rest.

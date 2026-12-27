@@ -127,6 +127,12 @@ fn near(stage: &Stage, fields: bool) -> Vec<Node> {
 
 fn collect(stage: &Stage, view: View) -> Vec<Node> {
     let mut out = Vec::new();
+    // What a row says is only known once it's there, and so is what's in a list in it.
+    // Rows with a field in them don't rest.
+    if !view.fields {
+        while crate::rows::rouse(&stage.clocks) {}
+        stage.clocks.read.set(true)
+    }
     crate::reactive::untrack(|| {
         // While something has to be dealt with first, there's nothing behind it.
         let (layers, top) = (stage.layers(), stage.trap());

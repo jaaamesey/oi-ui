@@ -7,7 +7,10 @@ use crate::{
     theme::Paint,
     window::Live,
 };
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{
+    rc::{Rc, Weak},
+    vec::Vec,
+};
 use core::cell::{Cell, RefCell};
 
 /// Something for later, if what asked for it is still there.
@@ -43,6 +46,10 @@ pub(crate) struct Clocks {
     pub grabbed: Signal<Grabbed>,
     /** What has focus, is pressed or is pointed at. The rows those are in stay. */
     pub held: RefCell<Vec<Rc<El>>>,
+    /** Loops that have had `atomic` rows. */
+    pub atomic: RefCell<Vec<Weak<dyn crate::rows::Rests>>>,
+    /** Whether something had the interface read out to it since the last frame. All of it has to be there for that. */
+    pub read: Cell<bool>,
     /** Counts fonts arriving. */
     pub fonts: Signal<u32>,
     /** And pictures. */

@@ -171,6 +171,12 @@ enum Wait {
 
 pub struct Stage {
     scope: Scope,
+    /** Its own, as there can be several stages. */
+    pub(crate) clocks: Rc<Clocks>,
+    /** When rows come to rest if nothing's written until then, by how much had been. */
+    rests: Cell<Option<(f64, u64)>>,
+    /** How much had been when they last did. */
+    rested: u64,
     pub window: Signal<Window>,
     root: Rc<El>,
     layout: Layout,
@@ -280,6 +286,8 @@ impl Stage {
                     at: 0.0,
                 }),
                 held: RefCell::default(),
+                atomic: RefCell::default(),
+                read: Cell::new(false),
                 fonts: Signal::new(0),
                 images: Signal::new(0),
             });
@@ -308,6 +316,9 @@ impl Stage {
                 )
             });
             Stage {
+                clocks: clocks(),
+                rests: Cell::new(None),
+                rested: u64::MAX,
                 scope,
                 window,
                 layout: Layout::new(root.clone()),
@@ -401,13 +412,32 @@ impl Stage {
             || effects_waiting()
             || input::is_asked()
     }
+    /// Has rows of `atomic` lists rest once nothing has happened for a while, as what just changed is the most likely to do so again.
+    fn rest(&mut self, now: f64) {
+        let (read, writes) = (self.clocks.read.replace(false), writes());
+        if self.clocks.atomic.borrow().is_empty() {
+            return;
+        }
+        match self.rests.get() {
+            Some((at, then)) if then == writes && !read && !self.is_dirty() => {
+                if now >= at {
+                    self.rests.set(None);
+                    self.rested = writes;
+                    crate::rows::rest(&self.clocks)
+                }
+            }
+            None if self.rested == writes && !read => {}
+            _ => self.rests.set(Some((now + crate::rows::QUIET, writes))),
+        }
+    }
     /// When to draw next if nothing else happens: the caret's blink, or whatever is due.
     pub fn next_wake(&self) -> Option<f64> {
         let blink = clocks()
             .blink
             .has_subscribers()
             .then(|| self.blink_from + (libm::floor((self.now - self.blink_from) / BLINK) + 1.0) * BLINK);
-        blink.into_iter().chain(self.due()).reduce(f64::min)
+        let rest = self.rests.get().map(|r| r.0);
+        blink.into_iter().chain(self.due()).chain(rest).reduce(f64::min)
     }
     /// When something happens by itself next, as was left for later or as scrolling goes on in another way.
     fn due(&self) -> Option<f64> {
@@ -711,7 +741,9 @@ impl Stage {
             return None;
         }
         collect_garbage();
-        self.compare()
+        let drawn = self.compare();
+        self.rest(now);
+        drawn
     }
     fn screen(&self) -> Rect {
         let w = self.window.peek();

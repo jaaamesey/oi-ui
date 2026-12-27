@@ -131,6 +131,8 @@ pub struct Placed {
     pub at: Vec<(f64, f64)>,
     /** Where the last of them ends along the container. */
     end: f64,
+    /** Where each stretch of rows that aren't built starts. */
+    pub(crate) skips: Vec<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -546,6 +548,7 @@ impl El {
             ("h", h),
             ("offer_w", offer_w),
             ("offer_h", offer_h),
+            ("children", children),
             ("main", main),
             ("positions", positions),
             ("paint", paint),
@@ -556,6 +559,10 @@ impl El {
             .filter(|id| *id != Id::NONE)
     }
 
+    /// Whether how large it is along its parent hangs on nothing but itself, and not on what room the others leave.
+    pub(crate) fn is_its_own_size(&self, a: Axis) -> bool {
+        matches!(self.len(a), Len::Fit | Len::U(_) | Len::Hairline)
+    }
     /// How far it's drawn from where it was laid out, along with all that's in it.
     pub(crate) fn moved(&self) -> (f64, f64) {
         let by = |v: Option<&Val<Len>>| v.map_or(0.0, |v| units(v.get())) as f64;
@@ -1448,6 +1455,7 @@ impl El {
         Placed {
             at,
             end: (top + end) as f64,
+            skips: Vec::new(),
         }
     }
 
@@ -1480,6 +1488,7 @@ impl El {
                     })
                     .collect(),
                 end: 0.0,
+                skips: Vec::new(),
             };
         }
         let all = self.children();
@@ -1497,6 +1506,7 @@ impl El {
         let mut out = Placed {
             at: alloc::vec![(0.0, 0.0); kids.len()],
             end: 0.0,
+            skips: Vec::new(),
         };
         let mut cross_at = 0.0;
         for on in flow.chunk_by(|a, b| line_of(a) == line_of(b)) {
@@ -1522,6 +1532,7 @@ impl El {
             let (mut at, step) = (at as f64 + if row { left } else { top } as f64, step as f64);
             for &k in on {
                 while let Some(s) = skips.next_if(|s| s.before <= k.index.get()) {
+                    out.skips.push(at);
                     at += s.size
                 }
                 let room = || if row { height - k.h() } else { self.inner_w() - k.w() };
@@ -1545,7 +1556,10 @@ impl El {
             if flow.is_empty() {
                 out.end = (if row { left } else { top } - gap) as f64
             }
-            out.end += skips.map(|s| s.size).sum::<f64>()
+            for s in skips {
+                out.skips.push(out.end + gap as f64);
+                out.end += s.size
+            }
         }
         out
     }

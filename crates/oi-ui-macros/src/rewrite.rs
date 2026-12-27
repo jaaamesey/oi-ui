@@ -35,6 +35,8 @@ pub struct Scope {
     names: HashMap<String, (Kind, usize)>,
     /** How many loops this is in. */
     depth: usize,
+    /** Whether one of those is `atomic`. */
+    atomic: bool,
     /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */
     ahead: Rc<RefCell<Vec<Vec<TokenStream>>>>,
 }
@@ -52,12 +54,16 @@ impl Scope {
     }
 
     /// The scope inside a loop.
-    pub fn row(&self, item: &Ident) -> Self {
+    pub fn row(&self, item: &Ident, atomic: bool) -> Self {
         let mut s = self.clone();
         s.depth += 1;
+        s.atomic |= atomic;
         s.ahead.borrow_mut().push(Vec::new());
         s.add(item, Kind::Signal);
         s
+    }
+    pub fn in_atomic(&self) -> bool {
+        self.atomic
     }
     /// What has to go ahead of the loop whose rows this is the scope of.
     pub fn leave(&self) -> Vec<TokenStream> {

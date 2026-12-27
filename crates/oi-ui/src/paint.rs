@@ -8,6 +8,7 @@ use crate::{
     layout::{Axis::*, units, val},
     morph::{self, Field, Form, Mark},
     reactive::{Signal, untrack},
+    rows::Rows,
     scroll,
     text::Shaped,
     theme::{Color, Gradient, Paint, Palette},
@@ -15,7 +16,7 @@ use crate::{
 };
 use alloc::{
     borrow::Cow,
-    boxed,
+    boxed::{self, Box},
     collections::BTreeMap,
     rc::{Rc, Weak},
     vec::Vec,
@@ -1257,6 +1258,18 @@ pub struct Hit {
 pub(crate) enum Press {
     One(Hit),
     Set(Rc<Set>),
+    /** A row of an `atomic` list that rests. What's in it isn't there until it's asked for. */
+    Resting(Box<Rested>),
+}
+/// Where that is.
+pub(crate) struct Rested {
+    list: Rc<Rows>,
+    row: usize,
+    looks: Rc<Likeness>,
+    corner: (f64, f64),
+    size: (f32, f32),
+    clip: Clip,
+    ride: Option<Rc<Ride>>,
 }
 pub struct Hits<'a>(Ref<'a, Blocks<Press>>);
 impl Hits<'_> {
@@ -1265,6 +1278,7 @@ impl Hits<'_> {
             let (one, set) = match p {
                 Press::One(h) => (Some(h.clone()), None),
                 Press::Set(s) => (None, Some(s.hits())),
+                Press::Resting(_) => (None, None),
             };
             one.into_iter().chain(set.into_iter().flatten())
         })
@@ -1277,6 +1291,7 @@ impl Hits<'_> {
             let ride = match p {
                 Press::One(h) => &h.ride,
                 Press::Set(s) => &s.ride,
+                Press::Resting(r) => &r.ride,
             };
             let ride = ride.as_deref();
             if last.map(core::ptr::from_ref) != ride.map(core::ptr::from_ref) {
@@ -1289,6 +1304,13 @@ impl Hits<'_> {
             match p {
                 Press::One(h) => h.is_on(there).then(|| h.el.clone()),
                 Press::Set(s) => s.at(there),
+                Press::Resting(r) => {
+                    let (x, y) = (there.0 - r.corner.0 as f32, there.1 - r.corner.1 as f32);
+                    let own = Rect::new(0.0, 0.0, r.size.0, r.size.1);
+                    let on = own.contains(x, y) && r.clip.rect.contains(there.0, there.1);
+                    on.then(|| untrack(|| r.list.in_resting(r.row, &r.looks, (x, y))))
+                        .flatten()
+                }
             }
         })
     }
@@ -1296,7 +1318,7 @@ impl Hits<'_> {
     pub(crate) fn scrollers(&self) -> impl Iterator<Item = &Rc<El>> {
         self.0.iter().filter_map(|p| match p {
             Press::One(h) => h.el.scroll.is_some().then_some(&h.el),
-            Press::Set(_) => None,
+            Press::Set(_) | Press::Resting(_) => None,
         })
     }
 }
@@ -2303,7 +2325,8 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         }
         return;
     }
-    if kids.is_empty() && !el.has_acts() {
+    let nothing_rests = || el.children().skips().is_empty();
+    if kids.is_empty() && !el.has_acts() && nothing_rests() {
         // There's nothing to keep showing, least of all what was there before it was emptied.
         if let Some(s) = &el.slow {
             s.old.take();
@@ -2357,7 +2380,41 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
         (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
     );
+    // Rows that aren't there but for how they look, each in its place among the others.
+    let all = el.children();
+    let mut resting = all.skips().iter().zip(&placed.skips).peekable();
+    let mut rest = |before: usize, w: &mut Walk| {
+        while let Some((s, at)) = resting.next_if(|s| s.0.before <= before) {
+            for (i, picture) in s.list.resting(&s.rows) {
+                let at = at + s.list.above(i) - s.list.above(s.rows.start);
+                let (x, y) = if el.along() == X { (at, 0.0) } else { (0.0, at) };
+                let mut w = Walk {
+                    clip: &clip,
+                    ..w.also()
+                };
+                let (x, y) = (w.x + x - dx, w.y + y - dy);
+                picture.draw((x, y), &mut w);
+                if !w.inert {
+                    let along = (s.list.above(i + 1) - s.list.above(i)) as f32;
+                    w.out.hits.push(Press::Resting(Box::new(Rested {
+                        list: s.list.clone(),
+                        row: i,
+                        looks: picture,
+                        corner: (x, y),
+                        size: if el.along() == X {
+                            (along, rect.h)
+                        } else {
+                            (rect.w, along)
+                        },
+                        clip,
+                        ride: ride.as_ref().or(w.ride).cloned(),
+                    })))
+                }
+            }
+        }
+    };
     for i in near(el, kids, &placed.at, part) {
+        rest(i, &mut w);
         let (x, y) = placed.at[i];
         if kids[i].mask {
             continue;
@@ -2394,6 +2451,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         }
         visit(&kids[i], w, size);
     }
+    rest(usize::MAX, &mut w);
     if el.has_acts() && s.on().is_none() {
         let at = (w.x - dx, w.y - dy);
         morph::leaving(
@@ -2481,6 +2539,23 @@ impl Part {
     }
 }
 impl Parts {
+    fn faces(&self) -> Faces {
+        let mut looks = SmallVec::new();
+        looks.reserve_exact(self.drawn().count());
+        // One that's gone leaves its place to nothing, so that the others keep theirs.
+        looks.extend(self.drawn().map(|p| {
+            let el = p.el.upgrade();
+            el.map_or_else(Look::default, |e| Look::of(&e, p.loose))
+        }));
+        Faces(looks)
+    }
+    /// The same without the elements, as even a pointer that doesn't keep one keeps the memory it was in.
+    fn alone(&self) -> Self {
+        Parts {
+            all: self.all.iter().map(|p| Part { el: Weak::new(), ..*p }).collect(),
+            cuts: self.cuts.clone(),
+        }
+    }
     /// Goes through an element as `visiting` does. False if there's more to it than that.
     fn find(
         &mut self,
@@ -2516,7 +2591,12 @@ impl Parts {
             loose,
             pressed: !inert && el.is_pressed(),
         });
-        let kids = el.children().0;
+        let all = el.children();
+        // Rows at rest aren't elements, so they can't be among these.
+        if all.skips().iter().any(|s| !s.list.resting(&s.rows).is_empty()) {
+            return false;
+        }
+        let kids = all.0;
         if kids.is_empty() {
             return true;
         }
@@ -2556,10 +2636,85 @@ impl core::ops::Deref for Held {
     }
 }
 
+/// What a row of an `atomic` list looks like, which is all that's kept of it while nothing goes on in it.
+pub(crate) struct Likeness {
+    /** Each thing in the row, and where that is from the row's own corner. */
+    things: Vec<((f64, f64), Parts, Rc<Faces>)>,
+}
+impl Likeness {
+    /// Of some elements that are next to each other, if there's nothing more to them than how they look.
+    pub fn of(els: &[Rc<El>], at: impl Fn(&Rc<El>) -> (f64, f64)) -> Option<Self> {
+        let one = |el: &Rc<El>| {
+            // Only a container has these at hand, and a row can also be a text.
+            let parts = el.compute_parts()?;
+            // Those can have a field of the system's own over them.
+            if parts
+                .all
+                .iter()
+                .any(|p| p.el.upgrade().is_none_or(|e| e.kind == Kind::Input))
+            {
+                return None;
+            }
+            let faces = Rc::new(parts.faces());
+            Some((at(el), parts.alone(), faces))
+        };
+        Some(Likeness {
+            things: els.iter().map(one).collect::<Option<_>>()?,
+        })
+    }
+    pub fn texts(&self) -> Vec<Rc<Shaped>> {
+        let items = self.things.iter().flat_map(|t| &t.2.0).flat_map(|l| l.items.iter());
+        items
+            .filter_map(|i| {
+                if let Item::Text { text, .. } = i {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    /// Draws it with its corner at a point.
+    fn draw(&self, (x, y): (f64, f64), w: &mut Walk) {
+        for (at, parts, faces) in &self.things {
+            let by = (x + at.0, y + at.1);
+            for (p, l) in parts.drawn().zip(&faces.0) {
+                let (x, y) = ((by.0 + p.at.0 + l.by.0) as f32, (by.1 + p.at.1 + l.by.1) as f32);
+                let clip = parts.clip(p, *w.clip, by);
+                let Some((bounds, whole)) = extent(&l.items, x, y, 0.0, clip.rect) else {
+                    continue;
+                };
+                w.out.cmds.push(Rc::new(Cmd {
+                    id: p.id,
+                    items: l.items.clone(),
+                    x,
+                    y,
+                    clip,
+                    opacity: p.opacity * w.opacity,
+                    bounds,
+                    layer: None,
+                    whole,
+                    spread: 0.0,
+                }))
+            }
+        }
+    }
+}
+
 /// How everything in an element looks.
 /// That's each of its parts that draws something.
 #[derive(Default, PartialEq)]
 pub(crate) struct Faces(SmallVec<[Look; 1]>);
+
+/// The topmost to press at a point in an element, from its own corner.
+pub(crate) fn pressed_in(el: &Rc<El>, (x, y): (f32, f32)) -> Option<Rc<El>> {
+    let parts = el.compute_parts()?;
+    let on = |p: &&Part| {
+        let cut = parts.clip(p, Clip::NONE, (0.0, 0.0)).rect;
+        p.pressed && p.rect((0.0, 0.0)).contains(x, y) && cut.contains(x, y)
+    };
+    parts.all.iter().rev().find(on)?.el.upgrade()
+}
 
 /// An element that's in a frame with all that's in it at once. As long as that's the same and in the same place, which it is wherever
 /// it's scrolled to, the next frame takes all of it over as it is.
@@ -2717,16 +2872,7 @@ impl El {
         !more && !self.is_covered()
     }
     pub(crate) fn compute_faces(self: &Rc<Self>) -> Faces {
-        let (parts, mut looks) = (self.parts(), SmallVec::new());
-        if let Some(parts) = &*parts {
-            looks.reserve_exact(parts.drawn().count());
-            // One that's gone leaves its place to nothing, so that the others keep theirs.
-            looks.extend(parts.drawn().map(|p| {
-                let el = p.el.upgrade();
-                el.map_or_else(Look::default, |e| Look::of(&e, p.loose))
-            }))
-        }
-        Faces(looks)
+        (*self.parts()).as_ref().map_or_else(Faces::default, Parts::faces)
     }
     /// Whether it's something a frame can take over whole: see `Set`.
     pub(crate) fn is_row(self: &Rc<Self>) -> bool {

@@ -674,7 +674,7 @@ fn bind(pat: &Pat, of: &Expr, guard: Option<TokenStream>, scope: &mut Scope) -> 
 }
 
 /// What a `for` can say about its rows.
-const OPTIONS: [&str; 6] = ["key", "h", "w", "eager", "forget", "reveal"];
+const OPTIONS: [&str; 7] = ["key", "h", "w", "eager", "forget", "atomic", "reveal"];
 
 fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
@@ -707,8 +707,8 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     names.iter().for_each(|n| plain.add(n, Kind::Item));
     let apart = pat.as_ref().map(|p| quote!(let #p = #item;));
     let mut uses = of;
-    let (mut key, mut sizes, mut single, mut eager, mut forget) =
-        (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
+    let (mut key, mut sizes, mut single) = (quote!(__i), TokenStream::new(), None);
+    let (mut eager, mut forget, mut atomic) = (quote!(false), quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
     let (mut said, mut forgets) = (Vec::<String>::new(), None);
     while !t.at_brace() {
@@ -717,10 +717,15 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         if !OPTIONS.contains(&word.as_str()) {
             return Err(fail(
                 name.span(),
-                "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager` and `forget`",
+                "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager`, `forget` and `atomic`",
             ));
         }
-        let flag = word == "eager" || word == "forget";
+        let flag = match &word[..] {
+            "eager" => Some(&mut eager),
+            "forget" => Some(&mut forget),
+            "atomic" => Some(&mut atomic),
+            _ => None,
+        };
         if said.contains(&word) {
             return Err(fail(name.span(), &format!("`{word}` is already there")));
         }
@@ -737,20 +742,27 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         if word == "forget" {
             forgets = Some(name.span())
         }
-        if flag && !t.punct("=") {
-            *if word == "eager" { &mut eager } else { &mut forget } = quote!(true);
+        if word == "atomic" && scope.in_atomic() {
+            return Err(fail(
+                name.span(),
+                "what's in an `atomic` row is part of that already, and so are its own loops",
+            ));
+        }
+        let given = t.eat("=");
+        if !given && let Some(flag) = flag {
+            *flag = quote!(true);
             continue;
         }
-        if !t.eat("=") {
+        if !given {
             return Err(fail(name.span(), &format!("write `{word}=..`")));
         }
         let v = match t.group('{') {
             Some(mut g) => g.rest(),
             None => t.until(|t| t.at_brace() || option(t)),
         };
-        if flag {
+        if let Some(flag) = flag {
             let v = rewrite::alone(syn::parse2(v)?, scope);
-            *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v);
+            *flag = quote!(#v);
             continue;
         }
         let own = names.iter().any(|n| Tokens::new(v.clone()).mentions(&n.to_string()));
@@ -779,7 +791,7 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let source = scope
         .hoist(&Tokens::new(uses), &source)
         .map_or(source, |n| n.into_token_stream());
-    let mut inner = scope.row(&item);
+    let mut inner = scope.row(&item, said.iter().any(|s| s == "atomic"));
     let apart = match &pat {
         Some(p) => {
             let (of, _) = rewrite::expression(syn::parse_quote!(#item), &inner);
@@ -807,6 +819,6 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let ahead = inner.leave();
     let made = made?;
     Ok(
-        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }),
+        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, move || #atomic, #reveal, #[allow(unused_variables)] move |#item| { #apart #made }); }),
     )
 }

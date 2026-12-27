@@ -8,6 +8,7 @@ use crate::{
     element::Align,
     font::{self, Pick},
     raster::{Mask, Path},
+    reactive::Scope,
     theme::TextStyle,
     window::Live,
 };
@@ -752,8 +753,12 @@ pub fn shape(text: &str, style: TextStyle) -> Shaped {
 /// The same, unless that's what `old` is already. Setting text takes long, and what it reads often changes without it saying anything else.
 pub(crate) fn shape_unless(old: Option<&Shaped>, text: crate::Str, style: TextStyle) -> Option<Shaped> {
     let from = (text, style, scale());
-    if old.is_some_and(|o| !o.pending && o.from.as_deref() == Some(&from)) {
+    let is = |o: &Shaped| !o.pending && o.from.as_deref() == Some(&from);
+    if old.is_some_and(is) {
         return None;
+    }
+    if let (None, Some(s)) = (old, Scope::current().and_then(|s| s.text_again(is))) {
+        return Some(s.unset());
     }
     let mut s = shape(&from.0, style);
     s.from = Some(Rc::new(from));
@@ -980,6 +985,16 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
 
 impl Shaped {
     /// Breaks into lines no wider than `width`, where there's somewhere to break.
+    /// Before it was broken into lines.
+    fn unset(&self) -> Shaped {
+        let mut s = Shaped {
+            track: None,
+            above: 0.0,
+            ..self.clone()
+        };
+        s.breaks(f32::INFINITY, Set::default());
+        s
+    }
     pub fn broken(&self, width: f32) -> Shaped {
         self.set(width, Set::default())
     }
