@@ -950,10 +950,9 @@ struct Resting {
     item: Option<Was>,
 }
 impl Resting {
-    fn rest(&self, size: f32) -> Rest {
+    fn rest(&self) -> Rest {
         Rest {
             row: self.row,
-            size,
             look: self.look.clone(),
         }
     }
@@ -1878,16 +1877,7 @@ impl Own {
             rows: there().map(|(i, k)| (*i, k.kids.clone())).collect(),
             gaps,
             down,
-            rests: self
-                .resting
-                .iter()
-                .map(|(i, r)| {
-                    (
-                        *i,
-                        r.rest((self.list.before(i + 1) - self.list.before(*i) - gap) as f32),
-                    )
-                })
-                .collect(),
+            rests: self.resting.iter().map(|(i, r)| (*i, r.rest())).collect(),
             names: if self.enlisted {
                 there().map(|k| k.1.row).collect()
             } else {

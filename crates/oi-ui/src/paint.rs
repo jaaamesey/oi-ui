@@ -1258,17 +1258,6 @@ pub struct Hit {
 pub(crate) enum Press {
     One(Hit),
     Set(Rc<Set>),
-    /** A row of an `atomic` list that rests. What's in it isn't there until it's asked for. */
-    Resting(Box<Rested>),
-}
-/// Where that is, and its number.
-pub(crate) struct Rested {
-    list: Rc<Rows>,
-    row: u32,
-    corner: (f64, f64),
-    size: (f32, f32),
-    clip: Clip,
-    ride: Option<Rc<Ride>>,
 }
 pub struct Hits<'a>(Ref<'a, Blocks<Press>>);
 impl Hits<'_> {
@@ -1277,7 +1266,6 @@ impl Hits<'_> {
             let (one, set) = match p {
                 Press::One(h) => (Some(h.clone()), None),
                 Press::Set(s) => (None, Some(s.hits())),
-                Press::Resting(_) => (None, None),
             };
             one.into_iter().chain(set.into_iter().flatten())
         })
@@ -1290,7 +1278,6 @@ impl Hits<'_> {
             let ride = match p {
                 Press::One(h) => &h.ride,
                 Press::Set(s) => &s.ride,
-                Press::Resting(r) => &r.ride,
             };
             let ride = ride.as_deref();
             if last.map(core::ptr::from_ref) != ride.map(core::ptr::from_ref) {
@@ -1303,12 +1290,6 @@ impl Hits<'_> {
             match p {
                 Press::One(h) => h.is_on(there).then(|| h.el.clone()),
                 Press::Set(s) => s.at(there),
-                Press::Resting(r) => {
-                    let (x, y) = (there.0 - r.corner.0 as f32, there.1 - r.corner.1 as f32);
-                    let on = Rect::new(0.0, 0.0, r.size.0, r.size.1).contains(x, y)
-                        && r.clip.rect.contains(there.0, there.1);
-                    on.then(|| untrack(|| r.list.in_resting(r.row, (x, y)))).flatten()
-                }
             }
         })
     }
@@ -1316,7 +1297,7 @@ impl Hits<'_> {
     pub(crate) fn scrollers(&self) -> impl Iterator<Item = &Rc<El>> {
         self.0.iter().filter_map(|p| match p {
             Press::One(h) => h.el.scroll.is_some().then_some(&h.el),
-            Press::Set(_) | Press::Resting(_) => None,
+            Press::Set(_) => None,
         })
     }
 }
@@ -1444,7 +1425,7 @@ pub(crate) struct Draft {
     pub cmds: Vec<Rc<Cmd>>,
     sets: Vec<Rc<Set>>,
     /** What the last walk found. Most of it is found again: each element knows which it was. */
-    last: (Vec<Rc<Cmd>>, Vec<Rc<Set>>, Vec<Strip>),
+    last: (Vec<Rc<Cmd>>, Vec<Rc<Set>>),
     pub hits: Blocks<Press>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
@@ -1498,8 +1479,6 @@ struct Strip {
     /** Its commands. */
     at: Range<usize>,
     corner: (f64, f64),
-    /** What they were made from if it rests, along with what cuts it off and how strong it is. */
-    of: Option<(Weak<Likeness>, Clip, f32)>,
 }
 /// What's on screen.
 #[derive(Clone)]
@@ -1525,7 +1504,6 @@ impl Draft {
                 row,
                 at: from..self.cmds.len(),
                 corner,
-                of: None,
             })
         }
         self.open = (row != 0).then_some((row, self.cmds.len(), corner))
@@ -1571,7 +1549,7 @@ impl Laid {
         self.hits.take();
         let late = self.late.take().len();
         self.rides.take();
-        let last = (self.cmds.take(), self.sets.take(), self.strips.clone());
+        let last = (self.cmds.take(), self.sets.take());
         Draft {
             cmds: Vec::with_capacity(last.0.len() + 8),
             sets: Vec::with_capacity(last.1.len() + 1),
@@ -2085,6 +2063,18 @@ impl Walk<'_> {
         let can = self.can_have_all() && size.0 <= self.seen.w && size.1 <= self.seen.h && el.is_row();
         can.then(|| el.parts()).filter(|p| p.is_some())
     }
+    /// Whether nothing of what's here can be seen. A row that's `ready` and this near is likely to be next, and then it's there already.
+    /// Nothing has to be known of it for that. `spill` is how far things reach, if that can be told.
+    fn passes(
+        &self,
+        seen: Rect,
+        own: Rect,
+        ready: impl FnOnce() -> bool,
+        spill: impl FnOnce() -> Option<Rect>,
+    ) -> bool {
+        let outside = |r: Rect| !r.at(self.x as f32, self.y as f32).meets(seen);
+        !self.out.all && outside(own) && (outside(own.grow(SLACK as f32)) || !ready()) && spill().is_some_and(outside)
+    }
     fn can_have_all(&self) -> bool {
         self.scrolls && self.late && self.opacity == 1.0 && !self.out.all
     }
@@ -2209,7 +2199,7 @@ fn visit(el: &Rc<El>, w: Walk, size: (f32, f32)) {
 }
 fn visiting(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
     if let Some(parts) = w.whole(el, size) {
-        return Set::put(el, parts, size, w);
+        return Set::put(el, parts, size, None, w);
     }
     let s = &el.style;
     let loose = w.late && el.is_loose();
@@ -2452,60 +2442,27 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         (c.x as f64 - w.x + dx, c.y as f64 - w.y + dy),
         (c.right() as f64 - w.x + dx, c.bottom() as f64 - w.y + dy),
     );
+    let over = w.scrolls || el.scroll.is_some();
     // Rows that aren't there but for how they look, each in its place among the others.
     let all = el.children();
     let mut resting = all.skips().iter().zip(&placed.skips).peekable();
     let outer = w.out.open.take();
     let mut rest = |before: usize, w: &mut Walk| {
         while let Some((s, at)) = resting.next_if(|s| s.0.before <= before) {
-            for (i, Rest { row, size, look }) in s.list.resting(&s.rows) {
+            for (i, Rest { row, look }) in s.list.resting(&s.rows) {
                 let at = at + s.list.above(i) - s.list.above(s.rows.start);
-                let size = if el.along() == X {
-                    (size, rect.h)
-                } else {
-                    (rect.w, size)
-                };
                 let (x, y) = if el.along() == X { (at, 0.0) } else { (0.0, at) };
-                let mut w = Walk {
-                    clip: &clip,
-                    ..w.also()
-                };
                 let (x, y) = (w.x + x - dx, w.y + y - dy);
-                // One that something sticks far out of doesn't rest.
-                let own = Rect::new(x as f32, y as f32, size.0, size.1);
-                if !w.out.all && !own.grow(SLACK as f32).meets(inner) {
-                    continue;
-                }
                 w.out.row(row, (x, y));
-                // Mostly it's where the last walk found it, and then so is all that's in it.
-                let of = Some((Rc::downgrade(&look), clip, w.opacity));
-                let same = |s: &&Strip| {
-                    s.row == row
-                        && s.corner == (x, y)
-                        && s.of
-                            .as_ref()
-                            .is_some_and(|(l, c, o)| l.as_ptr() == Rc::as_ptr(&look) && *c == clip && *o == w.opacity)
-                };
-                let last = &w.out.last;
-                let there = last.2.iter().find(same).and_then(|s| last.0.get(s.at.clone()));
-                match there {
-                    Some(there) => w.out.cmds.extend(there.iter().cloned()),
-                    None => look.draw((x, y), &mut w),
+                for t in &look.0 {
+                    let mut w = within(w, (x + t.at.0, y + t.at.1), (&clip, inner), over, ride.as_ref());
+                    let own = Rect::new(0.0, 0.0, t.size.0, t.size.1);
+                    // One that something sticks far out of doesn't rest.
+                    if !Set::again(t, &mut w) && !w.passes(seen, own, || true, || Some(own)) {
+                        Set::put(t, t.parts(), t.size, Some((s.list.clone(), row, t.at)), w)
+                    }
                 }
-                w.out.row(0, (0.0, 0.0));
-                if let Some(s) = w.out.strips.last_mut() {
-                    s.of = of
-                }
-                if !w.inert {
-                    w.out.hits.push(Press::Resting(Box::new(Rested {
-                        list: s.list.clone(),
-                        row,
-                        corner: (x, y),
-                        size,
-                        clip,
-                        ride: ride.as_ref().or(w.ride).cloned(),
-                    })))
-                }
+                w.out.row(0, (0.0, 0.0))
             }
         }
     };
@@ -2524,28 +2481,16 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
                 .push((kids[i].clone(), kids[i].beside(rect.at(x as f32, y as f32))));
             continue;
         }
-        let mut w = Walk {
-            x: w.x + x - dx,
-            y: w.y + y - dy,
-            clip: &clip,
-            seen: inner,
-            scrolls: w.scrolls || el.scroll.is_some(),
-            ride: ride.as_ref().or(w.ride),
-            ..w.also()
-        };
+        let at = (w.x + x - dx, w.y + y - dy);
+        let mut w = within(&mut w, at, (&clip, inner), over, ride.as_ref());
         if Set::again(&kids[i], &mut w) {
             continue;
         }
         // What's out of view isn't gone through, so nothing in there matters to a frame but how far it reaches.
         let size = (kids[i].w(), kids[i].h());
-        let outside = |r: Rect| !r.at(w.x as f32, w.y as f32).meets(seen);
         let own = Rect::new(0.0, 0.0, size.0, size.1);
-        if !w.out.all && outside(own) {
-            // A row that's this near is likely to be next, and then it's there already. Nothing has to be known of it for that.
-            let next = !outside(own.grow(SLACK as f32)) && w.whole(&kids[i], size).is_some();
-            if !next && kids[i].spill().is_some_and(outside) {
-                continue;
-            }
+        if w.passes(seen, own, || w.whole(&kids[i], size).is_some(), || *kids[i].spill()) {
+            continue;
         }
         visit(&kids[i], w, size);
     }
@@ -2597,6 +2542,25 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         && el.keeps_old()
     {
         *s.old.borrow_mut() = Some(morph::taken(&w, start, around, rect))
+    }
+}
+
+/// The walk of something `at` a point in what this one is in.
+fn within<'a>(
+    w: &'a mut Walk,
+    (x, y): (f64, f64),
+    (clip, seen): (&'a Clip, Rect),
+    scrolls: bool,
+    ride: Option<&'a Rc<Ride>>,
+) -> Walk<'a> {
+    Walk {
+        x,
+        y,
+        clip,
+        seen,
+        scrolls,
+        ride: ride.or(w.ride),
+        ..w.also()
     }
 }
 
@@ -2737,15 +2701,64 @@ impl core::ops::Deref for Held {
 }
 
 /// What a row of an `atomic` list looks like, which is all that's kept of it while nothing goes on in it.
-pub(crate) struct Likeness {
-    /** Each thing in the row, and where that is from the row's own corner. */
-    things: Vec<((f64, f64), Parts, Rc<Faces>)>,
+pub(crate) struct Likeness(Vec<Thing>);
+/// What an element in there looked like, and where that is from the row's own corner.
+struct Thing {
+    id: u32,
+    at: (f64, f64),
+    size: (f32, f32),
+    parts: Rc<Option<Parts>>,
+    faces: Rc<Faces>,
+    found: Cell<u16>,
 }
-/// What there is of a row that rests: its number, how much room it takes up along the list, and how it looks.
+/// Whatever a frame can have all at once: an element, or what's left of one.
+trait Kept {
+    fn id(&self) -> u32;
+    fn parts(&self) -> Rc<Option<Parts>>;
+    fn faces(&self) -> Rc<Faces>;
+    /** Which of the last walk's it was. */
+    fn found(&self) -> &Cell<u16>;
+    /** The element, if it's there to look different. */
+    fn el(&self) -> Option<&Rc<El>>;
+}
+impl Kept for Rc<El> {
+    fn id(&self) -> u32 {
+        self.id
+    }
+    fn parts(&self) -> Rc<Option<Parts>> {
+        El::parts(self)
+    }
+    fn faces(&self) -> Rc<Faces> {
+        El::faces(self)
+    }
+    fn found(&self) -> &Cell<u16> {
+        &self.found
+    }
+    fn el(&self) -> Option<&Rc<El>> {
+        Some(self)
+    }
+}
+impl Kept for Thing {
+    fn id(&self) -> u32 {
+        self.id
+    }
+    fn parts(&self) -> Rc<Option<Parts>> {
+        self.parts.clone()
+    }
+    fn faces(&self) -> Rc<Faces> {
+        self.faces.clone()
+    }
+    fn found(&self) -> &Cell<u16> {
+        &self.found
+    }
+    fn el(&self) -> Option<&Rc<El>> {
+        None
+    }
+}
+/// What there is of a row that rests: its number, and how it looks.
 #[derive(Clone)]
 pub(crate) struct Rest {
     pub row: u32,
-    pub size: f32,
     pub look: Rc<Likeness>,
 }
 impl Likeness {
@@ -2767,35 +2780,16 @@ impl Likeness {
                 return None;
             }
             let faces = Rc::new(parts.faces());
-            Some((*at, parts.alone(), faces))
+            Some(Thing {
+                id: el.id,
+                at: *at,
+                size: (el.w(), el.h()),
+                parts: Rc::new(Some(parts.alone())),
+                faces,
+                found: Cell::new(0),
+            })
         };
-        let things = els.iter().zip(at).map(one).collect::<Option<Vec<_>>>()?;
-        Some(Likeness { things })
-    }
-    /// Draws it with its corner at a point.
-    fn draw(&self, (x, y): (f64, f64), w: &mut Walk) {
-        for (at, parts, faces) in &self.things {
-            let by = (x + at.0, y + at.1);
-            for (p, l) in parts.drawn().zip(&faces.0) {
-                let (x, y) = ((by.0 + p.at.0 + l.by.0) as f32, (by.1 + p.at.1 + l.by.1) as f32);
-                let clip = parts.clip(p, *w.clip, by);
-                let Some((bounds, whole)) = extent(&l.items, x, y, 0.0, clip.rect) else {
-                    continue;
-                };
-                w.out.cmds.push(Rc::new(Cmd {
-                    id: p.id,
-                    items: l.items.clone(),
-                    x,
-                    y,
-                    clip,
-                    opacity: p.opacity * w.opacity,
-                    bounds,
-                    layer: None,
-                    whole,
-                    spread: 0.0,
-                }))
-            }
-        }
+        els.iter().zip(at).map(one).collect::<Option<Vec<_>>>().map(Likeness)
     }
 }
 
@@ -2829,6 +2823,8 @@ pub(crate) struct Set {
     cmd: Cell<usize>,
     /** How it looks in those. */
     faces: RefCell<Rc<Faces>>,
+    /** The row it's of if that rests, by its list and number, and where in there it is. */
+    rests: Option<Box<(Rc<Rows>, u32, (f64, f64))>>,
 }
 impl Set {
     fn parts(&self) -> Held {
@@ -2841,12 +2837,20 @@ impl Set {
             (self.at.1 + p.at.1 + l.by.1) as f32,
         )
     }
-    fn put(el: &Rc<El>, parts: Rc<Option<Parts>>, size: (f32, f32), w: Walk) {
+    fn put(
+        el: &impl Kept,
+        parts: Rc<Option<Parts>>,
+        size: (f32, f32),
+        rests: Option<(Rc<Rows>, u32, (f64, f64))>,
+        w: Walk,
+    ) {
         // None of these make an entrance.
-        el.quiet.take();
+        if let Some(el) = el.el() {
+            el.quiet.take();
+        }
         let faces = untrack(|| el.faces());
         let set = Set {
-            id: el.id,
+            id: el.id(),
             parts: Rc::downgrade(&parts),
             at: (w.x, w.y),
             size,
@@ -2855,6 +2859,7 @@ impl Set {
             ride: w.ride.cloned(),
             cmd: Cell::new(w.out.cmds.len()),
             faces: faces.clone().into(),
+            rests: rests.map(Box::new),
         };
         let parts = set.parts();
         for (p, l) in parts.drawn().zip(&faces.0) {
@@ -2866,7 +2871,7 @@ impl Set {
                 x,
                 y,
                 clip,
-                opacity: p.opacity,
+                opacity: p.opacity * w.opacity,
                 bounds,
                 layer: None,
                 whole,
@@ -2876,9 +2881,9 @@ impl Set {
         Rc::new(set).add(el, w.out)
     }
     /// Takes over what the last walk found, if that's what this one would, before anything else is asked of the element.
-    fn again(el: &Rc<El>, w: &mut Walk) -> bool {
+    fn again(el: &impl Kept, w: &mut Walk) -> bool {
         let last = &w.out.last;
-        let Some(s) = last.1.get(el.found.get() as usize).filter(|s| s.id == el.id) else {
+        let Some(s) = last.1.get(el.found().get() as usize).filter(|s| s.id == el.id()) else {
             return false;
         };
         let near = || {
@@ -2903,9 +2908,11 @@ impl Set {
         set.add(el, w.out);
         true
     }
-    fn add(self: Rc<Self>, el: &Rc<El>, out: &mut Draft) {
-        el.found.set(out.sets.len() as u16);
-        if !self.faces.borrow().0.is_empty() {
+    fn add(self: Rc<Self>, el: &impl Kept, out: &mut Draft) {
+        el.found().set(out.sets.len() as u16);
+        if !self.faces.borrow().0.is_empty()
+            && let Some(el) = el.el()
+        {
             out.late.push(Late::Set(el.clone(), self.clone()))
         }
         out.hits.push(Press::Set(self.clone()));
@@ -2927,6 +2934,23 @@ impl Set {
     /// The topmost at a point.
     fn at(&self, at: (f32, f32)) -> Option<Rc<El>> {
         let parts = self.parts();
+        if let Some((list, row, by)) = self.rests.as_deref() {
+            // What's in it isn't there until it's asked for.
+            let on = |p: &Part| {
+                p.pressed
+                    && !self.inert
+                    && p.rect(self.at).contains(at.0, at.1)
+                    && parts.clip(p, self.clip, self.at).rect.contains(at.0, at.1)
+            };
+            let from = |a: f32, own: f64, by: f64| (a as f64 - own + by) as f32;
+            let to = (from(at.0, self.at.0, by.0), from(at.1, self.at.1, by.1));
+            return parts
+                .all
+                .iter()
+                .any(on)
+                .then(|| untrack(|| list.in_resting(*row, to)))
+                .flatten();
+        }
         let near = |p: &&Part| p.loose || p.rect(self.at).contains(at.0, at.1);
         let mut all = parts.all.iter().rev().filter(near).filter_map(|p| self.hit(&parts, p));
         all.find(|h| h.is_on(at)).map(|h| h.el)
