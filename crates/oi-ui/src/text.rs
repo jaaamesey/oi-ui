@@ -150,7 +150,9 @@ pub struct Shaped {
 }
 impl PartialEq for Shaped {
     fn eq(&self, o: &Self) -> bool {
-        self.paras == o.paras && self.rows == o.rows && self.track == o.track && self.above == o.above
+        // The same text set again is the same, wherever its letters are kept.
+        let from = !self.pending && !o.pending && self.from.is_some() && self.from == o.from;
+        (from || self.paras == o.paras) && self.rows == o.rows && self.track == o.track && self.above == o.above
     }
 }
 

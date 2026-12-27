@@ -167,8 +167,6 @@ enum Wait {
     ToMeasure,
     /** Something sets off, and this shows where it's going. */
     ToSetOff,
-    /** Rows of an `atomic` list have to be drawn again that weren't there. */
-    ForRows,
 }
 
 pub struct Stage {
@@ -177,6 +175,8 @@ pub struct Stage {
     pub(crate) clocks: Rc<Clocks>,
     /** When rows come to rest if nothing's written until then, by how much had been. */
     rests: Cell<Option<(f64, u64)>>,
+    /** What was in use when the rows next to it were last seen to be there: the focus, the pointer, and how much had been written. */
+    ready: Option<(Option<u32>, Option<u32>, u64)>,
     /** How much had been when they last did. */
     rested: u64,
     pub window: Signal<Window>,
@@ -320,6 +320,7 @@ impl Stage {
             Stage {
                 clocks: clocks(),
                 rests: Cell::new(None),
+                ready: None,
                 rested: u64::MAX,
                 scope,
                 window,
@@ -421,15 +422,23 @@ impl Stage {
             return;
         }
         // One at a time, each in a frame that has nothing else to do.
-        if !read && !self.is_dirty() && crate::rows::ready(&self.clocks) {
-            return;
+        let used = (
+            self.focus.as_ref().map(|f| f.id),
+            self.hovered.first().map(|h| h.id),
+            writes,
+        );
+        if !read && !self.is_dirty() && self.ready != Some(used) {
+            if crate::rows::ready(&self.clocks) {
+                return;
+            }
+            self.ready = Some(used)
         }
         match self.rests.get() {
             Some((at, then)) if then == writes && !read && !self.is_dirty() => {
                 if now >= at {
                     self.rests.set(None);
                     self.rested = writes;
-                    crate::rows::rest(&self.clocks, &self.shown)
+                    crate::rows::rest(&self.clocks)
                 }
             }
             None if self.rested == writes && !read => {}
@@ -774,8 +783,6 @@ impl Stage {
         if Some(size) == self.last_size && self.next.is_none() && self.styled.is(&looks) {
             return None;
         }
-        let bare = self.latest().has_bare() || self.shown.has_bare();
-        let was = bare.then(|| (self.shown.clone(), self.next.clone()));
         // Mostly everything is where it was, and only looks different.
         let (mut moved, mut damage) = (None, Vec::new());
         if let Some(mut new) = self.next.take() {
@@ -789,19 +796,6 @@ impl Stage {
         }
         if Some(size) != self.last_size {
             (moved, damage) = (None, alloc::vec![screen])
-        }
-        // What's drawn again can have some of a row in it that's nothing but what's on screen. It's made for the next frame then, and until
-        // that's there this one is as if it had never been.
-        if let Some(was) = was
-            && self
-                .shown
-                .bare(&damage)
-                .iter()
-                .fold(false, |any, (list, row)| list.rouse(*row) || any)
-        {
-            (self.shown, self.next) = was;
-            self.waits = Wait::ForRows;
-            return None;
         }
         crate::image::seen(self.shown.items());
         (self.last_size, self.styled) = (Some(size), looks);

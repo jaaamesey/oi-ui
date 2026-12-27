@@ -37,7 +37,7 @@ use crate::{
     grid::{Arrange, Ask as To, Cell as Tile, Kid, Room},
     layout::{Axis, Skip, ends, units},
     list::{Each, Row},
-    paint::{self, Likeness, Rest, Shows},
+    paint::{Likeness, Rest},
     reactive::*,
     scroll,
 };
@@ -945,7 +945,7 @@ impl Rows {
 /// A row that's nothing but how it looks, until something needs more of it.
 struct Resting {
     row: u32,
-    look: Shows,
+    look: Rc<Likeness>,
     /** What its item was, if that's a value of its own. */
     item: Option<Was>,
 }
@@ -961,7 +961,7 @@ impl Resting {
 /// A loop that can let go of rows between frames.
 pub(crate) trait Rests {
     /// Has the rows rest that nothing goes on in. Whether there were any.
-    fn rest(&self, shown: &paint::Frame) -> bool;
+    fn rest(&self) -> bool;
     /// Builds a row that rests next to one that's in use, as that's likely to be next. Whether there was one.
     fn ready(&self) -> bool;
     /// Builds the row with this number if it rests, or all that do. Whether there was one.
@@ -979,8 +979,6 @@ struct Kept {
     coming: bool,
     /** Whether that has begun. */
     begun: bool,
-    /** Whether it's new, and not one that rested until something went on in it. */
-    fresh: bool,
     /** Its number in frames, or 0. */
     row: u32,
     /** Whether something outside was told what's in it, and can ask for that by name. */
@@ -1085,7 +1083,6 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             owned,
             coming: false,
             begun: false,
-            fresh: false,
             row: 0,
             told: Cell::new(false),
         }
@@ -1236,8 +1233,6 @@ impl Own {
             if atomic {
                 row.row = woken.unwrap_or_else(new_id)
             }
-            // Those a list begins with are to be seen first.
-            row.fresh = atomic && woken.is_none() && self.solved;
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -1320,26 +1315,10 @@ impl Own {
             Resting {
                 row,
                 item,
-                look: Shows::Picture(Rc::new(picture)),
+                look: Rc::new(picture),
             },
         );
         true
-    }
-    /// Lets go of the pictures of rows that are all on screen, going by how those look there. Whether there were any.
-    fn let_go(&mut self, gap: f64, shown: &paint::Frame) -> bool {
-        let (top, end, mut any) = (self.top - 0.01, self.top + self.view + 0.01, false);
-        for (i, r) in &mut self.resting {
-            if matches!(r.look, Shows::Picture(_))
-                && self.list.before(*i) >= top
-                && self.list.before(i + 1) - gap <= end
-                && let Some(look) = shown.look(r.row)
-            {
-                r.look = Shows::Pixels(look);
-                any = true
-            }
-        }
-        self.moved |= any;
-        any
     }
     fn drop(&mut self, i: usize) {
         let row = self.kept.remove(&i).unwrap();
@@ -1564,24 +1543,6 @@ impl Own {
         let was = self.list.now.replace(Some((edge, row)));
         let size = self.build_slowly(i, whole).then(|| self.size(i, gap));
         *self.list.now.borrow_mut() = was;
-        // A new one rests as soon as it's known what it looks like, so that there's never more than one of those at a time. Side by side, how
-        // wide each is hangs on all of them, so those have to wait.
-        if size.is_some()
-            && self.list.axis == Axis::Y
-            && !clocks().read.get()
-            && core::mem::take(&mut self.kept.get_mut(&i).unwrap().fresh)
-            && !self.list.also.peek().contains(&i)
-            && let Some(home) = self.list.home.upgrade()
-            && !self.in_use(&home).iter().any(|u| u.abs_diff(i) <= 1)
-        {
-            untrack(|| self.lay_down(i, &home));
-            // The list goes by it from here on, as by any that rests.
-            if let Some(r) = self.resting.get(&i) {
-                self.sources.iter().chain(&r.item).for_each(|s| {
-                    s.holds();
-                })
-            }
-        }
         size
     }
 
@@ -1976,7 +1937,7 @@ impl Rests for RefCell<Own> {
         quietly(|| rested.sync(*rested.peek() + 1));
         true
     }
-    fn rest(&self, shown: &paint::Frame) -> bool {
+    fn rest(&self) -> bool {
         let Ok(list) = self.try_borrow().map(|o| o.list.clone()) else {
             return false;
         };
@@ -1995,7 +1956,6 @@ impl Rests for RefCell<Own> {
         for i in own.kept.keys().copied().collect::<Vec<_>>() {
             any |= !used.iter().any(|u| u.abs_diff(i) <= 1) && own.lay_down(i, &home)
         }
-        any |= own.let_go(home.gap() as f64, shown);
         if any {
             let rested = own.list.rested;
             drop(own);
@@ -2025,12 +1985,12 @@ pub(crate) fn ready(clocks: &Clocks) -> bool {
     untrack(|| all.iter().any(|l| l.ready()))
 }
 /// Has all rows rest that can, now that a frame shows what they look like.
-pub(crate) fn rest(clocks: &Clocks, shown: &paint::Frame) {
+pub(crate) fn rest(clocks: &Clocks) {
     let all = core::mem::take(&mut *clocks.atomic.borrow_mut());
     let there: Vec<_> = all.into_iter().filter(|l| l.strong_count() > 0).collect();
     untrack(|| {
         for l in there.iter().filter_map(Weak::upgrade) {
-            l.rest(shown);
+            l.rest();
         }
     });
     trim();

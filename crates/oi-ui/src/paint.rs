@@ -11,7 +11,7 @@ use crate::{
     rows::Rows,
     scroll,
     text::Shaped,
-    theme::{Color, Gradient, Paint, Palette, Shape},
+    theme::{Color, Gradient, Paint, Palette},
     window::{Live, Window},
 };
 use alloc::{
@@ -1444,7 +1444,7 @@ pub(crate) struct Draft {
     pub cmds: Vec<Rc<Cmd>>,
     sets: Vec<Rc<Set>>,
     /** What the last walk found. Most of it is found again: each element knows which it was. */
-    last: (Vec<Rc<Cmd>>, Vec<Rc<Set>>),
+    last: (Vec<Rc<Cmd>>, Vec<Rc<Set>>, Vec<Strip>),
     pub hits: Blocks<Press>,
     /** What lies over the rest, lowest first. */
     pub layers: Vec<Rc<El>>,
@@ -1498,8 +1498,8 @@ struct Strip {
     /** Its commands. */
     at: Range<usize>,
     corner: (f64, f64),
-    /** Of a row that's nothing but what's on screen: its list, and what that looks like. It has one command, which draws nothing. */
-    bare: Option<(Rc<Rows>, u64)>,
+    /** What they were made from if it rests, along with what cuts it off and how strong it is. */
+    of: Option<(Weak<Likeness>, Clip, f32)>,
 }
 /// What's on screen.
 #[derive(Clone)]
@@ -1525,7 +1525,7 @@ impl Draft {
                 row,
                 at: from..self.cmds.len(),
                 corner,
-                bare: None,
+                of: None,
             })
         }
         self.open = (row != 0).then_some((row, self.cmds.len(), corner))
@@ -1571,7 +1571,7 @@ impl Laid {
         self.hits.take();
         let late = self.late.take().len();
         self.rides.take();
-        let last = (self.cmds.take(), self.sets.take());
+        let last = (self.cmds.take(), self.sets.take(), self.strips.clone());
         Draft {
             cmds: Vec::with_capacity(last.0.len() + 8),
             sets: Vec::with_capacity(last.1.len() + 1),
@@ -1961,30 +1961,7 @@ impl Frame {
                 .filter(|_| was.whole != new.whole),
         )
     }
-    pub(crate) fn has_bare(&self) -> bool {
-        self.laid.strips.iter().any(|s| s.bare.is_some())
-    }
-    /// How a row looks that's all drawn. `None` if it has pictures in it, as those stay for as long as they're in a frame.
-    pub(crate) fn look(&self, row: u32) -> Option<u64> {
-        let s = self.laid.strips.iter().find(|s| s.row == row && s.bare.is_none())?;
-        let all = &self.found[s.at.clone()];
-        let has = |c: &Rc<Cmd>| c.items.iter().any(|i| matches!(i, Item::Image { .. }));
-        (!all.iter().any(has)).then(|| look_of(all, s.corner))
-    }
-    /// Which rows are nothing but what's on screen, some of which is in `damage`. They have to be there for that to be drawn again.
-    pub(crate) fn bare(&self, damage: &[Rect]) -> Vec<(Rc<Rows>, u32)> {
-        // Whatever draws goes as far as whole pixels do.
-        const NEXT: f32 = 0.5;
-        let hit = |s: &&Strip| {
-            let at = self.at(s.at.start).bounds;
-            at.area() > 0.0 && damage.iter().any(|d| d.grow(NEXT).meets(at))
-        };
-        let all = self.laid.strips.iter().filter(|s| s.bare.is_some());
-        all.filter(hit)
-            .filter_map(|s| Some((s.bare.as_ref()?.0.clone(), s.row)))
-            .collect()
-    }
-    /// A row that was made again, or that's now nothing but what's on screen, hasn't changed if it looks the same.
+    /// A row of an `atomic` list that's made again, or that rests, hasn't changed if it looks the same.
     fn agree(self: &mut Rc<Self>, new: &Frame) {
         let laid = self.laid.clone();
         let on = |f: &Frame, s: &Strip| f.rides.iter().position(|r| r.ride.at.contains(&s.at.start));
@@ -2002,8 +1979,7 @@ impl Frame {
                     (Some(a), Some(b)) => is_there(self.rides[a].start, new.rides[b].start),
                     (a, b) => a == b,
                 };
-            let look = |s: &Strip, all: &[Rc<Cmd>]| s.bare.as_ref().map_or_else(|| look_of(all, s.corner), |b| b.1);
-            if there && look(o, was) == look(n, now) {
+            if there && was.len() == now.len() && was.iter().zip(now).all(|(a, b)| a.same(b)) {
                 let now = now.to_vec();
                 Rc::make_mut(self).put(o.at.clone(), now)
             }
@@ -2495,33 +2471,31 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
                     ..w.also()
                 };
                 let (x, y) = (w.x + x - dx, w.y + y - dy);
+                // One that something sticks far out of doesn't rest.
+                let own = Rect::new(x as f32, y as f32, size.0, size.1);
+                if !w.out.all && !own.grow(SLACK as f32).meets(inner) {
+                    continue;
+                }
                 w.out.row(row, (x, y));
-                match look {
-                    Shows::Picture(p) => p.draw((x, y), &mut w),
-                    Shows::Pixels(look) => {
-                        w.out.open = None;
-                        let at = w.out.cmds.len();
-                        w.out.strips.push(Strip {
-                            row,
-                            at: at..at + 1,
-                            corner: (x, y),
-                            bare: Some((s.list.clone(), look)),
-                        });
-                        w.out.cmds.push(Rc::new(Cmd {
-                            id: row,
-                            items: nothing(),
-                            x: x as f32,
-                            y: y as f32,
-                            clip,
-                            opacity: 1.0,
-                            bounds: Rect::new(x as f32, y as f32, size.0, size.1).intersect(clip.rect),
-                            layer: None,
-                            whole: None,
-                            spread: 0.0,
-                        }))
-                    }
+                // Mostly it's where the last walk found it, and then so is all that's in it.
+                let of = Some((Rc::downgrade(&look), clip, w.opacity));
+                let same = |s: &&Strip| {
+                    s.row == row
+                        && s.corner == (x, y)
+                        && s.of
+                            .as_ref()
+                            .is_some_and(|(l, c, o)| l.as_ptr() == Rc::as_ptr(&look) && *c == clip && *o == w.opacity)
+                };
+                let last = &w.out.last;
+                let there = last.2.iter().find(same).and_then(|s| last.0.get(s.at.clone()));
+                match there {
+                    Some(there) => w.out.cmds.extend(there.iter().cloned()),
+                    None => look.draw((x, y), &mut w),
                 }
                 w.out.row(0, (0.0, 0.0));
+                if let Some(s) = w.out.strips.last_mut() {
+                    s.of = of
+                }
                 if !w.inert {
                     w.out.hits.push(Press::Resting(Box::new(Rested {
                         list: s.list.clone(),
@@ -2762,7 +2736,7 @@ impl core::ops::Deref for Held {
     }
 }
 
-/// What a row of an `atomic` list looks like, for as long as it isn't all on screen and nothing goes on in it.
+/// What a row of an `atomic` list looks like, which is all that's kept of it while nothing goes on in it.
 pub(crate) struct Likeness {
     /** Each thing in the row, and where that is from the row's own corner. */
     things: Vec<((f64, f64), Parts, Rc<Faces>)>,
@@ -2772,13 +2746,7 @@ pub(crate) struct Likeness {
 pub(crate) struct Rest {
     pub row: u32,
     pub size: f32,
-    pub look: Shows,
-}
-#[derive(Clone)]
-pub(crate) enum Shows {
-    Picture(Rc<Likeness>),
-    /** It's on screen, so there's no need for more than to know it again. */
-    Pixels(u64),
+    pub look: Rc<Likeness>,
 }
 impl Likeness {
     /// Of some elements that are next to each other, if there's nothing more to them than how they look.
@@ -2811,8 +2779,9 @@ impl Likeness {
             for (p, l) in parts.drawn().zip(&faces.0) {
                 let (x, y) = ((by.0 + p.at.0 + l.by.0) as f32, (by.1 + p.at.1 + l.by.1) as f32);
                 let clip = parts.clip(p, *w.clip, by);
-                let (bounds, whole) =
-                    extent(&l.items, x, y, 0.0, clip.rect).unwrap_or((Rect::new(x, y, 0.0, 0.0), None));
+                let Some((bounds, whole)) = extent(&l.items, x, y, 0.0, clip.rect) else {
+                    continue;
+                };
                 w.out.cmds.push(Rc::new(Cmd {
                     id: p.id,
                     items: l.items.clone(),
@@ -2834,185 +2803,6 @@ impl Likeness {
 /// That's each of its parts that draws something.
 #[derive(Default, PartialEq)]
 pub(crate) struct Faces(SmallVec<[Look; 1]>);
-
-/// Tells one look from another, wherever it is.
-pub(crate) fn look_of(cmds: &[Rc<Cmd>], corner: (f64, f64)) -> u64 {
-    let mut d = Digest(0);
-    for c in cmds.iter().filter(|c| !c.items.is_empty() && c.layer.is_none()) {
-        d.place(c.x as f64 - corner.0);
-        d.place(c.y as f64 - corner.1);
-        for v in [c.opacity, c.clip.r, c.bounds.w, c.bounds.h] {
-            d.place(v as f64)
-        }
-        c.items.iter().for_each(|i| d.item(i))
-    }
-    d.0
-}
-struct Digest(u64);
-impl Digest {
-    fn n(&mut self, v: usize) {
-        self.0 = (self.0.rotate_left(5) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95)
-    }
-    /// So that where it was added up from makes no difference.
-    fn place(&mut self, v: f64) {
-        self.n(libm::round(v * 256.0) as i64 as usize)
-    }
-    fn all<const N: usize>(&mut self, v: [f32; N]) {
-        v.iter().for_each(|v| self.n(v.to_bits() as usize))
-    }
-    fn rect(&mut self, r: &Rect) {
-        self.all([r.x, r.y, r.w, r.h])
-    }
-    fn color(&mut self, c: &Color) {
-        self.all([c.r, c.g, c.b, c.a])
-    }
-    fn gradient(&mut self, g: &Gradient) {
-        match g.shape {
-            Shape::Linear(d) => self.all([0.0, d]),
-            Shape::Radial(x, y) => self.all([1.0, x, y]),
-        }
-        for (c, at) in g.stops.iter() {
-            self.color(c);
-            self.all([*at])
-        }
-    }
-    fn paint(&mut self, p: &Paint) {
-        match p {
-            Paint::Flat(c) => self.color(c),
-            Paint::Gradient(g) => self.gradient(g),
-        }
-    }
-    fn text(&mut self, t: &Shaped) {
-        t.glyphs(|g| {
-            let m = g.make;
-            for v in [
-                g.font as usize,
-                g.id as usize,
-                m.weight as usize,
-                m.width as usize,
-                m.slant as usize,
-                m.optical as usize,
-            ] {
-                self.n(v)
-            }
-            m.features.bytes().for_each(|b| self.n(b as usize));
-            self.all([g.size, g.x, g.y, g.turn])
-        })
-    }
-    fn item(&mut self, i: &Item) {
-        match i {
-            Item::Box {
-                rect,
-                r,
-                color,
-                stroke,
-                blur,
-                smooth,
-            } => {
-                self.n(1);
-                self.rect(rect);
-                self.color(color);
-                self.all([*r, *stroke, *blur, *smooth])
-            }
-            Item::Gradient {
-                rect,
-                r,
-                colors,
-                stroke,
-                smooth,
-            } => {
-                self.n(2);
-                self.rect(rect);
-                self.gradient(colors);
-                self.all([*r, *stroke, *smooth])
-            }
-            Item::Arc {
-                rect,
-                line,
-                from,
-                sweep,
-                color,
-            } => {
-                self.n(3);
-                self.rect(rect);
-                self.paint(color);
-                self.all([*line, *from, *sweep])
-            }
-            Item::Backdrop {
-                rect,
-                r,
-                blur,
-                glass,
-                smooth,
-                letters,
-            } => {
-                self.n(4);
-                self.rect(rect);
-                self.all([*r, blur.from, blur.to, blur.degrees, *glass, *smooth]);
-                letters.iter().for_each(|t| self.text(t))
-            }
-            Item::Fused {
-                shapes,
-                by,
-                blur,
-                glass,
-                shadow,
-            } => {
-                self.n(5);
-                for s in shapes {
-                    self.rect(&s.rect);
-                    self.color(&s.color);
-                    self.all([s.r, s.smooth])
-                }
-                self.all([*by, *blur, *glass]);
-                if let Some((depth, c)) = shadow {
-                    self.all([*depth]);
-                    self.color(c)
-                }
-            }
-            Item::Clip(rect) => {
-                self.n(6);
-                self.rect(rect)
-            }
-            Item::Text {
-                text,
-                x,
-                y,
-                color,
-                stroke,
-                inks,
-            } => {
-                self.n(7);
-                self.text(text);
-                self.paint(color);
-                self.all([*x, *y, *stroke]);
-                for (at, c) in inks.iter() {
-                    self.n(*at);
-                    self.color(c)
-                }
-            }
-            Item::Icon {
-                path,
-                x,
-                y,
-                size,
-                stroke,
-                color,
-            } => {
-                self.n(8);
-                path.bytes().for_each(|b| self.n(b as usize));
-                self.paint(color);
-                self.all([*x, *y, *size, *stroke])
-            }
-            // Rows with one never are only what's on screen, so this is only ever compared with something else.
-            Item::Image { ix, version, .. } => {
-                self.n(9);
-                self.n(*ix);
-                self.n(*version as usize)
-            }
-        }
-    }
-}
 
 /// The topmost to press at a point in an element, from its own corner.
 pub(crate) fn pressed_in(el: &Rc<El>, (x, y): (f32, f32)) -> Option<Rc<El>> {
