@@ -128,6 +128,16 @@ impl Harness {
             }
         }
     }
+    /// One frame, as a screen has it: `event` comes between that and the one before, and whatever is left to do is for the next. What's on
+    /// screen from then on.
+    pub fn next(&mut self, event: Option<Event>) -> &Drawn {
+        if let Some(e) = event {
+            self.stage.event(e, self.now + 5.0)
+        }
+        self.now += 1000.0 / 60.0;
+        self.draw();
+        self.last.as_ref().unwrap()
+    }
     /// Hosts draw nothing while nothing changes.
     fn turn(&mut self) {
         if self.last.is_none() || self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= self.now) {

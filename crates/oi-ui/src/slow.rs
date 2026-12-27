@@ -16,6 +16,8 @@
 //!   Either way it takes no more than twice the time it needs, or its `deadline`, before that.
 //! - More rows can come in than fit in a slice, which is all new work. So past the `deadline` its slices grow.
 //!
+//! Scrolling something in it isn't a change: the rows that takes are there in the same frame, as they are anywhere else.
+//!
 //! The `fallback` shows in the meantime, as what was there may be wrong by now. With `keepOld` that stays instead, once there is any.
 //! Until then the container is as large as it last was, or as its `fallback`.
 use crate::{
@@ -70,6 +72,8 @@ pub(crate) struct Slow {
     fixed: Cell<bool>,
     /// The frame it was done in, which is no time to look for changes: finishing is one.
     done: Cell<u32>,
+    /// Whether all that's different is how far something in it was scrolled.
+    scrolled: Cell<bool>,
     /// Which wait this is, or 0 while there's nothing to do, and when it began.
     turn: Cell<u32>,
     since: Cell<f64>,
@@ -89,6 +93,7 @@ impl Slow {
             room: Signal::new(None),
             fixed: Cell::new(false),
             done: Cell::new(0),
+            scrolled: Cell::new(false),
             turn: Cell::new(0),
             since: Cell::new(0.0),
             spent: Cell::new(0.0),
@@ -351,6 +356,20 @@ fn is_behind(el: &Rc<El>, s: &Slow) -> bool {
     untrack(|| *s.room.peek() != Some(el.free_room()))
 }
 
+/// What's in `el` is about to be scrolled. That puts nothing out of date, so the rows that takes are there in the same frame, as anywhere
+/// else, unless something was before.
+pub(crate) fn scrolls(el: &Rc<El>) {
+    for e in core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()) {
+        if let Some(s) = &e.slow
+            && *s.phase.peek() == Phase::Done
+            && !stale(&e, Slot::solved)
+            && !stale(&e, Slot::measured)
+        {
+            s.scrolled.set(true)
+        }
+    }
+}
+
 /// Goes on with all that aren't done, and with those where something has changed.
 pub(crate) fn run(root: &Rc<El>) {
     all(|a| {
@@ -363,6 +382,7 @@ pub(crate) fn run(root: &Rc<El>) {
         if between && was != Phase::Done {
             continue;
         }
+        let scrolled = s.scrolled.take() && was == Phase::Done;
         if was == Phase::Done
             && (s.done.get() == frame || !is_behind(&el, s) && !stale(&el, Slot::solved) && !stale(&el, Slot::measured))
         {
@@ -394,8 +414,9 @@ pub(crate) fn run(root: &Rc<El>) {
             a.until.get_or_insert(slice);
         });
         let stuck = s.is_stuck(waited);
+        let whole = stuck || scrolled && !is_behind(&el, s);
         // The others get what's left of it.
-        let until = stuck.then(|| all(|a| a.until.replace(f64::INFINITY)));
+        let until = whole.then(|| all(|a| a.until.replace(f64::INFINITY)));
         if stuck && !s.warned.replace(true) {
             crate::reactive::warn(alloc::format!(
                 "`deferred` element #{} kept changing while it was measured, so the rest was done in one frame. Keep what changes all the time, like a clock, out of it.",

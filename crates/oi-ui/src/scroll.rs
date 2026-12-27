@@ -119,6 +119,10 @@ struct Pin {
     list: Weak<Rows>,
     row: Cell<usize>,
     past: Cell<f64>,
+    /** Whether that row wasn't there yet, so how large it is was a guess. */
+    guessed: Cell<bool>,
+    /** How far into the list that was then. */
+    was: f64,
 }
 
 /// The nearest scroller that goes along `a`, starting at an element itself.
@@ -142,6 +146,29 @@ pub(crate) fn pinned(el: &Rc<El>, a: Axis, list: &Rc<Rows>) -> Option<(usize, f6
         .find(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)));
     pin.map(|p| (p.row.get(), p.past.get()))
         .or_else(|| Some((begins(el, a)?.1, 0.0)))
+}
+/// How far past the start of the row a list is built around the view starts, now that the row is there and takes up `size`. If what's held
+/// on to is in a list in that row, it moves along with what that list has found to be above it. `is_inside` says which are.
+pub(crate) fn settle(el: &Rc<El>, list: &Rc<Rows>, size: f64, is_inside: impl Fn(&Rc<Rows>) -> bool) -> Option<f64> {
+    let hold = el.scroll.as_ref()?.holds[list.axis() as usize].peek();
+    let at = hold
+        .pins
+        .iter()
+        .position(|p| core::ptr::eq(p.list.as_ptr(), Rc::as_ptr(list)))?;
+    let pin = &hold.pins[at];
+    // The view was somewhere in it when nobody knew how large it is.
+    if pin.guessed.replace(false) {
+        pin.past.set(pin.past.get().min(size))
+    }
+    let inside = hold.pins[at + 1..]
+        .iter()
+        .filter_map(|p| Some((p, p.list.upgrade().filter(&is_inside)?)));
+    Some(
+        pin.past.get()
+            + inside
+                .map(|(p, l)| l.above(p.row.get()) + p.past.get() - p.was)
+                .sum::<f64>(),
+    )
 }
 /// The child it's to begin at, until it has been anywhere.
 fn begins(el: &Rc<El>, a: Axis) -> Option<(Align, usize)> {
@@ -366,6 +393,9 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
     }
     let Some(s) = &el.scroll else { return };
     let new = BOTH.map(|a| to[a as usize].map(|to| untrack(|| spot(el, s, a, to, step))));
+    if new.iter().flatten().any(|n| n.1.is_some()) {
+        crate::slow::scrolls(el)
+    }
     batch(|| {
         for (i, new) in new.into_iter().enumerate() {
             let Some((spot, hold)) = new else { continue };
@@ -405,21 +435,48 @@ fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
         return hold;
     }
     let mut pins: Vec<(f64, Pin)> = Vec::new();
+    let mut rest = Vec::new();
+    let pin = |l: &Rc<Rows>, row: usize, top: f64| Pin {
+        list: Rc::downgrade(l),
+        row: Cell::new(row),
+        past: Cell::new(to - top),
+        guessed: Cell::new(l.elements(row).is_empty()),
+        was: l.above(row) + to - top,
+    };
     for l in s.along(el, a) {
-        let Some((row, top)) = l.at(to, el) else { continue };
-        let pin = Pin {
-            list: Rc::downgrade(&l),
-            row: Cell::new(row),
-            past: Cell::new(to - top),
+        let Some((row, top)) = l.at(to, el) else {
+            rest.push(l);
+            continue;
         };
-        pins.insert(pins.partition_point(|p| p.0 <= top), (top, pin))
+        let (row, top) = l.sure(row, el, to + el.view(a) as f64).unwrap_or((row, top));
+        pins.insert(pins.partition_point(|p| p.0 <= top), (top, pin(&l, row, top)))
     }
-    if let Some((top, pin)) = pins.last() {
-        let row = pin.row.get();
-        let list = pin.list.upgrade();
-        hold.inner = list.and_then(|l| l.nearest(row).find_map(|i| within(l.elements(i), el, a, *top, to)));
-        let on = hold.inner.as_ref().map_or(0.0, |i| top + i.1 - to);
-        hold.firm = Some((to - top, on.max(0.0)))
+    if let Some((top, last)) = pins.last_mut()
+        && let Some(l) = last.list.upgrade()
+    {
+        let row = last.row.get();
+        let is_in = |i: usize, top: f64| within(l.elements(i), el, a, top, to);
+        hold.inner = is_in(row, *top);
+        if hold.inner.is_none()
+            && row + 1 < l.len()
+            && let Some(next) = l.top(row + 1, el)
+            && let Some(inner) = is_in(row + 1, next)
+        {
+            (*top, *last) = (next, pin(&l, row + 1, next));
+            hold.inner = Some(inner)
+        }
+        let on = hold.inner.as_ref().map_or(0.0, |i| *top + i.1 - to);
+        hold.firm = Some(((to - *top).max(0.0), on.max(0.0)))
+    }
+    // It can be in a list that only starts in view, whose rows before it aren't there yet.
+    for l in rest {
+        if let Some((e, at)) = &mut hold.inner
+            && let Some(row) = e.upgrade().and_then(|e| l.row_of(&e))
+            && let (Some(top), Some(last)) = (l.top(row, el), pins.last())
+        {
+            *at += last.0 - top;
+            pins.push((top, pin(&l, row, top)))
+        }
     }
     hold.pins = pins.into_iter().map(|p| p.1).collect();
     hold
@@ -518,24 +575,19 @@ fn astray(el: &Rc<El>, s: &Scroller, a: Axis) -> Option<f64> {
     let to = at.clamp(0.0, max(el, a));
     let lost = |l: Rc<Rows>| {
         l.built();
-        // The first rows to be ready in view are what it holds on to from then on.
-        if l.late.get()
-            && s.holds[a as usize]
-                .peek()
-                .inner
-                .as_ref()
-                .is_none_or(|i| i.0.strong_count() == 0)
-            && !l.is_empty()
-        {
-            return true;
-        }
         let Some((row, past)) = pinned(el, a, &l) else {
             return l.at(to, el).is_some();
         };
         let past = past + s.spots[a as usize].peek().by;
         let Some(top) = l.top(row, el) else { return true };
-        // Still the one at the top of the view, though rows may have changed size, and near enough to where the list thinks it is.
-        top > to + 0.0025 || (top + past - to).abs() > el.view(a) as f64 / 2.0 || l.passed(row, to - 0.0025, el)
+        // Still the first that shows, though rows may have changed size, and near enough to where the list thinks it is.
+        let before = || {
+            let (i, top) = (row.checked_sub(1)?, l.top(row - 1, el)?);
+            within(l.elements(i), el, a, top, to + 0.0025)
+        };
+        top > to + 0.0025 && before().is_some()
+            || (top + past - to).abs() > el.view(a) as f64 / 2.0
+            || l.passed(row, to - 0.0025, el)
     };
     (at != to || s.along(el, a).any(lost)).then_some(to)
 }
@@ -906,6 +958,8 @@ struct Way {
     /** Where that puts it, and where it was last put. */
     at: f64,
     shown: f64,
+    /** The furthest it could go once it was last laid out. */
+    end: f64,
     /** How it goes on once it's let go, until it's there. */
     course: Option<Course>,
     /** Which side something that's to come into view comes from: far below 0, or far above. */
@@ -913,13 +967,15 @@ struct Way {
 }
 impl Way {
     fn new(el: Rc<El>, a: Axis) -> Self {
+        let end = max(&el, a);
         Way {
-            goes: max(&el, a) > 0.0,
+            goes: end > 0.0,
             el,
             a,
             pulled: 0.0,
             at: 0.0,
             shown: 0.0,
+            end,
             course: None,
             side: None,
         }
@@ -929,8 +985,18 @@ impl Way {
     }
     /// Rows above can have turned out bigger or smaller since. That moved the numbers, but nothing on screen.
     fn keep_up(&mut self) {
-        let by = raw(&self.el, self.a) - self.shown;
-        (self.pulled, self.at, self.shown) = (self.pulled + by, self.at + by, self.shown + by);
+        let moved = raw(&self.el, self.a) - self.shown;
+        self.shown += moved;
+        // With less in it than there was, it's no further past the end than before.
+        let end = max(&self.el, self.a);
+        let past = (self.at - self.end).max(0.0);
+        let by = if end < self.end {
+            moved.min(end + past - self.at)
+        } else {
+            moved
+        };
+        self.end = end;
+        (self.pulled, self.at) = (self.pulled + by, self.at + by);
         if let Some(c) = &mut self.course {
             c.shift(by)
         }
@@ -1374,6 +1440,10 @@ impl Fling {
     /// Goes on to where it is by `now`. False once it has settled.
     pub fn go_on(&mut self, now: f64) -> bool {
         if self.held {
+            untrack(|| {
+                self.ways().for_each(Way::keep_up);
+                self.put()
+            });
             return true;
         }
         let moving = untrack(|| {
@@ -1394,6 +1464,7 @@ impl Fling {
     }
     /// Finds out when to look again. That needs the rows there are, so it's for once everything has moved.
     pub fn look_ahead(&mut self, now: f64) {
+        untrack(|| self.ways().for_each(|w| w.end = max(&w.el, w.a)));
         if !self.held {
             self.next = untrack(|| self.turns(now))
         }

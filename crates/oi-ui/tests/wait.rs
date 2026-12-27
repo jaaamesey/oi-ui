@@ -416,6 +416,39 @@ fn without_being_told_to_it_keeps_nothing_old() {
 }
 
 ui! {
+    Listed(tail: Str) =
+        <v deferred h=75 fallback={<text>"One moment"</>}>
+            <v scroll h=75>
+                for i in 0..4000 {
+                    <v h=10>for j in 0..40 eager { <text>"row {i} {j}{tail}"</> }</>
+                }
+            </>
+        </>
+}
+/// What scrolls into view isn't out of date. What has changed since is.
+#[test]
+fn scrolling_in_there_brings_no_fallback() {
+    let tail = oi_ui::reactive::root(|| Signal::new(Str::from("")));
+    let mut h = full(move || oi_ui::element::component(Listed::props().tail(tail)));
+    frames(&mut h, "row 0 1");
+    for dy in [20.0, 60.0, 300.0, 5000.0, -40.0] {
+        for _ in 0..8 {
+            h.next(Some(Event::Wheel {
+                x: 50.0,
+                y: 40.0,
+                dx: 0.0,
+                dy,
+            }));
+            assert!(h.find("One moment").is_none(), "by {dy}")
+        }
+    }
+    h.wait(16.0);
+    tail.set(" more".into());
+    h.wait(16.0);
+    assert!(h.find("One moment").is_some());
+}
+
+ui! {
     Words(tail: Str, deadline: f32 = 500) =
         <v deferred deadline={deadline} fallback={<text>"One moment"</>}>
             for i in 0..900 eager { <text>"line {i}{tail} has some words in it that may wrap"</> }
