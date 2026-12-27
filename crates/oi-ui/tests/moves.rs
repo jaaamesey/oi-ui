@@ -202,6 +202,24 @@ fn a_thin_line_next_to_a_list_leaves_nothing_in_it() {
     }
 }
 
+/// Whatever draws on what's on screen right now would show it going along with the list and back.
+#[test]
+fn the_scroll_bar_does_not_go_along() {
+    let mut h = plain(4.0);
+    for dy in [3.0, 1.25, 7.0, -2.0, 5.5, -4.0] {
+        let e = Event::Wheel {
+            x: 5.0,
+            y: 10.0,
+            dx: 0.0,
+            dy,
+        };
+        h.next(Some(e));
+        let area = h.last.as_ref().unwrap().moved.unwrap().area;
+        // It's 1 wide, 0.75 from the edge.
+        assert!(area.w <= 38.25 && area.w > 37.0, "{area:?}, by {dy}")
+    }
+}
+
 /// The end is halfway between two pixels here.
 #[test]
 fn holding_the_bar_at_the_end_moves_nothing() {

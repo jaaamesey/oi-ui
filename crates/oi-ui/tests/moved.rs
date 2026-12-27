@@ -16,7 +16,8 @@ ui! {
 }
 
 const PIXEL: f32 = 0.25;
-/// Goes down the list with the keyboard: how far what's on screen was moved in each frame, and how tall a part of it was drawn again after the first.
+/// Goes down the list with the keyboard: how far what's on screen was moved in each frame, and how tall a part of it was
+/// drawn again after the first, but for the edge the scroll bar is on.
 fn go() -> (Vec<f32>, f32) {
     oi_ui::font::install(oi_ui::font::ENGLISH);
     let window = Window {
@@ -39,7 +40,7 @@ fn go() -> (Vec<f32>, f32) {
             let Some(d) = stage.draw(now) else { continue };
             moved.extend(d.moved.map(|m| (m.from.1 - m.to.1) as f32));
             if i + f > 0 {
-                tall = d.damage.iter().map(|r| r.h).fold(tall, f32::max)
+                tall = d.damage.iter().filter(|r| r.w > 2.5).map(|r| r.h).fold(tall, f32::max)
             }
         }
     }

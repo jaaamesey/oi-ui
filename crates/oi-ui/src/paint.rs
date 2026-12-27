@@ -1644,9 +1644,27 @@ impl Frame {
     /// what comes into view, the round corners, and whatever is over it or under it.
     fn scroll(&mut self, i: usize, to: (f64, f64), dirty: &mut Dirty) -> Option<Moved> {
         let r = &self.rides[i];
-        let (area, from) = (r.ride.view.rect.intersect(dirty.screen), r.travel);
+        let (seen, from) = (r.ride.view.rect.intersect(dirty.screen), r.travel);
+        let mut area = seen;
         let (x, y) = ((from.0 - to.0) as f32, (from.1 - to.1) as f32);
         let mut wrong = Vec::new();
+        // Its bars don't go along. Where there's only the one picture, they'd be seen to jump there and back, so the edges they're on stay out of it.
+        const APART: f32 = 0.25;
+        let bars = self.found.get(r.ride.at.end).filter(|c| c.id == r.ride.el.id | BARS);
+        for b in bars
+            .iter()
+            .flat_map(|c| c.items.iter().map(|i| i.bounds().at(c.x, c.y)))
+        {
+            let all = area;
+            let edge = if b.h > b.w {
+                area.w = (b.x - APART - area.x).max(0.0);
+                Rect::new(area.right(), all.y, all.right() - area.right(), all.h)
+            } else {
+                area.h = (b.y - APART - area.y).max(0.0);
+                Rect::new(all.x, area.bottom(), all.w, all.bottom() - area.bottom())
+            };
+            wrong.push(edge.intersect(all))
+        }
         // It's wrong where it was, and wherever that has been moved to.
         let mut stays = |r: Rect| {
             let r = r.intersect(area);
@@ -1724,7 +1742,7 @@ impl Frame {
         let mut all = Dirty::new(area);
         all.extend(wrong);
         if all.all.iter().map(|r| r.area()).sum::<f32>() > area.area() * 0.75 {
-            dirty.extend([area]);
+            dirty.extend([seen]);
             return None;
         }
         dirty.extend(all.all);
