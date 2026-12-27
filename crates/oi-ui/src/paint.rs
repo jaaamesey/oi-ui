@@ -5,7 +5,10 @@ use crate::{
     blocks::Blocks,
     element::*,
     image::Fit,
-    layout::{Axis::*, units, val},
+    layout::{
+        Axis::{self, *},
+        units, val,
+    },
     morph::{self, Field, Form, Mark},
     reactive::{Signal, untrack},
     scroll,
@@ -1159,12 +1162,11 @@ impl Ride {
         (by(X, self.from.0), by(Y, self.from.1))
     }
     fn step(&self) -> Step {
-        let on = |a| scroll::travel(&self.el, a);
-        let at = (scroll::offset(&self.el, X), scroll::offset(&self.el, Y));
-        let (by, travel) = (self.by(), (on(X), on(Y)));
+        let on = |f: fn(&Rc<El>, Axis) -> f64| (f(&self.el, X), f(&self.el, Y));
+        let (at, grown) = (on(scroll::offset), on(scroll::grown));
         Step {
-            start: (by.0 + travel.0, by.1 + travel.1),
-            travel,
+            start: (self.from.0 - grown.0, self.from.1 - grown.1),
+            travel: on(|el, a| scroll::travel(el, a)),
             bars: Rc::new(scroll::bars(&self.el, at)),
         }
     }

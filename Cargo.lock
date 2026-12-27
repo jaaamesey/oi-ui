@@ -605,6 +605,7 @@ version = "0.1.0"
 dependencies = [
  "oi-ui",
  "oi-ui-kit",
+ "png 0.18.1",
 ]
 
 [[package]]

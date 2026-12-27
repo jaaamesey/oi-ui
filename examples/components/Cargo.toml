@@ -25,5 +25,8 @@ headless = ["oi-ui/headless"]
 oi-ui.workspace = true
 oi-ui-kit.workspace = true
 
+[dev-dependencies]
+png = "0.18"
+
 [lints]
 workspace = true

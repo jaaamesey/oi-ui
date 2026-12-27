@@ -72,8 +72,8 @@ struct Spot {
     at: f64,
     /** How much of that is since it took hold. */
     by: f64,
-    /** How far it has been scrolled in all. What changes above moves the numbers, but not this, as nothing on screen goes anywhere. */
-    travel: f64,
+    /** How much of that isn't from being scrolled, but from what has changed above since it was at the start. */
+    grown: f64,
 }
 /// What it holds on to, for as long as it's in the same stretch. Which rows there are and what's gone through for a frame hang on this, so
 /// steps within a stretch don't touch them.
@@ -283,10 +283,28 @@ pub(crate) fn offset(el: &Rc<El>, a: Axis) -> f64 {
         at.clamp(0.0, max(el, a))
     }
 }
-/// How much of that is from being scrolled. The rest is from what has changed above since.
+/// How much of that is from what has changed above. Nothing on screen goes anywhere for that, and while nothing does change it's the very
+/// same number however far it scrolls, or all that's drawn would have to be made again for a rounding error.
+pub(crate) fn grown(el: &Rc<El>, a: Axis) -> f64 {
+    let Some(s) = el.scroll.as_ref().filter(|_| el.scrolls(a)) else {
+        return 0.0;
+    };
+    let spot = s.spots[a as usize].it();
+    let more = offset(el, a) - spot.at;
+    // Sums can differ in their last bits.
+    if more.abs() < 1e-6 {
+        spot.grown
+    } else {
+        spot.grown + more
+    }
+}
+/// And how much is from being scrolled.
 pub(crate) fn travel(el: &El, a: Axis) -> f64 {
     let s = el.scroll.as_ref().filter(|_| el.scrolls(a));
-    s.map_or(0.0, |s| s.spots[a as usize].it().travel)
+    s.map_or(0.0, |s| {
+        let spot = s.spots[a as usize].it();
+        spot.at - spot.grown
+    })
 }
 /// Between which two places the content is until it takes hold again. Whatever only has to know what could be in view asks for this, and
 /// has nothing to do while it scrolls from one to the other.
@@ -358,14 +376,10 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
 /// Where that puts it, and what to hold on to from then on if that's something else.
 fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Option<Hold>) {
     // At the very start it's right there, whatever has changed since.
-    let travel = if to == 0.0 {
-        0.0
-    } else {
-        travel(el, a) + to - offset(el, a)
-    };
+    let grown = if to == 0.0 { 0.0 } else { grown(el, a) };
     let now = s.holds[a as usize].peek();
     let by = to - held(el, s, a).unwrap_or(now.at);
-    let on = Spot { at: to, by, travel };
+    let on = Spot { at: to, by, grown };
     let stays = to != 0.0 && now.reaches(by);
     if step && stays && now.is_firm(by) {
         return (on, None);

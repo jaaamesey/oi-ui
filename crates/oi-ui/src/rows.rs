@@ -269,6 +269,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 guess: 0.0,
                 spot: (0, 0.0),
                 top: 0.0,
+                view: 0.0,
                 ahead: true,
             })
         });
@@ -332,7 +333,8 @@ fn around(scroller: &Rc<El>, a: Axis, view: f64) -> ([f64; 2], [f64; 2]) {
     let ((build, keep), (back, on)) = (spare(view, scroller.scrolls(a.other())), scroll::slack(scroller, a));
     let past = (build - back - on).max(REACH);
     let more = [back + past, on + past];
-    (more, more.map(|m| m.max(keep)))
+    // What's built from the next stretch is kept in this one, or going back and forth between them would make it again each time.
+    (more, more.map(|m| (m + back + on).max(keep)))
 }
 
 /// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
@@ -911,6 +913,8 @@ struct Own {
     /// The row it was built around last time, where the view was, and whether that was on the way down.
     spot: (usize, f64),
     top: f64,
+    /// How much of it the view took in.
+    view: f64,
     ahead: bool,
 }
 
@@ -1277,6 +1281,7 @@ impl Own {
     fn solve(&mut self, was: Option<&Built>, across: Option<Rc<Across>>) -> Option<Built> {
         self.solved = was.is_some();
         let late = self.list.late.replace(false);
+        let had = self.n;
         self.turn();
         let n = self.n;
         let home = self.list.home.upgrade()?;
@@ -1334,17 +1339,18 @@ impl Own {
             }
             let moved = core::mem::replace(&mut self.spot, (at, past)) != (at, past);
             self.top = top;
+            // Then there may be less from there on than fits, and it shows the end of what there is, which is further up. Otherwise it's
+            // where it was scrolled to, and whatever else is in the view is something below the list.
+            let cut = n < had || core::mem::replace(&mut self.view, view) < view;
             if was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred() {
-                // With fewer rows than there were, it shows the end of what there is.
                 let end = (self.list.before(n) - gap - view).max(0.0);
-                (from, to) = self.go_on(top.min(end), view, more, gap)
+                (from, to) = self.go_on(if cut { top.min(end) } else { top }, view, more, gap)
             } else {
                 while to < n && (y < view + more[1] || to == at) {
                     y += self.size(to, gap);
                     to += 1
                 }
-                // With no more rows below, it shows the end of what there is, which may be further up.
-                let short = if to == n { (view - y).max(0.0) } else { 0.0 };
+                let short = if cut && to == n { (view - y).max(0.0) } else { 0.0 };
                 y = short - past;
                 while from > 0 && y > -more[0] {
                     from -= 1;

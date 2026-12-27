@@ -4,7 +4,7 @@ use oi_ui::{
     element::{Role, component},
     headless::Harness,
     paint::{Item as Paint, Rect},
-    reactive::{effect, warnings},
+    reactive::{effect, root, untrack, warnings},
     semantics::{Node, semantics},
     stage::Event,
 };
@@ -111,6 +111,15 @@ ui! {
         <v scroll w=fill h=fill>
             for i in 0..n { <v role=listitem label="{i}" h=10 /> }
         </>
+    /// With something below the list that's in view at the end.
+    Footed(made: usize) =
+        <v scroll w=fill h=fill>
+            for i in 0..30 { <Counts i made /> }
+            <h h=40>for n in ["a", "b", "c"] { <v role=button label={n} w=10 h=10 onClick={|| ()} /> }</>
+        </>
+    Counts(i: usize, made: usize) =
+        effect(|| untrack(|| made += 1))
+        <v role=listitem label="{i}" h=10 />
     Begins() =
         at := 7usize
         <v scroll snap=start snapped={at} w=fill h=60>
@@ -713,6 +722,61 @@ fn a_list_that_is_cut_short_shows_its_end_at_once() {
     let seen = in_view(&h);
     assert_eq!(seen.last(), Some(&("29".to_string(), 50.0)), "{seen:?}");
     assert_eq!(seen.len(), 6, "{seen:?}")
+}
+/// Nobody sees those, so they'd only cost time, and tests that go by what's on screen can't tell.
+#[test]
+fn no_rows_are_built_for_nothing() {
+    for ahead in [0.0, 1.0] {
+        let made = root(|| Signal::new(0));
+        let window = Window {
+            ahead,
+            ..window(100.0, 60.0)
+        };
+        let mut h = Harness::new(window, move |_| component(Footed::props().made(made)));
+        h.send(Event::Wheel {
+            x: 10.0,
+            y: 10.0,
+            dx: 0.0,
+            dy: 4000.0,
+        });
+        h.wait(1000.0);
+        let before = *made.peek();
+        assert!(before >= 2, "{before} at the start");
+        // By less than a row, and back.
+        for by in [-3.0, 3.0, -4.0, 4.0, -2.0, 2.0] {
+            h.send(Event::Wheel {
+                x: 10.0,
+                y: 10.0,
+                dx: 0.0,
+                dy: by,
+            });
+            h.wait(300.0)
+        }
+        for name in ["a", "b", "c", "a"] {
+            h.click(name);
+            h.wait(300.0)
+        }
+        let more = *made.peek() - before;
+        assert!(more <= 1, "{more} more were, with {ahead} of a view ahead")
+    }
+}
+/// Whatever draws it keeps what it made for as long as that's where it was, so a rounding error would have all of it made again.
+#[test]
+fn scrolling_leaves_where_things_start_exactly_as_it_was() {
+    let mut h = Harness::new(window(100.0, 60.0), |_| component(Heavy::props().n(200)));
+    let mut steps = 0;
+    // A glide gets to places that no sum is exact for.
+    for dy in [-41.3, -27.7, 18.1, -50.9] {
+        h.swipe(50.0, 55.0, 0.0, dy);
+        for _ in 0..60 {
+            h.wait(17.0);
+            for s in h.last.as_ref().unwrap().frame.scrolled() {
+                assert_eq!(s.start, (0.0, 0.0), "{:?} on", s.travel);
+                steps += 1
+            }
+        }
+    }
+    assert!(steps > 100, "it only moved {steps} times")
 }
 #[test]
 fn one_that_begins_at_a_child_shows_that_at_once() {
