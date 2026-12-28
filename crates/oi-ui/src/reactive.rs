@@ -174,6 +174,8 @@ struct Rare {
     paths: Vec<(&'static str, Id)>,
     /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
     stays: Option<Rc<dyn Fn() -> bool>>,
+    /// For a row that's made ahead: what only happens once it's in the list.
+    waiting: Vec<Box<dyn FnOnce()>>,
 }
 impl Node {
     fn has(&self, f: Flag) -> bool {
@@ -272,6 +274,9 @@ struct Runtime {
     writes: u64,
     /// Above zero while an effect runs for the first time. What it writes then, it would write again.
     starting: u32,
+    /// The row that's being made ahead right now, and whether it did something that only one in the list may.
+    ahead: Option<Id>,
+    spoilt: bool,
     #[cfg(feature = "headless")]
     repeats: (u64, u32, &'static str),
 }
@@ -435,7 +440,27 @@ impl Runtime {
         }
         sources
     }
+    /// Whether a node is part of `of`.
+    fn is_within(&mut self, id: Id, of: Id) -> bool {
+        let mut at = Some(id);
+        while let Some(i) = at {
+            if i == of {
+                return true;
+            }
+            at = self.try_node(i).and_then(|n| n.owner())
+        }
+        false
+    }
     fn track(&mut self, id: Id) {
+        // A row that's made ahead goes by all it looks at outside of itself, also where it'd only look once: whatever that is, it has to be
+        // the same by the time it's used.
+        if let Some(row) = self.ahead
+            && !self.node(id).is_constant()
+            && !self.is_within(id, row)
+            && self.node(id).subs.insert(row)
+        {
+            self.node(row).sources.push(id)
+        }
         let Some(o) = self.observer else { return };
         if self.node(id).is_constant() && !self.noting {
             return;
@@ -589,6 +614,7 @@ fn refresh(id: Id) {
 
 /// What was running before a node, whether that's an effect's first time, and whether it's steady.
 struct Before {
+    ahead: Option<Id>,
     observer: Option<Id>,
     owner: Option<Id>,
     steady: Option<usize>,
@@ -621,7 +647,10 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
         clear(id)
     }
     rt(|r| {
+        // What's worked out outside of a row that's made ahead is nothing of that row's, whoever asked first.
+        let ahead = r.ahead.filter(|row| r.is_within(id, *row));
         let mut before = Before {
+            ahead: core::mem::replace(&mut r.ahead, ahead),
             observer: r.observer.replace(id),
             owner: r.owner.replace(id),
             steady: core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
@@ -659,7 +688,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
     // Letting go of what a closure holds may run anything, so that's for afterwards.
     let _done = rt(|r| {
         let from = core::mem::replace(&mut r.steady, before.steady);
-        (r.observer, r.owner) = (before.observer, before.owner);
+        (r.observer, r.owner, r.ahead) = (before.observer, before.owner, before.ahead);
         if let Some(from) = from {
             // Read for the first time, and out of date since: it wasn't there to be told.
             let late = (from..r.reads.len()).any(|i| {
@@ -1208,7 +1237,7 @@ pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
 
 /// Runs now, and again whenever something it read changes.
 pub fn effect(f: impl Fn() + 'static) {
-    rt(|r| {
+    let id = rt(|r| {
         let id = r.create(
             "effect",
             None,
@@ -1218,11 +1247,28 @@ pub fn effect(f: impl Fn() + 'static) {
             })),
         );
         r.node(id).what = What::Effect;
-        r.ages.insert(id, r.made);
-        r.made = r.made.wrapping_add(1);
-        r.queue(id)
+        id
     });
-    flush();
+    when_used(move || {
+        rt(|r| {
+            r.ages.insert(id, r.made);
+            r.made = r.made.wrapping_add(1);
+            r.queue(id)
+        });
+        flush()
+    })
+}
+
+/// Runs `f` now, or if this is part of a row that's made ahead, once that's in the list. Nothing may happen because of one that isn't.
+pub(crate) fn when_used(f: impl FnOnce() + 'static) {
+    match rt(|r| r.ahead) {
+        Some(row) => rt(|r| r.node(row).rare().waiting.push(Box::new(f))),
+        None => f(),
+    }
+}
+/// Says that a row that's made ahead did something that can't wait until it's in the list, so it has to be made again by then.
+pub(crate) fn spoil() {
+    rt(|r| r.spoilt |= r.ahead.is_some())
 }
 
 /// Runs when the surrounding component, branch or effect goes away.
@@ -1265,6 +1311,40 @@ impl Scope {
     /// Effects inside only run while `f` says it's going to stay.
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) {
         rt(|r| r.node(self.0).rare().stays = Some(f))
+    }
+    /// Does something for this row ahead of when it's needed. Nothing else may notice: what `f` reads outside of it is noted, and what it
+    /// would write there isn't written. Whether the row is still any good.
+    pub(crate) fn ahead(self, f: impl FnOnce()) -> bool {
+        let before = rt(|r| {
+            r.batch += 1;
+            (r.ahead.replace(self.0), core::mem::take(&mut r.spoilt))
+        });
+        untrack(f);
+        let spoilt = rt(|r| {
+            r.batch -= 1;
+            r.ahead = before.0;
+            core::mem::replace(&mut r.spoilt, before.1)
+        });
+        !spoilt && self.is_good()
+    }
+    /// Whether everything a row that was made ahead went by is as it was.
+    pub(crate) fn is_good(self) -> bool {
+        rt(|r| {
+            let Some(n) = r.try_node(self.0).filter(|n| n.state == State::Clean) else {
+                return false;
+            };
+            let sources = n.sources.clone();
+            sources.into_iter().all(|s| r.try_node(s).is_some())
+        })
+    }
+    /// A row that was made ahead is in the list from here on, as if it had only just been made.
+    pub(crate) fn begins(self) {
+        let waiting = rt(|r| {
+            r.unsubscribe(self.0);
+            r.node(self.0).set(Flag::Scaled, false);
+            r.node(self.0).rare.as_mut().map(|n| core::mem::take(&mut n.waiting))
+        });
+        waiting.into_iter().flatten().for_each(|f| f())
     }
     /// Which item of a list the row is for.
     pub(crate) fn shows<T>(self, item: Signal<T>) {
@@ -1916,6 +1996,10 @@ impl<T: 'static> Untracked<T> {
         if cfg!(debug_assertions) {
             early(self.0.home.0, self.0.nth)
         }
+        // Nothing tells when one of these changes.
+        if rt(|r| r.ahead.is_some_and(|row| !r.is_within(self.0.home.0, row))) {
+            spoil()
+        }
         self.0.get().borrow().clone()
     }
     #[doc(hidden)]
@@ -1931,6 +2015,9 @@ impl<T: 'static> Untracked<T> {
         (*self.peek()).clone()
     }
     pub fn set(self, value: T) {
+        if rt(|r| r.ahead.is_some_and(|row| !r.is_within(self.0.home.0, row))) {
+            return spoil();
+        }
         rt(|r| {
             if r.starting == 0 {
                 r.touch(self.0.home.0)
@@ -2140,6 +2227,9 @@ impl<T: 'static> Signal<T> {
         }
     }
     fn put_here(self, value: Shared, ours: bool) {
+        if rt(|r| r.ahead.is_some_and(|row| !r.is_within(self.id, row))) {
+            return spoil();
+        }
         if rt(|r| r.node(self.id).state != State::Clean) {
             refresh(self.id)
         }
