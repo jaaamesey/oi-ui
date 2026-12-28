@@ -265,7 +265,6 @@ impl Stage {
                 now: Signal::new(0.0),
                 ticking: Cell::new(false),
                 turns: Signal::new(0),
-                slices: Signal::new(0),
                 tags: Default::default(),
                 blink: Signal::new(true),
                 focused: Signal::new(None),
@@ -389,7 +388,6 @@ impl Stage {
             || clocks().now.is_followed()
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
-            || clocks().slices.is_followed()
             || crate::slow::waits(&self.root)
     }
     /// Whether something came of the last frame that's for the next.
@@ -544,10 +542,7 @@ impl Stage {
         {
             self.fling = Fling::rest(el, now)
         }
-        // Only now that everything has moved, so that rows are built for where it is.
-        if clock.slices.has_subscribers() {
-            quietly(|| clock.slices.set(crate::slow::turn()))
-        }
+        // Only now that everything has moved.
         if let Some(f) = &mut self.fling {
             f.look_ahead(now)
         }

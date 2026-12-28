@@ -3,17 +3,22 @@
 //!   cargo run --release -p virtualisation --features headless --bin virtualisation-bench            everything
 //!   … -- feed|sheet                                                                                  one of them
 //!
-//! Times are for everything up to handing over a frame, without the GPU's part.
+//! Times are for everything up to handing over a frame, without the GPU's part. Rows built ahead after that are listed apart: hosts give
+//! those a few milliseconds at a time, and so does this. `AHEAD=off` leaves it out, to see what it's good for.
 use oi_ui::{
     List,
     element::component,
-    headless::Harness,
+    headless::{Harness, Part, on_the_clock, watch},
     reactive::untrack,
     stage::{Event, Stage},
     window::Window,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
-use std::{alloc::System, time::Instant};
+use std::{
+    alloc::System,
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 use virtualisation::{COLUMNS, Feed, ROWS, Sheet, posts};
 
 #[global_allocator]
@@ -29,36 +34,62 @@ fn window() -> Window {
     Window {
         w: 250.0,
         h: 180.0,
+        ahead: std::env::var("SCREENS").map_or(1.0, |s| s.parse().unwrap()),
         ..Default::default()
     }
 }
 fn feed(n: usize) -> Harness {
-    Harness::new(window(), move |_| {
+    let h = Harness::new(window(), move |_| {
         component(Feed::props().posts(List::from(posts(0, n))))
-    })
+    });
+    on_the_clock();
+    h
 }
 fn sheet() -> Harness {
-    Harness::new(window(), |_| component(Sheet::props().rows(ROWS).columns(COLUMNS)))
+    let h = Harness::new(window(), |_| component(Sheet::props().rows(ROWS).columns(COLUMNS)));
+    on_the_clock();
+    h
 }
 fn mib() -> f64 {
     memory().0 as f64 / 1048576.0
 }
+thread_local! {
+    /// What was built ahead since this was last taken, in milliseconds, and the same for each time something was measured.
+    static AHEAD: Cell<f64> = const { Cell::new(0.0) };
+    static LATER: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+}
+/// How long something takes, without what's built ahead.
 fn ms(f: impl FnOnce()) -> f64 {
+    AHEAD.take();
     let at = Instant::now();
     f();
-    at.elapsed().as_secs_f64() * 1000.0
+    let (all, ahead) = (at.elapsed().as_secs_f64() * 1000.0, AHEAD.take());
+    LATER.with(|l| l.borrow_mut().push(ahead));
+    all - ahead
 }
 
-/// Prints the middle, the 99th percentile and the longest. Under the limit if even the longest is, but for one hiccup in 200.
+/// Prints the middle, the 99th percentile and the longest, of frames and of what was built ahead after each. Under the limit if even the
+/// longest frame is, but for one hiccup in 200.
 fn say(what: &str, mut all: Vec<f64>) -> bool {
+    let mut later = LATER.take();
+    if let Ok(to) = std::env::var("EACH") {
+        use std::io::Write;
+        let mut f = std::fs::File::options().create(true).append(true).open(to).unwrap();
+        writeln!(f, "{what}|{all:?}|{later:?}").unwrap()
+    }
     all.sort_by(f64::total_cmp);
-    let at = |p: f64| all[((all.len() - 1) as f64 * p) as usize];
+    later.sort_by(f64::total_cmp);
+    let of = |all: &[f64], p: f64| all[((all.len() - 1) as f64 * p) as usize];
+    let at = |p| of(&all, p);
     let ok = at(0.995) <= LIMIT;
     println!(
-        "{what:34}{:>8.2}{:>8.2}{:>8.2}{}",
+        "{what:34}{:>8.2}{:>8.2}{:>8.2}{:>12.2}{:>8.2}{:>8.2}{}",
         at(0.5),
         at(0.99),
         at(1.0),
+        of(&later, 0.5),
+        of(&later, 0.99),
+        of(&later, 1.0),
         if ok { "" } else { "   OVER" }
     );
     ok
@@ -127,7 +158,22 @@ fn main() {
     let mut ok = true;
     // Fonts and other one-off costs come out of a first run.
     drop((feed(100), sheet()));
-    println!("{:34}{:>8}{:>8}{:>8}   ms", "", "middle", "99%", "most");
+    let off = std::env::var("AHEAD").is_ok_and(|a| a == "off");
+    watch(move |part, go| {
+        if off && part == Part::Ahead {
+            return;
+        }
+        let at = Instant::now();
+        go();
+        if part == Part::Ahead {
+            AHEAD.set(AHEAD.get() + at.elapsed().as_secs_f64() * 1000.0)
+        }
+    });
+    println!("{:34}{:^24}    {:^24}", "", "a frame, ms", "built ahead after it, ms");
+    println!(
+        "{:34}{:>8}{:>8}{:>8}{:>12}{:>8}{:>8}",
+        "", "middle", "99%", "most", "middle", "99%", "most"
+    );
     if only != "sheet" {
         let base = mib();
         let mut h = feed(100_000);
@@ -184,7 +230,7 @@ fn main() {
                 }));
                 assert_ne!(count(&h), was, "the end should have loaded more");
             }
-            say(&format!("feed: 50 more, at {n}"), all);
+            say(&format!("feed: 50 more of {n}"), all);
         }
 
         // Where the time goes when nothing is left out: making rows, giving everything a size and a place, and drawing what's in view.

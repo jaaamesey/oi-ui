@@ -172,6 +172,11 @@ fn clock() -> f64 {
 pub(crate) fn count() {
     all(|a| a.steps = Some(0.0))
 }
+/// Goes by the clock again.
+#[cfg(feature = "headless")]
+pub(crate) fn on_the_clock() {
+    all(|a| a.steps = None)
+}
 /// Starts over, for a new stage.
 pub(crate) fn forget() {
     drop(all(|a| {

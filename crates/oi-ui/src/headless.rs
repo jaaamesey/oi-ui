@@ -16,6 +16,30 @@ use alloc::{
 };
 use std::path::Path;
 
+/// What a host spends its time on: a frame, or what's done for later ones once that has been handed over.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Frame,
+    Ahead,
+}
+type Watch = std::rc::Rc<dyn Fn(Part, &mut dyn FnMut())>;
+std::thread_local!(static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) });
+/// Has `f` run each part of what harnesses on this thread do from now on, so that benchmarks can tell what each takes.
+pub fn watch(f: impl Fn(Part, &mut dyn FnMut()) + 'static) {
+    WATCH.with(|w| *w.borrow_mut() = Some(std::rc::Rc::new(f)))
+}
+fn timed(part: Part, go: &mut dyn FnMut()) {
+    match WATCH.with(|w| w.borrow().clone()) {
+        Some(f) => f(part, go),
+        None => go(),
+    }
+}
+
+/// Goes by the clock from now on, as hosts do, for benchmarks. Otherwise there's always enough time for everything.
+pub fn on_the_clock() {
+    crate::slow::on_the_clock()
+}
+
 pub struct Harness {
     pub stage: Stage,
     pub now: f64,
@@ -162,7 +186,8 @@ impl Harness {
         }
     }
     fn draw(&mut self) {
-        let drawn = self.stage.draw(self.now);
+        let mut drawn = None;
+        timed(Part::Frame, &mut || drawn = self.stage.draw(self.now));
         #[cfg(debug_assertions)]
         {
             let n = crate::paint::walks();

@@ -27,8 +27,6 @@ pub(crate) struct Clocks {
     pub turns: Signal<u32>,
     /** Whether it's only time that goes on, a millisecond at a time. */
     pub ticking: Cell<bool>,
-    /// Goes up with every frame while a list still has rows to build. Reading it is asking to go on in the next.
-    pub slices: Signal<u32>,
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,

@@ -33,8 +33,6 @@ pub struct Scroller {
     rest: Cell<Option<usize>>,
     /** How many are moving it: one that takes over from another is there before that's gone. */
     moved: Signal<u32>,
-    /** Whether it was last moved by hand, rather than to show something. Then rows may come later than their place. */
-    by_hand: Cell<bool>,
     /** What follows from how things are laid out, and not from each step. Made once something asks: see `held`, `max` and `stretch`. */
     held: [OnceCell<Signal<Option<f64>>>; 2],
     max: [OnceCell<Signal<f64>>; 2],
@@ -49,7 +47,6 @@ impl Default for Scroller {
             told: Cell::new(None),
             rest: Cell::new(None),
             moved: Signal::new(0),
-            by_hand: Cell::new(false),
             held: [const { OnceCell::new() }; 2],
             max: [const { OnceCell::new() }; 2],
             stretches: [const { OnceCell::new() }; 2],
@@ -189,15 +186,6 @@ pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
 /// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more.
 fn wide(view: f32) -> f64 {
     libm::ceil((view as f64 * (Live::ahead() as f64).min(1.0) / 8.0).max(1.0))
-}
-fn by_hand(el: &El, on: bool) {
-    if let Some(s) = &el.scroll {
-        s.by_hand.set(on)
-    }
-}
-/// Whether rows can be late here. Not where it comes to rest at one of them, which has to know where they are.
-pub(crate) fn can_be_late(el: &El) -> bool {
-    el.style.snap().is_none() && el.scroll.as_ref().is_some_and(|s| s.by_hand.get())
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
@@ -517,7 +505,6 @@ fn within(row: Vec<Rc<El>>, el: &Rc<El>, a: Axis, top: f64, to: f64) -> Option<(
 fn move_to(el: &Rc<El>, a: Axis, to: f64) {
     let mut both = [None; 2];
     both[a as usize] = Some(to);
-    by_hand(el, false);
     move_both(el, both)
 }
 fn move_both(el: &Rc<El>, to: [Option<f64>; 2]) {
@@ -1330,7 +1317,6 @@ impl Fling {
             // The end is wherever the list turns out to end.
             let mut to = [None; 2];
             to[axis as usize] = Some(if at == room { f64::INFINITY } else { at * ratio });
-            by_hand(&self.el, true);
             move_both(&self.el, to);
             let edge = raw(&self.el, axis);
             let give = (pulled - at).signum() * band((pulled - at).abs(), self.el.size(axis) as f64) * BAR_GIVE;
@@ -1519,7 +1505,6 @@ impl Fling {
                 }
             }
             if to != [None; 2] {
-                by_hand(&el, true);
                 go_both(&el, to, true);
                 moved = true
             }
@@ -1581,7 +1566,6 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
         let on = pair(&e, el, by);
         let to =
             BOTH.map(|a| can(&on[a as usize], a, by[a as usize]).then(|| offset(&on[a as usize], a) + by[a as usize]));
-        on.iter().for_each(|e| by_hand(e, true));
         if Rc::ptr_eq(&on[0], &on[1]) {
             move_both(&e, to)
         } else {

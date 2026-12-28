@@ -256,7 +256,6 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
             known: set.map(|s| s.known),
             also: Signal::new(0..0),
             tried: Cell::new(0),
-            late: Cell::new(false),
             now: RefCell::default(),
             into: Cell::new(None),
             fresh: Cell::new(0),
@@ -337,36 +336,42 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
     }
 }
 
-/// How far past the view rows are built, and how much further than the view they're kept. A screen more on every side when it
-/// scrolls both ways would be nine of them. So then only what shows, and a shadow's reach: rows are always there before they're
-/// drawn, and the rest is for screen readers.
+/// How many screens of rows may be made ready past the view, and how far from it those that were there are kept. A screen more on every
+/// side when it scrolls both ways would be nine of them, so then it's half of one.
 fn spare(view: f64, both: bool) -> (f64, f64) {
-    let (build, keep) = if both {
-        (0.0, 0.5)
+    let ahead = Live::ahead() as f64;
+    let (ready, keep) = if both {
+        (ahead.min(0.5), 0.5)
     } else {
-        let ahead = Live::ahead() as f64;
         (ahead, ahead * 2.0)
     };
-    ((view * build).max(REACH), (view * keep).max(REACH))
+    (view * ready, (view * keep).max(REACH))
 }
 /// How far a shadow reaches.
 const REACH: f64 = 4.0;
 /// The same for a scroller where it took hold: how much to build back and on from there. That goes by the stretch it's in and not by where in
 /// that it is, so which rows are built, and how large others are thought to be, doesn't depend on when anyone looked.
 fn around(scroller: &Rc<El>, a: Axis, view: f64) -> ([f64; 2], [f64; 2]) {
-    let ((build, keep), (back, on)) = (spare(view, scroller.scrolls(a.other())), scroll::slack(scroller, a));
-    let past = (build - back - on).max(REACH);
+    let both = scroller.scrolls(a.other());
+    let ((ready, keep), (back, on)) = (spare(view, both), scroll::slack(scroller, a));
+    // A little is always there, as what's in a row can hang out of it.
+    let past = if both {
+        REACH
+    } else {
+        (ready / 4.0).clamp(REACH, crate::paint::SLACK)
+    };
     let more = [back + past, on + past];
     // What's built from the next stretch is kept in this one, or going back and forth between them would make it again each time.
     (more, more.map(|m| (m + back + on).max(keep)))
 }
 
 /// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
-/// ways that's hardly at all going back, where it's half a screen instead.
+/// ways that's half a screen going back instead, as every row on the way would be a lot of them.
 pub(crate) fn built(scroller: &Rc<El>, a: Axis) -> (f64, f64) {
     let view = scroller.view(a) as f64;
     let ([back, on], _) = around(scroller, a, view);
-    (back.max(view / 2.0), view + on)
+    let least = if scroller.scrolls(a.other()) { view / 2.0 } else { 0.0 };
+    (back.max(least), view + on)
 }
 
 /// How big each row was when last built. Sums go by blocks, so finding a place in a long list is quick.
@@ -531,8 +536,6 @@ pub struct Rows {
     pub(crate) fresh: Cell<u64>,
     /// How many of those Tab has gone through without finding anything.
     pub(crate) tried: Cell<usize>,
-    /// Whether some that should be there aren't yet.
-    pub(crate) late: Cell<bool>,
     /// The row it's building, and where the view is from there. That's for lists in it, which nothing holds on to yet.
     now: RefCell<Option<(Edge, Vec<Child>)>>,
     /// How far into it the view starts by that, once they're built.
@@ -889,10 +892,6 @@ struct Kept {
     /** The signal that says what the item is. */
     item: Id,
     owned: bool,
-    /** Whether it's still being made ready, and not in the list yet. */
-    coming: bool,
-    /** Whether that has begun. */
-    begun: bool,
 }
 impl Kept {
     /// Takes it apart, and lets go of what's in it. What the loop had before still points at it, until all the new ones are there.
@@ -975,8 +974,6 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             kids,
             item: item.id,
             owned,
-            coming: false,
-            begun: false,
         }
     }
     fn keep(&self, i: usize, row: &Kept) -> bool {
@@ -1148,36 +1145,14 @@ struct Own {
 }
 
 impl Own {
-    /// Has a row in the list, whatever it takes.
+    /// Has a row in the list.
     fn build(&mut self, i: usize) {
-        self.begin(i);
-        self.moved |= core::mem::take(&mut self.kept.get_mut(&i).unwrap().coming)
-    }
-    fn has(&self, i: usize) -> bool {
-        self.kept.get(&i).is_some_and(|k| !k.coming)
-    }
-    /// The same for one that has begun, but if it isn't wanted `whole` only a piece of it. Whether it's there.
-    fn build_slowly(&mut self, i: usize, whole: bool) -> bool {
-        if !whole && !self.has(i) {
-            let row = &mut self.kept.get_mut(&i).unwrap();
-            let is_new = !core::mem::replace(&mut row.begun, true);
-            let mut els = Vec::new();
-            row.kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-            if !crate::slow::ready(&els, self.list.axis, is_new) {
-                return false;
-            }
-        }
-        self.build(i);
-        true
-    }
-    fn begin(&mut self, i: usize) {
         if !self.kept.contains_key(&i) {
             // Only looked for among a screenful or so, or it would be most of the work.
             if self.kept.len() < 200 && self.kept.keys().any(|j| self.items.share_a_key(i, *j)) {
                 warn("two rows of a `for` share a key, so either may end up with the other's state".into())
             }
-            let mut row = self.items.make(i, &self.home, self.place.clone());
-            row.coming = true;
+            let row = self.items.make(i, &self.home, self.place.clone());
             row.scope.stays(self.stays.clone());
             // One that only scrolls into view isn't something that arrives.
             if self.solved && (!self.middle.contains(&i) || self.stayed.contains(&i)) {
@@ -1201,6 +1176,7 @@ impl Own {
                 }
             }
             self.kept.insert(i, row);
+            self.moved = true
         }
     }
     fn drop(&mut self, i: usize) {
@@ -1212,7 +1188,7 @@ impl Own {
                 }
             }
         }
-        self.moved |= !row.coming;
+        self.moved = true;
         row.end()
     }
     /// Takes up new items, if there are any.
@@ -1290,7 +1266,7 @@ impl Own {
         )
     }
     /// The rows of a grid that are near the view. As each is built it may turn out taller or not, which moves others there or away.
-    fn solve_tiles(&mut self, across: Rc<Across>, home: &Rc<El>, scroller: &Rc<El>, view: f64, all: bool, cut: bool) {
+    fn solve_tiles(&mut self, across: Rc<Across>, home: &Rc<El>, scroller: &Rc<El>, view: f64, cut: bool) {
         let (n, known) = (self.n, self.list.known.map(Signal::it));
         let pin = scroll::pinned(scroller, Axis::Y, &self.list);
         // Where the view starts, with rows where these are.
@@ -1336,35 +1312,18 @@ impl Own {
             let end = if cut { (d.end as f64 - view).max(0.0) } else { top };
             (c.at as f64) <= top + view + by && (c.at + c.size) as f64 >= top.min(end) - by
         };
-        let slow = !all && scroll::can_be_late(scroller) && !home.is_deferred();
-        // What can come into view before anyone looks at its rows again is there, however long that takes.
-        let (back, on) = scroll::slack(scroller, Axis::Y);
-        let seen = back.max(on);
-        // Once there's no more time, only what others make way for still has to be there.
-        let mut enough = false;
         loop {
-            let by = if enough { seen } else { more };
-            let mut new: Vec<usize> = (0..n)
-                .filter(|i| !self.kept.contains_key(i) && near(&down, *i, by))
+            let new: Vec<usize> = (0..n)
+                .filter(|i| !self.kept.contains_key(i) && near(&down, *i, more))
                 .collect();
-            // Those in view before the ones around it.
-            new.sort_by_key(|i| !near(&down, *i, seen));
-            let (mut stale, was) = (false, enough);
+            let mut stale = false;
             for i in new {
-                enough = slow && !near(&down, i, seen) && !crate::slow::has_room();
-                if enough {
-                    clocks().slices.it();
-                    self.list.late.set(true);
-                    break;
-                }
                 stale |= self.tile(i, &across)
             }
-            enough |= was;
-            if stale {
-                down = self.place_down(&across)
-            } else if enough == was {
+            if !stale {
                 break;
             }
+            down = self.place_down(&across)
         }
         let mut held = None;
         for i in self.kept.keys().copied().collect::<Vec<_>>() {
@@ -1397,12 +1356,12 @@ impl Own {
         self.list.sizes.borrow_mut().set(i, size as f32);
         size
     }
-    /// Has a row in the list and says what it takes up. If it's only wanted for later it's `None` once this frame has no more time for that.
-    fn place(&mut self, i: usize, edge: Edge, gap: f64, whole: bool) -> Option<f64> {
-        self.begin(i);
+    /// Has a row in the list and says what it takes up.
+    fn place(&mut self, i: usize, edge: Edge, gap: f64) -> f64 {
+        self.build(i);
         let row = self.kept[&i].kids.clone();
         let was = self.list.now.replace(Some((edge, row)));
-        let size = self.build_slowly(i, whole).then(|| self.size(i, gap));
+        let size = self.size(i, gap);
         *self.list.now.borrow_mut() = was;
         size
     }
@@ -1410,9 +1369,7 @@ impl Own {
     /// Builds the rows around the view, outwards from the one it starts `past` the start of. That's the one thing that's certain: where
     /// the others are follows from that and from those in between, and not from how large any was thought to be.
     ///
-    /// What can be seen before anyone looks at the rows again is there, however long that takes: first the way it's scrolling, then the
-    /// other. Then come those further on, for as long as this frame has time if it's `slowly`. With `cut`, there may be less from there
-    /// on than fits, and it shows the end of what there is, which is further up.
+    /// With `cut`, there may be less from there on than fits, and it shows the end of what there is, which is further up.
     fn outwards(
         &mut self,
         spot: (usize, f64),
@@ -1420,14 +1377,10 @@ impl Own {
         [back, on]: [f64; 2],
         gap: f64,
         cut: bool,
-        slowly: bool,
     ) -> (Range<usize>, (usize, f64)) {
         let at = spot.0;
         let scroller = scroll::around(&self.list.home, self.list.axis);
-        let seen = scroller
-            .as_ref()
-            .map_or((0.0, 0.0), |s| scroll::slack(s, self.list.axis));
-        let size = self.place(at, Edge::Start(spot.1), gap, true).unwrap();
+        let size = self.place(at, Edge::Start(spot.1), gap);
         let past = scroller.and_then(|s| {
             scroll::settle(&s, &self.list, if at + 1 < self.n { size } else { f64::MAX }, |l| {
                 l.is_among(&self.kept[&at].kids)
@@ -1436,37 +1389,23 @@ impl Own {
         let past = past.unwrap_or(spot.1);
         let (mut from, mut to, mut up, mut down) = (at, at + 1, -past, size - past);
         let first = self.ahead || cut;
-        for (nth, forward) in [first, !first, first, !first].into_iter().enumerate() {
-            let by = match (nth < 2, forward) {
-                (true, true) => seen.1,
-                (true, false) => seen.0,
-                (false, true) => on,
-                (false, false) => back,
-            };
+        for forward in [first, !first] {
             let short = if cut && to == self.n {
                 (view - down).max(0.0)
             } else {
                 0.0
             };
             while if forward {
-                to < self.n && down < view + by
+                to < self.n && down < view + on
             } else {
-                from > 0 && up + short > -by
+                from > 0 && up + short > -back
             } {
                 let (i, edge) = if forward {
                     (to, Edge::Start(-down))
                 } else {
                     (from - 1, Edge::End(gap - up))
                 };
-                let whole = nth < 2 || !slowly;
-                let Some(size) = (whole || self.has(i) || crate::slow::has_room())
-                    .then(|| self.place(i, edge, gap, whole))
-                    .flatten()
-                else {
-                    clocks().slices.it();
-                    self.list.late.set(true);
-                    return (from..to, (at, past));
-                };
+                let size = self.place(i, edge, gap);
                 if forward {
                     down += size;
                     to += 1
@@ -1481,17 +1420,17 @@ impl Own {
     /// The same for a list that's new, which nothing holds on to yet. What's certain is where its start or its end is.
     fn first_rows(&mut self, edge: Edge, view: f64, more: [f64; 2], gap: f64) -> (Range<usize>, (usize, f64)) {
         let last = self.n - 1;
-        let from = |s: &mut Self, spot| s.outwards(spot, view, more, gap, false, false);
+        let from = |s: &mut Self, spot| s.outwards(spot, view, more, gap, false);
         let y = match edge {
             Edge::End(y) => {
-                let size = self.place(last, Edge::End(y), gap, true).unwrap();
+                let size = self.place(last, Edge::End(y), gap);
                 return from(self, (last, y + size - gap));
             }
             Edge::Start(y) if y <= 0.0 => return from(self, (0, y)),
             Edge::Start(y) => y,
         };
         if self.list.known.is_none() && self.list.sizes.borrow().count == 0 {
-            self.place(0, Edge::Start(y), gap, true);
+            self.place(0, Edge::Start(y), gap);
         }
         // Which rows are in view hangs on how large those before them are thought to be, and that's known better with each that's built.
         loop {
@@ -1584,7 +1523,6 @@ impl Own {
 
     fn solve(&mut self, was: Option<&Built>, across: Option<Rc<Across>>) -> Option<Built> {
         self.solved = was.is_some();
-        let late = self.list.late.replace(false);
         self.list.into.set(None);
         let had = was.map_or(0, |w| w.n);
         self.turn();
@@ -1604,11 +1542,10 @@ impl Own {
             && let Some(s) = self.list.window()
         {
             let spot = scroll::pinned(&s, a, &self.list).unwrap_or((0, 0.0));
-            // Only scrolling may leave some for later, not what changes in the list.
-            let moved = core::mem::replace(&mut self.spot, spot) != spot;
+            self.spot = spot;
             let view = s.view(a) as f64;
             let cut = n < had || core::mem::replace(&mut self.view, view) < view;
-            self.solve_tiles(across, &home, &s, view, was.is_none() || !moved && !late, cut)
+            self.solve_tiles(across, &home, &s, view, cut)
         } else if self.list.tiles.is_some() {
             self.down = None;
             for i in 0..n {
@@ -1649,12 +1586,10 @@ impl Own {
                 if top != self.top {
                     self.ahead = top > self.top
                 }
-                let moved = self.spot != (at, past);
                 // Otherwise it's where it was scrolled to, and whatever else is in the view is something below the list.
                 let cut = n < had || view > self.view;
-                let slowly = was.is_some() && (moved || late) && scroll::can_be_late(&scroller) && !home.is_deferred();
                 self.spot = (at, past);
-                self.outwards((at, past), view, more, gap, cut, slowly)
+                self.outwards((at, past), view, more, gap, cut)
             } else {
                 let first = self.first_rows(edge.unwrap(), view, more, gap);
                 self.spot = first.1;
@@ -1664,7 +1599,7 @@ impl Own {
             (self.view, self.top) = (view, start);
             let also = (*self.list.also.it()).clone();
             for i in also.start..also.end.min(n) {
-                self.place(i, Edge::Start(start - self.list.before(i)), gap, true);
+                self.place(i, Edge::Start(start - self.list.before(i)), gap);
             }
             let others: Vec<usize> = self
                 .kept
@@ -1675,8 +1610,8 @@ impl Own {
             for i in others {
                 if far(&self.list, i, start) && self.can_go(i, &home, &mut held) {
                     self.drop(i)
-                } else if self.has(i) {
-                    self.place(i, Edge::Start(start - self.list.before(i)), gap, true);
+                } else {
+                    self.place(i, Edge::Start(start - self.list.before(i)), gap);
                 }
             }
             self.list.into.set(Some(self.list.before(at) + past))
@@ -1697,8 +1632,7 @@ impl Own {
                 self.list.before(to) - self.list.before(from)
             }
         };
-        let there = || self.kept.iter().filter(|k| !k.1.coming);
-        for (i, _) in there() {
+        for i in self.kept.keys() {
             gaps.push(between(next, *i));
             next = i + 1
         }
@@ -1716,7 +1650,7 @@ impl Own {
         }
         Some(Built {
             n,
-            rows: there().map(|(i, k)| (*i, k.kids.clone())).collect(),
+            rows: self.kept.iter().map(|(i, k)| (*i, k.kids.clone())).collect(),
             gaps,
             down,
         })
