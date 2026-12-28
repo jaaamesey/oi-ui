@@ -12,7 +12,7 @@ use core::{
     fmt::Write,
     ptr,
 };
-use oi_ui::{Str, bare::Host};
+use oi_ui::{Str, bare::Host, stage::Next};
 
 // The cartridge's header first. Where Nintendo's logo goes there's nothing: emulators start without it.
 global_asm!(r#"
@@ -95,6 +95,10 @@ static mut ROOM: [linked_list_allocator::Heap; 2] = [const { linked_list_allocat
 static mut FREE: [*mut u8; 33] = [ptr::null_mut(); 33];
 /// How much is in use, and the most there has been.
 static mut USED: (usize, usize) = (0, 0);
+/// How much there is in all.
+static mut SIZE: usize = 0;
+/// What frames are left with at least. They need some while they're made, and what's free is in pieces.
+const RESERVE: usize = 32 << 10;
 fn class(l: Layout) -> Option<usize> {
     (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1))
 }
@@ -111,7 +115,9 @@ impl Heap {
                 (&raw mut __spare, &raw mut __spare_end),
                 (&raw mut __heap, &raw mut __heap_end),
             ]) {
-                r.init(from, end as usize - from as usize)
+                let size = end as usize - from as usize;
+                r.init(from, size);
+                SIZE += size
             }
         }
     }
@@ -584,6 +590,7 @@ extern "C" fn main() -> ! {
         forget: saved::forget,
         warn: log,
         clock: now,
+        has_room: || unsafe { SIZE - USED.0 >= RESERVE },
         deep,
     });
     let mut c = Console::new(Soft::with(
@@ -610,7 +617,8 @@ extern "C" fn main() -> ! {
         for (_, b) in BUTTONS.iter().filter(|b| repeats >> b.0 & 1 == 1) {
             c.press(*b, at)
         }
-        if new != 0 || c.busy(now()) {
+        let next = if new != 0 { Next::Draw } else { c.idle(at) };
+        if next == Next::Draw {
             let from = now();
             // Whatever is below that stack would have been written over.
             assert!(
@@ -619,7 +627,7 @@ extern "C" fn main() -> ! {
             );
             let drew = c.frame(from, &mut Lcd);
             if cfg!(feature = "times") {
-                // A press, something else to draw, or only work.
+                // A press, something else to draw, or only work. What's done for later frames is a `+`.
                 log(&format!(
                     "T{} {:.1} {} {}",
                     if repeats != 0 {
@@ -633,6 +641,10 @@ extern "C" fn main() -> ! {
                     unsafe { USED }.0,
                     deepest()
                 ))
+            }
+        } else if next == Next::Idle {
+            if cfg!(feature = "times") {
+                log(&format!("T+ {:.1} {} {}", now() - at, unsafe { USED }.0, deepest()))
             }
         } else {
             while Reg(VCOUNT).get() != 160 {}

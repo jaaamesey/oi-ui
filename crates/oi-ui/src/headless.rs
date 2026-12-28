@@ -16,6 +16,30 @@ use alloc::{
 };
 use std::path::Path;
 
+/// What a host spends its time on: a frame, or what later ones may need once that has been handed over.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Frame,
+    Ahead,
+}
+type Watch = std::rc::Rc<dyn Fn(Part, &mut dyn FnMut())>;
+std::thread_local!(static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) });
+/// Has `f` run each part of what harnesses on this thread do from now on, or not run it, so that benchmarks can tell what each takes.
+pub fn watch(f: impl Fn(Part, &mut dyn FnMut()) + 'static) {
+    WATCH.with(|w| *w.borrow_mut() = Some(std::rc::Rc::new(f)))
+}
+fn part(part: Part, go: &mut dyn FnMut()) {
+    match WATCH.with(|w| w.borrow().clone()) {
+        Some(f) => f(part, go),
+        None => go(),
+    }
+}
+
+/// Goes by the clock from now on, as hosts do, for benchmarks. Otherwise there's always enough time for everything.
+pub fn on_the_clock() {
+    crate::slow::on_the_clock()
+}
+
 pub struct Harness {
     pub stage: Stage,
     pub now: f64,
@@ -92,7 +116,7 @@ impl Harness {
     pub fn describe_pictures(&self) -> String {
         crate::image::describe()
     }
-    /// As if there were only time for so many more rows of a list in a frame while it's scrolled. Otherwise there's always enough.
+    /// As if there were only time to make so many rows ready after each frame. Otherwise there's always enough.
     pub fn rows_per_frame(&mut self, n: usize) {
         crate::slow::only(n)
     }
@@ -128,6 +152,10 @@ impl Harness {
             }
         }
     }
+    /// Whether nothing's left to do, for this frame or later ones.
+    pub fn is_idle(&self) -> bool {
+        !self.stage.is_dirty() && !self.stage.has_more_ahead()
+    }
     /// One frame, as a screen has it: `event` comes between that and the one before, and whatever is left to do is for the next. What's on
     /// screen from then on.
     pub fn next(&mut self, event: Option<Event>) -> &Drawn {
@@ -138,10 +166,17 @@ impl Harness {
         self.draw();
         self.last.as_ref().unwrap()
     }
-    /// Hosts draw nothing while nothing changes.
+    /// Hosts draw nothing while nothing changes, and only go on with what's for later.
     fn turn(&mut self) {
         if self.last.is_none() || self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= self.now) {
             self.frame()
+        } else {
+            self.make_ready()
+        }
+    }
+    fn make_ready(&mut self) {
+        if self.stage.has_more_ahead() {
+            part(Part::Ahead, &mut || self.stage.make_ready())
         }
     }
     fn frame(&mut self) {
@@ -162,7 +197,8 @@ impl Harness {
         }
     }
     fn draw(&mut self) {
-        let drawn = self.stage.draw(self.now);
+        let mut drawn = None;
+        part(Part::Frame, &mut || drawn = self.stage.draw(self.now));
         #[cfg(debug_assertions)]
         {
             let n = crate::paint::walks();
@@ -176,11 +212,13 @@ impl Harness {
         if let Err(what) = self.stage.is_up_to_date() {
             panic!("{what}")
         }
-        let Some(d) = drawn else { return };
-        if let Some(g) = &mut self.gpu {
-            g.draw(&d)
+        if let Some(d) = drawn {
+            if let Some(g) = &mut self.gpu {
+                g.draw(&d)
+            }
+            self.last = Some(d)
         }
-        self.last = Some(d);
+        self.make_ready()
     }
     pub fn send(&mut self, e: Event) {
         self.stage.event(e, self.now);

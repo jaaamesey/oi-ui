@@ -1,9 +1,9 @@
 //! Motion as derived state: an eased signal follows its target, and only asks for frames while moving.
 use crate::{
     Color,
-    element::{El, Num},
+    element::{Child, El, Num},
     layout::Axis,
-    reactive::{Scope, Signal, writes},
+    reactive::{Scope, Signal, untrack, writes},
     theme::Paint,
     window::Live,
 };
@@ -12,23 +12,32 @@ use core::cell::{Cell, RefCell};
 
 /// Something for later, if what asked for it is still there.
 pub(crate) struct Alarm {
-    pub at: f64,
+    pub ms: f64,
+    /** When that is, once it has begun. */
+    pub at: Option<f64>,
     pub scope: Scope,
     pub run: alloc::boxed::Box<dyn FnOnce()>,
-    /** Whether the time it was asked for at is known. Nobody tells what's outside of the interface how late it is. */
-    pub timed: bool,
+}
+/// Something that goes on by itself once `kids` are in view, all that came with it.
+pub(crate) struct Start {
+    kids: Option<Vec<Child>>,
+    scope: Scope,
+    /** Since when. */
+    at: Signal<Option<f64>>,
 }
 /// Signals a stage shares with everything on it.
 pub(crate) struct Clocks {
     /** What happens later. */
     pub alarms: RefCell<Vec<Alarm>>,
+    /** What waits until it's in view. */
+    pub starts: RefCell<Vec<Start>>,
     pub now: Signal<f64>,
     /** Goes up when transitions begin, as what's going on with elements isn't a signal. */
     pub turns: Signal<u32>,
     /** Whether it's only time that goes on, a millisecond at a time. */
     pub ticking: Cell<bool>,
-    /// Goes up with every frame while a list still has rows to build. Reading it is asking to go on in the next.
-    pub slices: Signal<u32>,
+    /** Lists that have rows to make ready, for once a frame has been handed over. */
+    pub ahead: RefCell<alloc::collections::VecDeque<alloc::rc::Weak<RefCell<crate::rows::Own>>>>,
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,
@@ -72,15 +81,73 @@ pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
         clocks(),
         Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
     );
-    let at = *clocks.now.peek() + (ms.into().0 as f64).max(1.0);
     clocks.alarms.borrow_mut().push(Alarm {
-        at,
+        ms: (ms.into().0 as f64).max(1.0),
+        at: None,
         scope,
         run: alloc::boxed::Box::new(f),
-        timed: false,
     });
 }
-
+/// What was asked for since the last time begins now, but for what's in rows that aren't there yet.
+pub(crate) fn begin(now: f64) {
+    for a in clocks().alarms.borrow_mut().iter_mut() {
+        if a.at.is_none() && !a.scope.is_ahead() {
+            a.at = Some(now + a.ms)
+        }
+    }
+}
+/// Since when something goes on by itself: when it was first in view. What it's part of is whatever's built around it by now.
+pub(crate) fn start(kids: Option<Vec<Child>>) -> Signal<Option<f64>> {
+    let (scope, at) = (
+        Scope::current().expect("oi-ui: `ease_from` is called while something is built"),
+        Signal::new(None),
+    );
+    clocks().starts.borrow_mut().push(Start { kids, scope, at });
+    at
+}
+/// How many of those there are, before something is built.
+pub(crate) fn unclaimed() -> usize {
+    CLOCKS.with(|k| k.borrow().as_ref().map_or(0, |c| c.starts.borrow().len()))
+}
+/// What was built, for those that have come since.
+pub(crate) fn claim(from: usize, kids: &[Child]) {
+    if unclaimed() > from {
+        for s in clocks().starts.borrow_mut()[from..]
+            .iter_mut()
+            .filter(|s| s.kids.is_none())
+        {
+            s.kids = Some(kids.to_vec())
+        }
+    }
+}
+/// Everything has its place, so what's in view now begins.
+pub(crate) fn set_off(now: f64) {
+    let is_due = |s: &mut Start| {
+        if !s.scope.is_live() {
+            return true;
+        }
+        if s.scope.is_ahead() {
+            return false;
+        }
+        // Without anything to see it's for something else, which has no reason to wait.
+        let Some(kids) = s.kids.as_ref().filter(|k| !k.is_empty()) else {
+            return true;
+        };
+        let mut els = Vec::new();
+        kids.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
+        els.iter().any(crate::scroll::is_seen)
+    };
+    // Asking where something is can build more, which may have some of its own.
+    let clocks = clocks();
+    let mut all = clocks.starts.take();
+    let due: Vec<_> = untrack(|| all.extract_if(.., is_due).collect());
+    clocks.starts.borrow_mut().splice(..0, all);
+    for s in due {
+        if s.scope.is_live() {
+            s.at.set(Some(now))
+        }
+    }
+}
 pub trait Lerp: Clone + PartialEq + 'static {
     fn lerp(&self, to: &Self, t: f32) -> Self;
 }
@@ -325,9 +392,10 @@ pub fn ease<T: Ease>(target: Signal<T>, motion: impl Into<How>) -> Signal<T::To>
     follow(None, move || target.it().aim(), motion.into())
 }
 
-/// Like `ease`, but starts at `from`, for things that animate in as they appear.
+/// Like `ease`, but starts at `from`, for things that animate in as they appear: once what's built along with it is in view.
 pub fn ease_from<T: Lerp>(from: impl Into<Signal<T>>, target: Signal<T>, motion: impl Into<How>) -> Signal<T> {
-    follow(Some((*from.into().peek()).clone()), move || target.get(), motion.into())
+    let from = (*from.into().peek()).clone();
+    follow(Some((from, start(None))), move || target.get(), motion.into())
 }
 
 /// How long an ease that follows something moving keeps to one way before it takes another, in ms. Each is adjusted until then.
@@ -339,19 +407,34 @@ struct Leg<T> {
     motion: Motion,
 }
 
-fn follow<T: Lerp>(from: Option<T>, target: impl Fn() -> T + 'static, motion: How) -> Signal<T> {
+fn follow<T: Lerp>(from: Option<(T, Signal<Option<f64>>)>, target: impl Fn() -> T + 'static, motion: How) -> Signal<T> {
     // Where it set off from, and the ways it's going. After a change midway the old one goes on underneath as the new
     // one takes over, so there's no jolt.
     let state: RefCell<Option<(T, Vec<Leg<T>>)>> = RefCell::new(None);
     Signal::named("ease", move || {
         let (to, clock) = (target(), clocks());
-        let now = *clock.now.peek();
         let mut state = state.borrow_mut();
-        let (from, legs) = state.get_or_insert_with(|| (from.clone().unwrap_or_else(|| to.clone()), Vec::new()));
         if Live::reduced_motion() {
-            (*from, *legs) = (to.clone(), Vec::new());
+            *state = Some((to.clone(), Vec::new()));
             return to;
         }
+        let (from, legs) = match (&mut *state, &from) {
+            (Some(s), _) => s,
+            // In a row that's only made ready it has yet to come from anywhere. What time it is may not be asked before this, or the row
+            // would be out of date as soon as that goes on.
+            (None, None) if crate::reactive::is_early() => return to,
+            (s, None) => s.insert((to.clone(), Vec::new())),
+            (s, Some((from, start))) => {
+                let Some(since) = start.get() else { return from.clone() };
+                let first = Leg {
+                    to: to.clone(),
+                    since,
+                    motion: motion.now(),
+                };
+                s.insert((from.clone(), alloc::vec![first]))
+            }
+        };
+        let now = *clock.now.peek();
         let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
         let forget = |from: &mut T, legs: &mut Vec<Leg<T>>| {

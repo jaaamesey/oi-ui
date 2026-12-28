@@ -58,7 +58,7 @@ fn both_shapers_agree() {
         alphabet("ÀÅÆÇÉÖØßåäöéñüÿŒœ€AVTWYLavtwy.,-"),
         "Office fluff, affine waffle: “fi” ‘fl’ ffi ffl — $5.00 (50%) & more…".into(),
     ];
-    let latin = include_bytes!("../fonts/noto-sans-latin.ttf");
+    let latin = include_bytes!("../../fonts/noto-sans-latin.ttf");
     let mut full = Shaper::default();
     full.add(0, latin.to_vec());
     for weight in [400.0, 500.0, 640.0, 700.0] {

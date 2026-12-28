@@ -404,21 +404,25 @@ impl Is {
 #[derive(Clone)]
 enum Run {
     Since(f64, Motion),
+    /** Since it was first in view. */
+    Seen(Signal<Option<f64>>, Motion),
     By(Val<Num>, /** Until it's called off. */ Rc<Cell<bool>>),
+}
+/// Only asks for more frames while there's more to come.
+fn since(at: f64, m: &Motion) -> Option<f32> {
+    let t = m.at((*clocks().now.peek() - at) as f32);
+    if t.is_some() {
+        clocks().now.it();
+    }
+    t
 }
 impl Run {
     /// How far it is, or `None` once it's there.
     fn t(&self) -> Option<f32> {
         match self {
-            Run::Since(..) if Live::reduced_motion() => None,
-            // Only asks for more frames while there's more to come.
-            Run::Since(at, m) => {
-                let t = m.at((*clocks().now.peek() - at) as f32);
-                if t.is_some() {
-                    clocks().now.it();
-                }
-                t
-            }
+            Run::Since(..) | Run::Seen(..) if Live::reduced_motion() => None,
+            Run::Since(at, m) => since(*at, m),
+            Run::Seen(at, m) => at.get().map_or(Some(0.0), |at| since(at, m)),
             Run::By(t, on) => {
                 let t = t.get().0;
                 if t >= 1.0 {
@@ -766,7 +770,13 @@ pub(crate) fn compare(last: &Frame, next: &Laid, since: Option<f64>) -> bool {
             flights.push((m, *was, whence, run.cloned().unwrap_or_else(|| time(m)), !same));
             moves = true;
         } else if new && m.is.is_none() && m.el.style.enter().is_some() {
-            let run = run.cloned().unwrap_or_else(|| time(m));
+            let run = run.cloned().unwrap_or_else(|| match time(m) {
+                Run::Since(_, how) => {
+                    let kids = alloc::vec![Child::El(m.el.clone())];
+                    Run::Seen(m.el.scope.run(|| crate::animate::start(Some(kids))), how)
+                }
+                r => r,
+            });
             m.el.act(|a| a.enter = Some(run));
             moves = true;
         }

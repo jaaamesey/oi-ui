@@ -127,17 +127,21 @@ fn near(stage: &Stage, fields: bool) -> Vec<Node> {
 
 fn collect(stage: &Stage, view: View) -> Vec<Node> {
     let mut out = Vec::new();
-    crate::reactive::untrack(|| {
-        // While something has to be dealt with first, there's nothing behind it.
-        let (layers, top) = (stage.layers(), stage.trap());
-        let from = top.and_then(|t| layers.iter().position(|l| Rc::ptr_eq(l, t)));
-        if from.is_none() {
-            visit(stage, stage.root(), (0.0, 0.0), view, &mut out)
-        }
-        for l in &layers[from.unwrap_or(0)..] {
-            let (r, by) = (stage.locate(l), l.moved());
-            visit(stage, l, (r.x as f64 - by.0, r.y as f64 - by.1), view, &mut out)
-        }
+    // It can be the first to need what's in something, and effects in there wait until it's been through.
+    crate::reactive::batch(|| {
+        crate::reactive::untrack(|| {
+            // While something has to be dealt with first, there's nothing behind it.
+            let (layers, top) = (stage.layers(), stage.trap());
+            let from = top.and_then(|t| layers.iter().position(|l| Rc::ptr_eq(l, t)));
+            if from.is_none() {
+                visit(stage, stage.root(), (0.0, 0.0), view, &mut out)
+            }
+            for l in &layers[from.unwrap_or(0)..] {
+                let (r, by) = (stage.locate(l), l.moved());
+                visit(stage, l, (r.x as f64 - by.0, r.y as f64 - by.1), view, &mut out)
+            }
+        });
+        crate::reactive::settle()
     });
     out
 }

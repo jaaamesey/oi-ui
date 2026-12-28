@@ -19,6 +19,8 @@ async function measure(app, n) {
   page.setDefaultTimeout(5000);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  // Ours builds rows ahead once a frame has been handed over, which nobody waits for. So that's counted apart, and so is what its longest frame took.
+  const times = async () => (app === "oi" ? JSON.parse(await page.evaluate(() => window.oi("times"))) : { longest: NaN, ahead: 0 });
   // Main-thread CPU: script, style, layout and paint, but not raster, which happens in the GPU process.
   const cpu = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value * 1000;
 
@@ -34,7 +36,7 @@ async function measure(app, n) {
     document.addEventListener("DOMContentLoaded", poll);
   }, seed);
 
-  const start = [], startCpu = [];
+  const start = [], startCpu = [], startFrame = [], startAhead = [];
   for (let i = 0; i < 4; i++) {
     await page.goto("about:blank");
     const from = await cpu();
@@ -42,22 +44,31 @@ async function measure(app, n) {
     await page.waitForFunction(() => window.ready, null, { polling: 50 });
     await sleep(300);
     start.push(await page.evaluate(() => window.ready));
-    startCpu.push(await cpu() - from);
+    const { longest, ahead: later } = await times();
+    startCpu.push(await cpu() - from - later);
+    startFrame.push(longest);
+    startAhead.push(later);
   }
 
-  const out = { start: median(start), "start cpu": median(startCpu) };
+  const out = { start: median(start), "start longest frame": median(startFrame), "start cpu": median(startCpu), "start ahead cpu": median(startAhead) };
   const op = async (name, times, act) => {
-    const lat = [], work = [];
+    const lat = [], work = [], frame = [], ahead = [];
     for (let i = 0; i < times; i++) {
       await sleep(60);
+      await times();
       const from = await cpu();
       await act(i);
       await sleep(350);
       lat.push(await page.evaluate(() => window.last));
-      work.push(await cpu() - from);
+      const { longest, ahead: later } = await times();
+      work.push(await cpu() - from - later);
+      frame.push(longest);
+      ahead.push(later);
     }
     out[name] = median(lat);
+    out[name + " longest frame"] = median(frame);
     out[name + " cpu"] = median(work);
+    out[name + " ahead cpu"] = median(ahead);
   };
   // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
   const find = async (role, name) => {
@@ -70,8 +81,7 @@ async function measure(app, n) {
   const spot = (b) => () => page.mouse.click(...at(b));
 
   await op("idle", 3, async () => {});
-  delete out.idle;
-  delete out["idle cpu"];
+  for (const k of Object.keys(out)) if (k.startsWith("idle")) delete out[k];
   await page.keyboard.type("x");
   await op("type a letter", 7, () => page.keyboard.press("a"));
   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
@@ -116,6 +126,6 @@ for (const n of rows) {
   // One at a time, so they never compete for the processor.
   for (const a of apps) got.push(await measure(a, n));
   console.log(`\n| ${n} todos | ${apps.join(" | ")} |\n|---|${apps.map(() => "---:|").join("")}`);
-  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => g[k].toFixed(1)).join(" | ")} |`);
+  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => (Number.isNaN(g[k]) ? "–" : g[k].toFixed(1))).join(" | ")} |`);
 }
 process.exit(0);

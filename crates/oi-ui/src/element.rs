@@ -706,12 +706,15 @@ pub(crate) fn collect(at: Place, f: impl FnOnce()) -> Vec<Child> {
         let mut k = k.borrow_mut();
         (core::mem::replace(&mut k.at, at), k.out.len())
     });
+    let own = crate::animate::unclaimed();
     untrack(f);
-    CURSOR.with(|k| {
+    let kids = CURSOR.with(|k| {
         let mut k = k.borrow_mut();
         k.at = saved;
         k.out.split_off(from)
-    })
+    });
+    crate::animate::claim(own, &kids);
+    kids
 }
 
 pub(crate) fn make(kind: Kind, covers: bool, props: Props, parent: Weak<El>, kids: Box<dyn FnOnce()>) -> Rc<El> {
@@ -799,13 +802,11 @@ impl El {
         let Inside::Later(build) = self.inside.replace(Inside::Building) else {
             panic!("oi-ui: content read its own container while being built")
         };
-        let kids = collect(
-            Place {
-                parent: Rc::downgrade(self),
-                set: None,
-            },
-            || self.scope.run(build),
-        );
+        let place = Place {
+            parent: Rc::downgrade(self),
+            set: None,
+        };
+        let kids = self.scope.run(|| collect(place, build));
         let fixed = kids
             .iter()
             .map(|c| match c {
@@ -952,7 +953,9 @@ impl IntoMut<crate::prelude::Window> for Root {
 }
 impl<T: Component> NoWindow for T {}
 pub fn component(c: impl Component) {
-    Scope::new().run(|| c.build())
+    let (own, from) = (crate::animate::unclaimed(), CURSOR.with(|k| k.borrow().out.len()));
+    Scope::new().run(|| c.build());
+    CURSOR.with(|k| crate::animate::claim(own, &k.borrow().out[from..]))
 }
 
 /// Part of a text, and how it differs from the rest.

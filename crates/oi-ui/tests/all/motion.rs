@@ -243,3 +243,52 @@ fn things_go_between_two_values() {
     assert_eq!(0.5.between(6, 2), Num(4.0));
     assert_eq!(Num(1.5).between(0, 10), Num(15.0));
 }
+
+/// What sets off by itself does so once it's in view, however long it has been there by then.
+#[test]
+fn it_sets_off_once_in_view() {
+    ui! {
+        Far() =
+            <v scroll h=fill w=fill>
+                <v h=110 />
+                <Comes name="grows" />
+                <Slides />
+                <v enter={|t| Pose::new().fade(t).slide(t - 1.0, 0)} h=10 w=20 bg={Color::rgb(0xff0000)} />
+                <v h=200 />
+            </>
+        Comes(name: Str) =
+            t := ease_from(0.0, 1.0, over(1000, |t| t))
+            <v h={t * 10.0}><text label={name}>"{name} {t * 100.0:.0}"</></>
+        /// Until it has set off it's nowhere near the view.
+        Slides() =
+            t := ease_from(0.0, 1.0, over(1000, |t| t))
+            <v dx={(t - 1.0) * 500.0} h=10>
+                <text>"slides {t * 100.0:.0}"</>
+            </>
+    }
+    let mut h = Harness::new(
+        Window {
+            w: 100.0,
+            h: 100.0,
+            ..Window::default()
+        },
+        |_| oi_ui::element::component(Far::props()),
+    );
+    let at = |h: &Harness, name: &str| h.get(name).label.rsplit(' ').next().unwrap().parse::<i32>().unwrap();
+    h.wait(3000.0);
+    assert!(!h.stage.is_dirty(), "it draws while nothing that moves is in view");
+    assert_eq!((at(&h, "grows"), at(&h, "slides")), (0, 0));
+    h.send(oi_ui::stage::Event::Wheel {
+        x: 50.0,
+        y: 50.0,
+        dx: 0.0,
+        dy: 15.0,
+    });
+    let from = h.pixels().2;
+    h.wait(500.0);
+    assert!((40..60).contains(&at(&h, "grows")) && (40..60).contains(&at(&h, "slides")));
+    assert!(h.pixels().2 != from);
+    h.wait(1000.0);
+    assert_eq!((at(&h, "grows"), at(&h, "slides")), (100, 100));
+    assert!(!h.stage.is_dirty())
+}

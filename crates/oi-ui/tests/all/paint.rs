@@ -425,10 +425,10 @@ fn what_reaches_into_view_from_outside_is_there() {
 
 ui! {
     /// Enough rows that a frame doesn't look at each, with something far above the last one, and something in a list in that.
-    Rows(by: f32, eager: bool) =
+    Rows(by: f32, eager: bool, overhang: f32) =
         mut hits := 0
         <v scroll w=fill h=fill bg="#ffffff">
-            for i in 0..12 eager={eager} {
+            for i in 0..12 eager={eager} overhang={overhang} {
                 <v h=20>
                     if i == 11 {
                         <v h=0>
@@ -443,15 +443,16 @@ ui! {
 }
 #[test]
 fn what_sticks_far_out_of_a_row_is_there() {
-    for eager in [false, true] {
+    // The last row starts at 220. If it's to be there without being asked for, that can't be far below the view.
+    for (eager, overhang, tall) in [(false, 0.0, 205.0), (false, 100.0, 150.0), (true, 0.0, 150.0)] {
         let by = oi_ui::reactive::root(|| Signal::new(-100.0f32));
         let mut h = Harness::new(
             Window {
                 w: 50.0,
-                h: 150.0,
+                h: tall,
                 ..Default::default()
             },
-            move |_| oi_ui::__component(Rows::props().by(by).eager(eager)),
+            move |_| oi_ui::__component(Rows::props().by(by).eager(eager).overhang(overhang)),
         );
         let at = |h: &mut Harness, x: usize, y: usize| {
             let (w, _, px) = h.pixels();

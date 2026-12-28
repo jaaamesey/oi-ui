@@ -1,0 +1,506 @@
+//! Making rows ready ahead is only ever about time: with it and without, every frame is the same to the pixel.
+#![cfg(feature = "headless")]
+use oi_ui::{
+    Color,
+    element::component,
+    headless::{Harness, Part, watch},
+    reactive::{computed, root},
+    semantics::semantics,
+    stage::Event::{self, *},
+};
+use oi_ui_kit::prelude::*;
+use std::cell::Cell;
+
+// How often anything was asked of the library.
+thread_local!(static TURNS: Cell<usize> = const { Cell::new(0) });
+thread_local!(static MADE: Cell<usize> = const { Cell::new(0) });
+const RED: Color = Color::rgb(0xff0000);
+const BLUE: Color = Color::rgb(0x0000ff);
+const GREEN: Color = Color::rgb(0x00ff00);
+fn made() -> usize {
+    MADE.set(MADE.get() + 1);
+    MADE.get()
+}
+/// Some are a lot taller than others, so nobody can guess where one is.
+fn tall(i: usize) -> f32 {
+    6.0 + (i * 7919 % 17) as f32 + if i.is_multiple_of(9) { 70.0 } else { 0.0 }
+}
+ui! {
+    Plain(ids: List<usize>) =
+        <v scroll h=fill gap=1>
+            <v h=20 bg={RED} />
+            for i in ids key=i { <One i /> }
+            <v h=20 bg={RED} />
+        </>
+    Same(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i h=9 { <v><text>"Row {i}"</></> }
+        </>
+    Sideways(ids: List<usize>) =
+        <h scroll w=fill h=fill>
+            for i in ids key=i { <v w={tall(i)} h=20 bg={if i % 2 == 0 { RED } else { BLUE }} shadow=6 /> }
+        </>
+    Tiles(ids: List<usize>) =
+        <v scroll h=fill>
+            <grid w=fill cols=3 gap=1>
+                for i in ids key=i { <One i /> }
+            </>
+        </>
+    /// Something in each sticks out of it, further than rows are built for without `overhang`.
+    Hangs(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i overhang=70 {
+                <v h={tall(i)}>
+                    <v h=0><v dy=-70 dx={(i % 5) as f32 * 12.0} w=8 h=8 bg={if i % 2 == 0 { RED } else { BLUE }} /></>
+                </>
+            }
+        </>
+    /// The same, to the side.
+    Leans(ids: List<usize>) =
+        <h scroll w=fill h=fill>
+            for i in ids key=i overhang=70 {
+                <v w={tall(i)} h=20>
+                    <v w=0><v dx=-70 dy={(i % 5) as f32 * 4.0} w=8 h=8 bg={if i % 2 == 0 { RED } else { BLUE }} /></>
+                </>
+            }
+        </>
+    /// It goes any way, so both the rows and what's in each of them come into view.
+    Sheet(ids: List<usize>) =
+        <v scroll=both h=fill>
+            for i in ids key=i { <Cells i /> }
+        </>
+    Cells(i: usize) =
+        <h h={tall(i)}>for j in 0..200 key=j { <Square i j /> }</>
+    Square(i: usize, j: usize) =
+        _ = made()
+        <v w={tall(j)} h=fill bg={if (i + j) % 2 == 0 { RED } else { BLUE }}>
+            <text>"{i} {j}"</>
+        </>
+    Odd(ids: List<usize>) =
+        <v scroll h=fill>
+            <grid w=fill cols=3 gap=1>
+                for i in ids key=i { <v h={tall(i)} bg={BLUE} colSpan={if i == 40 { 3 } else { 1 }} /> }
+            </>
+        </>
+    Snaps(ids: List<usize>) =
+        <v scroll snap=start h=fill>
+            for i in ids key=i { <One i /> }
+        </>
+    Nested(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i {
+                <v pad=2 bg={if i % 2 == 0 { RED } else { BLUE }}>
+                    for j in 0..(i * 5 % 23) { <v h={4.0 + (j % 3) as f32}><text>"{i} {j}"</></> }
+                </>
+            }
+        </>
+    /// Each scrolls to one of its own rows as soon as it's there.
+    Shows(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Shown i /> }
+        </>
+    Shown(i: usize) =
+        mut to := Some(6usize)
+        <v h=20 pad=1>
+            <v scroll h=fill>
+                for j in 0..20 key=j reveal={mut to} {
+                    <v h=5 bg={if j % 2 == 0 { RED } else { BLUE }}>
+                        <text>"{j}"</>
+                    </>
+                }
+            </>
+        </>
+    /// The 12th wants focus as soon as it's there, and all of them change something of their own.
+    Asks() =
+        <v scroll h=fill>
+            for i in 0..40 key=i { <Asked i /> }
+        </>
+    Asked(i: usize) =
+        mut on := i == 11
+        mut text := "x"
+        mut seen := false
+        mut late := false
+        _ = made()
+        effect(|| seen = true)
+        after(200, || late = true)
+        <v h=10 bg={if seen { BLUE } else { RED }}>
+            <input label="{i}" value={mut text} focus={mut on} h=8 w=fill />
+        </>
+    /// Each looks different a while after it's there.
+    Late(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Timed /> }
+        </>
+    Timed() =
+        mut seen := false
+        after(100, || seen = true)
+        <v h=10 bg={if seen { BLUE } else { RED }} />
+    /// Each comes in once it's there.
+    Eases(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Eased i /> }
+        </>
+    Eased(i: usize) =
+        x := ease_from(0.0, 40.0, 200)
+        y := ease(if i % 2 == 0 { x } else { 20.0 }, 100)
+        <h h=10 bg={BLUE}>
+            <v w={x} h=5 bg={RED} />
+            <v w={y} h=5 bg={GREEN} />
+        </>
+    /// All a row only looks at once: what it began with, and in a style, a text, an `if` and a loop.
+    Starts(y: usize) =
+        <v scroll h=fill>
+            for i in 0..40 key=i {
+                <v h=10>
+                    <v h=fill w=fill>
+                        <Start i y />
+                    </>
+                </>
+            }
+        </>
+    Start(i: usize, y: usize) =
+        mut x := *y.peek()
+        <h h=fill w=fill bg={if *y.peek() == 1 { RED } else { BLUE }} onClick={|| x += 1}>
+            <text>"{x} {y.peek()}"</>
+            if *y.peek() == 1 { <v w=5 h=5 bg={GREEN} /> }
+            for j in 0..*y.peek() key=j { <v w=3 h=8 bg={GREEN} /> }
+        </>
+    /// Opens something with a field that wants focus, in a loop.
+    Opens() =
+        mut open := false
+        mut text := ""
+        mut on := true
+        <v>
+            <v role=button label="Open" w=20 h=10 onClick={|| open = true} />
+            if open {
+                <v>for i in 0..1 key=i { <input label="field" value={mut text} focus={mut on} h=8 w=40 /> }</>
+            }
+        </>
+    /// Glows far past its own edge, and makes a show of coming and going.
+    One(i: usize) =
+        _ = made()
+        mut open := false
+        <v
+            h={tall(i) + if open { 10.0 } else { 0.0 }}
+            onClick={|| open = !open}
+            bg={if i % 2 == 0 { RED } else { BLUE }}
+            shadow=8
+            motion=300
+            enter={|t| Pose::new().shift(t.between(60, 0), 0)}
+            leave={|t| Pose::new().shift(0, t.between(60, 0))}
+        >
+            <text wrap>"Row {i} says something that goes on for a while"</>
+        </>
+}
+
+enum Do {
+    Send(Event),
+    /** Takes out the third from the top, puts new ones at the start and the end, or leaves only a few. */
+    Remove,
+    Add,
+    Cut,
+    Size(f32),
+}
+/// What happens in each frame, an order that's as good as any.
+fn wheel(by: f32) -> Option<Do> {
+    let (x, y) = (30.0, 30.0);
+    Some(Do::Send(Wheel { x, y, dx: by, dy: by }))
+}
+fn script(seed: u64) -> Vec<Option<Do>> {
+    let mut x = seed * 7919 + 11;
+    let mut below = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) % n
+    };
+    let (mut all, touch, id) = (Vec::new(), true, 1);
+    for _ in 0..16 {
+        match below(9) {
+            0 | 1 => (0..12).for_each(|i| all.push(wheel(3.0 + i as f32))),
+            2 => (0..8).for_each(|_| all.push(wheel(-11.0))),
+            3 => all.push(wheel(below(3000) as f32 - 1200.0)),
+            4 | 5 => {
+                let by = if below(3) == 0 { 12.0 } else { -12.0 };
+                let shift = false;
+                let at = |i: i32| 30.0 + by * i as f32;
+                let (x, y) = (at(0), at(0));
+                all.push(Some(Do::Send(Down { id, x, y, touch, shift })));
+                for i in 1..4 {
+                    let (x, y) = (at(i), at(i));
+                    all.push(Some(Do::Send(Move { id, x, y, touch })))
+                }
+                let (x, y) = (at(4), at(4));
+                all.push(Some(Do::Send(Up { id, x, y, touch })));
+                all.extend((0..30).map(|_| None))
+            }
+            6 => all.push(Some(if below(4) == 0 { Do::Cut } else { Do::Remove })),
+            7 => all.push(Some(Do::Add)),
+            _ => all.push(Some(Do::Size(50.0 + below(3) as f32 * 15.0))),
+        }
+        all.extend((0..below(6)).map(|_| None))
+    }
+    all
+}
+/// Once all has come to rest and whatever there is to make ready is ready, there's nothing left to do: no frames, no rows and nothing worked
+/// out, however long that is.
+fn rests(h: &mut Harness, ahead: bool) {
+    let is_done = |h: &Harness| if ahead { h.is_idle() } else { !h.stage.is_dirty() };
+    for _ in 0..2000 {
+        if is_done(h) {
+            break;
+        }
+        h.wait(16.0)
+    }
+    assert!(is_done(h), "it never comes to rest");
+    // What only waits for its time, such as a scroll bar that goes away.
+    h.wait(3000.0);
+    let did = || (if ahead { TURNS.get() } else { 0 }, MADE.get(), computed());
+    let was = did();
+    h.wait(1000.0);
+    assert_eq!(did(), was, "something still goes on at rest")
+}
+/// How each frame looks, and how many rows it had to make itself.
+fn play(app: fn(List<usize>), script: Vec<Option<Do>>, ahead: Option<usize>) -> Vec<(Vec<u8>, usize, Vec<String>)> {
+    watch(move |part, go| {
+        TURNS.set(TURNS.get() + 1);
+        let was = MADE.get();
+        if part == Part::Frame || ahead.is_some() {
+            go()
+        }
+        if part == Part::Ahead {
+            MADE.set(was)
+        }
+    });
+    let mut ids = List::from((0..300).collect::<Vec<_>>());
+    let window = Window {
+        w: 60.0,
+        h: 60.0,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, move |_| app(ids)).real_pixels(1.0);
+    if let Some(n) = ahead.filter(|n| *n > 0) {
+        h.pieces_per_frame(n)
+    }
+    let mut new = 1000;
+    let frame = |what| {
+        MADE.set(0);
+        let mut event = None;
+        match what {
+            Some(Do::Send(e)) => event = Some(e),
+            Some(Do::Remove) => {
+                if ids.len() > 3 {
+                    let third = ids.signals()[2];
+                    ids.remove(third)
+                }
+            }
+            Some(Do::Add) => {
+                ids.insert(0, new);
+                ids.insert(ids.len() / 2, new + 1);
+                ids.push(new + 2);
+                new += 3
+            }
+            Some(Do::Cut) => ids.retain(|i| i % 5 == 0),
+            Some(Do::Size(w)) => h.stage.window.update(|s| s.w = w),
+            None => (),
+        }
+        h.next(event);
+        let made = MADE.get();
+        // What a screen reader is told, which goes by more than what's in view.
+        let said = semantics(&h.stage)
+            .into_iter()
+            .map(|n| format!("{:?} {} {:?} {}", n.role, n.label, n.rect, n.focused));
+        (h.pixels().2, made, said.collect())
+    };
+    let all = script.into_iter().map(frame).collect();
+    rests(&mut h, ahead.is_some());
+    all
+}
+/// More of them with `SEEDS=100`.
+fn seeds() -> std::ops::RangeInclusive<u64> {
+    1..=std::env::var("SEEDS").map_or(3, |n| n.parse().unwrap())
+}
+fn same(name: &str, app: fn(List<usize>)) {
+    for seed in seeds() {
+        // As much as there's to do, or hardly anything at a time.
+        let ahead = [0, 1, 9][seed as usize % 3];
+        let (without, with) = (play(app, script(seed), None), play(app, script(seed), Some(ahead)));
+        assert_eq!(with.len(), without.len());
+        let off = with.iter().zip(&without).position(|(a, b)| a.0 != b.0 || a.2 != b.2);
+        assert_eq!(
+            off, None,
+            "{name}, seed {seed}, {ahead} pieces at a time: another picture"
+        );
+    }
+}
+macro_rules! same {
+    ($($name:ident $app:ident),*) => {$(
+        #[test]
+        fn $name() {
+            same(stringify!($app), |ids| component($app::props().ids(ids)))
+        }
+    )*};
+}
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows);
+
+/// It would be no use otherwise.
+#[test]
+fn frames_find_their_rows_made() {
+    let apps: [(&str, fn(List<usize>)); 2] = [
+        ("one way", |ids| component(Plain::props().ids(ids))),
+        ("any way", |ids| component(Sheet::props().ids(ids))),
+    ];
+    for (name, app) in apps {
+        let script = || (0..60).map(|i| wheel(if i < 40 { 7.0 } else { -9.0 })).collect();
+        let count = |ahead| play(app, script(), ahead)[1..].iter().map(|f| f.1).sum::<usize>();
+        let (with, without) = (count(Some(0)), count(None));
+        assert!(
+            with * 3 < without,
+            "{name}: {with} made in frames, and {without} without"
+        )
+    }
+}
+/// However little is done at a time, it all gets done while there's nothing else to do. Time goes on meanwhile, which is nothing to a row
+/// that eases once it's there.
+#[test]
+fn what_takes_many_goes_is_finished() {
+    let apps: [(&str, fn(List<usize>)); 4] = [
+        ("one way", |ids| component(Plain::props().ids(ids))),
+        ("with eases", |ids| component(Eases::props().ids(ids))),
+        ("a grid", |ids| component(Tiles::props().ids(ids))),
+        ("any way", |ids| component(Sheet::props().ids(ids))),
+    ];
+    let side_by_side = apps.map(|(name, app)| {
+        std::thread::spawn(move || {
+            // A step, and plenty of time until the next. One way at a time, as what's past the corner is only made once either of its sides
+            // is in view.
+            let step = |i| {
+                let (dx, dy) = if i < 8 { (0.0, 7.0) } else { (7.0, 0.0) };
+                Some(Do::Send(Wheel { x: 30.0, y: 30.0, dx, dy }))
+            };
+            let script = (0..16 * 300).map(|i| if i % 300 == 299 { step(i / 300) } else { None }).collect();
+            let made: Vec<_> = play(app, script, Some(1))[1..].iter().map(|f| f.1).filter(|n| *n > 0).collect();
+            assert!(made.is_empty(), "{name}: {made:?} made in frames")
+        })
+    });
+    side_by_side.into_iter().for_each(|t| t.join().unwrap())
+}
+/// The first frame has no time for it either.
+#[test]
+fn no_frame_makes_rows_for_later() {
+    watch(|part, go| {
+        if part == Part::Frame {
+            MADE.set(0);
+            go();
+            assert!(MADE.get() <= 11, "{} in one frame", MADE.get())
+        } else {
+            go()
+        }
+    });
+    let window = Window {
+        w: 60.0,
+        h: 60.0,
+        ..Window::default()
+    };
+    let ids = List::from((0..300).collect::<Vec<_>>());
+    let mut h = Harness::new(window, move |_| component(Plain::props().ids(ids)));
+    for dy in [5.0, 900.0, -300.0, 5.0] {
+        h.send(Wheel {
+            x: 30.0,
+            y: 30.0,
+            dx: 0.0,
+            dy,
+        });
+        h.wait(50.0)
+    }
+}
+/// Only one that's really there can have it, and a row that only changes something of its own is made once.
+#[test]
+fn a_row_asks_for_focus_once_it_is_there() {
+    let play = |ahead: bool| {
+        watch(move |part, go| {
+            if part == Part::Frame || ahead {
+                go()
+            }
+        });
+        MADE.set(0);
+        let window = Window {
+            w: 60.0,
+            h: 60.0,
+            ..Window::default()
+        };
+        let mut h = Harness::new(window, |_| component(Asks::props()));
+        h.wait(500.0);
+        assert!(h.stage.focused().is_none(), "it's out of view, and not in the list");
+        let made = MADE.get();
+        for _ in 0..12 {
+            h.send(Wheel {
+                x: 30.0,
+                y: 30.0,
+                dx: 0.0,
+                dy: 5.0,
+            });
+            h.wait(16.0)
+        }
+        (
+            made,
+            MADE.get(),
+            h.stage.focused().map(|e| e.style.label().map(|l| l.get().to_string())),
+        )
+    };
+    let ((_, without, asked), (early, with, also)) = (play(false), play(true));
+    assert_eq!((&asked, &also), (&Some(Some("11".into())), &asked));
+    assert!(early > 11, "{early} rows are ready");
+    assert!(
+        with <= without + 6,
+        "{with} made, and {without} without: some more, but none twice"
+    )
+}
+/// A phone only opens its keyboard for what a tap focuses, and not for what gets focus in the next frame.
+#[test]
+fn a_tap_focuses_a_field_in_a_loop() {
+    let window = Window {
+        w: 60.0,
+        h: 60.0,
+        touch: true,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, |_| component(Opens::props()));
+    let (id, x, y, touch, shift) = (1, 5.0, 5.0, true, false);
+    h.stage.event(Down { id, x, y, touch, shift }, h.now + 1.0);
+    h.stage.event(Up { id, x, y, touch }, h.now + 2.0);
+    let has = h
+        .stage
+        .focused()
+        .and_then(|e| e.style.label().map(|l| l.get().to_string()));
+    assert_eq!(has, Some("field".into()))
+}
+/// What it was made from can be something else by the time it's used, however deep inside that is.
+#[test]
+fn a_row_is_made_from_what_there_is_when_it_comes() {
+    let play = |ahead: bool| {
+        watch(move |part, go| {
+            if part == Part::Frame || ahead {
+                go()
+            }
+        });
+        let window = Window {
+            w: 60.0,
+            h: 60.0,
+            ..Window::default()
+        };
+        let y = root(|| Signal::new(1));
+        let mut h = Harness::new(window, move |_| component(Starts::props().y(y)));
+        h.wait(300.0);
+        y.set(2);
+        h.send(Wheel {
+            x: 30.0,
+            y: 30.0,
+            dx: 0.0,
+            dy: 45.0,
+        });
+        h.wait(300.0);
+        h.pixels().2
+    };
+    assert!(play(true) == play(false))
+}

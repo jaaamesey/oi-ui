@@ -16,6 +16,9 @@ pub struct Host {
     pub warn: fn(&str),
     /// Milliseconds since some moment. Without one, what may take several frames is done in one.
     pub clock: fn() -> f64,
+    /// Whether there's memory to spare for what only makes later frames quicker. Frames have to be left with enough, as there's no way back
+    /// once it has run out.
+    pub has_room: fn() -> bool,
     /// Runs something that may go deep, for machines whose stack is short: they can go on with another.
     pub deep: fn(&mut dyn FnMut()),
 }
@@ -27,6 +30,7 @@ impl Default for Host {
             forget: |_| (),
             warn: |_| (),
             clock: || 0.0,
+            has_room: || true,
             deep: |f| f(),
         }
     }
@@ -52,6 +56,9 @@ pub(crate) fn forget(key: &str) {
 }
 pub(crate) fn warn(message: &str) {
     (host().warn)(message)
+}
+pub(crate) fn has_room() -> bool {
+    (host().has_room)()
 }
 pub(crate) fn clock() -> f64 {
     (host().clock)()

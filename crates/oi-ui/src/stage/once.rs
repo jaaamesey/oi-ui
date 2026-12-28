@@ -8,7 +8,7 @@ use super::{Drawn, Stage};
 use crate::{
     element::El,
     paint,
-    reactive::{Signal, batch},
+    reactive::{Signal, batch, settle},
 };
 use alloc::rc::Rc;
 
@@ -17,6 +17,7 @@ pub(super) struct Once(());
 impl Stage {
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
+        self.drew = true;
         self.frame(now, Once(()))
     }
 }
@@ -54,7 +55,8 @@ impl Layout {
         batch(|| {
             self.laid = (*self.frame.peek()).clone();
             self.current.sync(self.laid.clone());
-            self.look = self.looks.peek()
+            self.look = self.looks.peek();
+            settle()
         })
     }
     /// Has what's laid out look as it does by now, if everything is where it was.

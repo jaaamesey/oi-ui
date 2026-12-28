@@ -53,7 +53,7 @@ ui! {
             } else {
                 danger
             }}
-            onClick={|| text = crate::plain(on)}
+            onClick={|| text = self::plain(on)}
         >
             "call"
         </>

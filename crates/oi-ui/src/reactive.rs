@@ -98,6 +98,9 @@ impl Subs {
             self.0.remove(i);
         }
     }
+    fn has(&self, id: Id) -> bool {
+        self.0.binary_search(&id).is_ok()
+    }
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -174,6 +177,18 @@ struct Rare {
     paths: Vec<(&'static str, Id)>,
     /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
     stays: Option<Rc<dyn Fn() -> bool>>,
+    /// On a row, until all that's in it has been built.
+    new: Option<Box<New>>,
+}
+/// What waits in a row that isn't all there yet.
+#[derive(Default)]
+struct New {
+    /// Whether it was only made ready, and isn't in its list.
+    ahead: bool,
+    /// They run once it's all there, in this order.
+    effects: Vec<Id>,
+    /// What's worked out again once it's in its list.
+    waiting: Subs,
 }
 impl Node {
     fn has(&self, f: Flag) -> bool {
@@ -249,6 +264,10 @@ struct Runtime {
     nth: u32,
     /// Effects in something that may be about to go, until layout has seen to that.
     held: Vec<Id>,
+    /// Rows that have just come into their list, to be told once all that's in them has been built.
+    fresh: Vec<Id>,
+    /// Whether rows are being made ready.
+    readying: bool,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -357,7 +376,18 @@ impl Runtime {
             .is_some()
     }
     fn queue(&mut self, id: Id) {
-        let Some(age) = self.ages.get(&id).copied() else { return };
+        if self.try_node(id).is_none() {
+            return;
+        }
+        if let Some(row) = self.new_around(id, |_| true) {
+            self.fresh(row).effects.push(id);
+            return;
+        }
+        let made = &mut self.made;
+        let age = *self.ages.entry(id).or_insert_with(|| {
+            *made = made.wrapping_add(1);
+            *made
+        });
         // Nearly always the last.
         let at = if self.effects.back().is_none_or(|e| e.0 <= age) {
             self.effects.len()
@@ -395,6 +425,25 @@ impl Runtime {
                 }
             }
         }
+    }
+    /// The nearest row around this that isn't all there yet, of those `f` goes for.
+    fn new_around(&mut self, id: Id, f: fn(&New) -> bool) -> Option<Id> {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let n = self.try_node(id)?;
+            if n.rare.as_ref().and_then(|r| r.new.as_deref()).is_some_and(f) {
+                break;
+            }
+            at = n.owner()
+        }
+        at
+    }
+    fn fresh(&mut self, row: Id) -> &mut New {
+        self.node(row).rare().new.get_or_insert_default()
+    }
+    /// The row this is in, if that was only made ready.
+    fn ahead_in(&mut self, id: Id) -> Option<Id> {
+        self.new_around(id, |n| n.ahead)
     }
     fn changed(&mut self, id: Id) {
         let mut todo = core::mem::take(&mut self.todo);
@@ -436,7 +485,20 @@ impl Runtime {
         sources
     }
     fn track(&mut self, id: Id) {
-        let Some(o) = self.observer else { return };
+        let Some(o) = self.observer else {
+            // What a row began with, as in `mut x := y`, is only read once. It may be something else by the time that shows. But not
+            // what's for something that's worked out again by then.
+            if self.readying
+                && !self.node(id).is_constant()
+                && let Some(o) = self.owner
+                && let Some(row) = self.ahead_in(o)
+                && !self.fresh(row).waiting.has(o)
+                && self.node(id).subs.insert(row)
+            {
+                self.node(row).sources.push(id)
+            }
+            return;
+        };
         if self.node(id).is_constant() && !self.noting {
             return;
         }
@@ -587,13 +649,12 @@ fn refresh(id: Id) {
     run(id);
 }
 
-/// What was running before a node, whether that's an effect's first time, and whether it's steady.
+/// What was running before a node, and whether that's an effect's first time.
 struct Before {
     observer: Option<Id>,
     owner: Option<Id>,
     steady: Option<usize>,
     first: bool,
-    is_steady: bool,
 }
 /// One node's value often takes many others that are made in here, each within the last. So all that's left waiting on the stack is what
 /// it takes to go on.
@@ -626,7 +687,6 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
             owner: r.owner.replace(id),
             steady: core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
             first: false,
-            is_steady: steady,
         };
         r.stack.push(id);
         r.computed += 1;
@@ -661,24 +721,22 @@ fn end(id: Id, new: Option<Value>, before: Before) {
         let from = core::mem::replace(&mut r.steady, before.steady);
         (r.observer, r.owner) = (before.observer, before.owner);
         if let Some(from) = from {
-            // Read for the first time, and out of date since: it wasn't there to be told.
-            let late = (from..r.reads.len()).any(|i| {
+            // Whatever is out of date by now has to be looked into again. It may have been read for the first time, and then it had nobody
+            // to tell.
+            let is_due = (from..r.reads.len()).any(|i| {
                 let s = r.reads[i];
-                r.try_node(s).is_some_and(|n| n.state != State::Clean)
+                r.try_node(s).is_none_or(|n| n.state != State::Clean)
             });
-            if late && !r.late.contains(&id) {
-                r.late.push(id)
+            r.subscribe(id, from);
+            if let Some(n) = r.try_node(id) {
+                n.state = if is_due { State::Check } else { State::Clean }
             }
-            r.subscribe(id, from)
         }
         r.starting -= before.first as u32;
         r.stack.pop();
-        let late = r.was_late(id);
+        r.was_late(id);
         let n = r.try_node(id)?;
         n.set(Flag::Running, false);
-        if before.is_steady {
-            n.state = if late { State::Check } else { State::Clean }
-        }
         if let Some(v) = new {
             n.value = Some(v);
             r.changed(id)
@@ -949,7 +1007,7 @@ pub(crate) fn live_nodes() -> usize {
 /// is there, and what eases towards something that moves. Whatever asks for layout isn't looked into.
 pub(crate) fn historians(of: Id) -> Vec<Id> {
     rt(|r| {
-        // Each is in here once, with what's still to be gone through at the end.
+        // Each is in `all` once, with what's still to be gone through at the end.
         let (mut found, mut all) = (Vec::new(), core::mem::take(&mut r.follow));
         all.push(of);
         let mut at = 0;
@@ -964,14 +1022,13 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
                 else {
                     continue;
                 };
-                // Every ease follows the clock itself.
+                // Every ease follows the clock itself. One that also follows something else that moves is come across again for that.
                 let is = matches!(n.what, What::Effect | What::Branch) || n.what == What::Ease && id != of;
-                let ends = n.subs.is_empty() || n.set(Flag::Marked, true);
-                if is && !found.contains(&s) {
-                    found.push(s)
-                }
-                if !ends {
+                if !n.set(Flag::Marked, true) {
                     all.push(s)
+                }
+                if is && r.ahead_in(s).is_none() {
+                    found.push(s)
                 }
             }
         }
@@ -981,6 +1038,11 @@ pub(crate) fn historians(of: Id) -> Vec<Id> {
             }
         }
         r.follow = all;
+        // Each only once, the first time.
+        found.retain(|id| !r.node(*id).set(Flag::Marked, true));
+        for id in &found {
+            r.node(*id).set(Flag::Marked, false);
+        }
         found
     })
 }
@@ -1086,6 +1148,30 @@ pub(crate) fn release() {
     })
 }
 
+/// Whether what's being worked out is in a row that was only made ready. It is again once that's used.
+pub(crate) fn is_early() -> bool {
+    rt(|r| {
+        let Some(id) = r.stack.last().copied() else {
+            return false;
+        };
+        let Some(row) = r.ahead_in(id) else { return false };
+        r.fresh(row).waiting.insert(id);
+        true
+    })
+}
+
+/// All that's in new rows has been built, so their effects run. That's when they do whether a row was made ready before or not.
+pub(crate) fn settle() {
+    rt(|r| {
+        for row in core::mem::take(&mut r.fresh) {
+            let new = r.try_node(row).and_then(|n| n.rare().new.take());
+            for id in new.map(|n| n.effects).unwrap_or_default() {
+                r.queue(id)
+            }
+        }
+    })
+}
+
 fn flush() {
     if rt(|r| r.batch > 0 || !r.stack.is_empty() || core::mem::replace(&mut r.flushing, true)) {
         return;
@@ -1135,6 +1221,14 @@ pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     let saved = rt(|r| r.observer.take());
     let out = f();
     rt(|r| r.observer = saved);
+    out
+}
+
+/// Makes rows ready. Until each is used, whatever is read for it counts, also what's only looked at once.
+pub(crate) fn readying<R>(f: impl FnOnce() -> R) -> R {
+    rt(|r| r.readying = true);
+    let out = batch(|| untrack(f));
+    rt(|r| r.readying = false);
     out
 }
 
@@ -1207,6 +1301,8 @@ pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
 }
 
 /// Runs now, and again whenever something it read changes.
+///
+/// Running doesn't mean that anyone has seen it: rows of a `for` are in the interface a little before they can be seen.
 pub fn effect(f: impl Fn() + 'static) {
     rt(|r| {
         let id = r.create(
@@ -1218,8 +1314,6 @@ pub fn effect(f: impl Fn() + 'static) {
             })),
         );
         r.node(id).what = What::Effect;
-        r.ages.insert(id, r.made);
-        r.made = r.made.wrapping_add(1);
         r.queue(id)
     });
     flush();
@@ -1256,15 +1350,46 @@ impl Scope {
     pub(crate) fn made<T>(self, s: Signal<T>) -> bool {
         rt(|r| r.try_node(s.id).is_some_and(|n| n.owner == self.0))
     }
-    /// One for a row of a `for`, which notices whether the app writes to anything in it.
-    pub(crate) fn row() -> Self {
+    /// One for a row of a `for`, which notices whether the app writes to anything in it. With `ahead` it's only made ready, and isn't in the
+    /// list until it's `used`.
+    pub(crate) fn row(ahead: bool) -> Self {
         let s = Self::new();
-        rt(|r| r.node(s.0).what = What::Row);
+        rt(|r| {
+            r.node(s.0).what = What::Row;
+            r.fresh(s.0).ahead = ahead
+        });
         s
+    }
+    /// It isn't in its list any more, and only ready for when it's used.
+    pub(crate) fn set_aside(self) {
+        rt(|r| r.fresh(self.0).ahead = true)
     }
     /// Effects inside only run while `f` says it's going to stay.
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) {
         rt(|r| r.node(self.0).rare().stays = Some(f))
+    }
+    /// Whether a row that was made ready is still what would be made now.
+    pub(crate) fn is_good(self) -> bool {
+        rt(|r| r.node(self.0).state == State::Clean)
+    }
+    /// It's in its list from here on.
+    pub(crate) fn used(self) {
+        rt(|r| {
+            r.fresh.push(self.0);
+            let new = r.fresh(self.0);
+            if core::mem::take(&mut new.ahead) {
+                let waiting = core::mem::take(&mut new.waiting);
+                r.unsubscribe(self.0);
+                r.node(self.0).state = State::Clean;
+                let mut todo = Vec::new();
+                waiting.mark(State::Dirty, &mut todo);
+                r.stale(todo)
+            }
+        })
+    }
+    /// Whether it's in a row that was only made ready.
+    pub(crate) fn is_ahead(self) -> bool {
+        rt(|r| r.ahead_in(self.0).is_some())
     }
     /// Which item of a list the row is for.
     pub(crate) fn shows<T>(self, item: Signal<T>) {

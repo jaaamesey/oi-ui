@@ -8,7 +8,7 @@ use crate::{
     native::{self, Compiled, Workers},
     reactive::writes,
     semantics::{self, Node},
-    stage::{Drawn, Event, Stage},
+    stage::{Drawn, Event, Next, Stage},
     text,
     window::{FOREIGN, Window},
 };
@@ -389,22 +389,19 @@ impl ApplicationHandler<Note> for Host {
                 }
             }
         }
-        let dirty = self.stage.is_dirty();
-        if dirty {
-            s.window.request_redraw()
-        }
+        let next = self.stage.idle(now);
         // Describing every step of a movement would cost more than drawing it.
-        if !dirty {
+        if !self.stage.is_dirty() {
             s.tell(&self.stage)
         }
-        events.set_control_flow(match self.stage.next_wake() {
-            Some(at) if !dirty => {
-                if at <= now {
-                    s.window.request_redraw()
-                }
-                ControlFlow::WaitUntil(self.started + Duration::from_secs_f64(at.max(now + 5.0) / 1000.0))
+        events.set_control_flow(match next {
+            Next::Draw => {
+                s.window.request_redraw();
+                ControlFlow::Wait
             }
-            _ => ControlFlow::Wait,
+            Next::Idle => ControlFlow::Poll,
+            Next::At(at) => ControlFlow::WaitUntil(self.started + Duration::from_secs_f64(at.max(now + 5.0) / 1000.0)),
+            Next::Wait => ControlFlow::Wait,
         });
     }
 }

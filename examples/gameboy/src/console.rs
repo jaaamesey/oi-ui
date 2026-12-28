@@ -28,7 +28,8 @@ impl Console {
         let window = Window {
             w: W as f32 / SCALE,
             h: H as f32 / SCALE,
-            ahead: 0.0,
+            // With more than that it runs out of memory.
+            ahead: 0.4,
             ..Window::default()
         };
         let mut stage = Stage::new(window, |window| {
@@ -83,9 +84,9 @@ impl Console {
         drawn.is_some()
     }
     #[cfg(target_os = "none")]
-    /// Whether anything is going on, or is about to.
-    pub fn busy(&self, now: f64) -> bool {
-        self.stage.is_dirty() || self.stage.next_wake().is_some_and(|at| at <= now)
+    /// What's next, when nothing was pressed.
+    pub fn idle(&mut self, now: f64) -> oi_ui::stage::Next {
+        self.stage.idle(now)
     }
 }
 

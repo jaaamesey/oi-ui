@@ -10,7 +10,7 @@ use crate::{
     raster::Mask,
     reactive::writes,
     semantics::{self, Node},
-    stage::{Event, Foreign, Stage},
+    stage::{Event, Foreign, Next, Stage},
     text::{self, Full},
     window::{FOREIGN, Window},
 };
@@ -63,6 +63,13 @@ struct Host {
     wheeled: f64,
     /// The page's own elements that show inside the interface, and where.
     foreign: Vec<Foreign>,
+    times: Times,
+}
+/// What the longest frame took since that was last asked, and what was done for later ones in between. In milliseconds, for benchmarks.
+#[derive(Default)]
+struct Times {
+    longest: f64,
+    ahead: f64,
 }
 
 /// The graphics device, and the canvas's connection to it.
@@ -165,6 +172,7 @@ fn reopen() {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
+local!(static AHEAD: Cell<bool> = Cell::new(false));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
 struct Quiet;
@@ -336,6 +344,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
             agreed: None,
             wheeled: 0.0,
             foreign: Vec::new(),
+            times: Times::default(),
         })
     });
     listen();
@@ -1288,8 +1297,10 @@ fn frame(t: f64) {
         if h.screen.is_none() {
             return;
         }
+        let from = now();
         h.draw(t);
         h.place_foreign();
+        h.times.longest = h.times.longest.max(now() - from);
         let moving = h.stage.is_dirty();
         // Describing every step of a movement would cost more than drawing it.
         // A wheel moves in steps, each of which looks like the last.
@@ -1300,6 +1311,10 @@ fn frame(t: f64) {
         if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) {
             h.sync(t)
         }
+        // What's ahead goes on in there, also in between frames.
+        if h.stage.has_more_ahead() {
+            idle()
+        }
         if moving {
             return schedule();
         }
@@ -1307,11 +1322,40 @@ fn frame(t: f64) {
             after(130)
         }
         // Idle, apart from a blinking caret.
-        if let Some(at) = h.stage.next_wake() {
-            after((at - t).max(10.0) as i32);
+        if !h.stage.has_more_ahead()
+            && let Some(at) = h.stage.next_wake()
+        {
+            wake(at - t)
         }
     });
     fetch_wanted();
+}
+/// A frame for what's due.
+fn wake(ms: f64) {
+    after(ms.max(10.0) as i32)
+}
+
+/// Does some work of later frames in a task of its own, as the browser only shows a frame once the callback that drew it is done.
+fn idle() {
+    if AHEAD.with(|a| a.replace(true)) {
+        return;
+    }
+    let task = Closure::once_into_js(|| {
+        AHEAD.with(|a| a.set(false));
+        host(|h| {
+            let from = now();
+            let next = h.stage.idle(from);
+            h.times.ahead += now() - from;
+            match next {
+                Next::Draw => schedule(),
+                Next::Idle => idle(),
+                Next::At(at) => wake(at - from),
+                Next::Wait => (),
+            }
+        });
+        fetch_wanted();
+    });
+    let _ = window().set_timeout_with_callback(task.unchecked_ref());
 }
 
 impl Host {
@@ -1792,6 +1836,10 @@ pub fn oi(command: &str) -> String {
                 }
                 "destroyed the GPU device; it should recover automatically".into()
             }
+            "times" => {
+                let t = core::mem::take(&mut h.times);
+                format!(r#"{{"longest":{},"ahead":{}}}"#, t.longest, t.ahead)
+            }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
             "stats" => format!(
                 "{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory",
@@ -1800,7 +1848,7 @@ pub fn oi(command: &str) -> String {
                 h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
                 core::arch::wasm32::memory_size(0) * 64
             ),
-            _ => "tree · see · why #ID.PROP · stats · fonts · mirror off|on · lose".into(),
+            _ => "tree · see · why #ID.PROP · stats · times · fonts · mirror off|on · lose".into(),
         }
     })
     .unwrap_or_default()

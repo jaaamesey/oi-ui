@@ -38,7 +38,7 @@ use core::cell::{Cell, RefCell};
 
 /// Milliseconds of a frame this may take.
 const SLICE: f64 = 8.0;
-/// The same for the rows of lists that scroll. Drawing them takes time as well.
+/// How many making rows ready may take at a time, between two frames.
 const ROWS: f64 = 4.0;
 /// Milliseconds after which something that keeps changing is done in one go, unless `deadline` says otherwise.
 const PATIENCE: f64 = 500.0;
@@ -128,11 +128,11 @@ struct All {
     until: Option<f64>,
     /** What was scrolled since the last one. */
     scrolled: Vec<Weak<El>>,
-    /** How many rows of lists were built in it, when there's no more time for that, and in tests how many there's time for. */
+    /** How many rows were made ready this time, when there's no more time for that, and in tests how many there's time for. */
     built: usize,
     rows: Option<f64>,
     only: Option<usize>,
-    /** How many pieces of rows were done in it, and in tests how many there's time for. */
+    /** How many pieces of rows were done, and in tests how many there's time for. */
     pieces: usize,
     most: Option<usize>,
     /** Whether this is for something that happened between frames. */
@@ -172,6 +172,11 @@ fn clock() -> f64 {
 pub(crate) fn count() {
     all(|a| a.steps = Some(0.0))
 }
+/// Goes by the clock again.
+#[cfg(feature = "headless")]
+pub(crate) fn on_the_clock() {
+    all(|a| a.steps = None)
+}
 /// Starts over, for a new stage.
 pub(crate) fn forget() {
     drop(all(|a| {
@@ -187,9 +192,13 @@ pub(crate) fn begin(now: f64) {
         if a.now == now && !a.between {
             return;
         }
-        (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false);
-        (a.built, a.pieces, a.rows) = (0, 0, None)
+        (a.now, a.frame, a.until, a.between) = (now, a.frame + 1, None, false)
     })
+}
+/// A frame has been handed over, and there's some time until the next.
+pub(crate) fn after() {
+    let until = clock() + ROWS;
+    all(|a| (a.built, a.pieces, a.rows) = (0, 0, Some(until)))
 }
 /// Something happened between frames, and what it changes a little has to be there for the next: a press lands on what's
 /// under it. What isn't done waits for the frame, or each of a hundred moves of a mouse would take a slice.
@@ -197,24 +206,19 @@ pub(crate) fn between(now: f64) {
     begin(now);
     all(|a| a.between = true)
 }
-/// Which frame this is. There's time for more once in each, however much happens in it.
-pub(crate) fn turn() -> u32 {
-    all(|a| a.frame)
+/// Whether there's memory for rows that only make later frames quicker.
+pub(crate) fn has_memory() -> bool {
+    #[cfg(bare)]
+    return crate::bare::has_room();
+    #[cfg(not(bare))]
+    true
 }
-/// Whether this frame has time for another row of a list that's being scrolled. There's always time for one, so that it gets
-/// there, and none between frames. Where elements are counted instead, as in tests, there's no end to it.
+/// Another row is ready. Whether there's time for one more. Where elements are counted instead, as in tests, there's no end to it.
 pub(crate) fn has_room() -> bool {
     let now = clock();
     all(|a| {
-        if a.steps.is_some() && a.only.is_none() && a.most.is_none() {
-            return true;
-        }
-        if a.between {
-            return false;
-        }
         a.built += 1;
-        a.rows.get_or_insert(now + ROWS);
-        a.built == 1 || a.only.is_none_or(|n| a.built <= n) && a.has_time(now)
+        a.only.is_none_or(|n| a.built < n) && a.has_time(now)
     })
 }
 /// Goes on with getting a row of a list ready that isn't in there yet, for as long as the time for rows lasts. Whether it is. The graph
@@ -279,8 +283,8 @@ fn one(el: &Rc<El>, slot: Slot, went: &mut bool, ask: &dyn Fn(&Rc<El>)) -> bool 
     }
     true
 }
-/// Whether there's time left for rows in this frame.
-fn has_time() -> bool {
+/// Whether there's time left for rows.
+pub(crate) fn has_time() -> bool {
     let now = clock();
     all(|a| a.has_time(now))
 }

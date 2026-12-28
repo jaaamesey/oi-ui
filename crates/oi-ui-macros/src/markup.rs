@@ -753,7 +753,7 @@ fn bind(
 }
 
 /// What a `for` can say about its rows.
-const OPTIONS: [&str; 6] = ["key", "h", "w", "eager", "forget", "reveal"];
+const OPTIONS: [&str; 7] = ["key", "h", "w", "eager", "forget", "reveal", "overhang"];
 
 fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.eat_word("for");
@@ -807,13 +807,14 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         (quote!(__i), TokenStream::new(), None, quote!(false), quote!(false));
     let mut reveal = quote!(::core::option::Option::None);
     let (mut said, mut forgets) = (Vec::<String>::new(), None);
+    let (mut overhang, mut hangs) = (quote!(0), None);
     while !t.at_brace() {
         let name = t.ident().map_err(|_| fail(t.span(), "expected `{`"))?;
         let word = name.to_string();
         if !OPTIONS.contains(&word.as_str()) {
             return Err(fail(
                 name.span(),
-                "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `eager` and `forget`",
+                "a `for` takes `key=`, `h=`, `w=`, `reveal=`, `overhang=`, `eager` and `forget`",
             ));
         }
         let flag = word == "eager" || word == "forget";
@@ -850,6 +851,11 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             reveal = quote_spanned!(name.span()=> ::core::option::Option::Some(::oi_ui::reactive::IntoMut::<::core::option::Option<_>>::signal(#h)));
             continue;
         }
+        if word == "overhang" {
+            let v = rewrite::alone(syn::parse2(v)?, scope);
+            (overhang, hangs) = (quote!(#v), Some(name.span()));
+            continue;
+        }
         if flag {
             let v = rewrite::alone(syn::parse2(v)?, scope);
             *if word == "eager" { &mut eager } else { &mut forget } = quote!(#v);
@@ -869,6 +875,12 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         return Err(fail(
             at,
             "an `eager` loop keeps every row, so there's nothing to forget",
+        ));
+    }
+    if let (Some(at), "true") = (hangs, &*eager.to_string()) {
+        return Err(fail(
+            at,
+            "an `eager` loop builds every row, so it needn't know how far anything hangs out of one",
         ));
     }
     let keyed = said.iter().any(|s| s == "key");
@@ -907,6 +919,6 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     let ahead = inner.leave();
     let (made, check) = (apart.before(made?), writes.check());
     Ok(
-        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, #reveal, #[allow(unused_variables)] move |#item_mut #item| { #check #made }); }),
+        quote!({ #(#ahead)* #source.each(move || #eager, move || #forget, move || ::core::convert::Into::into(#overhang), #reveal, #[allow(unused_variables)] move |#item_mut #item| { #check #made }); }),
     )
 }

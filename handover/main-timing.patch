@@ -1,0 +1,404 @@
+diff --git a/bench/bench.mjs b/bench/bench.mjs
+index 27c22c7..8f3fe7d 100644
+--- a/bench/bench.mjs
++++ b/bench/bench.mjs
+@@ -19,6 +19,8 @@ async function measure(app, n) {
+   page.setDefaultTimeout(5000);
+   const cdp = await page.context().newCDPSession(page);
+   await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
++  // Ours builds rows ahead once a frame has been handed over, which nobody waits for. So that's counted apart, and so is what its longest frame took.
++  const times = async () => (app === "oi" ? JSON.parse(await page.evaluate(() => window.oi("times"))) : { longest: NaN, after: 0 });
+   // Main-thread CPU: script, style, layout and paint, but not raster, which happens in the GPU process.
+   const cpu = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value * 1000;
+ 
+@@ -34,7 +36,7 @@ async function measure(app, n) {
+     document.addEventListener("DOMContentLoaded", poll);
+   }, seed);
+ 
+-  const start = [], startCpu = [];
++  const start = [], startCpu = [], startFrame = [], startAhead = [];
+   for (let i = 0; i < 4; i++) {
+     await page.goto("about:blank");
+     const from = await cpu();
+@@ -42,22 +44,31 @@ async function measure(app, n) {
+     await page.waitForFunction(() => window.ready, null, { polling: 50 });
+     await sleep(300);
+     start.push(await page.evaluate(() => window.ready));
+-    startCpu.push(await cpu() - from);
++    const { longest, after } = await times();
++    startCpu.push(await cpu() - from - after);
++    startFrame.push(longest);
++    startAhead.push(after);
+   }
+ 
+-  const out = { start: median(start), "start cpu": median(startCpu) };
++  const out = { start: median(start), "start longest frame": median(startFrame), "start cpu": median(startCpu), "start ahead cpu": median(startAhead) };
+   const op = async (name, times, act) => {
+-    const lat = [], work = [];
++    const lat = [], work = [], frame = [], ahead = [];
+     for (let i = 0; i < times; i++) {
+       await sleep(60);
++      await times();
+       const from = await cpu();
+       await act(i);
+       await sleep(350);
+       lat.push(await page.evaluate(() => window.last));
+-      work.push(await cpu() - from);
++      const { longest, after } = await times();
++      work.push(await cpu() - from - after);
++      frame.push(longest);
++      ahead.push(after);
+     }
+     out[name] = median(lat);
++    out[name + " longest frame"] = median(frame);
+     out[name + " cpu"] = median(work);
++    out[name + " ahead cpu"] = median(ahead);
+   };
+   // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
+   const find = async (role, name) => {
+@@ -70,8 +81,7 @@ async function measure(app, n) {
+   const spot = (b) => () => page.mouse.click(...at(b));
+ 
+   await op("idle", 3, async () => {});
+-  delete out.idle;
+-  delete out["idle cpu"];
++  for (const k of Object.keys(out)) if (k.startsWith("idle")) delete out[k];
+   await page.keyboard.type("x");
+   await op("type a letter", 7, () => page.keyboard.press("a"));
+   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
+@@ -116,6 +126,6 @@ for (const n of rows) {
+   // One at a time, so they never compete for the processor.
+   for (const a of apps) got.push(await measure(a, n));
+   console.log(`\n| ${n} todos | ${apps.join(" | ")} |\n|---|${apps.map(() => "---:|").join("")}`);
+-  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => g[k].toFixed(1)).join(" | ")} |`);
++  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => (Number.isNaN(g[k]) ? "–" : g[k].toFixed(1))).join(" | ")} |`);
+ }
+ process.exit(0);
+diff --git a/crates/oi-ui/src/headless.rs b/crates/oi-ui/src/headless.rs
+index b90145a..0044797 100644
+--- a/crates/oi-ui/src/headless.rs
++++ b/crates/oi-ui/src/headless.rs
+@@ -16,6 +16,30 @@ use alloc::{
+ };
+ use std::path::Path;
+ 
++/// What a host spends its time on: a frame, or what's done for later ones once that has been handed over.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub enum Part {
++    Frame,
++    Ahead,
++}
++type Watch = std::rc::Rc<dyn Fn(Part, &mut dyn FnMut())>;
++std::thread_local!(static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) });
++/// Has `f` run each part of what harnesses on this thread do from now on, so that benchmarks can tell what each takes.
++pub fn watch(f: impl Fn(Part, &mut dyn FnMut()) + 'static) {
++    WATCH.with(|w| *w.borrow_mut() = Some(std::rc::Rc::new(f)))
++}
++fn timed(part: Part, go: &mut dyn FnMut()) {
++    match WATCH.with(|w| w.borrow().clone()) {
++        Some(f) => f(part, go),
++        None => go(),
++    }
++}
++
++/// Goes by the clock from now on, as hosts do, for benchmarks. Otherwise there's always enough time for everything.
++pub fn on_the_clock() {
++    crate::slow::on_the_clock()
++}
++
+ pub struct Harness {
+     pub stage: Stage,
+     pub now: f64,
+@@ -162,7 +186,8 @@ impl Harness {
+         }
+     }
+     fn draw(&mut self) {
+-        let drawn = self.stage.draw(self.now);
++        let mut drawn = None;
++        timed(Part::Frame, &mut || drawn = self.stage.draw(self.now));
+         #[cfg(debug_assertions)]
+         {
+             let n = crate::paint::walks();
+diff --git a/crates/oi-ui/src/slow.rs b/crates/oi-ui/src/slow.rs
+index aa897ee..e80dd84 100644
+--- a/crates/oi-ui/src/slow.rs
++++ b/crates/oi-ui/src/slow.rs
+@@ -172,6 +172,11 @@ fn clock() -> f64 {
+ pub(crate) fn count() {
+     all(|a| a.steps = Some(0.0))
+ }
++/// Goes by the clock again.
++#[cfg(feature = "headless")]
++pub(crate) fn on_the_clock() {
++    all(|a| a.steps = None)
++}
+ /// Starts over, for a new stage.
+ pub(crate) fn forget() {
+     drop(all(|a| {
+diff --git a/crates/oi-ui/src/web.rs b/crates/oi-ui/src/web.rs
+index e8982fe..307d18d 100644
+--- a/crates/oi-ui/src/web.rs
++++ b/crates/oi-ui/src/web.rs
+@@ -63,6 +63,7 @@ struct Host {
+     wheeled: f64,
+     /// The page's own elements that show inside the interface, and where.
+     foreign: Vec<Foreign>,
++    times: (u32, f64, f64),
+ }
+ 
+ /// The graphics device, and the canvas's connection to it.
+@@ -336,6 +337,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
+             agreed: None,
+             wheeled: 0.0,
+             foreign: Vec::new(),
++            times: (0, 0.0, 0.0),
+         })
+     });
+     listen();
+@@ -1283,6 +1285,12 @@ pub(crate) fn schedule() {
+ }
+ 
+ fn frame(t: f64) {
++    let from = now();
++    frame_(t);
++    let took = now() - from;
++    host(|h| h.times = (h.times.0 + 1, h.times.1 + took, h.times.2.max(took)));
++}
++fn frame_(t: f64) {
+     catch_up();
+     host(|h| {
+         if h.screen.is_none() {
+@@ -1792,6 +1800,10 @@ pub fn oi(command: &str) -> String {
+                 }
+                 "destroyed the GPU device; it should recover automatically".into()
+             }
++            "times" => {
++                let t = core::mem::take(&mut h.times);
++                format!(r#"{{"frames":{},"all":{},"longest":{},"after":0}}"#, t.0, t.1, t.2)
++            }
+             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
+             "stats" => format!(
+                 "{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory",
+diff --git a/examples/todomvc/src/bench.rs b/examples/todomvc/src/bench.rs
+index 5e513db..b70ff94 100644
+--- a/examples/todomvc/src/bench.rs
++++ b/examples/todomvc/src/bench.rs
+@@ -4,17 +4,19 @@
+ //!   … -- check [app.wasm]                                                     fail if anything got over 5% worse
+ //!   … -- save [app.wasm]                                                      accept today's numbers
+ //!
++//! What's built for later frames once one has been handed over is counted apart, as `ahead`: nobody waits for that.
++//!
+ //! Times depend on the machine, so they're only printed. Computations, allocations and bytes come out
+ //! the same everywhere, so those are what `check` holds to `bench/baseline.txt`.
+ use oi_ui::{
+-    headless::Harness,
++    headless::{Harness, Part, watch},
+     reactive::{census, computed},
+     stage::Event,
+     storage,
+     window::Window,
+ };
+ use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
+-use std::{alloc::System, collections::BTreeMap, time::Instant};
++use std::{alloc::System, cell::Cell, collections::BTreeMap, time::Instant};
+ 
+ #[global_allocator]
+ static MEMORY: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+@@ -29,6 +31,23 @@ const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/baselin
+ /// Name → a count that shouldn't grow.
+ type Counts = BTreeMap<String, u64>;
+ 
++/// What something took: milliseconds, computations and allocations.
++type Cost = (f64, u64, usize);
++fn cost(f: impl FnOnce()) -> Cost {
++    let (at, ran, calls) = (Instant::now(), computed(), memory().1);
++    f();
++    (
++        at.elapsed().as_secs_f64() * 1000.0,
++        computed() - ran,
++        memory().1 - calls,
++    )
++}
++thread_local! {
++    /// The longest frame since this was last taken, and all that was done ahead.
++    static LONGEST: Cell<f64> = const { Cell::new(0.0) };
++    static AHEAD: Cell<Cost> = const { Cell::new((0.0, 0, 0)) };
++}
++
+ fn measure(n: usize, counts: &mut Counts) {
+     let app = |w| oi_ui::element::component(todomvc::App::props().window(oi_ui::reactive::Mut(w)));
+     let window = || Window {
+@@ -37,22 +56,30 @@ fn measure(n: usize, counts: &mut Counts) {
+         ..Default::default()
+     };
+     println!(
+-        "{n} todos\n{:18}{:>10}{:>14}{:>14}",
+-        "", "ms", "computations", "allocations"
++        "{n} todos\n{:18}{:>10}{:>10}{:>14}{:>14}{:>10}{:>14}{:>14}",
++        "", "a frame ms", "all ms", "computations", "allocations", "ahead ms", "computations", "allocations"
+     );
+     let mut time = |name: &str, times: usize, f: &mut dyn FnMut()| {
+-        let (at, ran, calls) = (Instant::now(), computed(), memory().1);
++        let (mut longest, mut all) = (0.0, (0.0, 0, 0));
++        AHEAD.take();
+         for _ in 0..times {
+-            f()
++            LONGEST.take();
++            let c = cost(&mut *f);
++            all = (all.0 + c.0, all.1 + c.1, all.2 + c.2);
++            longest += LONGEST.take() / times as f64
+         }
+-        let (ms, ran, calls) = (
+-            at.elapsed().as_secs_f64() * 1000.0 / times as f64,
+-            (computed() - ran) / times as u64,
+-            ((memory().1 - calls) / times) as u64,
++        let ahead = AHEAD.take();
++        let each = |c: Cost| (c.0 / times as f64, c.1 / times as u64, (c.2 / times) as u64);
++        let (ms, ran, calls) = each((all.0 - ahead.0, all.1 - ahead.1, all.2 - ahead.2));
++        let later = each(ahead);
++        println!(
++            "{name:18}{longest:>10.3}{ms:>10.3}{ran:>14}{calls:>14}{:>10.3}{:>14}{:>14}",
++            later.0, later.1, later.2
+         );
+-        println!("{name:18}{ms:>10.3}{ran:>14}{calls:>14}");
+-        counts.insert(format!("{n} {name}: computations"), ran);
+-        counts.insert(format!("{n} {name}: allocations"), calls);
++        for (what, ran, calls) in [("", ran, calls), (" ahead", later.1, later.2)] {
++            counts.insert(format!("{n} {name}{what}: computations"), ran);
++            counts.insert(format!("{n} {name}{what}: allocations"), calls);
++        }
+     };
+     // Fonts and other one-off costs come out of a first, empty run.
+     storage::save("todos", "");
+@@ -127,6 +154,16 @@ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let mode = args.first().map_or("", |a| a);
+     let mut counts = Counts::new();
++    watch(|part, go| {
++        let c = cost(go);
++        match part {
++            Part::Frame => LONGEST.set(LONGEST.get().max(c.0)),
++            Part::Ahead => {
++                let a = AHEAD.get();
++                AHEAD.set((a.0 + c.0, a.1 + c.1, a.2 + c.2))
++            }
++        }
++    });
+     for n in [100, 1000] {
+         measure(n, &mut counts);
+         println!()
+diff --git a/examples/virtualisation/src/bench.rs b/examples/virtualisation/src/bench.rs
+index 1f98e76..94c33ba 100644
+--- a/examples/virtualisation/src/bench.rs
++++ b/examples/virtualisation/src/bench.rs
+@@ -3,17 +3,22 @@
+ //!   cargo run --release -p virtualisation --features headless --bin virtualisation-bench            everything
+ //!   … -- feed|sheet                                                                                  one of them
+ //!
+-//! Times are for everything up to handing over a frame, without the GPU's part.
++//! Times are for everything up to handing over a frame, without the GPU's part. Rows built ahead after that are listed apart: hosts give
++//! those a few milliseconds at a time, and so does this. `AHEAD=off` leaves it out, to see what it's good for.
+ use oi_ui::{
+     List,
+     element::component,
+-    headless::Harness,
++    headless::{Harness, Part, on_the_clock, watch},
+     reactive::untrack,
+     stage::{Event, Stage},
+     window::Window,
+ };
+ use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
+-use std::{alloc::System, time::Instant};
++use std::{
++    alloc::System,
++    cell::{Cell, RefCell},
++    time::Instant,
++};
+ use virtualisation::{COLUMNS, Feed, ROWS, Sheet, posts};
+ 
+ #[global_allocator]
+@@ -33,32 +38,52 @@ fn window() -> Window {
+     }
+ }
+ fn feed(n: usize) -> Harness {
+-    Harness::new(window(), move |_| {
++    let h = Harness::new(window(), move |_| {
+         component(Feed::props().posts(List::from(posts(0, n))))
+-    })
++    });
++    on_the_clock();
++    h
+ }
+ fn sheet() -> Harness {
+-    Harness::new(window(), |_| component(Sheet::props().rows(ROWS).columns(COLUMNS)))
++    let h = Harness::new(window(), |_| component(Sheet::props().rows(ROWS).columns(COLUMNS)));
++    on_the_clock();
++    h
+ }
+ fn mib() -> f64 {
+     memory().0 as f64 / 1048576.0
+ }
++thread_local! {
++    /// What was built ahead since this was last taken, in milliseconds, and the same for each time something was measured.
++    static AHEAD: Cell<f64> = const { Cell::new(0.0) };
++    static LATER: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
++}
++/// How long something takes, without what's built ahead.
+ fn ms(f: impl FnOnce()) -> f64 {
++    AHEAD.take();
+     let at = Instant::now();
+     f();
+-    at.elapsed().as_secs_f64() * 1000.0
++    let (all, ahead) = (at.elapsed().as_secs_f64() * 1000.0, AHEAD.take());
++    LATER.with(|l| l.borrow_mut().push(ahead));
++    all - ahead
+ }
+ 
+-/// Prints the middle, the 99th percentile and the longest. Under the limit if even the longest is, but for one hiccup in 200.
++/// Prints the middle, the 99th percentile and the longest, of frames and of what was built ahead after each. Under the limit if even the
++/// longest frame is, but for one hiccup in 200.
+ fn say(what: &str, mut all: Vec<f64>) -> bool {
++    let mut later = LATER.take();
+     all.sort_by(f64::total_cmp);
+-    let at = |p: f64| all[((all.len() - 1) as f64 * p) as usize];
++    later.sort_by(f64::total_cmp);
++    let of = |all: &[f64], p: f64| all[((all.len() - 1) as f64 * p) as usize];
++    let at = |p| of(&all, p);
+     let ok = at(0.995) <= LIMIT;
+     println!(
+-        "{what:34}{:>8.2}{:>8.2}{:>8.2}{}",
++        "{what:34}{:>8.2}{:>8.2}{:>8.2}{:>12.2}{:>8.2}{:>8.2}{}",
+         at(0.5),
+         at(0.99),
+         at(1.0),
++        of(&later, 0.5),
++        of(&later, 0.99),
++        of(&later, 1.0),
+         if ok { "" } else { "   OVER" }
+     );
+     ok
+@@ -127,7 +152,22 @@ fn main() {
+     let mut ok = true;
+     // Fonts and other one-off costs come out of a first run.
+     drop((feed(100), sheet()));
+-    println!("{:34}{:>8}{:>8}{:>8}   ms", "", "middle", "99%", "most");
++    let off = std::env::var("AHEAD").is_ok_and(|a| a == "off");
++    watch(move |part, go| {
++        if off && part == Part::Ahead {
++            return;
++        }
++        let at = Instant::now();
++        go();
++        if part == Part::Ahead {
++            AHEAD.set(AHEAD.get() + at.elapsed().as_secs_f64() * 1000.0)
++        }
++    });
++    println!("{:34}{:^24}    {:^24}", "", "a frame, ms", "built ahead after it, ms");
++    println!(
++        "{:34}{:>8}{:>8}{:>8}{:>12}{:>8}{:>8}",
++        "", "middle", "99%", "most", "middle", "99%", "most"
++    );
+     if only != "sheet" {
+         let base = mib();
+         let mut h = feed(100_000);

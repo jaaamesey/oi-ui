@@ -216,9 +216,25 @@ pub struct Stage {
     behind: bool,
     /// Whether something has changed that isn't laid out yet. And whether a field was typed in, and by which keys, for when it is.
     changed: bool,
+    /** Whether there's been a frame since the last input, and nothing was made ready after it. */
+    drew: bool,
     /// The same for where things are.
     since: Option<f64>,
     asked: (bool, bool),
+}
+
+/// What's next for whoever runs the loop, as `Stage::idle` says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[must_use]
+pub enum Next {
+    /** There's a new frame to draw. */
+    Draw,
+    /** Look for input, and call `idle` again. */
+    Idle,
+    /** Wait for input, and draw at this time if there's none. */
+    At(f64),
+    /** Wait for input. */
+    Wait,
 }
 
 /// Something the host shows that isn't ours, by the name an element's `foreign` gave: where it goes, how much
@@ -265,7 +281,8 @@ impl Stage {
                 now: Signal::new(0.0),
                 ticking: Cell::new(false),
                 turns: Signal::new(0),
-                slices: Signal::new(0),
+                ahead: Default::default(),
+                starts: Default::default(),
                 tags: Default::default(),
                 blink: Signal::new(true),
                 focused: Signal::new(None),
@@ -329,6 +346,7 @@ impl Stage {
                 fling: None,
                 behind: false,
                 changed: false,
+                drew: false,
                 since: None,
                 asked: (false, false),
                 strayed: false,
@@ -389,20 +407,47 @@ impl Stage {
             || clocks().now.is_followed()
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
-            || clocks().slices.is_followed()
             || crate::slow::waits(&self.root)
+    }
+    /// For whoever runs the loop: call this once there's no input left to pass on and any frame that was drawn is on its way to the screen. It
+    /// says what's next, and does some of the work of later frames in the meantime, for a few milliseconds.
+    pub fn idle(&mut self, now: f64) -> Next {
+        let is_due = |s: &Self| s.is_dirty() || s.next_wake().is_some_and(|at| at <= now);
+        // Never between an input and the frame that shows it.
+        if core::mem::take(&mut self.drew) || !is_due(self) {
+            self.make_ready()
+        }
+        if is_due(self) {
+            Next::Draw
+        } else if self.has_more_ahead() {
+            Next::Idle
+        } else {
+            self.next_wake().map_or(Next::Wait, Next::At)
+        }
+    }
+    /// Whether there's something to make ready for later frames: see `make_ready`.
+    pub(crate) fn has_more_ahead(&self) -> bool {
+        !clocks().ahead.borrow().is_empty()
+    }
+    /// Does some of the work of later frames, for a few milliseconds. No frame does that itself. All it changes is how long later frames take,
+    /// and never what's in them, but for what's `deferred`: that goes by time as it is.
+    pub(crate) fn make_ready(&mut self) {
+        // What happened since comes first. Where the next frame begins changes nothing about the rows.
+        if self.is_stale() || crate::task::woken() {
+            return;
+        }
+        crate::slow::after();
+        self.scope.run(crate::rows::make_ready)
     }
     /// Whether something came of the last frame that's for the next.
     pub(crate) fn has_more(&self) -> bool {
-        self.waits != Wait::No
-            || self.behind
-            || self.changed
-            || self.layout.is_due()
-            || effects_waiting()
-            || input::is_asked()
+        self.behind || self.is_stale()
+    }
+    fn is_stale(&self) -> bool {
+        self.waits != Wait::No || self.changed || self.layout.is_due() || effects_waiting() || input::is_asked()
     }
     /// When to draw next if nothing else happens: the caret's blink, or whatever is due.
-    pub fn next_wake(&self) -> Option<f64> {
+    pub(crate) fn next_wake(&self) -> Option<f64> {
         let blink = clocks()
             .blink
             .has_subscribers()
@@ -416,7 +461,7 @@ impl Stage {
             .borrow()
             .iter()
             .filter(|a| a.scope.is_live())
-            .map(|a| a.at)
+            .filter_map(|a| a.at)
             .reduce(f64::min);
         let press = self.press.as_ref();
         let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));
@@ -435,10 +480,7 @@ impl Stage {
     fn pass(&mut self, to: f64) {
         let to = self.now.max(to);
         // What was asked for since the last time begins now.
-        for a in clocks().alarms.borrow_mut().iter_mut().filter(|a| !a.timed) {
-            a.at += to - self.now;
-            a.timed = true
-        }
+        crate::animate::begin(to);
         // A computer that was asleep isn't made to do everything it missed.
         let from = to - LONG;
         loop {
@@ -492,7 +534,7 @@ impl Stage {
         if (picked || moved) && self.layout.is_moved() {
             self.since.get_or_insert(self.now);
         }
-        clocks().alarms.borrow_mut().iter_mut().for_each(|a| a.timed = true)
+        crate::animate::begin(self.now)
     }
     /// Sets the clock, and does what's due by then.
     fn happen(&mut self) {
@@ -515,14 +557,15 @@ impl Stage {
         let mut due: Vec<_> = clock
             .alarms
             .borrow_mut()
-            .extract_if(.., |a| a.at <= now || !a.scope.is_live())
+            .extract_if(.., |a| a.at.is_some_and(|at| at <= now) || !a.scope.is_live())
             .collect();
-        due.sort_by(|a, b| a.at.total_cmp(&b.at));
+        due.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
         for a in due {
             if a.scope.is_live() {
                 batch(|| a.scope.run(a.run))
             }
         }
+        crate::animate::begin(now);
         if let Some(p) = &mut self.press
             && !p.scrolling
             && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= now)
@@ -544,10 +587,7 @@ impl Stage {
         {
             self.fling = Fling::rest(el, now)
         }
-        // Only now that everything has moved, so that rows are built for where it is.
-        if clock.slices.has_subscribers() {
-            quietly(|| clock.slices.set(crate::slow::turn()))
-        }
+        // Only now that everything has moved.
         if let Some(f) = &mut self.fling {
             f.look_ahead(now)
         }
@@ -599,8 +639,9 @@ impl Stage {
         self.watch_for_unrest();
         self.look_behind();
         self.turn();
-        (self.changed, self.since) = (false, None);
-        clocks().alarms.borrow_mut().iter_mut().for_each(|a| a.timed = true)
+        self.changed = false;
+        crate::animate::begin(self.now);
+        crate::animate::set_off(self.since.take().unwrap_or(self.now))
     }
     /// Builds all that's there by now, without laying it out. What lies over the rest is what it returns, lowest first.
     fn build(&self) -> Vec<Rc<El>> {
@@ -619,7 +660,8 @@ impl Stage {
                     go(&l, &mut layers);
                     i += 1
                 }
-            })
+            });
+            settle()
         });
         layers
     }
@@ -792,7 +834,9 @@ impl Stage {
     /// What scrolls there, but for what's covered.
     fn scrollers(&self) -> Vec<Rc<El>> {
         let frame = self.layout.laid();
-        frame.hits().scrollers().filter(|e| !e.is_covered()).cloned().collect()
+        // What the last frame shows can be gone by now.
+        let there = |e: &&Rc<El>| e.scope.is_live() && !e.is_covered();
+        frame.hits().scrollers().filter(there).cloned().collect()
     }
     fn fling_of(&self, el: &Rc<El>) -> Option<&Fling> {
         self.fling.as_ref().filter(|f| Rc::ptr_eq(&f.el, el))
@@ -1110,6 +1154,7 @@ impl Stage {
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
+        self.drew = false;
         crate::slow::between(self.now.max(now));
         self.pass(now);
         self.leave_as_it_looks();

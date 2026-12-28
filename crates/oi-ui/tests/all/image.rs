@@ -9,7 +9,7 @@ use oi_ui::{
 
 /// Twice as wide as high, left half red and right half blue.
 const TWO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><path d="M0 0h20v20H0z" fill="#f00"/><path d="M20 0h20v20H20z" fill="#00f"/></svg>"##;
-const PHOTO: &[u8] = include_bytes!("../../../examples/gallery/web/pictures/dawn.jpg");
+const PHOTO: &[u8] = include_bytes!("../../../../examples/gallery/web/pictures/dawn.jpg");
 
 fn show(ui: impl Fn() + 'static) -> Harness {
     Harness::new(
