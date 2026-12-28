@@ -187,6 +187,8 @@ struct Rare {
 struct New {
     /// Whether it was only made ready, and isn't in its list.
     ahead: bool,
+    /// Whether it was made ready, though it's in its list by now.
+    early: bool,
     /// Whether it did something then that only one in its list may.
     spoilt: bool,
     /// They run once it's all there, in this order.
@@ -283,6 +285,8 @@ struct Runtime {
     unnoticed: u32,
     /// Whether that's what's in its elements by now, which a frame only builds as it comes to it.
     is_inside: bool,
+    /// Whether such a row wrote to something that isn't part of it: see `meddled`.
+    meddled: bool,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -448,7 +452,12 @@ impl Runtime {
                 if n.is_effect() {
                     self.queue(id)
                 } else if matches!(n.what, What::Branch | What::Ease) {
-                    self.late_to_know.push(id)
+                    let picks = n.what == What::Branch;
+                    self.late_to_know.push(id);
+                    // What's in the arm that was there never began, so there'd be nothing to take down, or to keep. The row is made again.
+                    if picks && let Some(row) = self.ahead_in(id) {
+                        self.node(row).state = State::Dirty
+                    }
                 }
             }
         }
@@ -522,6 +531,7 @@ impl Runtime {
         };
         let is = !self.is_within(id, row);
         if is {
+            self.meddled = true;
             self.spoil(row)
         }
         is
@@ -611,16 +621,14 @@ impl Runtime {
         let mut part = Some(o).filter(|p| *p != row);
         while let Some(p) = part
             && let Some(n) = self.try_node(p)
-            && !matches!(n.what, What::Derived | What::Branch)
+            && n.what != What::Derived
         {
             part = n.owner().filter(|p| *p != row)
         }
         if let Some(p) = part {
             self.fresh(row).waiting.insert(p);
             // So it's not a constant, though nothing it goes by ever changes.
-            if self.node(p).what == What::Derived {
-                self.node(p).set(Flag::ReadOnly, false);
-            }
+            self.node(p).set(Flag::ReadOnly, false);
         } else if self.is_inside && !is_known && (!self.is_within(id, row) || self.node(id).what == What::Derived) {
             self.spoil(row)
         }
@@ -1581,6 +1589,10 @@ pub(crate) fn spoil() -> bool {
         row.map(|row| r.spoil(row)).is_some()
     })
 }
+/// Whether a row that was made ready has written to something that isn't part of it since this was last asked.
+pub(crate) fn meddled() -> bool {
+    rt(|r| core::mem::take(&mut r.meddled))
+}
 /// The same, but only for what's worked out for such a row and isn't part of it.
 pub(crate) fn spoil_from_outside() -> bool {
     rt(|r| r.owner.is_some_and(|o| r.ahead_in(o).is_none())) && spoil()
@@ -1629,6 +1641,14 @@ impl Scope {
     pub(crate) fn set_aside(self) {
         rt(|r| r.fresh(self.0).ahead = true)
     }
+    /// For an arm: whether it was made ready with a row that has only just come, so nothing in it has run yet. Without that it wouldn't
+    /// have been made at all.
+    pub(crate) fn never_began(self) -> bool {
+        rt(|r| {
+            let row = r.new_around(self.0, |n| n.early);
+            row.is_some()
+        })
+    }
     /// Effects inside only run while `f` says it's going to stay.
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) {
         rt(|r| r.node(self.0).rare().stays = Some(f))
@@ -1650,6 +1670,7 @@ impl Scope {
             r.fresh.push(self.0);
             let new = r.fresh(self.0);
             if core::mem::take(&mut new.ahead) {
+                new.early = true;
                 let waiting = core::mem::take(&mut new.waiting);
                 r.unsubscribe(self.0);
                 r.node(self.0).state = State::Clean;

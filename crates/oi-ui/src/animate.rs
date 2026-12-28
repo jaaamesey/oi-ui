@@ -38,6 +38,9 @@ pub(crate) struct Clocks {
     pub ticking: Cell<bool>,
     /** Lists that have rows to make ready, for once a frame has been handed over. */
     pub ahead: RefCell<alloc::collections::VecDeque<alloc::rc::Weak<RefCell<crate::rows::Own>>>>,
+    /** Whether a row wrote to something outside of it as it was built. In an app that does that, what's in one row hangs on which others
+    were built before it. So from then on they're all only built as frames come to them. */
+    pub meddles: Cell<bool>,
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,

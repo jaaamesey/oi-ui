@@ -282,6 +282,7 @@ impl Stage {
                 ticking: Cell::new(false),
                 turns: Signal::new(0),
                 ahead: Default::default(),
+                meddles: Default::default(),
                 starts: Default::default(),
                 tags: Default::default(),
                 blink: Signal::new(true),

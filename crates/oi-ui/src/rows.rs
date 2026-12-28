@@ -1185,7 +1185,11 @@ impl Own {
     /// Has a row in the list, whatever it takes.
     fn build(&mut self, i: usize) {
         // One that was made ready is as good as new, or it isn't used.
-        if self.kept.get(&i).is_some_and(|k| k.coming && !k.scope.is_good()) {
+        if self
+            .kept
+            .get(&i)
+            .is_some_and(|k| k.coming && (!k.scope.is_good() || clocks().meddles.get()))
+        {
             self.drop(i)
         }
         self.make(i, false);
@@ -1305,7 +1309,7 @@ impl Own {
         let mut next = self.next.take().unwrap_or_else(|| self.next_ones());
         while let Some(i) = next.pop_front() {
             // There's no use in that, as has turned out. It stays, so that it isn't tried again for as long as it's near.
-            if self.kept.get(&i).is_some_and(|k| k.coming && k.scope.is_spoilt()) {
+            if !goes_on && self.kept.get(&i).is_some_and(|k| k.coming && k.scope.is_spoilt()) {
                 continue;
             }
             // Made from something that has changed since. If that goes on while it's being made, it waits for the next frame.
@@ -1318,12 +1322,9 @@ impl Own {
             goes_on = false;
             let is_new = crate::reactive::unnoticed(|| self.make(i, true));
             let Kept { scope, kids: row, .. } = &self.kept[&i];
-            // The frame that needs it makes it again. The next ones are likely no use either, so at most one is made for nothing in each go.
-            if scope.is_spoilt() {
-                return true;
-            }
-            // What it was made from has changed. Once it's needed it's made again.
-            if !scope.is_good() {
+            // What it was made from has changed. Once it's needed it's made again. One that's no use is still gone through once, as it may
+            // write to what others go by.
+            if !scope.is_good() && !scope.is_spoilt() {
                 if crate::slow::has_room() {
                     continue;
                 }
@@ -1344,8 +1345,8 @@ impl Own {
                 crate::slow::ready(&els, self.list.axis, is_new)
             });
             *self.list.now.borrow_mut() = was;
-            // As above, if that came up as it was laid out.
-            if self.kept[&i].scope.is_spoilt() {
+            // The frame that needs it makes it again. The next ones are likely no use either, so at most one is made for nothing in each go.
+            if is_done && self.kept[&i].scope.is_spoilt() {
                 return true;
             }
             if !is_done {
@@ -1720,6 +1721,12 @@ impl Own {
     /// There may be something to make ready, once there's time for it.
     fn look_ahead(&mut self, scroller: &Rc<El>) {
         self.next = None;
+        if clocks().meddles.get() {
+            for i in self.kept.keys().copied().filter(|i| !self.has(*i)).collect::<Vec<_>>() {
+                self.drop(i)
+            }
+            return;
+        }
         if !self.early && self.reach(scroller) > 0.0 && !core::mem::replace(&mut self.in_line, true) {
             clocks().ahead.borrow_mut().push_back(self.me.clone())
         }
@@ -1915,6 +1922,11 @@ pub(crate) fn make_ready() {
                 !o.in_line
             })
         });
+        if crate::reactive::meddled() {
+            clocks.meddles.set(true);
+            clocks.ahead.borrow_mut().clear();
+            return;
+        }
         if is_done {
             clocks.ahead.borrow_mut().pop_front();
         }

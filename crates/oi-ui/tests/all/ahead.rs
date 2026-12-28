@@ -13,6 +13,10 @@ use std::cell::Cell;
 
 // How often anything was asked of the library.
 thread_local!(static TURNS: Cell<usize> = const { Cell::new(0) });
+thread_local!(static TOLD: std::cell::RefCell<Vec<(&'static str, usize)>> = const { std::cell::RefCell::new(Vec::new()) });
+fn tell(what: &'static str, i: usize) {
+    TOLD.with(|t| t.borrow_mut().push((what, i)))
+}
 // What rows get at while they're built, though it's not theirs.
 thread_local!(static OUTSIDE: Cell<Option<Outside>> = const { Cell::new(None) });
 #[derive(Clone, Copy)]
@@ -471,6 +475,58 @@ ui! {
             </>
             for j in 0..*section.peek() % 3 key=j { <text>"{j}"</> }
         </>
+    /// Which arm it is goes by something outside, and either way it's kept. Nothing in a row writes to that.
+    Either(on: bool, count: usize) =
+        mut section := 0usize
+        mut open := 0usize
+        <v h=fill>
+            <v scroll h=fill>
+                for i in 0..300 key=i {
+                    <v h=10 keep={i % 2 == 0}>
+                        if on || section > 0 {
+                            <text>"other {i}"</>
+                        } else {
+                            <Begun i onOpen={|| open += 1} onClose={|| open -= 1} />
+                        }
+                    </>
+                }
+            </>
+            <v h=6>if count > 0 { <Title onTitle={|| section += 1} /> }</>
+        </>
+    Meddling(does: bool) =
+        mut section := 0usize
+        <v scroll h=fill>
+            for i in 0..300 key=i {
+                <v h=10>
+                    <Numbered
+                        i
+                        onMade={|| {
+                            if does {
+                                section += 1
+                            }
+                        }}
+                    />
+                </>
+            }
+        </>
+    Numbered(i: usize, on_made: On) =
+        n := untrack(|| {
+            on_made.call();
+            made();
+            i
+        })
+        <text>"{n}"</>
+    Begun(i: usize, on_open: On, on_close: On) =
+        after(50, || tell("late", i))
+        effect(|| {
+            on_open.call();
+            tell("open", i)
+        })
+        on_cleanup(|| {
+            on_close.call();
+            tell("close", i)
+        })
+        <text>"first {i}"</>
     /// The 39th writes to something, and what's worked out from it remembers what it was.
     Since(a: usize) =
         mut now := a
@@ -802,6 +858,62 @@ fn a_row_that_looks_once_looks_when_it_comes() {
     let without = said(false);
     assert!(without.iter().any(|l| l.starts_with("26: ")), "{without:?}");
     assert_eq!(said(true), without)
+}
+/// Which arm a row was made ready with may no longer be the one by the time it comes, or in the very frame that it does.
+#[test]
+fn an_arm_that_never_was_does_nothing() {
+    let said = |ahead: bool, count: usize| {
+        watch(move |part, go| {
+            if part != Part::Ahead || ahead {
+                go()
+            }
+        });
+        TOLD.take();
+        let (on, n) = root(|| (Signal::new(false), Signal::new(0usize)));
+        let mut h = small(move || component(Either::props().on(on).count(n)));
+        (0..10).for_each(|_| down(&mut h, 100.0));
+        (0..5).for_each(|_| down(&mut h, 10.0));
+        h.wait(300.0);
+        if count == 0 {
+            on.set(true);
+            h.wait(300.0)
+        } else {
+            n.set(count)
+        }
+        (0..12).for_each(|_| down(&mut h, 10.0));
+        h.wait(300.0);
+        (0..10).for_each(|_| down(&mut h, 100.0));
+        h.wait(300.0);
+        let mut told = TOLD.take();
+        told.sort();
+        told
+    };
+    for count in 0..2 {
+        let without = said(false, count);
+        assert!(without.iter().any(|t| t.0 == "open"));
+        assert_eq!(said(true, count), without, "{count}")
+    }
+}
+/// Once a row has written to something outside, what others are hangs on whether it came before them, so none are made early.
+#[test]
+fn rows_that_meddle_are_all_made_as_they_come() {
+    let early = |does: bool| {
+        let n = std::rc::Rc::new(Cell::new(0));
+        let of = n.clone();
+        watch(move |part, go| {
+            let was = MADE.get();
+            go();
+            if part == Part::Ahead {
+                of.set(of.get() + MADE.get() - was)
+            }
+        });
+        let mut h = small(move || component(Meddling::props().does(does)));
+        (0..60).for_each(|_| down(&mut h, 10.0));
+        n.get()
+    };
+    assert!(early(false) > 50);
+    // The one that turned out to.
+    assert_eq!(early(true), 1)
 }
 /// What's worked out for a row that isn't there yet hasn't been worked out for anyone else.
 #[test]
