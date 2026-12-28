@@ -1075,13 +1075,8 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 }
                 None
             });
-            if let Some((_, arm)) = shown.get().filter(|s| s.0 == k) {
-                // One that was made ready is what it'd be if it was built now, or it's built again.
-                if !arm.is_outdated() {
-                    return None;
-                }
-                arm.dispose();
-                shown.set(None)
+            if shown.get().is_some_and(|s| s.0 == k) {
+                return None;
             }
             let again = ahead.or_else(|| {
                 {
@@ -1095,7 +1090,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 // One that's kept waits until it's shown again, as what the condition promises doesn't hold in there until then.
                 let key = key.clone();
                 scope.stays(Rc::new(move || key() == k));
-                scope.picked();
                 Arm {
                     key: k,
                     scope,
@@ -1122,7 +1116,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                     && keeps()
                 {
                     put(was, true);
-                    old.is_outdated();
                     kept.borrow_mut().push(Arm {
                         key: of,
                         scope: old,
@@ -1157,8 +1150,6 @@ pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
             build.set(Some(b));
             return was.is_none().then(|| Rc::new(alloc::vec![Child::Late]));
         }
-        // It can only be built once, so that's not for a row that may have to be built again.
-        crate::reactive::spoil();
         let scope = home.run(Scope::new);
         Some(Rc::new(collect(at.clone(), || scope.run(b))))
     })))

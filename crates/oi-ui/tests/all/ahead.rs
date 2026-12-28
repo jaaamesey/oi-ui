@@ -438,6 +438,39 @@ ui! {
                 <v h=10>if i == 39 { <Title onTitle={|| section += 1} /> } else { <Under i section /> }</>
             }
         </>
+    /// The same, but there's no `if` that could be built again, and it's looked at in every way there is.
+    Plainly(ids: List<usize>) =
+        mut section := 0usize
+        mut open := 0usize
+        <v scroll h=fill>
+            for i in ids key=i {
+                <v h=10><Begins i section onBegin={|| section += 1} onOpen={|| open += 1} onClose={|| open -= 1} /></>
+            }
+        </>
+    Begins(i: usize, section: usize, on_begin: On, on_open: On, on_close: On) =
+        n := untrack(|| {
+            if i % 13 == 0 {
+                on_begin.call()
+            }
+            i
+        })
+        at := *section.peek()
+        next := at + 1
+        mut own := *section.peek()
+        mut of := *next.peek()
+        effect(|| on_open.call())
+        on_cleanup(|| on_close.call())
+        <h>
+            <text
+                onClick={|| {
+                    own += 1;
+                    of += 1
+                }}
+            >
+                "{n}: {at} {own} {of}"
+            </>
+            for j in 0..*section.peek() % 3 key=j { <text>"{j}"</> }
+        </>
     /// The 39th writes to something, and what's worked out from it remembers what it was.
     Since(a: usize) =
         mut now := a
@@ -707,7 +740,7 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_count_on_what_follows Follows, rows_that_take_back_what_they_did Undoes, rows_that_begin_with_what_others_wrote Titles, rows_that_are_the_first_to_ask Wonders, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_count_on_what_follows Follows, rows_that_take_back_what_they_did Undoes, rows_that_begin_with_what_others_wrote Titles, rows_that_are_the_first_to_ask Wonders, rows_that_look_only_once Plainly, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
 
 /// One that scrolls went as what it was in caught up, or while it still glided, and rows came and went before their effects ran.
 #[test]
@@ -747,6 +780,28 @@ fn a_row_begins_with_what_the_one_before_it_wrote() {
     down(&mut h, 60.0);
     h.get("38, 0");
     h.get("40, 1");
+}
+/// Whether or not it's in an `if`, and nothing's cleaned up that was never there.
+#[test]
+fn a_row_that_looks_once_looks_when_it_comes() {
+    let said = |ahead: bool| {
+        watch(move |part, go| {
+            if part != Part::Ahead || ahead {
+                go()
+            }
+        });
+        let ids = root(|| List::from((0..300).collect::<Vec<_>>()));
+        let mut h = small(move || component(Plainly::props().ids(ids)));
+        (0..16).for_each(|_| down(&mut h, 10.0));
+        down(&mut h, 60.0);
+        let seen = semantics(&h.stage)
+            .into_iter()
+            .filter(|n| n.rect.y >= 0.0 && n.rect.y < 60.0);
+        seen.map(|n| n.label.to_string()).collect::<Vec<_>>()
+    };
+    let without = said(false);
+    assert!(without.iter().any(|l| l.starts_with("26: ")), "{without:?}");
+    assert_eq!(said(true), without)
 }
 /// What's worked out for a row that isn't there yet hasn't been worked out for anyone else.
 #[test]

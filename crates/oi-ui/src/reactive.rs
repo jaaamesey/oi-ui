@@ -179,8 +179,6 @@ struct Rare {
     paths: Vec<(&'static str, Id)>,
     /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
     stays: Option<Rc<dyn Fn() -> bool>>,
-    /// For an arm: what picked it.
-    picked_by: Option<Id>,
     /// On a row, until all that's in it has been built.
     new: Option<Box<New>>,
 }
@@ -283,6 +281,8 @@ struct Runtime {
     /// The row that's being made ready, and how many times over what it does is to go unnoticed.
     making: Option<Id>,
     unnoticed: u32,
+    /// Whether that's what's in its elements by now, which a frame only builds as it comes to it.
+    is_inside: bool,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -603,27 +603,26 @@ impl Runtime {
             self.node(o).sources.push(id)
         }
     }
-    /// `o` looked at `id`, and is in a row that's only made ready. What's built with the row was built with what there was then. The rest
-    /// would only be built, or worked out, as the frame comes to it, and something before it may have written to `id` by then.
+    /// `o` looked at `id` once, and is in a row that's only made ready. What's built with the row was built with what there was then. The
+    /// rest would only be built, or worked out, as the frame comes to it, and something before it may have written to `id` by then. What's
+    /// worked out is worked out again. What's in an element can only be built once, so a row in which that looks is no use.
     fn begins_with(&mut self, id: Id, o: Id, row: Id) {
         let is_known = self.fresh(row).waiting.has(o);
         let mut part = Some(o).filter(|p| *p != row);
         while let Some(p) = part
             && let Some(n) = self.try_node(p)
+            && !matches!(n.what, What::Derived | What::Branch)
         {
-            if matches!(n.what, What::Derived | What::Branch) {
-                self.fresh(row).waiting.insert(p);
-                break;
-            }
-            let picked_by = n.rare.as_ref().and_then(|r| r.picked_by);
-            if n.what == What::Row || picked_by.is_some() {
-                self.goes_by(p, id);
-                if let Some(slot) = picked_by {
-                    self.fresh(row).waiting.insert(slot);
-                }
-                break;
-            }
             part = n.owner().filter(|p| *p != row)
+        }
+        if let Some(p) = part {
+            self.fresh(row).waiting.insert(p);
+            // So it's not a constant, though nothing it goes by ever changes.
+            if self.node(p).what == What::Derived {
+                self.node(p).set(Flag::ReadOnly, false);
+            }
+        } else if self.is_inside && !is_known && (!self.is_within(id, row) || self.node(id).what == What::Derived) {
+            self.spoil(row)
         }
         if !is_known || self.node(o).what == What::Derived {
             self.goes_by(row, id)
@@ -1617,29 +1616,14 @@ impl Scope {
             r.node(s.0).what = What::Row;
             r.fresh(s.0).ahead = ahead;
             if ahead {
-                r.making = Some(s.0)
+                (r.making, r.is_inside) = (Some(s.0), false)
             }
         });
         s
     }
     /// There's more to make ready of this.
     pub(crate) fn goes_on(self) {
-        rt(|r| r.making = Some(self.0))
-    }
-    /// For an arm: what's being worked out right now picked it.
-    pub(crate) fn picked(self) {
-        rt(|r| r.node(self.0).rare().picked_by = r.stack.last().copied())
-    }
-    /// For an arm: whether what it began with has changed since it was made ready. Once that's needed it no longer goes by it.
-    pub(crate) fn is_outdated(self) -> bool {
-        rt(|r| {
-            let is = r.node(self.0).state != State::Clean;
-            if r.ahead_in(self.0).is_none() {
-                r.unsubscribe(self.0);
-                r.node(self.0).state = State::Clean
-            }
-            is
-        })
+        rt(|r| (r.making, r.is_inside) = (Some(self.0), true))
     }
     /// It isn't in its list any more, and only ready for when it's used.
     pub(crate) fn set_aside(self) {

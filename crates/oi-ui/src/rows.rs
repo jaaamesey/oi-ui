@@ -1337,10 +1337,10 @@ impl Own {
                 .map_or_else(|| self.list.before(i), |d| d.2.cells[i].at as f64);
             let edge = Edge::Start(self.last.top - at);
             let was = self.list.now.replace(Some((edge, row.clone())));
-            let mut els = Vec::new();
-            row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
             let is_done = crate::reactive::unnoticed(|| {
                 scope.goes_on();
+                let mut els = Vec::new();
+                row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
                 crate::slow::ready(&els, self.list.axis, is_new)
             });
             *self.list.now.borrow_mut() = was;
