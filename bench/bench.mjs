@@ -59,22 +59,28 @@ async function measure(app, n) {
     out[name] = median(lat);
     out[name + " cpu"] = median(work);
   };
-  const at = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
-  const click = async (l) => page.mouse.click(...(await at(l)));
-  const spot = async (l) => { const p = await at(l); return () => page.mouse.click(...p) };
+  // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
+  const find = async (role, name) => {
+    if (app !== "oi") return (role === "text" ? page.getByText(name, { exact: true }).first() : page.getByRole(role, { name, exact: true })).boundingBox();
+    const line = (await page.evaluate(() => window.oi("see"))).split("\n").find((l) => l.toLowerCase().includes(` ${role} "${name.toLowerCase()}" at `));
+    const [x, y, width, height] = line.match(/ at (\S+),(\S+) ([\d.]+)x([\d.]+)/).slice(1).map((n) => n * 4);
+    return { x, y, width, height };
+  };
+  const at = (b) => [b.x + b.width / 2, b.y + b.height / 2];
+  const spot = (b) => () => page.mouse.click(...at(b));
 
   await op("idle", 3, async () => {});
   delete out.idle;
+  delete out["idle cpu"];
   await page.keyboard.type("x");
   await op("type a letter", 7, () => page.keyboard.press("a"));
   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
-  await op("toggle one", 6, await spot(page.getByRole("checkbox", { name: "Todo number 1", exact: true })));
-  const all = app === "oi" ? page.getByRole("button", { name: "Mark all as complete" }) : page.locator("label[for=toggle-all]");
-  await op("toggle all", 4, await spot(all));
+  await op("toggle one", 6, spot(await find("checkbox", "Todo number 1")));
+  const all = app === "oi" ? await find("button", "Mark all as complete") : await page.locator("label[for=toggle-all]").boundingBox();
+  await op("toggle all", 4, spot(all));
   // The DOM apps' stylesheet only shows this button while its row is hovered.
-  await page.mouse.move(...(await at(page.getByText("Todo number 2", { exact: true }).first())));
-  const row = page.getByRole("button", { name: "Delete Todo number 2", exact: true });
-  const bin = await at(row);
+  await page.mouse.move(...at(await find("text", "Todo number 2")));
+  const bin = at(await find("button", "Delete Todo number 2"));
   await op("delete one", 5, async () => { await page.mouse.move(...bin); await page.mouse.click(...bin) });
   let turn = 0;
   await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => { window.last = performance.now() - t }; c.port2.postMessage(0) }) }, turn++ % 2 ? "#/" : "#/active") });
