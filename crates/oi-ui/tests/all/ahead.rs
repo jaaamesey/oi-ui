@@ -46,6 +46,15 @@ fn told() -> String {
 fn stored() -> String {
     storage::load("last").map_or(String::new(), |s| s.to_string())
 }
+/// Says what was kept last, and then keeps something else, all as it's built.
+fn keep(i: usize) -> String {
+    untrack(|| {
+        let kept = storage::storage("last", "");
+        let was = kept.get().to_string();
+        kept.set(i.to_string().into());
+        was
+    })
+}
 thread_local!(static MADE: Cell<usize> = const { Cell::new(0) });
 const RED: Color = Color::rgb(0xff0000);
 const BLUE: Color = Color::rgb(0x0000ff);
@@ -219,6 +228,27 @@ ui! {
         was := stored()
         effect(|| storage::save("last", i.to_string()))
         <v h=10><text>"{i} {was}"</></>
+    /// The same with a signal that's kept.
+    Keeps(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Keeping i /> }
+        </>
+    Keeping(i: usize) =
+        was := keep(i)
+        <v h=10><text>"{i} {was}"</></>
+    /// Something outside shows whether any row waits.
+    Waits(ids: List<usize>) =
+        mut busy := false
+        <v h=fill>
+            <v h=5 bg={if busy { RED } else { GREEN }} />
+            <v scroll h=fill>
+                for i in ids key=i {
+                    <v h=10 waiting={i % 25 == 24} busy={mut busy} fallback={<v h=fill bg={BLUE} />}>
+                        <text>"{i}"</>
+                    </>
+                }
+            </>
+        </>
     /// What takes long is left for later, which goes by time.
     Defers(ids: List<usize>) =
         <v scroll h=fill>
@@ -329,7 +359,7 @@ fn play(app: App, script: Vec<Option<Do>>, ahead: Option<usize>) -> Vec<(Vec<u8>
     watch(move |part, go| {
         TURNS.set(TURNS.get() + 1);
         let was = MADE.get();
-        if part == Part::Frame || ahead.is_some() {
+        if part != Part::Ahead || ahead.is_some() {
             go()
         }
         if part == Part::Ahead {
@@ -412,7 +442,7 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_are_deferred Defers);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
 
 /// It would be no use otherwise.
 #[test]
@@ -501,7 +531,7 @@ fn no_frame_makes_rows_for_later() {
 fn a_row_asks_for_focus_once_it_is_there() {
     let play = |ahead: bool| {
         watch(move |part, go| {
-            if part == Part::Frame || ahead {
+            if part != Part::Ahead || ahead {
                 go()
             }
         });
@@ -562,7 +592,7 @@ fn a_tap_focuses_a_field_in_a_loop() {
 fn a_row_is_made_from_what_there_is_when_it_comes() {
     let play = |ahead: bool| {
         watch(move |part, go| {
-            if part == Part::Frame || ahead {
+            if part != Part::Ahead || ahead {
                 go()
             }
         });

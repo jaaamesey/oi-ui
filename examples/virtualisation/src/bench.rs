@@ -55,16 +55,18 @@ fn mib() -> f64 {
 thread_local! {
     /// What was built ahead since this was last taken, in milliseconds, and the same for each time something was measured.
     static AHEAD: Cell<f64> = const { Cell::new(0.0) };
+    /// What getting pictures took, which hosts do on other threads.
+    static LOADS: Cell<f64> = const { Cell::new(0.0) };
     static LATER: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }
-/// How long something takes, without what's built ahead.
+/// How long something takes, without what's built ahead and without getting pictures.
 fn ms(f: impl FnOnce()) -> f64 {
-    AHEAD.take();
+    (AHEAD.take(), LOADS.take());
     let at = Instant::now();
     f();
     let (all, ahead) = (at.elapsed().as_secs_f64() * 1000.0, AHEAD.take());
     LATER.with(|l| l.borrow_mut().push(ahead));
-    all - ahead
+    all - ahead - LOADS.take()
 }
 
 /// Prints the middle, the 99th percentile and the longest, of frames and of what was built ahead after each. Under the limit if even the
@@ -159,8 +161,11 @@ fn main() {
         }
         let at = Instant::now();
         go();
-        if part == Part::Ahead {
-            AHEAD.set(AHEAD.get() + at.elapsed().as_secs_f64() * 1000.0)
+        let took = at.elapsed().as_secs_f64() * 1000.0;
+        match part {
+            Part::Ahead => AHEAD.set(AHEAD.get() + took),
+            Part::Load => LOADS.set(LOADS.get() + took),
+            Part::Frame => {}
         }
     });
     println!("{:34}{:^24}    {:^24}", "", "a frame, ms", "built ahead after it, ms");

@@ -158,6 +158,7 @@ fn main() {
         let c = cost(go);
         match part {
             Part::Frame => LONGEST.set(LONGEST.get().max(c.0)),
+            Part::Load => {}
             Part::Ahead => {
                 let a = AHEAD.get();
                 AHEAD.set((a.0 + c.0, a.1 + c.1, a.2 + c.2))

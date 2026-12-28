@@ -21,6 +21,8 @@ use std::path::Path;
 pub enum Part {
     Frame,
     Ahead,
+    /** Getting files and decoding pictures, which hosts do on other threads. */
+    Load,
 }
 type Watch = std::rc::Rc<dyn Fn(Part, &mut dyn FnMut())>;
 std::thread_local!(static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) });
@@ -190,7 +192,9 @@ impl Harness {
         }
         // A list of fonts leads to the fonts.
         while !self.slow {
-            if !native::serve() {
+            let mut any = false;
+            part(Part::Load, &mut || any = native::serve());
+            if !any {
                 break;
             }
             self.draw();
