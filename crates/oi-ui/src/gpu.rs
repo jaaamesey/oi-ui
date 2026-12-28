@@ -239,6 +239,7 @@ impl Pipelines {
         binds: [&wgpu::BindGroup; 2],
         quads: &wgpu::Buffer,
         format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -261,7 +262,7 @@ impl Pipelines {
             pass.set_bind_group(i as u32, bind, &[])
         }
         let mut make = |laid: &[_], vs, fs, blend| {
-            let pipeline = Gpu::pipeline(device, &shader, laid, vs, fs, format, blend);
+            let pipeline = Gpu::pipeline(device, &shader, laid, [vs, fs], format, blend, cache);
             pass.set_pipeline(&pipeline);
             pass.draw(0..4, 0..1);
             pipeline
@@ -340,7 +341,13 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    /// `cache` has what was compiled before, where that can be kept. Browsers see to it themselves.
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let part = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -410,7 +417,15 @@ impl Gpu {
         );
         let quads = Self::buffer(&device, QUADS);
         queue.write_buffer(&screen, 0, bytemuck::cast_slice(&[2.0f32, 2.0, 0.0, 0.0]));
-        let pipelines = Pipelines::new(&device, &queue, [&layout, &given_as], [&bind, &given.1], &quads, format);
+        let pipelines = Pipelines::new(
+            &device,
+            &queue,
+            [&layout, &given_as],
+            [&bind, &given.1],
+            &quads,
+            format,
+            cache,
+        );
         Gpu {
             device,
             queue,
@@ -452,10 +467,10 @@ impl Gpu {
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         binds: &[Option<&wgpu::BindGroupLayout>],
-        vs: &str,
-        fs: &str,
+        [vs, fs]: [&str; 2],
         format: wgpu::TextureFormat,
         blend: Option<wgpu::BlendState>,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> wgpu::RenderPipeline {
         let attributes: Vec<_> = (0..8)
             .map(|i| wgpu::VertexAttribute {
@@ -499,7 +514,7 @@ impl Gpu {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         })
     }
     /// Starts drawing on something: on what it already has, unless that's to be cleared first.

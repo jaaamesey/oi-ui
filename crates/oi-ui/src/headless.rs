@@ -39,7 +39,7 @@ fn gpu() -> Gpu {
             .expect("no GPU; on Linux install mesa-vulkan-drivers for a software one");
         pollster::block_on(adapter.request_device(&Default::default())).expect("no GPU device")
     });
-    Gpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm)
+    Gpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm, None)
 }
 
 impl Harness {

@@ -5,7 +5,7 @@ use crate::{
     element::{Cursor, Role},
     font,
     gpu::{Backend, Gpu},
-    native::{self, Workers},
+    native::{self, Compiled, Workers},
     reactive::writes,
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
@@ -134,7 +134,10 @@ impl Screen {
                 .await
                 .map_err(|_| "no graphics driver with Vulkan".to_string())?;
             let (device, queue) = adapter
-                .request_device(&Default::default())
+                .request_device(&wgpu::DeviceDescriptor {
+                    required_features: adapter.features() & Compiled::NEEDS,
+                    ..Default::default()
+                })
                 .await
                 .map_err(|e| e.to_string())?;
             let lost = Arc::new(AtomicBool::new(false));
@@ -150,8 +153,13 @@ impl Screen {
             config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
             config.present_mode = wgpu::PresentMode::AutoVsync;
             config.desired_maximum_frame_latency = 1;
+            let compiled = Compiled::open(&adapter, &device);
+            let gpu = Gpu::new(device, queue, config.format, compiled.as_ref().map(|c| &c.cache));
+            if let Some(c) = compiled {
+                c.save()
+            }
             Ok(Screen {
-                gpu: Gpu::new(device, queue, config.format),
+                gpu,
                 surface,
                 config,
                 lost,

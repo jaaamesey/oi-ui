@@ -103,7 +103,7 @@ impl Screen {
             .ok_or("no compatible canvas format")?;
         config.format = config.format.remove_srgb_suffix();
         config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let gpu = Gpu::new(device, queue, config.format);
+        let gpu = Gpu::new(device, queue, config.format, None);
         if let Ok(b) = dot().await {
             gpu.copy(&b);
         }

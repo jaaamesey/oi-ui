@@ -278,10 +278,70 @@ fn alone(all: Vec<u8>, index: usize) -> Option<Vec<u8>> {
 }
 
 local!(static STORE: RefCell<BTreeMap<String, Str>> = RefCell::default());
-/// Where a stored value lives, if this is an app rather than a test.
-fn stored(key: &str) -> Option<PathBuf> {
+/// This app's folder in one of the desktop's, if it is an app rather than a test.
+fn folder(name: &str, usual: &str) -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let data = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")));
+    let all = set(name).or_else(|| Some(set("HOME")?.join(usual)));
+    Some(all?.join(APP.get()?.0))
+}
+/// Written beside the old one first, so a crash can't leave half of it.
+fn write(file: &Path, data: &[u8]) -> std::io::Result<()> {
+    let new = file.with_extension("new");
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(&new, data)?;
+    std::fs::rename(&new, file)
+}
+
+/// Shaders as the graphics driver compiled them, kept for the next time the app starts.
+pub(crate) struct Compiled {
+    pub(crate) cache: wgpu::PipelineCache,
+    file: PathBuf,
+    had: Vec<u8>,
+}
+impl Compiled {
+    /// What the adapter has to be asked for, if it can do this.
+    pub(crate) const NEEDS: wgpu::Features = wgpu::Features::PIPELINE_CACHE;
+
+    pub(crate) fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Self> {
+        if !device.features().contains(Self::NEEDS) {
+            return None;
+        }
+        let file = folder("XDG_CACHE_HOME", ".cache")?.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?);
+        let had = std::fs::read(&file).ok().and_then(Self::whole).unwrap_or_default();
+        #[allow(unsafe_code)]
+        // The driver may trust what it's given, so that's only what an earlier run wrote, and still adds up.
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: None,
+                data: (!had.is_empty()).then_some(&had),
+                // Another driver, or another version of it, starts afresh.
+                fallback: true,
+            })
+        };
+        Some(Compiled { cache, file, had })
+    }
+    /// Once everything has been compiled.
+    pub(crate) fn save(self) {
+        let Some(data) = self.cache.get_data().filter(|d| *d != self.had) else {
+            return;
+        };
+        // It's only quicker with it.
+        let _ = write(&self.file, &[&Self::sum(&data)[..], &data].concat());
+    }
+    /// The file without its checksum, if that's right.
+    fn whole(mut file: Vec<u8>) -> Option<Vec<u8>> {
+        let data = (file.len() > 4).then(|| file.split_off(4))?;
+        (file == Self::sum(&data)).then_some(data)
+    }
+    fn sum(data: &[u8]) -> [u8; 4] {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        crc.sum().to_le_bytes()
+    }
+}
+
+/// Where a stored value lives.
+fn stored(key: &str) -> Option<PathBuf> {
     // Whatever is in the key, the file stays in its folder.
     let file: String = key
         .chars()
@@ -293,7 +353,7 @@ fn stored(key: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    Some(data?.join(APP.get()?.0).join(file))
+    Some(folder("XDG_DATA_HOME", ".local/share")?.join(file))
 }
 pub fn load(key: &str) -> Option<Str> {
     STORE
@@ -314,12 +374,7 @@ pub fn save(key: &str, value: &str) {
         return;
     }
     let Some(file) = stored(key) else { return };
-    // Written beside the old one first, so a crash can't leave half of it.
-    let new = file.with_extension("new");
-    let done = std::fs::create_dir_all(file.parent().unwrap())
-        .and_then(|_| std::fs::write(&new, value))
-        .and_then(|_| std::fs::rename(&new, &file));
-    if let Err(why) = done {
+    if let Err(why) = write(&file, value.as_bytes()) {
         crate::reactive::warn(format!("couldn't save {key:?}: {why}"))
     }
 }

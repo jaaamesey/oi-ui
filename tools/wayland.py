@@ -23,7 +23,7 @@ if "OI_DESKTOP" not in os.environ:
     # A session bus and a home of our own.
     home = tempfile.mkdtemp(prefix="oi-")
     os.chmod(home, 0o700)
-    env = dict(os.environ, OI_DESKTOP=home, XDG_RUNTIME_DIR=home, XDG_DATA_HOME=home + "/data", XDG_CONFIG_HOME=home + "/config", NO_AT_BRIDGE="0")
+    env = dict(os.environ, OI_DESKTOP=home, XDG_RUNTIME_DIR=home, XDG_DATA_HOME=home + "/data", XDG_CONFIG_HOME=home + "/config", XDG_CACHE_HOME=home + "/cache", NO_AT_BRIDGE="0")
     for k in ("WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_SOCKET", "AT_SPI_BUS_ADDRESS"): env.pop(k, None)
     code = subprocess.run(["dbus-run-session", "--", sys.executable, __file__, *sys.argv[1:]], env=env).returncode
     shutil.rmtree(home, ignore_errors=True)

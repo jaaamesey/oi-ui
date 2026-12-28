@@ -367,5 +367,5 @@ tools/wayland.py check
 - In scripts without a bundled font, such as Tamil, the caret moves by whole words on the web. Thai may break lines inside words.
 - No `await` in hooks or `Map`.
 - Hooks must declare their return type.
-- Shaders are compiled at startup, because WebGPU doesn't support precompiled ones.
+- Shaders are compiled at startup, because WebGPU doesn't support precompiled ones. Native apps keep the result in `~/.cache` for the next start. On the web that's up to the browser: Chrome does, Firefox doesn't yet.
 - In a long column, content that extends more than 16 units outside its row can disappear when the row is off screen. Columns with their own `fill` or `stroke` aren't affected.
