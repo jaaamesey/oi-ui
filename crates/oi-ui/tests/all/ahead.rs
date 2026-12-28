@@ -208,7 +208,7 @@ ui! {
         </>
     Meddled(i: usize) =
         was := untrack(|| meddle(i))
-        _ = on_cleanup(|| outside().gone.update(|n| *n += 1))
+        on_cleanup(|| outside().gone.update(|n| *n += 1))
         <v h=10><text>"{i} {was}"</></>
     /// Shows what another row has stored last.
     Stores(ids: List<usize>) =
@@ -256,6 +256,7 @@ ui! {
         </>
 }
 
+type App = fn(List<usize>);
 enum Do {
     Send(Event),
     /** Takes out the third from the top, puts new ones at the start and the end, or leaves only a few. */
@@ -324,7 +325,7 @@ fn rests(h: &mut Harness, ahead: bool) {
     assert_eq!(did(), was, "something still goes on at rest")
 }
 /// How each frame looks, and how many rows it had to make itself.
-fn play(app: fn(List<usize>), script: Vec<Option<Do>>, ahead: Option<usize>) -> Vec<(Vec<u8>, usize, Vec<String>)> {
+fn play(app: App, script: Vec<Option<Do>>, ahead: Option<usize>) -> Vec<(Vec<u8>, usize, Vec<String>)> {
     watch(move |part, go| {
         TURNS.set(TURNS.get() + 1);
         let was = MADE.get();
@@ -390,7 +391,7 @@ fn play(app: fn(List<usize>), script: Vec<Option<Do>>, ahead: Option<usize>) -> 
 fn seeds() -> std::ops::RangeInclusive<u64> {
     1..=std::env::var("SEEDS").map_or(3, |n| n.parse().unwrap())
 }
-fn same(name: &str, app: fn(List<usize>)) {
+fn same(name: &str, app: App) {
     for seed in seeds() {
         // As much as there's to do, or hardly anything at a time.
         let ahead = [0, 1, 9][seed as usize % 3];
@@ -416,7 +417,7 @@ same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_gr
 /// It would be no use otherwise.
 #[test]
 fn frames_find_their_rows_made() {
-    let apps: [(&str, fn(List<usize>)); 2] = [
+    let apps: [(&str, App); 2] = [
         ("one way", |ids| component(Plain::props().ids(ids))),
         ("any way", |ids| component(Sheet::props().ids(ids))),
     ];
@@ -434,7 +435,7 @@ fn frames_find_their_rows_made() {
 /// that eases once it's there.
 #[test]
 fn what_takes_many_goes_is_finished() {
-    let apps: [(&str, fn(List<usize>)); 4] = [
+    let apps: [(&str, App); 4] = [
         ("one way", |ids| component(Plain::props().ids(ids))),
         ("with eases", |ids| component(Eases::props().ids(ids))),
         ("a grid", |ids| component(Tiles::props().ids(ids))),
