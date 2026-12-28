@@ -509,6 +509,20 @@ ui! {
                 </>
             }
         </>
+    /// The 39th writes as it's built, but only once `on` is set.
+    Later(on: bool) =
+        mut section := 0usize
+        <v h=fill>
+            <v h=0><text>"count {section}"</></>
+            <v scroll h=fill>
+                for i in 0..100 key=i {
+                    <v h=10>
+                        if on && i == 39 { <Title onTitle={|| section += 1} /> }
+                        <Under i section />
+                    </>
+                }
+            </>
+        </>
     Numbered(i: usize, on_made: On) =
         n := untrack(|| {
             on_made.call();
@@ -914,6 +928,23 @@ fn rows_that_meddle_are_all_made_as_they_come() {
     assert!(early(false) > 50);
     // The one that turned out to.
     assert_eq!(early(true), 1)
+}
+/// What such a row has to build once something changes waits until it comes, and then happens once.
+#[test]
+fn a_row_that_would_write_later_writes_once() {
+    for by in [60.0, 0.0] {
+        let on = root(|| Signal::new(false));
+        let mut h = small(move || component(Later::props().on(on)));
+        (0..30).for_each(|_| down(&mut h, 10.0));
+        h.wait(300.0);
+        on.set(true);
+        down(&mut h, by);
+        h.get(if by > 0.0 { "count 1" } else { "count 0" });
+        down(&mut h, 60.0 - by);
+        h.wait(300.0);
+        h.get("count 1");
+        h.get("38, 0");
+    }
 }
 /// What's worked out for a row that isn't there yet hasn't been worked out for anyone else.
 #[test]

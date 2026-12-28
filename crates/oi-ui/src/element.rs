@@ -1035,8 +1035,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
         kids: Rc<Vec<Child>>,
     }
     let kept: RefCell<Vec<Arm>> = RefCell::default();
-    // Whether the last one was made with a row that was only made ready.
-    let early = Cell::new(false);
     // One that isn't ready to take over yet.
     let next: RefCell<Option<Arm>> = RefCell::default();
     // Whether it's this that has its container show what's out of date.
@@ -1089,7 +1087,6 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
             });
             let Arm { scope, kids, .. } = again.unwrap_or_else(|| {
                 let scope = home.run(Scope::new);
-                early.set(scope.is_ahead());
                 // One that's kept waits until it's shown again, as what the condition promises doesn't hold in there until then.
                 let key = key.clone();
                 scope.stays(Rc::new(move || key() == k));
@@ -1115,10 +1112,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                 hold(false)
             }
             if let Some((of, old)) = shown.take() {
-                if early.get() && old.never_began() {
-                    old.set_aside();
-                    old.dispose()
-                } else if let Some(was) = was
+                if let Some(was) = was
                     && keeps()
                 {
                     put(was, true);

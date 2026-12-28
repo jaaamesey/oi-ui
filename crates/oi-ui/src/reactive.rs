@@ -187,8 +187,6 @@ struct Rare {
 struct New {
     /// Whether it was only made ready, and isn't in its list.
     ahead: bool,
-    /// Whether it was made ready, though it's in its list by now.
-    early: bool,
     /// Whether it did something then that only one in its list may.
     spoilt: bool,
     /// They run once it's all there, in this order.
@@ -453,10 +451,11 @@ impl Runtime {
                     self.queue(id)
                 } else if matches!(n.what, What::Branch | What::Ease) {
                     let picks = n.what == What::Branch;
-                    self.late_to_know.push(id);
-                    // What's in the arm that was there never began, so there'd be nothing to take down, or to keep. The row is made again.
-                    if picks && let Some(row) = self.ahead_in(id) {
-                        self.node(row).state = State::Dirty
+                    match self.ahead_in(id).filter(|_| picks) {
+                        // What's in the arm that was there never began, so there'd be nothing to take down, or to keep. The row is made
+                        // again. Nor may the other arm be made now, as nothing would take back what that does.
+                        Some(row) => self.node(row).state = State::Dirty,
+                        None => self.late_to_know.push(id),
                     }
                 }
             }
@@ -1641,14 +1640,6 @@ impl Scope {
     pub(crate) fn set_aside(self) {
         rt(|r| r.fresh(self.0).ahead = true)
     }
-    /// For an arm: whether it was made ready with a row that has only just come, so nothing in it has run yet. Without that it wouldn't
-    /// have been made at all.
-    pub(crate) fn never_began(self) -> bool {
-        rt(|r| {
-            let row = r.new_around(self.0, |n| n.early);
-            row.is_some()
-        })
-    }
     /// Effects inside only run while `f` says it's going to stay.
     pub(crate) fn stays(self, f: Rc<dyn Fn() -> bool>) {
         rt(|r| r.node(self.0).rare().stays = Some(f))
@@ -1670,7 +1661,6 @@ impl Scope {
             r.fresh.push(self.0);
             let new = r.fresh(self.0);
             if core::mem::take(&mut new.ahead) {
-                new.early = true;
                 let waiting = core::mem::take(&mut new.waiting);
                 r.unsubscribe(self.0);
                 r.node(self.0).state = State::Clean;
