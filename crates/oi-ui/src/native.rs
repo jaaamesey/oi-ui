@@ -293,11 +293,13 @@ fn write(file: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Shaders as the graphics driver compiled them, kept for the next time the app starts.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Compiled {
     pub(crate) cache: wgpu::PipelineCache,
     file: PathBuf,
     had: Vec<u8>,
 }
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Compiled {
     /// What the adapter has to be asked for, if it can do this.
     pub(crate) const NEEDS: wgpu::Features = wgpu::Features::PIPELINE_CACHE;
@@ -308,8 +310,10 @@ impl Compiled {
         }
         let file = folder("XDG_CACHE_HOME", ".cache")?.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?);
         let had = std::fs::read(&file).ok().and_then(Self::whole).unwrap_or_default();
-        #[allow(unsafe_code)]
-        // The driver may trust what it's given, so that's only what an earlier run wrote, and still adds up.
+        #[expect(
+            unsafe_code,
+            reason = "the driver may trust what it's given, so that's only what an earlier run wrote, and still adds up"
+        )]
         let cache = unsafe {
             device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
                 label: None,

@@ -177,7 +177,7 @@ try {
   await shot(page, "web-refreshed");
   // A page lets its graphics go as it leaves, and gets them back if it's returned to.
   await page.evaluate(() => { dispatchEvent(new Event("pagehide")); dispatchEvent(new Event("pageshow")) });
-  await page.waitForTimeout(700);
+  await until(() => page.evaluate(() => window.cold.length === 2), "it draws on another device");
   await page.keyboard.type("Back again");
   await shot(page, "web-returned");
   assert.deepEqual(await page.evaluate(() => window.cold), [[], []], "and before the first one on a device that takes the place of another");
@@ -516,7 +516,7 @@ try {
   assert.equal(await phone.see(), before);
   // Phones take the graphics device from tabs in the background.
   await phone.page.evaluate(() => window.oi("lose"));
-  await phone.page.waitForTimeout(1000);
+  await until(() => phone.page.evaluate(() => window.cold.length === 2), "another one takes its place");
   await tap(phone.page.getByRole("textbox"));
   await phone.page.keyboard.type("A long one that runs well past the edge of the field and must be cut off there");
   await shot(phone.page, "web-recovered");

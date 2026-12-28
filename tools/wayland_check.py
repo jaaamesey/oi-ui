@@ -1,5 +1,5 @@
 """What `tools/wayland.py check` tests: the parts between an app and the desktop."""
-import os, pathlib, subprocess, time
+import os, pathlib, subprocess, time, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -96,10 +96,11 @@ def run(Desktop, shots):
         assert busy < 60, f"doing nothing takes {busy} ms a second"
         before = saved.read_text()
         d.sway("[app_id=todomvc] kill"); assert d.app.wait(5) == 0
-        # What the driver compiled is kept, and a damaged file of it is made anew rather than used.
-        kept, = (pathlib.Path(os.environ["XDG_CACHE_HOME"]) / "todomvc").iterdir(); whole = kept.read_bytes()
-        kept.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
-        d.open("todomvc"); d.get("Party"); assert saved.read_text() == before and kept.read_bytes() == whole
+        # What the driver compiled is kept after its checksum, and a damaged file of it is made anew.
+        kept, = (pathlib.Path(os.environ["XDG_CACHE_HOME"]) / "todomvc").iterdir()
+        fine = lambda: (b := kept.read_bytes())[:4] == zlib.crc32(b[4:]).to_bytes(4, "little")
+        assert fine(); b = kept.read_bytes(); kept.write_bytes(b[:-1] + bytes([b[-1] ^ 1])); assert not fine()
+        d.open("todomvc"); d.get("Party"); assert saved.read_text() == before and fine()
         d.sway("[app_id=todomvc] kill"); assert d.app.wait(5) == 0
         step(f"idles at {busy:.0f} ms a second, closes, and remembers")
 
