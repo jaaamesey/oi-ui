@@ -4,6 +4,7 @@
 use oi_ui::headless::Harness;
 use oi_ui::prelude::*;
 use oi_ui::reactive::warnings;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, PartialEq)]
 struct Todo {
@@ -41,12 +42,33 @@ struct Board {
 }
 #[derive(Clone, PartialEq, Default)]
 struct Depth(i32);
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 struct Turns(i32);
 impl Turns {
     fn next(&mut self) -> Option<i32> {
         self.0 += 1;
         Some(self.0)
+    }
+    fn step(&mut self) -> Option<i32> {
+        self.next()
+    }
+}
+struct Handle(Signal<i32>);
+impl From<Handle> for Signal<i32> {
+    fn from(h: Handle) -> Self {
+        let _other = Signal::new(0);
+        h.0
+    }
+}
+fn use_plain(n: impl Into<Signal<i32>>) -> Signal<i32> {
+    n.into()
+}
+trait DrainAll {
+    fn drain_all(&mut self) -> Vec<i32>;
+}
+impl DrainAll for Vec<i32> {
+    fn drain_all(&mut self) -> Vec<i32> {
+        core::mem::take(self)
     }
 }
 #[derive(Clone, PartialEq, Default)]
@@ -131,6 +153,399 @@ ui! {
             }}
         />
         <text>"turns {turns.0}"</>
+    Early() =
+        mut turns := Turns(0)
+        mut seen := 0
+        <Go
+            label="early"
+            onClick={|| {
+                if let Some(n) = turns.step() {
+                    seen = turns.0;
+                    seen += n
+                }
+            }}
+        />
+        tell := || seen = turns.0
+        <Go
+            label="called"
+            onClick={|| {
+                if let Some(n) = turns.step() {
+                    tell();
+                    seen += n
+                }
+            }}
+        />
+        <Go
+            label="after"
+            onClick={|| {
+                if let Some(n) = turns.step() {
+                    seen = n;
+                    tell()
+                }
+            }}
+        />
+        <text>"seen {seen}"</>
+    // Each of these is what plain Rust gives for the same thing.
+    Arms() =
+        mut turns := Turns(0)
+        mut xs := vec![1, 2, 3]
+        mut pair := (vec![1], 0)
+        mut told := 0
+        tell := || told = turns.0
+        <Go
+            label="match"
+            onClick={|| match turns.next() {
+                Some(n) if n > 5 => turns = Turns(0),
+                Some(n) => {
+                    let more = n + 1;
+                    turns.0 += more;
+                    tell()
+                }
+                None => {}
+            }}
+        />
+        <Go
+            label="while"
+            onClick={|| {
+                while let Some(n) = turns.next() {
+                    if n >= 5 {
+                        break;
+                    }
+                    turns.0 += 1
+                }
+            }}
+        />
+        <Go
+            label="else"
+            onClick={|| {
+                if let Some(100) = turns.next() {
+                    told = 0
+                } else if turns.0 > 5 {
+                    told = turns.0 * 100;
+                    turns.0 = 1
+                }
+            }}
+        />
+        <Go
+            label="last"
+            onClick={|| {
+                if let Some(x) = xs.last_mut() {
+                    *x += 1;
+                    xs.push(9)
+                }
+                for x in xs.drain_all() {
+                    xs.push(x * 2)
+                }
+            }}
+        />
+        <Go
+            label="apart"
+            onClick={|| {
+                if let Some(x) = pair.0.last_mut() {
+                    pair.1 += 1;
+                    *x = 7
+                }
+            }}
+        />
+        <Go
+            label="closure"
+            onClick={|| {
+                if let Some(n) = turns.next() {
+                    let add = |by: i32| turns.0 += by + n;
+                    add(100)
+                }
+            }}
+        />
+        <text>"{turns.0} {told} {xs:?} {pair:?}"</>
+    Let() =
+        mut xs := vec![1, 2]
+        mut told := 0
+        untracked mut old := vec![1]
+        tell := || told = xs.len()
+        <Go
+            label="let"
+            onClick={|| {
+                let r = &mut xs;
+                r.push(3);
+                r.push(4);
+                tell();
+                let r = &mut xs[0];
+                *r += 10;
+                xs.push(5);
+                let last = xs.last_mut().unwrap();
+                *last += 1;
+                let n = xs.len() as i32;
+                let Some(first) = xs.first_mut() else { return };
+                let part = &mut *first;
+                *part += n;
+                let o = &mut old;
+                o.push(5);
+                xs.push(old.len() as i32)
+            }}
+        />
+        <text>"{xs:?} {told}"</>
+    // What a review found.
+    Used(tell: On<i32>) =
+        mut o := Some(vec![1, 2])
+        mut n := Some("a".to_string())
+        mut turns := Turns(0)
+        mut all := vec![1]
+        mut seen := vec![]
+        untracked mut last := Turns(0)
+        <Go
+            label="option"
+            onClick={|| {
+                if let Some(v) = o.map(|v| v.len()) {
+                    o = Some(vec![v as i32])
+                }
+                for x in o.unwrap_or_default() {
+                    all.push(x);
+                    o = None
+                }
+                match n.unwrap_or_default() {
+                    s => n = Some(s + "b"),
+                }
+                if let Some(n) = n.map(|s| s.len() as i32) {
+                    tell(n)
+                }
+            }}
+        />
+        <Go
+            label="untracked"
+            onClick={|| {
+                if let Some(n) = last.next() {
+                    seen.push(last.0 + n)
+                }
+            }}
+        />
+        <Go
+            label="moved"
+            onClick={|| {
+                let mut rs = Vec::new();
+                let r = &mut all;
+                rs.push(r);
+                rs[0].push(3);
+                rs[0].push(4);
+                let (a, b) = (&mut all, &mut seen);
+                a.push(5);
+                b.push(a.len() as i32);
+                all.push(6)
+            }}
+        />
+        <Go
+            label="comma"
+            onClick={|| {
+                if let Some(n) = turns.next() {
+                    tell(n + 100);
+                    turns.0 += 1
+                }
+            }}
+        />
+        <Go
+            label="chain"
+            onClick={|| {
+                if let Some(n) = turns.next()
+                    && turns.0 == n
+                    && {
+                        turns.0 += 10;
+                        true
+                    }
+                {
+                    seen.push(turns.0)
+                }
+                let mut sum = 0;
+                while let Some(n) = turns.next()
+                    && turns.0 < 16
+                {
+                    sum += n
+                }
+                seen.push(sum)
+            }}
+        />
+        add := || all.push(all.len() as i32)
+        <Go
+            label="add"
+            onClick={|| {
+                if let Some(n) = turns.next() {
+                    add();
+                    seen = vec![n]
+                }
+            }}
+        />
+        <text>"{o:?} {n:?} {turns.0} {all:?} {seen:?}"</>
+    Parts() =
+        mut p := (vec![1], 0)
+        untracked mut last := vec![1]
+        mut seen := 0
+        tell := || seen = p.0.len() as i32
+        told := || seen = last.len() as i32
+        <Go
+            label="part"
+            onClick={|| {
+                if let Some(x) = p.0.last_mut() {
+                    *x = 2;
+                    tell();
+                    *x = 3
+                }
+            }}
+        />
+        <Go
+            label="kept"
+            onClick={|| {
+                if let Some(x) = last.last_mut() {
+                    *x = 2;
+                    told();
+                    *x = 3
+                }
+            }}
+        />
+        <text>"{p:?} {seen}"</>
+    Moving(keyed: bool) =
+        mut xs := vec![Turns(1), Turns(2), Turns(3)]
+        if keyed {
+            for mut t in xs key={t.0 % 10} {
+                <Go
+                    label="more {t.0}"
+                    onClick={|| {
+                        for x in &mut xs {
+                            x.0 += 10
+                        }
+                        xs.remove(0);
+                        t.0 += 100;
+                        t.0 += 5;
+                        t.0 += 100
+                    }}
+                />
+            }
+        } else {
+            for mut t in xs {
+                <Go
+                    label="gone {t.0}"
+                    onClick={|| {
+                        xs.remove(0);
+                        t.0 += 100
+                    }}
+                />
+            }
+        }
+        mut few := 0..2
+        for mut i in few { <Go label="i {i}" onClick={|| i += 10} /> }
+        <text>"{xs:?}"</>
+    use_sorted(mut xs: Vec<i32>) -> Signal<Vec<i32>> =
+        Signal::split(
+            || {
+                let mut all = xs;
+                all.sort_by_key(|x| x % 100);
+                all
+            },
+            |v| xs = v,
+        )
+    // Its first digit is the key.
+    Sorted() =
+        mut all := vec![101, 202, 303]
+        mut xs := use_sorted(&mut all)
+        for mut x in xs key={x / 100} {
+            <Go
+                label="sort {x / 100}"
+                onClick={|| {
+                    x += 50;
+                    x += 2
+                }}
+            />
+        }
+        <text>"{all:?}"</>
+    use_most(mut n: Vec<i32>) -> Signal<Vec<i32>> =
+        Signal::split(|| n, |v| n = v.into_iter().map(|x| x.min(5)).collect())
+    // Without a key.
+    Placed() =
+        mut all := vec![101, 202, 303]
+        mut xs := use_sorted(&mut all)
+        for mut x in xs {
+            <Go
+                label="place {x / 100}"
+                onClick={|| {
+                    x += 50;
+                    x += 2
+                }}
+            />
+        }
+        <text>"{all:?}"</>
+    Most() =
+        mut n := vec![5]
+        mut most := use_most(&mut n)
+        for mut x in most {
+            <Go label="most" onClick={|| x += 4} />
+            <text>"row {x}"</>
+        }
+    Quiet() =
+        mut p := (vec![1], 0)
+        mut seen := 0
+        more := || p.1 += 1
+        tell := || seen = p.0[0]
+        <Go
+            label="quiet"
+            onClick={|| {
+                if let Some(x) = p.0.last_mut() {
+                    *x = 2;
+                    more();
+                    *x = 3
+                }
+                let mut count = 0;
+                if let Some(x) = p.0.last_mut() {
+                    *x += 1;
+                    count += *x;
+                    tell();
+                    count += 1
+                }
+                seen += count
+            }}
+        />
+        <text>"{p:?} {seen}"</>
+    Shown(n: i32) = <text>"n {n}"</>
+    // Plain Rust can't say that it writes to what it's given.
+    Counts(name: Str, start: i32, also: i32 = 7) =
+        mut a := use_plain(start)
+        mut b := use_plain(also)
+        <Go
+            label={name}
+            onClick={|| {
+                a += 1;
+                b += 1
+            }}
+        />
+        <text>"{a} {b}"</>
+    Counted() =
+        mut n := 1
+        <Counts name="first" start=5 />
+        <Counts name="second" start={n + 1} />
+        <Counts name="third" start=5 />
+        <Go label="n" onClick={|| n += 1} />
+    Rows() =
+        mut names := vec![todo("a"), todo("b"), todo("c")]
+        mut grid := vec![[false]]
+        mut only := vec![1]
+        for mut t in names key={t.title.clone()} { <Check value={mut t.done} label={t.title} /> }
+        for mut row in grid { for mut cell in row { <Check value={mut cell} label="cell" /> } }
+        for mut n in only {
+            <Go
+                label="only"
+                onClick={|| {
+                    n += 1;
+                    n *= n
+                }}
+            />
+            <text>"row {n}"</>
+        }
+        <Go label="turn" onClick={|| names.reverse()} />
+        <text>"{names.iter().map(|t| t.done as i32).collect::<Vec<_>>():?} {grid:?} {only:?}"</>
+    // Whoever gets what a hook hands back may write to it, though not to what the hook was given.
+    use_same(n: i32) -> Signal<i32> = n
+    Same() =
+        mut n := 1
+        mut same := use_same(n)
+        <Go label="same" onClick={|| same += 10} />
+        <Go label="n" onClick={|| n += 1} />
+        <text>"n {n} same {same}"</>
     Borrowed() =
         mut xs := vec![1]
         mut o: Option<Vec<i32>> := None
@@ -499,13 +914,184 @@ fn what_takes_something_out_is_done_by_then() {
 }
 
 #[test]
-fn a_write_that_is_lost_says_so() {
+fn a_write_in_what_goes_by_a_method_is_kept() {
     let mut h = app!(Outlived);
     h.click("named");
     says(&h, "turns 11");
-    assert!(warnings().is_empty(), "{:?}", warnings());
     h.click("go");
-    assert!(warnings()[0].contains("that write is lost"), "{:?}", warnings());
+    says(&h, "turns 22");
+    let mut h = app!(Arms);
+    h.click("match");
+    says(&h, "3 3 [1, 2, 3] ([1], 0)");
+    h.click("while");
+    says(&h, "6 3 [1, 2, 3] ([1], 0)");
+    h.click("else");
+    says(&h, "1 700 [1, 2, 3] ([1], 0)");
+    h.click("last");
+    says(&h, "1 700 [2, 4, 8, 18] ([1], 0)");
+    h.click("apart");
+    says(&h, "1 700 [2, 4, 8, 18] ([7], 1)");
+    h.click("closure");
+    says(&h, "104 700 [2, 4, 8, 18] ([7], 1)");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn what_is_read_too_early_says_so() {
+    let mut h = app!(Early);
+    h.click("after");
+    says(&h, "seen 1");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+    h.click("early");
+    assert!(warnings()[0].contains("read while a method"), "{:?}", warnings());
+}
+
+#[test]
+fn what_a_callback_reads_too_early_says_so() {
+    let mut h = app!(Early);
+    h.click("called");
+    assert!(warnings()[0].contains("read while a method"), "{:?}", warnings());
+}
+
+#[test]
+fn a_borrow_can_have_a_name() {
+    let mut h = app!(Let);
+    h.click("let");
+    says(&h, "[16, 2, 3, 4, 6, 2] 4");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn what_is_borrowed_can_be_used_as_in_rust() {
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let to = told.clone();
+    let mut h = Harness::new(Window::default(), move |_| {
+        let to = to.clone();
+        oi_ui::__component(Used::props().tell(On::with(move |n| to.borrow_mut().push(n))))
+    });
+    h.click("option");
+    says(&h, r#"None Some("ab") 0 [1, 2] []"#);
+    h.click("untracked");
+    h.click("moved");
+    says(&h, r#"None Some("ab") 0 [1, 2, 3, 4, 5, 6] [2, 5]"#);
+    h.click("comma");
+    says(&h, r#"None Some("ab") 2 [1, 2, 3, 4, 5, 6] [2, 5]"#);
+    h.click("chain");
+    says(&h, r#"None Some("ab") 16 [1, 2, 3, 4, 5, 6] [2, 5, 13, 29]"#);
+    h.click("add");
+    says(&h, r#"None Some("ab") 17 [1, 2, 3, 4, 5, 6, 6] [17]"#);
+    assert_eq!(*told.borrow(), [2, 101]);
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn what_a_callback_reads_around_a_part_says_so() {
+    let mut h = app!(Parts);
+    h.click("part");
+    assert!(warnings()[0].contains("read while a method"), "{:?}", warnings());
+}
+
+#[test]
+fn what_a_callback_reads_of_what_is_untracked_says_so() {
+    let mut h = app!(Parts);
+    h.click("kept");
+    assert!(warnings()[0].contains("read while a method"), "{:?}", warnings());
+}
+
+#[test]
+fn a_row_never_writes_over_another() {
+    let mut h = app!(Moving.keyed(true));
+    h.click("more 2");
+    says(&h, "[Turns(217), Turns(13)]");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+    let mut h = app!(Moving.keyed(false));
+    h.click("gone 1");
+    says(&h, "[Turns(2), Turns(3)]");
+    assert!(warnings()[0].contains("Give the loop a `key=`"), "{:?}", warnings());
+    // A row of a range has nowhere to go back to, so it's the row's own.
+    h.click("i 1");
+    assert!(h.find("i 11").is_some());
+}
+
+#[test]
+fn a_row_is_found_wherever_it_goes() {
+    let mut h = app!(Sorted);
+    h.click("sort 1");
+    says(&h, "[202, 303, 153]");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn a_row_without_a_key_does_not_become_another() {
+    let mut h = app!(Placed);
+    h.click("place 1");
+    says(&h, "[151, 202, 303]");
+    assert!(warnings()[0].contains("Give the loop a `key=`"), "{:?}", warnings());
+}
+
+#[test]
+fn a_row_shows_what_its_list_made_of_what_was_written() {
+    let mut h = app!(Most);
+    h.click("most");
+    says(&h, "row 5");
+    h.click("most");
+    says(&h, "row 5");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn what_is_read_as_it_is_does_not_say_so() {
+    let mut h = app!(Quiet);
+    h.click("quiet");
+    says(&h, "([4], 1) 9");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn what_somebody_else_has_can_still_be_written_to() {
+    let theirs = oi_ui::reactive::root(|| Signal::new((1, 2)));
+    let n = theirs.at("0", |v| &v.0, |v| &mut v.0);
+    let _h = Harness::new(Window::default(), move |_| {
+        oi_ui::__component(Shown::props().n(Handle(n)))
+    });
+    n.set(5);
+    assert_eq!(*theirs.peek(), (5, 2));
+}
+
+#[test]
+fn a_plain_hook_may_write_to_what_it_is_given() {
+    let mut h = app!(Counted);
+    for name in ["first", "second", "first", "second"] {
+        h.click(name)
+    }
+    says(&h, "7 9");
+    says(&h, "4 9");
+    says(&h, "5 7");
+    h.click("n");
+    says(&h, "3 9");
+    assert!(warnings().is_empty(), "{:?}", warnings());
+}
+
+#[test]
+fn rows_of_a_vec_are_written_back() {
+    let mut h = app!(Rows);
+    h.click("a");
+    says(&h, "[1, 0, 0] [[false]] [1]");
+    h.click("turn");
+    h.click("b");
+    h.click("cell");
+    h.click("only");
+    says(&h, "[0, 1, 1] [[true]] [4]");
+    says(&h, "row 4");
+}
+
+#[test]
+fn a_hook_hands_back_a_copy_of_what_it_may_only_look_at() {
+    let mut h = app!(Same);
+    h.click("same");
+    says(&h, "n 1 same 11");
+    h.click("n");
+    says(&h, "n 2 same 2");
 }
 
 #[test]

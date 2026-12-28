@@ -4,7 +4,8 @@
 #![cfg_attr(bare, allow(dead_code))]
 extern crate alloc;
 #[cfg(native)]
-extern crate std;
+#[doc(hidden)]
+pub extern crate std;
 
 /// Per-thread state with `std`, plain statics on what has only one thread: wasm, and machines without an OS.
 #[cfg(native)]
@@ -24,8 +25,32 @@ macro_rules! local {
 
 pub(crate) use local;
 
+/// A signal that never changes, made the first time it's needed and then shared by everything that gets here: what a prop is unless it's
+/// given.
+#[doc(hidden)]
+#[cfg(native)]
+#[macro_export]
+macro_rules! constant {
+    ($t:ty, $e:expr) => {{
+        $crate::std::thread_local!(
+            static ONE: $crate::reactive::Constant<$t> = const { $crate::reactive::Constant::new() };
+        );
+        ONE.with(|c| c.get(|| $crate::reactive::given::<$t>($e)))
+    }};
+}
+#[doc(hidden)]
 #[cfg(not(native))]
-struct Local<T> {
+#[macro_export]
+macro_rules! constant {
+    ($t:ty, $e:expr) => {{
+        static ONE: $crate::Local<$crate::reactive::Constant<$t>> = $crate::Local::new($crate::reactive::Constant::new);
+        ONE.with(|c| c.get(|| $crate::reactive::given::<$t>($e)))
+    }};
+}
+
+#[cfg(not(native))]
+#[doc(hidden)]
+pub struct Local<T> {
     cell: core::cell::OnceCell<T>,
     init: fn() -> T,
 }
@@ -41,13 +66,13 @@ unsafe impl<T> Sync for Local<T> {}
 compile_error!("oi-ui's runtime is single-threaded; build without wasm atomics");
 #[cfg(not(native))]
 impl<T> Local<T> {
-    const fn new(init: fn() -> T) -> Self {
+    pub const fn new(init: fn() -> T) -> Self {
         Local {
             cell: core::cell::OnceCell::new(),
             init,
         }
     }
-    fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
+    pub fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
         f(self.cell.get_or_init(self.init))
     }
 }

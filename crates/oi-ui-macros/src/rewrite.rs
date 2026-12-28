@@ -4,7 +4,9 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use syn::{
-    Expr, ExprLit, Lit, LitStr, Member, Pat, Type, parse_quote, parse_quote_spanned,
+    Expr, ExprLit, Lit, LitStr, Member, Pat, Type,
+    parse::Parser,
+    parse_quote, parse_quote_spanned,
     spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
@@ -72,6 +74,8 @@ pub struct Scope {
     names: HashMap<String, Known>,
     /** How many loops this is in. */
     depth: usize,
+    /** In a hook, what it was given that isn't `mut`. */
+    pub given: Option<Vec<Ident>>,
     /** What goes ahead of each of them: the lists of loops inside that don't depend on the row. */
     ahead: Rc<RefCell<Vec<Vec<TokenStream>>>>,
 }
@@ -96,6 +100,9 @@ impl Scope {
             from,
         };
         self.names.insert(name.to_string(), known);
+        if let Some(given) = &mut self.given {
+            given.retain(|n| n != name)
+        }
         writes
     }
     pub fn forget(&mut self, names: &[Ident]) {
@@ -178,7 +185,97 @@ struct Rewriter {
     waits: bool,
     reads: bool,
     calls: bool,
+    /** What comes after something that may borrow, as in the arms of a `match`. */
+    after: Option<Tokens>,
+    /** What's borrowed for that, which gets a home ahead of it. */
+    homes: Vec<Home>,
+    /** What's still borrowed here. */
+    borrowed: Vec<Home>,
+    /** Variables that something borrowed may be put in. */
+    locals: Vec<Ident>,
+    /** What a closure writes to that's borrowed outside of it. */
+    captured: Vec<Ident>,
     error: Option<syn::Error>,
+}
+
+/// Where something is kept while it's being changed, which is a `Hold`. That's for what may be borrowed for longer than a statement. From
+/// ```ignore
+/// if let Some(x) = xs.last_mut() { *x += 1; tell(); xs.push(2) }
+/// ```
+/// comes, with `h` for its home,
+/// ```ignore
+/// let mut h = Hold::new();
+/// if let Some(x) = h.start(xs, |xs| xs.held()).last_mut() { *x += 1; h.finish(); tell(); { h.finish(); xs }.held().push(2) }
+/// ```
+/// - `held` makes one if whatever's in `Rewriter::after` may still need it, and leaves it in `homes`. Whoever set `after` declares it.
+/// - `block` finishes it after the last statement that mentions what was borrowed (`Until`), or whatever that was put in.
+/// - `over` finishes those in `borrowed` ahead of anything that overlaps them. If what was borrowed is used after that, Rust says so.
+/// - In a closure they can't be finished, so `later` does that ahead of it.
+#[derive(Clone)]
+struct Home {
+    /** The variable's name as Rust shows it, though it can't be mistaken for the signal. */
+    name: Ident,
+    of: TokenStream,
+    path: Vec<String>,
+    /** Whether it's surely changed. Of a method nobody knows, it's only sure that it may be. */
+    surely: bool,
+    /** Whether this is a closure in there, which can't end it. */
+    outside: bool,
+}
+/// What's borrowed for as long as any of these names is used.
+struct Until {
+    names: Vec<Ident>,
+    homes: Vec<Home>,
+}
+/// Puts them back, which `at` is why.
+fn finish(homes: &[Home], at: Span) -> TokenStream {
+    // Rust shows where these are when it says what's wrong.
+    let names = homes
+        .iter()
+        .map(|h| Ident::new(&h.name.to_string(), h.name.span().located_at(at)));
+    quote_spanned!(at=> #(#names.finish();)*)
+}
+/// The names on the way to `x.a.b`, as far as they're fixed.
+fn path(e: &Expr) -> Vec<String> {
+    match e {
+        Expr::Paren(p) => path(&p.expr),
+        Expr::Field(f) => {
+            let mut path = path(&f.base);
+            // After a `[0]` or a `*` it may be anything in there.
+            if matches!(path.last(), Some(l) if l != "..") {
+                path.push(f.member.to_token_stream().to_string())
+            }
+            path
+        }
+        Expr::Index(i) => within(&i.expr),
+        Expr::Unary(u) => within(&u.expr),
+        _ => name(e).iter().map(|n| n.to_string()).collect(),
+    }
+}
+fn within(e: &Expr) -> Vec<String> {
+    let mut path = path(e);
+    path.push("..".into());
+    path
+}
+/// Whether one of them is in the other.
+fn overlap(a: &[String], b: &[String]) -> bool {
+    a.iter()
+        .zip(b)
+        .take_while(|(a, b)| *a != ".." && *b != "..")
+        .all(|(a, b)| a == b)
+}
+/// What `let` borrows for longer than itself: `&mut xs`, `xs.last_mut()` and `xs.last_mut().unwrap()`.
+fn borrows(e: &Expr) -> bool {
+    match e {
+        Expr::Reference(r) => r.mutability.is_some(),
+        Expr::Paren(p) => borrows(&p.expr),
+        Expr::Cast(c) => borrows(&c.expr),
+        Expr::Tuple(t) => t.elems.iter().any(borrows),
+        Expr::Try(t) => borrows(&t.expr),
+        Expr::MethodCall(m) if m.method == "unwrap" || m.method == "expect" => borrows(&m.receiver),
+        Expr::MethodCall(m) => m.method.to_string().ends_with("_mut") && root(&m.receiver).is_some(),
+        _ => false,
+    }
 }
 
 /// The names a pattern introduces.
@@ -332,11 +429,6 @@ impl Spot {
             Step::Deref => quote_spanned!(self.at=> (*#v)),
         })
     }
-    /// The place itself, to be changed or looked at by whatever comes after it.
-    fn held(&self) -> TokenStream {
-        let of = &self.of;
-        self.within(quote_spanned!(self.at=> #of.held()))
-    }
 }
 
 impl Rewriter {
@@ -347,6 +439,11 @@ impl Rewriter {
             waits: false,
             reads: false,
             calls: false,
+            after: None,
+            homes: Vec::new(),
+            borrowed: Vec::new(),
+            locals: Vec::new(),
+            captured: Vec::new(),
             error: None,
         }
     }
@@ -447,6 +544,229 @@ impl Rewriter {
                 .map(|n| quote!((*#n))),
         }
     }
+    /// What has to be over before `e` is read, or written to.
+    fn over(&mut self, e: &Expr, writes: bool, of: TokenStream) -> TokenStream {
+        if self.borrowed.is_empty() {
+            return of;
+        }
+        let path = path(e);
+        let (mut over, mut early) = (Vec::new(), Vec::new());
+        for h in self.borrowed.iter().filter(|h| overlap(&h.path, &path)) {
+            if !writes && !h.surely {
+                early.push(h.of.clone())
+            } else if h.outside {
+                self.captured.push(h.name.clone())
+            } else {
+                over.push(h.clone())
+            }
+        }
+        if over.is_empty() && early.is_empty() {
+            return of;
+        }
+        let over = finish(&over, e.span());
+        quote!({ #over #(#early.check();)* #of })
+    }
+    /// Something to change `e` through. It gets a home if what comes of it may be used for longer than that takes.
+    fn held(&mut self, e: &Expr, of: &TokenStream, method: &str, surely: bool) -> TokenStream {
+        let method = Ident::new(method, e.span());
+        let made = |of: &TokenStream| quote_spanned!(e.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #of.#method() });
+        let Some((root, after)) = root(e).zip(self.after.as_ref()) else {
+            return made(of);
+        };
+        // A callback may be about the same thing.
+        let callback = |(n, k): (&String, &Known)| k.kind == Kind::Callback && after.mentions(n);
+        if !after.mentions(&root.to_string()) && !self.scope.names.iter().any(callback) {
+            return made(of);
+        }
+        let taken = |n: &str| self.borrowed.iter().chain(&self.homes).any(|h| h.name == n);
+        let mut name = root.to_string().replace("r#", "");
+        while taken(&name) {
+            name.push('_')
+        }
+        let name = Ident::new(&name, Span::mixed_site().located_at(e.span()));
+        let made = made(&quote!(__of));
+        let start = quote_spanned!(e.span()=> #name.start(#of, |__of| #made));
+        self.homes.push(Home {
+            name: name.clone(),
+            of: of.clone(),
+            path: path(e),
+            surely,
+            outside: false,
+        });
+        // An option's methods use it up, so those are called on a copy and not on what holds it.
+        if method == "held" {
+            quote_spanned!(e.span()=> (*#start))
+        } else {
+            start
+        }
+    }
+    /// Sees to `e`, of which what comes may still be borrowed in `after`. The homes for that go ahead of all of it.
+    fn borrowing(&mut self, e: &mut Expr, after: TokenStream) -> Vec<Home> {
+        let after = self.after.replace(Tokens::new(after));
+        let homes = core::mem::take(&mut self.homes);
+        self.visit_expr_mut(e);
+        self.after = after;
+        core::mem::replace(&mut self.homes, homes)
+    }
+    /// Sees to what's only run while these are borrowed.
+    fn while_borrowed(&mut self, homes: &[Home], f: impl FnOnce(&mut Self)) {
+        let (after, before) = (self.after.take(), self.borrowed.len());
+        self.borrowed.extend_from_slice(homes);
+        f(self);
+        self.borrowed.truncate(before);
+        self.after = after;
+    }
+    /// Sees to the conditions of an `if` or `while`, with whatever is run after them.
+    fn conditions(&mut self, e: &mut Expr, after: &TokenStream) -> Vec<Home> {
+        match e {
+            Expr::Let(l) => self.borrowing(&mut l.expr, after.clone()),
+            Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+                let right = &b.right;
+                let mut homes = self.conditions(&mut b.left, &quote!(#right #after));
+                let mut more = Vec::new();
+                let names = lets(&b.left);
+                self.while_borrowed(&homes, |s| {
+                    s.shadowed(names, |s| more = s.conditions(&mut b.right, after))
+                });
+                homes.extend(more);
+                homes
+            }
+            _ => {
+                let outer = self.after.take();
+                self.visit_expr_mut(e);
+                self.after = outer;
+                Vec::new()
+            }
+        }
+    }
+    /// Sees to a closure, or something else that runs later. What's borrowed around it can't be ended in there, so that's done ahead of it.
+    fn later(&mut self, e: &mut Expr, f: impl FnOnce(&mut Self, &mut Expr)) {
+        let (after, borrowed, at) = (self.after.take(), self.borrowed.clone(), e.span());
+        let captured = core::mem::take(&mut self.captured);
+        self.borrowed.iter_mut().for_each(|h| h.outside = true);
+        f(self, e);
+        (self.after, self.borrowed) = (after, borrowed);
+        let used = core::mem::replace(&mut self.captured, captured);
+        let mut over: Vec<Home> = Vec::new();
+        for h in self.borrowed.iter().filter(|h| used.contains(&h.name)) {
+            if h.outside {
+                self.captured.push(h.name.clone())
+            } else {
+                over.push(h.clone())
+            }
+        }
+        if !over.is_empty() {
+            let over = finish(&over, at);
+            *e = parse_quote!({ #over #e })
+        }
+    }
+    /// Sees to a block, in which what's borrowed is over once the names for it aren't used any more.
+    fn block(&mut self, b: &mut syn::Block, mut until: Vec<Until>) {
+        let (after, before) = (self.after.take(), self.borrowed.len());
+        let (saved, locals) = (self.scope.clone(), self.locals.len());
+        let stmts = core::mem::take(&mut b.stmts);
+        // What each of them mentions, and which names mean something else from there on.
+        let texts: Vec<_> = stmts
+            .iter()
+            .map(|s| match s {
+                syn::Stmt::Local(l) => {
+                    let init = l.init.as_ref().map(|i| &i.expr);
+                    let other = l.init.as_ref().and_then(|i| i.diverge.as_ref()).map(|d| &d.1);
+                    (Tokens::new(quote!(#init #other)), bindings(&l.pat))
+                }
+                s => (Tokens::new(s.to_token_stream()), Vec::new()),
+            })
+            .collect();
+        let used = |n: &Ident, from: usize| {
+            let mut rest = texts[from..].iter();
+            rest.find_map(|(t, new)| {
+                let used = t.mentions(&n.to_string());
+                (used || new.contains(n)).then_some(used)
+            }) == Some(true)
+        };
+        let over = |until: &mut Vec<Until>, from: usize, out: &mut Vec<syn::Stmt>| {
+            until.retain(|u| {
+                let over = from < texts.len() && !u.names.iter().any(|n| used(n, from));
+                if over {
+                    let over = finish(&u.homes, u.homes[0].name.span());
+                    out.extend(syn::Block::parse_within.parse2(over).unwrap())
+                }
+                !over
+            })
+        };
+        over(&mut until, 0, &mut b.stmts);
+        for (i, mut stmt) in stmts.into_iter().enumerate() {
+            // What's borrowed may go in something else from here on, as with `all.push(x)`.
+            for u in &mut until {
+                if u.names.iter().any(|n| texts[i].0.mentions(&n.to_string())) {
+                    let new = self.locals.iter().filter(|l| texts[i].0.mentions(&l.to_string()));
+                    u.names.extend(new.chain(&texts[i].1).cloned())
+                }
+            }
+            let mut homes = Vec::new();
+            match &mut stmt {
+                syn::Stmt::Local(l) => {
+                    // Nothing borrowed goes in a number.
+                    let number = |e: &Expr| matches!(e, Expr::Lit(l) if !matches!(l.lit, Lit::Str(_) | Lit::ByteStr(_) | Lit::CStr(_)));
+                    let counts = l.init.as_ref().is_some_and(|i| number(&i.expr));
+                    let locals = if counts { Vec::new() } else { mutable(&l.pat) };
+                    let names = bindings(&l.pat);
+                    if let Some(init) = l.init.as_mut().filter(|i| borrows(&i.expr)) {
+                        // It needs a home whatever comes next.
+                        let all = init.expr.to_token_stream();
+                        homes = self.borrowing(&mut init.expr, all);
+                        if let Some((_, other)) = &mut init.diverge {
+                            self.arm(other, Vec::new(), &homes)
+                        }
+                    } else {
+                        self.visit_stmt_mut(&mut stmt)
+                    }
+                    self.scope.forget(&names);
+                    self.locals.extend(locals);
+                    if !homes.is_empty() {
+                        let made = homes.iter().map(|h| &h.name);
+                        b.stmts.extend(
+                            made.map(|n| -> syn::Stmt { parse_quote!(let mut #n = ::oi_ui::reactive::Hold::new();) }),
+                        );
+                        self.borrowed.extend_from_slice(&homes);
+                        until.push(Until { names, homes })
+                    }
+                }
+                _ => self.visit_stmt_mut(&mut stmt),
+            }
+            b.stmts.push(stmt);
+            over(&mut until, i + 1, &mut b.stmts)
+        }
+        self.scope = saved;
+        self.locals.truncate(locals);
+        self.borrowed.truncate(before);
+        self.after = after;
+    }
+    /// The same for the arm of a `match`, or what's in an `if let` or its `else`.
+    fn arm(&mut self, e: &mut Expr, names: Vec<Ident>, homes: &[Home]) {
+        if homes.is_empty() {
+            return self.shadowed(names, |s| s.visit_expr_mut(e));
+        }
+        if !matches!(e, Expr::Block(b) if b.label.is_none() && b.attrs.is_empty()) {
+            *e = parse_quote!({ #e })
+        }
+        if let Expr::Block(b) = e {
+            self.branch(&mut b.block, names, homes)
+        }
+    }
+    fn branch(&mut self, b: &mut syn::Block, names: Vec<Ident>, homes: &[Home]) {
+        self.while_borrowed(homes, |s| {
+            s.shadowed(names.clone(), |s| {
+                let homes = homes.to_vec();
+                let until = if homes.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Until { names, homes }]
+                };
+                s.block(b, until)
+            })
+        })
+    }
     fn shadowed(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
         let saved = self.scope.clone();
         self.scope.forget(&names);
@@ -455,9 +775,18 @@ impl Rewriter {
     }
 }
 
+/// `e` with homes for what's borrowed in it.
+fn housed(e: &mut Expr, homes: &[Home]) {
+    if !homes.is_empty() {
+        let names = homes.iter().map(|h| &h.name);
+        *e = parse_quote!({ #(let mut #names = ::oi_ui::reactive::Hold::new();)* #e })
+    }
+}
+
 impl VisitMut for Rewriter {
     fn visit_expr_mut(&mut self, e: &mut Expr) {
         if let Some(s) = self.place(e) {
+            let s = self.over(e, false, s);
             self.reads = true;
             let span = e.span();
             *e = parse_quote_spanned!(span=> #s.get());
@@ -470,7 +799,7 @@ impl VisitMut for Rewriter {
         if self.known(e).is_some_and(|k| k.kind == Kind::Untracked)
             && let Some(spot) = self.spot(e)
         {
-            let of = &spot.of;
+            let of = self.over(e, false, spot.of.clone());
             let at = spot.within(quote!(#of.peek()));
             *e = parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#at));
             return;
@@ -481,7 +810,8 @@ impl VisitMut for Rewriter {
         {
             self.reads = true;
             self.writes(&r.expr);
-            let at = spot.held();
+            let of = self.over(&r.expr, true, spot.of.clone());
+            let at = spot.within(self.held(&r.expr, &of, "held", true));
             *r.expr = parse_quote_spanned!(r.expr.span()=> #at);
             return;
         }
@@ -521,10 +851,11 @@ impl VisitMut for Rewriter {
                 };
                 match self.spot(&a.left) {
                     Some(Spot { of, rest, .. }) if rest.is_empty() => {
+                        let of = self.over(&a.left, true, of);
                         *e = parse_quote_spanned!(a.left.span()=> { let __v = #right; #of.set(__v) })
                     }
                     Some(spot) => {
-                        let (of, at) = (&spot.of, spot.within(quote!(__v)));
+                        let (of, at) = (self.over(&a.left, true, spot.of.clone()), spot.within(quote!(__v)));
                         *e = parse_quote_spanned!(a.left.span()=> { let __r = #right; #of.update(|__v| #at = __r) })
                     }
                     None => self.visit_expr_mut(&mut a.left),
@@ -536,7 +867,7 @@ impl VisitMut for Rewriter {
                 let (op, right) = (&b.op, &b.right);
                 match self.spot(&b.left) {
                     Some(spot) => {
-                        let (of, at) = (&spot.of, spot.within(quote!(__v)));
+                        let (of, at) = (self.over(&b.left, true, spot.of.clone()), spot.within(quote!(__v)));
                         *e = parse_quote_spanned!(b.left.span()=> { let __r = #right; #of.update(|__v| #at #op __r) })
                     }
                     None => self.visit_expr_mut(&mut b.left),
@@ -546,10 +877,18 @@ impl VisitMut for Rewriter {
                 self.calls = true;
                 let method = m.method.to_string();
                 let mutable = self.known(&m.receiver).is_some_and(|k| k.mutable);
-                if method == "update" || mutable && !READS.contains(&method.as_str()) {
+                let writes = method == "update" || mutable && !READS.contains(&method.as_str());
+                if writes {
                     self.writes(&m.receiver)
                 }
-                let spot = self.spot(&m.receiver);
+                let mut spot = self.spot(&m.receiver);
+                if let Some(spot) = &mut spot {
+                    spot.of = self.over(&m.receiver, writes, spot.of.clone())
+                }
+                // With two, it's a map's, which gives back what was there. An option's gives what's there now.
+                let puts = method == "insert" && m.args.len() == 2;
+                let takes_out = mutable && (puts || TAKES_OUT.contains(&method.as_str()));
+                let after = if takes_out { self.after.take() } else { None };
                 // Lists take out the item itself, not whatever equals it.
                 if let Some(spot) = &spot
                     && method == "remove"
@@ -570,6 +909,7 @@ impl VisitMut for Rewriter {
                         self.visit_expr_mut(a)
                     })
                 }
+                let surely = method.ends_with("_mut") || method == "next" || IN_PLACE.contains(&method.as_str());
                 match spot {
                     Some(spot) => {
                         self.reads = true;
@@ -577,20 +917,27 @@ impl VisitMut for Rewriter {
                         *m.receiver = if spot.is_whole() && (method == "peek" || method == "update") {
                             parse_quote!(#of)
                         } else if !spot.is_whole() || IN_PLACE.contains(&method.as_str()) {
-                            let at = if mutable {
-                                spot.held()
+                            let at = if writes {
+                                spot.within(self.held(&m.receiver, of, "held", surely))
+                            } else if mutable {
+                                spot.within(quote_spanned!(span=> #of.held()))
                             } else {
                                 spot.within(quote_spanned!(span=> #of.seen()))
                             };
                             parse_quote_spanned!(span=> #at)
                         } else {
-                            let look = if mutable { quote!(look_mut) } else { quote!(look) };
-                            parse_quote_spanned!(span=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #of.#look() })
+                            let look = if mutable { "look_mut" } else { "look" };
+                            let look = if writes {
+                                self.held(&m.receiver, of, look, surely)
+                            } else {
+                                let look = Ident::new(look, span);
+                                quote_spanned!(span=> { #[allow(unused_imports)] use ::oi_ui::reactive::Look as _; #of.#look() })
+                            };
+                            parse_quote_spanned!(span=> #look)
                         };
-                        // With two, it's a map's, which gives back what was there. An option's gives what's there now.
-                        let puts = method == "insert" && m.args.len() == 2;
-                        if mutable && (puts || TAKES_OUT.contains(&method.as_str())) {
-                            *e = done(e)
+                        if takes_out {
+                            *e = done(e);
+                            self.after = after
                         }
                     }
                     None => match self.part(&m.receiver) {
@@ -614,42 +961,81 @@ impl VisitMut for Rewriter {
                 let lends = |a: &Expr| matches!(a, Expr::Reference(r) if r.mutability.is_some() && self.known(&r.expr).is_some());
                 let takes_out = c.args.iter().any(lends)
                     && matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| TAKES_OUT.contains(&s.ident.to_string().as_str())));
+                // What takes something out is over by itself.
+                let after = if takes_out { self.after.take() } else { None };
                 c.args.iter_mut().for_each(|a| {
                     filled(a);
                     self.visit_expr_mut(a)
                 });
+                self.after = self.after.take().or(after);
                 match name(&c.func).filter(|n| self.scope.get(n) == Some(Kind::Callback)) {
                     Some(f) => {
                         let args = &c.args;
-                        *e = if args.is_empty() {
-                            parse_quote!(#f.call())
-                        } else {
-                            parse_quote!(#f.call_with(#args))
+                        let watched = self.borrowed.iter().any(|h| !h.outside);
+                        *e = match (args.is_empty(), watched) {
+                            (true, false) => parse_quote!(#f.call()),
+                            (true, true) => parse_quote!(::oi_ui::reactive::called(|| #f.call())),
+                            (false, false) => parse_quote!(#f.call_with(#args)),
+                            (false, true) => {
+                                let args = args.iter();
+                                parse_quote!({ let __a = #(#args),*; ::oi_ui::reactive::called(|| #f.call_with(__a)) })
+                            }
                         };
                     }
                     None if takes_out => *e = done(e),
                     None => self.visit_expr_mut(&mut c.func),
                 }
             }
-            Expr::Closure(c) => {
+            Expr::Closure(_) => self.later(e, |s, e| {
+                let Expr::Closure(c) = e else { return };
                 // Handles are Copy, so capturing by value is always right.
                 c.capture = Some(Default::default());
                 let names = c.inputs.iter().flat_map(bindings).collect();
-                let calls = self.calls;
-                self.shadowed(names, |s| s.visit_expr_mut(&mut c.body));
-                self.calls = calls;
-            }
+                let calls = s.calls;
+                s.shadowed(names, |s| s.visit_expr_mut(&mut c.body));
+                s.calls = calls;
+            }),
+            Expr::Async(_) => self.later(e, |s, e| {
+                let Expr::Async(a) = e else { return };
+                a.capture = Some(Default::default());
+                let outer = core::mem::replace(&mut s.waits, true);
+                s.visit_block_mut(&mut a.block);
+                s.waits = outer;
+            }),
             Expr::If(i) => {
                 let names = lets(&i.cond);
-                self.visit_expr_mut(&mut i.cond);
-                self.shadowed(names, |s| s.visit_block_mut(&mut i.then_branch));
+                let (then, other) = (&i.then_branch, i.else_branch.as_ref().map(|e| &e.1));
+                let homes = self.conditions(&mut i.cond, &quote!(#then #other));
+                self.branch(&mut i.then_branch, names, &homes);
                 if let Some((_, other)) = &mut i.else_branch {
-                    self.visit_expr_mut(other)
+                    self.arm(other, Vec::new(), &homes)
                 }
+                housed(e, &homes)
+            }
+            Expr::While(w) => {
+                let homes = self.conditions(&mut w.cond, &w.body.to_token_stream());
+                self.branch(&mut w.body, lets(&w.cond), &homes);
+                housed(e, &homes)
+            }
+            Expr::Match(m) => {
+                let arms = &m.arms;
+                let homes = self.borrowing(&mut m.expr, quote!(#(#arms)*));
+                for a in &mut m.arms {
+                    let names = bindings(&a.pat);
+                    if let Some((_, guard)) = &mut a.guard {
+                        self.while_borrowed(&homes, |s| s.shadowed(names.clone(), |s| s.visit_expr_mut(guard)))
+                    }
+                    self.arm(&mut a.body, names, &homes)
+                }
+                housed(e, &homes)
             }
             Expr::ForLoop(l) => {
-                self.visit_expr_mut(&mut l.expr);
-                self.shadowed(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body));
+                let homes = self.borrowing(&mut l.expr, l.body.to_token_stream());
+                // It's gone through until the end, so nothing is over sooner by itself.
+                self.while_borrowed(&homes, |s| {
+                    s.shadowed(bindings(&l.pat), |s| s.visit_block_mut(&mut l.body))
+                });
+                housed(e, &homes)
             }
             Expr::Struct(s) => {
                 for f in &mut s.fields {
@@ -657,12 +1043,6 @@ impl VisitMut for Rewriter {
                     strings(&mut f.expr)
                 }
                 visit_mut::visit_expr_struct_mut(self, s)
-            }
-            Expr::Async(a) => {
-                a.capture = Some(Default::default());
-                let outer = core::mem::replace(&mut self.waits, true);
-                self.visit_block_mut(&mut a.block);
-                self.waits = outer;
             }
             Expr::Await(a) if !self.waits => {
                 self.error = Some(fail(a.span(), "give it a name first: `value := await ..`"))
@@ -688,18 +1068,8 @@ impl VisitMut for Rewriter {
             m.tokens = args.into_token_stream();
         }
     }
-    fn visit_arm_mut(&mut self, a: &mut syn::Arm) {
-        self.shadowed(bindings(&a.pat), |s| visit_mut::visit_arm_mut(s, a))
-    }
     fn visit_block_mut(&mut self, b: &mut syn::Block) {
-        self.shadowed(Vec::new(), |s| {
-            for stmt in &mut b.stmts {
-                s.visit_stmt_mut(stmt);
-                if let syn::Stmt::Local(l) = stmt {
-                    s.scope.forget(&bindings(&l.pat))
-                }
-            }
-        })
+        self.block(b, Vec::new())
     }
 }
 
@@ -981,7 +1351,7 @@ fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
         c.args
             .iter()
             .enumerate()
-            .map(|(i, a)| pass(a.clone(), scope, i < values)),
+            .map(|(i, a)| pass(a.clone(), scope, if ours { To::Ours(i < values) } else { To::Hook })),
     );
     Some(quote_spanned!(f.span()=> #f(#(#args),*)))
 }
@@ -1197,12 +1567,15 @@ pub fn statement(e: Expr, scope: &Scope) -> TokenStream {
     uses.before(e.into_token_stream())
 }
 
-/// A hook's result: names stay handles.
+/// A hook's result: names stay handles, but for what it was only given to look at. Whoever gets that back may write to it.
 pub fn returned(e: Expr, scope: &Scope) -> TokenStream {
     match e {
         Expr::Tuple(t) => {
             let parts = t.elems.into_iter().map(|e| returned(e, scope));
             quote!((#(#parts),*))
+        }
+        e if name(&e).is_some_and(|n| scope.given.as_ref().is_some_and(|g| g.contains(n))) => {
+            declaration(e, scope, true)
         }
         e if name(&e).is_some_and(|n| scope.get(n).is_some()) => handle(e, scope),
         e => statement(e, scope),
@@ -1211,11 +1584,31 @@ pub fn returned(e: Expr, scope: &Scope) -> TokenStream {
 
 /// Something to hand to a component or hook: an existing signal by reference, or a derived one.
 pub fn handle(e: Expr, scope: &Scope) -> TokenStream {
-    pass(e, scope, false)
+    pass(e, scope, To::Prop(false))
 }
 /// Like `handle`, but fixed values are wrapped in a signal too.
 pub fn signal(e: Expr, scope: &Scope) -> TokenStream {
-    pass(e, scope, true)
+    pass(e, scope, To::Prop(true))
+}
+/// What something is passed to, and whether it has to be a signal even if it's fixed.
+#[derive(Clone, Copy, PartialEq)]
+enum To {
+    Prop(bool),
+    Ours(bool),
+    /** Which may be plain Rust, and write to it. */
+    Hook,
+}
+/// How a row that's written to goes back in the list `e`, if that's something with a place of its own.
+pub fn put_row(e: &Expr, scope: &Scope) -> Option<TokenStream> {
+    let spot = Rewriter::new(scope).spot(e)?;
+    let (of, list) = (&spot.of, spot.within(quote!(__v)));
+    Some(quote!(move |__i, __r| {
+        #[allow(unused_imports)]
+        use ::oi_ui::list::{PutNoRow as _, PutRow as _};
+        let mut __put = false;
+        #of.update(|__v| __put = (&mut #list).put_row(__i, __r));
+        __put
+    }))
 }
 /// `mut x` or `mut x.y`: a signal for something else to write to.
 pub fn lent(e: Expr, scope: &Scope) -> TokenStream {
@@ -1236,7 +1629,7 @@ pub fn lent(e: Expr, scope: &Scope) -> TokenStream {
     let (from, to) = (spot.within(quote!(#of.it())), spot.within(quote!(__v)));
     quote_spanned!(span=> ::oi_ui::reactive::Mut(::oi_ui::Signal::split(move || ::core::clone::Clone::clone(&#from), move |__r| #of.update(|__v| #to = __r))))
 }
-fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
+fn pass(e: Expr, scope: &Scope, to: To) -> TokenStream {
     // As Rust writes it, which is how hooks are called.
     if let Expr::Reference(r) = &e
         && r.mutability.is_some()
@@ -1245,7 +1638,11 @@ fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
     }
     let r = Rewriter::new(scope);
     if let Some(s) = r.place(&e) {
-        return s;
+        return if to == To::Hook && !r.known(&e).is_some_and(|k| k.mutable) {
+            quote_spanned!(e.span()=> { #[allow(unused_imports)] use ::oi_ui::reactive::Apart as _; #s.apart() })
+        } else {
+            s
+        };
     }
     if name(&e).is_some_and(|n| scope.get(n).is_some_and(|k| k != Kind::Untracked)) {
         return e.into_token_stream();
@@ -1262,10 +1659,11 @@ fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
     }
     let (e, uses) = expression(e, scope);
     let e = item(e);
+    let only = (to != To::Hook).then(|| quote!(.read_only()));
     uses.before(if uses.reads {
-        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e))
-    } else if wrap {
-        quote!(::oi_ui::Signal::new(#e))
+        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e) #only)
+    } else if matches!(to, To::Prop(true) | To::Ours(true)) {
+        quote!(::oi_ui::Signal::new(#e).read_only())
     } else {
         e.into_token_stream()
     })
@@ -1273,10 +1671,27 @@ fn pass(e: Expr, scope: &Scope, wrap: bool) -> TokenStream {
 
 /// What a `mut` prop is if it isn't given. One that goes by another prop is a copy that follows it, as that one isn't this one's to write to.
 pub fn own(e: Expr, scope: &Scope) -> TokenStream {
-    if Rewriter::new(scope).place(&e).is_some() {
-        declaration(e, scope, true)
+    if hook(&e, scope).is_some() || expression(e.clone(), scope).1.reads {
+        let own = declaration(e, scope, true);
+        quote!(::oi_ui::reactive::Mut(#own))
     } else {
         handle(e, scope)
+    }
+}
+
+/// Whether it's the same wherever and whenever it's asked for: text, numbers, constants and variants.
+pub fn is_literal(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => !s.value().contains('{'),
+        Expr::Lit(_) => true,
+        Expr::Unary(u) => is_literal(&u.expr),
+        Expr::Paren(p) => is_literal(&p.expr),
+        Expr::Tuple(t) => t.elems.iter().all(is_literal),
+        Expr::Path(p) => {
+            let last = p.path.segments.last();
+            last.is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase))
+        }
+        _ => false,
     }
 }
 
@@ -1301,7 +1716,7 @@ pub fn remembered(e: Expr, scope: &Scope) -> TokenStream {
     }))
 }
 
-/// The right side of `:=`.
+/// The right side of `:=`. What isn't `mutable` is never written to.
 pub fn declaration(e: Expr, scope: &Scope, mutable: bool) -> TokenStream {
     if let Some(h) = hook(&e, scope) {
         // What's in context may only be there to look at.
@@ -1321,9 +1736,11 @@ pub fn declaration(e: Expr, scope: &Scope, mutable: bool) -> TokenStream {
     } else {
         e.into_token_stream()
     };
+    // Whoever gets what a hook hands back may write to it.
+    let only = (!mutable && scope.given.is_none()).then(|| quote!(.read_only()));
     uses.before(if uses.reads {
-        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e))
+        quote_spanned!(e.span()=> ::oi_ui::Signal::derive(move || #e) #only)
     } else {
-        quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e))
+        quote_spanned!(e.span()=> ::oi_ui::Signal::new(#e) #only)
     })
 }

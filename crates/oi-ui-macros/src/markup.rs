@@ -795,6 +795,7 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     if item_mut.is_some() {
         scope.writes_items(&list)
     }
+    let put = item_mut.and_then(|_| rewrite::put_row(&list, scope));
     let (list, hooks) = rewrite::expression(list, scope);
     let mut plain = scope.clone();
     names.iter().for_each(|n| {
@@ -870,7 +871,9 @@ fn each(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
             "an `eager` loop keeps every row, so there's nothing to forget",
         ));
     }
-    let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| { #apart #key })#sizes);
+    let keyed = said.iter().any(|s| s == "key");
+    let back = put.map(|put| quote!(.back(#keyed, #put)));
+    let source = quote!(::oi_ui::rows::source(move || #list, #[allow(unused_variables)] move |#item, __i| { #apart #key })#back #sizes);
     let source = hooks.before(source);
     let source = scope
         .hoist(&Tokens::new(uses), &source)

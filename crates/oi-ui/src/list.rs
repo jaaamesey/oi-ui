@@ -179,6 +179,33 @@ where
     }
 }
 
+/// What becomes of a row that's written to: it goes back in a `Vec` or an array. A `List`'s rows are its items themselves.
+#[doc(hidden)]
+pub trait PutRow<T> {
+    /// Whether it did.
+    fn put_row(self, at: usize, row: T) -> bool;
+}
+impl<T> PutRow<T> for &mut Vec<T> {
+    fn put_row(self, at: usize, row: T) -> bool {
+        self[at] = row;
+        true
+    }
+}
+impl<T, const N: usize> PutRow<T> for &mut [T; N] {
+    fn put_row(self, at: usize, row: T) -> bool {
+        self[at] = row;
+        true
+    }
+}
+/// For anything else, which Rust only gets to after those.
+#[doc(hidden)]
+pub trait PutNoRow<T> {
+    fn put_row(&mut self, _: usize, _: T) -> bool {
+        false
+    }
+}
+impl<L, T> PutNoRow<T> for &mut L {}
+
 /// What `x.remove(item)` is given: from a list, the item itself. Rust looks for this one first.
 #[doc(hidden)]
 pub trait FromList {

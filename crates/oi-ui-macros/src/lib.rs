@@ -80,6 +80,10 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         let mutable = p.mutable.map(|_| p.name.clone());
         writes.push(scope.add_among(&p.name, p.kind, mutable.as_slice()))
     }
+    if !is_component {
+        let given = params.iter().filter(|p| p.mutable.is_none() && p.kind == Kind::Signal);
+        scope.given = Some(given.map(|p| p.name.clone()).collect())
+    }
     if is_component {
         scope.add(&Ident::new("children", Span::call_site()), Kind::Ui);
     }
@@ -159,7 +163,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
         let (arg, v) = if p.mutable.is_some() {
             (quote!(impl ::oi_ui::reactive::IntoMut<#of>), quote!(::oi_ui::reactive::IntoMut::signal(v)))
         } else if p.kind == Kind::Signal {
-            (quote!(impl ::core::convert::Into<#ty>), quote!(v.into()))
+            (quote!(impl ::core::convert::Into<#ty>), quote!(::oi_ui::reactive::given(v)))
         } else {
             (quote!(#ty), quote!(v))
         };
@@ -168,7 +172,13 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     let unpack = params.iter().map(|p| {
         let (n, ty, m) = (&p.name, field_ty(p), &p.mutable);
         match &p.default {
-            Some(d) => quote!(let #m #n: #ty = self.#n.unwrap_or_else(|| ::core::convert::Into::into(#d));),
+            Some(d) if m.is_some() => {
+                quote!(let #m #n: #ty = self.#n.unwrap_or_else(|| ::oi_ui::reactive::IntoMut::signal(#d));)
+            }
+            Some(d) if p.kind == Kind::Signal => {
+                quote!(let #n: #ty = self.#n.unwrap_or_else(|| ::oi_ui::reactive::given(#d));)
+            }
+            Some(d) => quote!(let #n: #ty = self.#n.unwrap_or_else(|| ::core::convert::Into::into(#d));),
             None => quote!(let #m #n: #ty = self.#n.unwrap();),
         }
     });
@@ -239,8 +249,13 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
             scope.add(&p.name, p.kind);
         }
         let default = default.map(|mut d| match mutable {
-            Some(_) => Ok(rewrite::own(syn::parse2(d.rest())?, &scope)),
-            None => markup::handle(&mut d, &scope),
+            Some(_) => syn::Result::Ok(rewrite::own(syn::parse2(d.rest())?, &scope)),
+            None => {
+                let given = d.rest();
+                let shared = kind == Kind::Signal && syn::parse2(given.clone()).is_ok_and(|e| rewrite::is_literal(&e));
+                let d = markup::handle(&mut Tokens::new(given), &scope)?;
+                Ok(if shared { quote!(::oi_ui::constant!(#ty, #d)) } else { d })
+            }
         });
         let default = default.transpose()?;
         out.push(Param {

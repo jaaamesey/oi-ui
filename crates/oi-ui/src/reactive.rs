@@ -136,6 +136,8 @@ enum Flag {
     Marked = 32,
     /** A row of a `for` showed it once. Few signals are what one shows. */
     Shown = 64,
+    /** Nobody may write to it. */
+    ReadOnly = 128,
 }
 
 struct Node {
@@ -203,6 +205,10 @@ impl Node {
     fn is_effect(&self) -> bool {
         self.what == What::Effect
     }
+    /// Whether it'll never be anything else, so there's no need to go by it: nobody may write to it, and it goes by nothing.
+    fn is_constant(&self) -> bool {
+        self.has(Flag::ReadOnly) && !self.has(Flag::Scaled) && self.sources.is_empty() && self.state == State::Clean
+    }
     fn owner(&self) -> Option<Id> {
         Some(self.owner).filter(|o| *o != Id::NONE)
     }
@@ -254,6 +260,14 @@ struct Runtime {
     garbage: Vec<Id>,
     /// What some that are gone last were, for as long as something that outlived them asks.
     recalled: Known,
+    /// While it's noted what something goes by, for `recalled`, constants count too: they go along with everything else.
+    noting: bool,
+    /// What's being changed right now and hasn't been put back yet.
+    changing: Vec<(Id, u32)>,
+    /// How many of those there were when what's running now was called, which would be wrong about them.
+    calling: usize,
+    /// The last node that was made.
+    newest: Id,
     computed: u64,
     writes: u64,
     /// Above zero while an effect runs for the first time. What it writes then, it would write again.
@@ -319,7 +333,8 @@ impl Runtime {
             Some(n) => *n = node,
             None => self.nodes.push(node),
         }
-        Id { ix, generation }
+        self.newest = Id { ix, generation };
+        self.newest
     }
     /// Takes a node out of the chain it's in.
     fn disown(&mut self, id: Id) {
@@ -422,6 +437,9 @@ impl Runtime {
     }
     fn track(&mut self, id: Id) {
         let Some(o) = self.observer else { return };
+        if self.node(id).is_constant() && !self.noting {
+            return;
+        }
         if let Some(from) = self.steady {
             // The same thing is often asked for a few times in a row.
             if !self.reads[from..].iter().rev().take(4).any(|r| *r == id) {
@@ -483,6 +501,9 @@ impl Runtime {
 /// Subscribes the running computation to `id` and brings it up to date.
 #[track_caller]
 fn read(id: Id) -> Value {
+    if cfg!(debug_assertions) {
+        early(id, 0)
+    }
     let ready = rt(|r| {
         if !r.recalled.is_empty()
             && r.try_node(id).is_none()
@@ -635,7 +656,8 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
 }
 #[inline(never)]
 fn end(id: Id, new: Option<Value>, before: Before) {
-    rt(|r| {
+    // Letting go of what a closure holds may run anything, so that's for afterwards.
+    let _done = rt(|r| {
         let from = core::mem::replace(&mut r.steady, before.steady);
         (r.observer, r.owner) = (before.observer, before.owner);
         if let Some(from) = from {
@@ -652,7 +674,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
         r.starting -= before.first as u32;
         r.stack.pop();
         let late = r.was_late(id);
-        let Some(n) = r.try_node(id) else { return };
+        let n = r.try_node(id)?;
         n.set(Flag::Running, false);
         if before.is_steady {
             n.state = if late { State::Check } else { State::Clean }
@@ -661,6 +683,8 @@ fn end(id: Id, new: Option<Value>, before: Before) {
             n.value = Some(v);
             r.changed(id)
         }
+        let n = r.node(id);
+        (n.is_constant() && !n.owns()).then(|| core::mem::replace(&mut n.compute, Compute::Held))
     });
 }
 
@@ -1114,6 +1138,42 @@ pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Says so if something is read that hadn't been put back yet when this was called. For what's remembered, `nth` is which.
+fn early(id: Id, nth: u32) {
+    let is = rt(|r| {
+        // Whether `a` is one part of `b`.
+        let part = |r: &Runtime, a: Id, b: Id| {
+            let n = r.nodes.get(a.ix as usize).filter(|n| n.is(a));
+            n.is_some_and(|n| n.sources.contains(&b) && n.rare.as_ref().is_some_and(|r| r.write.is_some()))
+        };
+        r.changing.iter().take(r.calling).any(|c| {
+            let signals = nth == 0 && c.1 == 0;
+            *c == (id, nth) || signals && (part(r, c.0, id) || part(r, id, c.0))
+        })
+    });
+    if is {
+        warn(EARLY.into())
+    }
+}
+/// One part of something that's borrowed can be read and written to while another is, though that goes through all of it.
+fn part<R>(f: impl FnOnce() -> R) -> R {
+    let before = rt(|r| core::mem::take(&mut r.calling));
+    let out = f();
+    rt(|r| r.calling = before);
+    out
+}
+/// Runs a callback while something may not have been put back yet, and says so if it reads that.
+#[doc(hidden)]
+pub fn called<R>(f: impl FnOnce() -> R) -> R {
+    let before = rt(|r| {
+        let now = r.changing.len();
+        core::mem::replace(&mut r.calling, now)
+    });
+    let out = f();
+    rt(|r| r.calling = before);
+    out
+}
+
 /// What some signals were.
 pub(crate) type Known = Vec<(Id, Value)>;
 /// Everything `f` reads, and what that is now.
@@ -1121,7 +1181,9 @@ pub(crate) fn known(f: impl Fn() + 'static) -> Known {
     let scope = Scope::new();
     let s = scope.run(|| {
         let s = Signal::memo("known", move |_| {
+            let before = rt(|r| core::mem::replace(&mut r.noting, true));
             f();
+            rt(|r| r.noting = before);
             Some(())
         });
         s.peek();
@@ -1270,6 +1332,59 @@ impl<T> Kept<T> {
     /// Runs `f` as part of whatever this was made in.
     pub fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
         self.home.run(f)
+    }
+}
+
+/// What a prop that isn't `mut` is given. Nobody else has what's only made for it here, and so nobody writes to it.
+#[doc(hidden)]
+pub fn given<T>(v: impl Into<Signal<T>>) -> Signal<T> {
+    let before = rt(|r| r.newest);
+    let s = v.into();
+    let ours =
+        rt(|r| r.newest == s.id && before != s.id && r.node(s.id).rare.as_ref().is_none_or(|n| n.write.is_none()));
+    if ours { s.read_only() } else { s }
+}
+
+/// A hook in plain Rust may write to whatever it's given, so something nobody may write to goes there as a copy that follows it.
+#[doc(hidden)]
+pub trait Apart: Sized {
+    fn apart(self) -> Self {
+        self
+    }
+}
+impl<T> Apart for Signal<T> {}
+impl<T: Clone + PartialEq> Signal<T> {
+    // Rust prefers this to the trait's.
+    #[doc(hidden)]
+    pub fn apart(self) -> Self {
+        let (fixed, constant) = rt(|r| {
+            let n = r.node(self.id);
+            (n.has(Flag::ReadOnly), n.is_constant())
+        });
+        match (fixed, constant) {
+            (false, _) => self,
+            (_, true) => Signal::new(self.get()),
+            _ => Signal::derive(move || self.get()),
+        }
+    }
+}
+
+/// Behind `constant!`.
+#[doc(hidden)]
+pub struct Constant<T: 'static>(core::cell::OnceCell<Signal<T>>);
+impl<T> Constant<T> {
+    #[expect(clippy::new_without_default, reason = "it's for a static")]
+    pub const fn new() -> Self {
+        Constant(core::cell::OnceCell::new())
+    }
+    /// Not for any closure, so that there's one of these for a type and not for each prop.
+    pub fn get(&self, make: fn() -> Signal<T>) -> Signal<T> {
+        *self.0.get_or_init(|| {
+            let around = rt(|r| r.owner.take());
+            let made = make();
+            rt(|r| r.owner = around);
+            made
+        })
     }
 }
 
@@ -1469,6 +1584,23 @@ impl From<Signal<&'static str>> for Signal<Str> {
 ///         <input value={draft} />
 /// }
 /// ```
+/// What's borrowed from something can't be used any more once that's written to:
+/// ```compile_fail,E0499
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Counts() =
+///         mut xs := vec![1]
+///         <v onClick={|| { let r = &mut xs; xs.push(2); r.push(3) }} />
+/// }
+/// ```
+/// ```compile_fail,E0499
+/// # use oi_ui::prelude::*;
+/// ui! {
+///     Counts() =
+///         mut xs := vec![1]
+///         <v onClick={|| if let Some(x) = xs.last_mut() { xs.push(2); *x = 3 }} />
+/// }
+/// ```
 /// It works as it does in Rust, which is what checks it: a `mut` covers everything in it, however deep, and one that isn't needed gets a
 /// warning.
 /// ```
@@ -1625,6 +1757,7 @@ pub struct Held<T: 'static> {
 /// Given what it was, what it is now and where that goes. Only something that's compared and cloned has one, so it's made along with the copy.
 type PutBack<T> = fn(&Rc<T>, T, Home<T>);
 const LOST: &str = "something was written to while a method that changes it wasn't done with it, as in `if let Some(x) = it.next() { it = .. }`, and that write is lost. Give what the method returns a name first: `let x = it.next();`";
+const EARLY: &str = "something was read while a method that changes it wasn't done with it, as in `if let Some(x) = it.next() { show(it, x) }`, so what's read is from before that. Give what the method returns a name first: `let x = it.next();`";
 enum Home<T: 'static> {
     Signal(Signal<T>),
     Untracked(Untracked<T>),
@@ -1649,12 +1782,21 @@ impl<T> core::ops::Deref for Held<T> {
         }
     }
 }
+impl<T> Home<T> {
+    fn id(self) -> (Id, u32) {
+        match self {
+            Home::Signal(s) => (s.id, 0),
+            Home::Untracked(u) => (u.0.home.0, u.0.nth),
+        }
+    }
+}
 impl<T: Clone + PartialEq> core::ops::DerefMut for Held<T> {
     fn deref_mut(&mut self) -> &mut T {
-        let was = &self.was;
+        let (was, of) = (&self.was, self.of);
         &mut self
             .now
             .get_or_insert_with(|| {
+                rt(|r| r.changing.push(of.id()));
                 (T::clone(was), |was, now, of| {
                     if **was == now {
                         return;
@@ -1678,8 +1820,56 @@ impl<T: Clone + PartialEq> core::ops::DerefMut for Held<T> {
 impl<T> Drop for Held<T> {
     fn drop(&mut self) {
         if let Some((now, put)) = self.now.take() {
+            rt(|r| {
+                let at = r.changing.iter().rposition(|i| *i == self.of.id());
+                at.map(|i| r.changing.remove(i))
+            });
             put(&self.was, now, self.of)
         }
+    }
+}
+
+/// Keeps one of those for as long as something borrowed from it is used, as in `if let Some(x) = xs.first_mut() { .. }`. It's put back once
+/// that's over, and ahead of anything else that's done to it. If what was borrowed is used after that, it doesn't compile, as in Rust.
+#[doc(hidden)]
+pub struct Hold<H>(Option<H>);
+/// What a method is called on: that, or for an option, which its methods use up, the copy itself.
+#[doc(hidden)]
+pub trait Lends: Sized {
+    type To<'a>
+    where
+        Self: 'a;
+    fn lend(of: &mut Option<Self>) -> Self::To<'_>;
+}
+impl<T> Lends for Held<T> {
+    type To<'a> = &'a mut Self;
+    fn lend(of: &mut Option<Self>) -> &mut Self {
+        of.as_mut().unwrap()
+    }
+}
+macro_rules! used_up {
+    ($($of:ident <$($t:ident),*>),*) => { $(
+        impl<$($t: 'static),*> Lends for $of<$($t),*> {
+            type To<'a> = Self;
+            fn lend(of: &mut Option<Self>) -> Self {
+                of.take().unwrap()
+            }
+        }
+    )* };
+}
+used_up!(Option<T>, Result<T, E>);
+impl<H: Lends> Hold<H> {
+    #[expect(clippy::new_without_default, reason = "only macros make one")]
+    pub fn new() -> Self {
+        Hold(None)
+    }
+    pub fn start<S>(&mut self, of: S, make: impl FnOnce(S) -> H) -> H::To<'_> {
+        self.finish();
+        self.0 = Some(make(of));
+        H::lend(&mut self.0)
+    }
+    pub fn finish(&mut self) {
+        self.0 = None
     }
 }
 
@@ -1723,7 +1913,16 @@ impl<T: 'static> Untracked<T> {
         Untracked(Kept::new(RefCell::new(Rc::new(value))))
     }
     pub fn peek(self) -> Rc<T> {
+        if cfg!(debug_assertions) {
+            early(self.0.home.0, self.0.nth)
+        }
         self.0.get().borrow().clone()
+    }
+    #[doc(hidden)]
+    pub fn check(self) {
+        if cfg!(debug_assertions) && rt(|r| r.changing.contains(&(self.0.home.0, self.0.nth))) {
+            warn(EARLY.into())
+        }
     }
     pub fn get(self) -> T
     where
@@ -1846,6 +2045,12 @@ impl<T: 'static> Signal<T> {
         rt(|r| r.node(self.id).what = What::Branch);
         self
     }
+    /// Has nobody write to it from here on.
+    #[doc(hidden)]
+    pub fn read_only(self) -> Self {
+        rt(|r| r.node(self.id).set(Flag::ReadOnly, true));
+        self
+    }
     pub(crate) fn eases(self) -> Self {
         rt(|r| r.node(self.id).what = What::Ease);
         self
@@ -1882,6 +2087,14 @@ impl<T: 'static> Signal<T> {
         }
     }
 
+    /// Says so if this is being changed, as reading it then gives what it was before.
+    #[doc(hidden)]
+    pub fn check(self) {
+        if cfg!(debug_assertions) && rt(|r| r.changing.contains(&(self.id, 0))) {
+            warn(EARLY.into())
+        }
+    }
+
     /// Replaces the value. On a derived signal this overrides it until a dependency changes.
     /// Writing what's already there does nothing.
     pub fn set(self, value: T)
@@ -1906,9 +2119,27 @@ impl<T: 'static> Signal<T> {
     }
 
     fn put(self, value: Shared, ours: bool) {
+        if rt(|r| r.node(self.id).has(Flag::ReadOnly)) {
+            return warn(
+                "something that isn't `mut` was written to, which does nothing. Lend it with `&mut x`, where `x` is declared as `mut x := ..`"
+                    .into(),
+            );
+        }
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) {
             return w(value);
         }
+        self.put_here(value, ours)
+    }
+    /// Like `sync`, even if what's written to this goes elsewhere.
+    pub(crate) fn follow(self, value: T)
+    where
+        T: PartialEq,
+    {
+        if *self.peek() != value {
+            self.put_here(Rc::new(value), false)
+        }
+    }
+    fn put_here(self, value: Shared, ours: bool) {
         if rt(|r| r.node(self.id).state != State::Clean) {
             refresh(self.id)
         }
@@ -1964,6 +2195,9 @@ impl<T: 'static> Signal<T> {
     where
         T: Clone + PartialEq,
     {
+        if cfg!(debug_assertions) && rt(|r| r.changing.iter().take(r.calling).any(|c| *c == (self.id, 0))) {
+            warn(EARLY.into())
+        }
         let (keeper, there) = rt(|r| {
             let keeper = r.keeper(self.id);
             let there = r.node(keeper).paths().iter().find(|p| p.0 == path).map(|p| p.1);
@@ -1981,12 +2215,14 @@ impl<T: 'static> Signal<T> {
             };
             core::mem::replace(&mut r.owner, owner)
         });
-        let s = Signal::named(path, move || get(&self.it()).clone());
+        let s = Signal::named(path, move || part(|| get(&self.it()).clone()));
         rt(|r| {
             r.owner = saved;
+            let fixed = r.node(self.id).has(Flag::ReadOnly);
+            r.node(s.id).set(Flag::ReadOnly, fixed);
             r.node(s.id).rare().write = Some(Rc::new(move |v: Shared| {
                 let v = v.downcast_ref::<U>().unwrap().clone();
-                self.update(|t| *get_mut(t) = v)
+                part(|| self.update(|t| *get_mut(t) = v))
             }));
             r.node(keeper).rare().paths.push((path, s.id));
         });
@@ -2037,5 +2273,23 @@ impl<T: 'static> Signal<T> {
     }
     pub(crate) fn has_subscribers(self) -> bool {
         rt(|r| !r.node(self.id).subs.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_goes_by_what_never_changes() {
+        root(|| {
+            let (fixed, on): (Signal<i32>, _) = (given(5), Signal::new(1));
+            let twice = Signal::derive(move || fixed.get() * 2).read_only();
+            let sum = Signal::derive(move || twice.get() + on.get());
+            assert_eq!(sum.get(), 11);
+            assert!(!fixed.has_subscribers() && !twice.has_subscribers() && on.has_subscribers());
+            on.set(2);
+            assert_eq!(sum.get(), 12);
+        })
     }
 }

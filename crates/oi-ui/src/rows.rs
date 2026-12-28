@@ -57,7 +57,11 @@ pub enum Nth {
 pub struct Source<T: 'static, K: 'static> {
     items: Signal<Items<T, K>>,
     set: Option<Set<T>>,
+    /** Puts a row that was written to back in what it came from. */
+    back: Option<Signal<Back<T>>>,
 }
+/// Whether rows have a key of their own, and what puts one back if there's a place for it.
+type Back<T> = (bool, Rc<dyn Fn(usize, T) -> bool>);
 impl<T, K> Clone for Source<T, K> {
     fn clone(&self) -> Self {
         *self
@@ -67,6 +71,8 @@ impl<T, K> Copy for Source<T, K> {}
 struct Items<T: 'static, K> {
     rows: Vec<Row<T>>,
     keys: Vec<K>,
+    /** The places in order of their keys, once one is looked for. */
+    sorted: OnceCell<Vec<usize>>,
 }
 
 /// A size the loop gives its rows, and where that puts them.
@@ -146,12 +152,25 @@ where
             }
             _ => rows.iter().enumerate().map(of).collect(),
         };
-        Some(Items { rows, keys })
+        Some(Items {
+            rows,
+            keys,
+            sorted: OnceCell::new(),
+        })
     });
-    Source { items, set: None }
+    Source {
+        items,
+        set: None,
+        back: None,
+    }
 }
 
 impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
+    /// For a `mut` row of something with a place of its own: how one that's written to goes back in there.
+    pub fn back(mut self, keyed: bool, put: impl Fn(usize, T) -> bool + 'static) -> Self {
+        self.back = Some(Signal::new((keyed, Rc::new(put))));
+        self
+    }
     /// `h=` on the loop: every row is this tall. `each` if it depends on the item.
     pub fn h(self, each: bool, of: impl Fn(&T) -> Len + 'static) -> Self {
         self.set(Axis::Y, each, of)
@@ -188,6 +207,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 of: Signal::new(of),
                 known,
             }),
+            ..self
         }
     }
 
@@ -247,6 +267,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
             seen: Rc::new(Items {
                 rows: Vec::new(),
                 keys: Vec::new(),
+                sorted: OnceCell::new(),
             }),
         });
         let own = Rc::new_cyclic(|me: &Weak<RefCell<Own>>| {
@@ -941,7 +962,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
                 scope.shows(*s);
                 (*s, false)
             }
-            Row::Value(v) => (scope.run(|| Signal::new(v.clone())), true),
+            Row::Value(v) => (scope.run(|| self.row(i, v)), true),
         };
         place.set = self
             .source
@@ -963,13 +984,90 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             Row::Item(s) => !row.owned && s.id == row.item,
             Row::Value(v) => {
                 if row.owned {
-                    Signal::from_id(row.item).sync(v.clone())
+                    Signal::from_id(row.item).follow(v.clone())
                 }
                 row.owned
             }
         }
     }
 }
+impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B> Loop<T, K, B> {
+    /// The signal of a row that isn't one by itself. What's written to it goes back in what it came from. By then that may have changed in
+    /// the same callback: with a `key=` the row is still found in there, and otherwise it's only known by its place.
+    fn row(&self, i: usize, v: &T) -> Signal<T> {
+        let Some(back) = self.source.back else {
+            return Signal::new(v.clone());
+        };
+        let (keyed, put) = (*back.peek()).clone();
+        let (items, v) = (self.source.items, v.clone());
+        // Its key, and where it was the last time.
+        let id = Rc::new((RefCell::new(self.seen.keys[i].clone()), Cell::new(i)));
+        let is = id.clone();
+        let find = move |items: &Items<T, K>| {
+            let at = items.find(&is.0.borrow(), is.1.get())?;
+            is.1.set(at);
+            items.value(at).map(|v| (at, v.clone()))
+        };
+        let row = if keyed {
+            let find = find.clone();
+            // What's gone stays what it was.
+            Signal::memo("row", move |was: Option<&T>| {
+                let now = find(&items.it()).map(|f| f.1);
+                now.or_else(|| was.is_none().then(|| v.clone()))
+            })
+        } else {
+            Signal::new(v)
+        };
+        row.written(move |v| {
+            let before = items.peek();
+            let Some((i, now)) = find(&before) else { return };
+            if !keyed && now != *row.peek() {
+                return warn(MOVED.into());
+            }
+            if !put(i, v.clone()) {
+                return row.follow(v.clone());
+            }
+            let items = items.peek();
+            if !keyed {
+                // Only its place is known, and by now that may be another one's, which the next write finds out. What the loop goes
+                // through brings this up to date once it has changed. If it hasn't, it didn't take what was written.
+                return row.follow(if Rc::ptr_eq(&before, &items) { now } else { v.clone() });
+            }
+            // It may just have been given another key, or been moved or taken out by that.
+            if find(&items).is_none()
+                && let Some(at) = core::iter::once(i)
+                    .chain(0..items.rows.len())
+                    .find(|i| *i < items.rows.len() && items.value(*i) == Some(v))
+            {
+                id.0.replace(items.keys[at].clone());
+                id.1.set(at)
+            }
+        })
+    }
+}
+impl<T, K> Items<T, K> {
+    fn value(&self, i: usize) -> Option<&T> {
+        match &self.rows[i] {
+            Row::Value(v) => Some(v),
+            Row::Item(_) => None,
+        }
+    }
+    /// Where the one with this key is, which is probably where it was.
+    fn find(&self, key: &K, was: usize) -> Option<usize>
+    where
+        K: Ord,
+    {
+        let is = |i: &usize| self.keys.get(*i).is_some_and(|k| k.cmp(key) == Ordering::Equal);
+        Some(was).filter(is).or_else(|| {
+            let all = self
+                .sorted
+                .get_or_init(|| sorted((0..self.keys.len()).collect(), &|a, b| self.keys[a].cmp(&self.keys[b])));
+            let at = all.partition_point(|i| self.keys[*i].cmp(key) == Ordering::Less);
+            all.get(at).copied().filter(is)
+        })
+    }
+}
+const MOVED: &str = "a row of a `for` was written to after what it goes through had changed, so it may be another one by now and that write is lost. Give the loop a `key=`, by which it's found again.";
 /// Where each of the rows `was` went among the rows `now`, if anywhere. Of any that share a key, only the first can be found.
 fn matching(
     was: Range<usize>,

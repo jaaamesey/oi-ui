@@ -242,3 +242,34 @@ fn a_callback_goes_by_what_is_true_now() {
     h.click_at(1.25, 1.25);
     assert_eq!(out.get(), 2)
 }
+
+ui! {
+    Knob(size: f32 = 5, name: Str = "knob", mut turned: i32 = 0) =
+        <v w={size} h={size} role=button label={name} onClick={|| turned += 1} />
+        <text>"{turned}"</>
+    Knobs(n: usize) = for _ in 0..n eager { <Knob /> }
+    Given(n: usize) = for _ in 0..n eager { <Knob name="given" size=6 /> }
+    Labelled(n: usize) = for i in 0..n eager { <Knob name="knob {i}" size=6 /> }
+}
+
+#[test]
+fn what_a_prop_is_unless_it_is_given_is_there_once() {
+    let signals = || census().iter().find(|c| c.0 == "signal").map_or(0, |c| c.1);
+    // The first of them all makes what they share.
+    let _first = Harness::new(w(100.0), |_| oi_ui::__component(Knobs::props().n(1)));
+    let before = signals();
+    let _left = Harness::new(w(100.0), |_| oi_ui::__component(Knobs::props().n(10)));
+    let left = signals() - before;
+    let _given = Harness::new(w(100.0), |_| oi_ui::__component(Given::props().n(10)));
+    let given = signals() - before - left;
+    // Both `size` and `name`, ten times.
+    assert_eq!(given - left, 20);
+}
+
+#[test]
+fn what_is_written_to_is_never_shared() {
+    let mut h = Harness::new(w(100.0), |_| oi_ui::__component(Labelled::props().n(2)));
+    h.click("knob 1");
+    h.click("knob 1");
+    assert!(h.find("Text:0").is_some() && h.find("Text:2").is_some());
+}

@@ -57,7 +57,7 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 ## How it works
 
-**State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field. Any `Clone + PartialEq` type works without a derive.
+**State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field, and nothing keeps track of what can't change, such as a prop that's given as `w=50`. Any `Clone + PartialEq` type works without a derive.
 
 **What's written to is `mut`**, as in Rust, which is what checks it: `mut x := 0`. That covers everything in it, however deep, such as `board.columns[1].cards`, and Rust warns about most that aren't needed. `mut y := x * 2` stays as it was written until `x` changes. Whatever writes to something of yours has to be lent it, with `{mut x}`, or `mut x` if it has the same name:
 
@@ -78,9 +78,9 @@ ui! {
 
 Hooks are lent things as Rust functions are, `use_hook(&mut x)`, and `<provide {mut x}>` lends to whatever does `mut x := ctx(X)`. `untracked mut x := 0` is for callbacks and effects to remember something by. Nothing on screen can go by it, so writing to it costs nothing.
 
-A row of a `List` is the item itself. One of a `Vec` is a copy, so change those with `xs[i] = ..`, or lend `{mut xs[i]}`.
+`for mut t in todos` writes to the items themselves, in a `List` as well as in a `Vec` or an array. A callback that changes such a `Vec` in some other way before it writes to a row needs a `key=` on the loop, to find that row again. Without one the write is dropped, and debug builds warn. If what it goes through was only just worked out, as with `xs.iter().rev().collect::<Vec<_>>()`, each row has a copy.
 
-In callbacks and effects, a method or a `&mut` works on a copy that's put back at the end of the statement, or of the whole `if let` or `match`. So don't keep a `let r = &mut xs`, and give what a method of your own returns a name before writing to the same thing again. Debug builds warn when that loses a write. Changing something isn't reading it: an effect with `queue.pop()` in it goes by `queue` only if it also looks at it, as `queue.is_empty()` does.
+In callbacks and effects, a method or a `&mut` works on a copy. That's put back at the end of the statement. After `let r = &mut xs`, or in `if let Some(x) = xs.last_mut()`, it's once what was borrowed isn't used any more, or right before the next statement that writes to the same thing. If it's still used after that it doesn't compile, as in Rust. So changing something twice in one statement needs a name for the first: `let x = it.next();`. So does reading `it` in `if let Some(x) = it.next() { .. }` while `x` is still needed, which debug builds warn about. Changing something isn't reading it: an effect with `queue.pop()` in it goes by `queue` only if it also looks at it, as `queue.is_empty()` does.
 
 **Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures.
 
