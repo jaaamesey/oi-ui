@@ -57,6 +57,8 @@ struct Host {
     lifted: (f32, f32),
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
+    /// The focused field, the text and selection it was last given, and that selection as the browser has it.
+    agreed: Option<(u32, Str, (usize, usize), (u32, u32))>,
     /// When a wheel last turned.
     wheeled: f64,
     /// The page's own elements that show inside the interface, and where.
@@ -331,6 +333,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
             touched: None,
             lifted: (0.0, 0.0),
             synced: (0.0, 0, None),
+            agreed: None,
             wheeled: 0.0,
             foreign: Vec::new(),
         })
@@ -1186,11 +1189,15 @@ fn read_field() {
         .is_some_and(|d| d == "backward");
     let (anchor, focus) = if backward { (b, a) } else { (a, b) };
     let known = host(|h| {
-        h.stage.focused().is_some_and(|f| {
+        let known = h.stage.focused().is_some_and(|f| {
             let edit = f.edit.as_ref();
             f.style.value().is_some_and(|v| *v.peek() == *value)
                 && edit.is_some_and(|e| *e.at.peek() == (anchor, focus))
-        })
+        });
+        if !known {
+            h.agreed = None
+        }
+        known
     });
     if known == Some(false) {
         send(Event::Edit {
@@ -1201,7 +1208,31 @@ fn read_field() {
     }
 }
 
+/// The browser tells of a new selection a moment after it's made. Whatever comes in between has to know, or would undo it.
+fn catch_up() {
+    let news = host(|h| {
+        let (id, value, at, given) = h.agreed.as_ref()?;
+        let f = h.stage.focused().filter(|f| f.id == *id)?;
+        let same = *f.edit.as_ref()?.at.peek() == *at && *f.style.value()?.peek() == *value;
+        // While the browser goes from one field to another, it's already in the next.
+        let has = document()
+            .active_element()
+            .filter(|e| h.nodes.get(id).is_some_and(|(n, _)| e.is_same_node(Some(n))))?;
+        // What the app has changed since counts for more.
+        same.then(|| selected(input_of(&has)?).filter(|now| now != given))?
+    });
+    if news.flatten().is_some() {
+        read_field()
+    }
+}
+fn selected(i: &dom::HtmlInputElement) -> Option<(u32, u32)> {
+    i.selection_start().ok()?.zip(i.selection_end().ok()?)
+}
+
 fn send(e: Event) {
+    if !matches!(e, Event::Edit { .. }) {
+        catch_up()
+    }
     host(|h| {
         let (wheel, moves) = (matches!(e, Event::Wheel { .. }), matches!(e, Event::Move { .. }));
         h.stage.event(e, now());
@@ -1252,6 +1283,7 @@ pub(crate) fn schedule() {
 }
 
 fn frame(t: f64) {
+    catch_up();
     host(|h| {
         if h.screen.is_none() {
             return;
@@ -1484,7 +1516,7 @@ impl Host {
         }
     }
 
-    fn sync_focus(&self) {
+    fn sync_focus(&mut self) {
         let _quiet = Quiet::new();
         // What has focus may have nothing on the page that could.
         let Some((f, (e, _))) = self.stage.focused().and_then(|f| Some((f, self.nodes.get(&f.id)?))) else {
@@ -1515,18 +1547,15 @@ impl Host {
             let (a, b) = *edit.at.peek();
             (to_units(&value, a), to_units(&value, b))
         };
-        let want = (Some(a.min(b)), Some(a.max(b)));
-        if (
-            input.selection_start().ok().flatten(),
-            input.selection_end().ok().flatten(),
-        ) != want
-        {
+        let want = (a.min(b), a.max(b));
+        if selected(input) != Some(want) {
             let _ = input.set_selection_range_with_direction(
                 a.min(b),
                 a.max(b),
                 if b < a { "backward" } else { "forward" },
             );
         }
+        self.agreed = Some((f.id, value, *edit.at.peek(), want))
     }
 }
 

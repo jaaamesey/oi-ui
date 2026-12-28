@@ -1,6 +1,6 @@
 100 filter: allocations = 321
 100 filter: computations = 209
-100 memory: bytes = 723260
+100 memory: bytes = 723308
 100 move the mouse: allocations = 7
 100 move the mouse: computations = 0
 100 resize: allocations = 998
@@ -17,7 +17,7 @@
 100 type a letter: computations = 6
 1000 filter: allocations = 321
 1000 filter: computations = 209
-1000 memory: bytes = 1070640
+1000 memory: bytes = 1070688
 1000 move the mouse: allocations = 7
 1000 move the mouse: computations = 0
 1000 resize: allocations = 996
@@ -32,4 +32,4 @@
 1000 toggle one: computations = 162
 1000 type a letter: allocations = 31
 1000 type a letter: computations = 6
-wasm: bytes = 1555177
+wasm: bytes = 1561553

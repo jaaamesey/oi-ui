@@ -16,8 +16,10 @@ const { browser, close } = await launch();
 const seen = new Set();
 
 // The page's mirror catches up once things stop moving, so this waits for it.
-async function until(check, what, tries = 120) {
-  for (let i = 0; i < tries; i++) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
+// How long that takes is up to the machine: on a busy one the REPL has needed 11 seconds to run something. The limit is only for what never comes.
+async function until(check, what) {
+  const end = Date.now() + 60000;
+  while (Date.now() < end) { if (await check()) return; await new Promise((ok) => setTimeout(ok, 25)) }
   assert.fail(what);
 }
 const click_ = (page, at) => page.mouse.click(...at);
@@ -89,6 +91,8 @@ try {
   const { page, centre, see } = await open({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 2 });
   const field = page.getByRole("textbox", { name: "What needs to be done?" });
   const click = async (l) => page.mouse.click(...(await centre(l)));
+  // Not `dblclick`: with everything sent at once, about one in three didn't open the editor. At any pace of a person's, none of 240 failed.
+  const twice = async (l) => { await page.mouse.move(...(await centre(l))); for (let i = 0; i < 2; i++) { await page.mouse.down(); await page.waitForTimeout(20); await page.mouse.up(); await page.waitForTimeout(20) } };
   await shot(page, "web-empty");
   assert(await field.evaluate((e) => e === document.activeElement), "the new-todo field starts focused");
   for (const t of ["Buy milk", "Walk the dog", "Ring Åsa — café at 3 🎉"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
@@ -100,9 +104,36 @@ try {
   assert.match(await see(), /2 items left/);
   await shot(page, "web-list");
 
-  await page.mouse.dblclick(...(await centre(page.getByText("Walk the dog", { exact: true }))));
   const edit = page.getByRole("textbox", { name: "Edit todo" });
+  // Phones and screen readers move focus themselves, and what's in the next field stays out of the last.
+  for (const next of ["Later", ""]) {
+    await field.fill(next);
+    await twice(page.getByText("Walk the dog", { exact: true }));
+    await count(edit, 1);
+    await field.evaluate((e) => e.focus());
+    await count(edit, 0);
+    await count(page.getByText("Walk the dog", { exact: true }), 1);
+    assert.equal(await field.inputValue(), next);
+  }
+  await twice(page.getByText("Walk the dog", { exact: true }));
   assert(await edit.evaluate((e) => e === document.activeElement), "double-click opens a focused editor");
+  // The browser tells of a selection later than it makes it, and a frame in between mustn't undo it.
+  assert.deepEqual(await edit.evaluate((e) => {
+    e.select();
+    document.getElementById("oi-pad").dispatchEvent(new PointerEvent("pointermove", { clientX: 5, clientY: 5, bubbles: true }));
+    window.dispatchEvent(new Event("resize"));
+    return new Promise((ok) => requestAnimationFrame(() => ok([e.selectionStart, e.selectionEnd])));
+  }), [0, 12], "a selection stays");
+  // But what's pressed after it counts for more.
+  assert.deepEqual(await edit.evaluate((e) => {
+    e.setSelectionRange(12, 12);
+    return new Promise((ok) => setTimeout(() => {
+      e.select();
+      const { right, top, height } = e.getBoundingClientRect(), at = { clientX: right - 2, clientY: top + height / 2, bubbles: true, pointerId: 1, isPrimary: true, pointerType: "mouse" };
+      for (const [what, buttons] of [["pointerdown", 1], ["pointerup", 0]]) document.getElementById("oi-pad").dispatchEvent(new PointerEvent(what, { ...at, buttons }));
+      setTimeout(() => ok([e.selectionStart, e.selectionEnd]), 200);
+    }, 200));
+  }), [12, 12], "a press after it takes it away");
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Walk both dogs");
   await shot(page, "web-edit");
@@ -267,7 +298,7 @@ try {
   // And with the real ones: every example runs, and so does something that has yet to be compiled.
   if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
     const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
-    const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`, 2400);
+    const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`);
     for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Deferred", "Line 0"]]) {
       await page.getByRole("radio", { name, exact: true }).click({ force: true });
       await says(what);
