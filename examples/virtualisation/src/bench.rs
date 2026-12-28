@@ -61,7 +61,8 @@ thread_local! {
 }
 /// How long something takes, without what's built ahead and without getting pictures.
 fn ms(f: impl FnOnce()) -> f64 {
-    (AHEAD.take(), LOADS.take());
+    AHEAD.take();
+    LOADS.take();
     let at = Instant::now();
     f();
     let (all, ahead) = (at.elapsed().as_secs_f64() * 1000.0, AHEAD.take());
