@@ -541,6 +541,8 @@ pub(crate) fn is_new() -> bool {
 struct Busy {
     of: Weak<El>,
     signal: Signal<bool>,
+    /// Whether it has been in a frame. If it was only ever made ready, nobody hears of it.
+    seen: bool,
 }
 crate::local!(static BUSY: RefCell<Vec<Busy>> = RefCell::default());
 /// Why a container waits: it shows something else instead, what it shows is out of date, or it's being measured.
@@ -565,6 +567,7 @@ impl El {
                 b.borrow_mut().push(Busy {
                     of: Rc::downgrade(self),
                     signal,
+                    seen: false,
                 })
             })
         }
@@ -582,11 +585,15 @@ impl El {
 pub(crate) fn tell() {
     let now = all(|a| a.now);
     let mut list = BUSY.with(|b| b.take());
-    list.retain(|b| {
+    list.retain_mut(|b| {
         if !b.signal.is_live() {
             return false;
         }
         let of = b.of.upgrade().filter(|e| e.scope.is_live());
+        b.seen |= of.as_ref().is_some_and(|e| !e.scope.is_ahead());
+        if !b.seen {
+            return of.is_some();
+        }
         // What's gone or put away isn't busy. The latter may be again.
         let why = of.as_ref().filter(|e| e.is_kept_up()).map_or(0, |e| e.why());
         // There's another frame soon, as it isn't done.

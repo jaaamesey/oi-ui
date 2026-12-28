@@ -192,7 +192,9 @@ fn log(message: &str) {
 local!(static COPIED: core::cell::RefCell<Option<Str>> = core::cell::RefCell::new(None));
 /// Puts text on the clipboard. Browsers only allow it in answer to a click or a key.
 pub fn copy(text: impl Into<Str>) {
-    COPIED.with(|c| *c.borrow_mut() = Some(text.into()))
+    if !reactive::spoil() {
+        COPIED.with(|c| *c.borrow_mut() = Some(text.into()))
+    }
 }
 /// What to put there, for hosts.
 pub(crate) fn copied() -> Option<Str> {
@@ -207,11 +209,15 @@ pub(crate) enum Edit {
 local!(static INSERTED: core::cell::RefCell<alloc::vec::Vec<Edit>> = core::cell::RefCell::new(alloc::vec::Vec::new()));
 /// Types into whichever text field has focus, over what's selected. For keys drawn on the screen.
 pub fn insert(text: impl Into<Str>) {
-    INSERTED.with(|c| c.borrow_mut().push(Edit::Insert(text.into())))
+    if !reactive::spoil() {
+        INSERTED.with(|c| c.borrow_mut().push(Edit::Insert(text.into())))
+    }
 }
 /// Replaces everything in whichever text field has focus, and puts the caret at `caret`. Undoing takes it back in one step.
 pub fn rewrite(text: impl Into<Str>, caret: usize) {
-    INSERTED.with(|c| c.borrow_mut().push(Edit::Rewrite(text.into(), caret)))
+    if !reactive::spoil() {
+        INSERTED.with(|c| c.borrow_mut().push(Edit::Rewrite(text.into(), caret)))
+    }
 }
 /// Whether a text field has focus. What asks while it's built is brought up to date when that changes, like keys that only show then.
 pub fn typing() -> bool {
@@ -291,6 +297,10 @@ pub mod storage {
             _ => load(&*key.it()).unwrap_or_else(|| (*default.peek()).clone()),
         });
         value.written(move |v| {
+            // What saves it isn't in the row, so it wouldn't notice.
+            if spoil() {
+                return;
+            }
             let k = (*key.peek()).clone();
             if (*last.peek()).as_ref().is_some_and(|l| l.0 != k) {
                 put()

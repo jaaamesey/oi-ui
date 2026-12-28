@@ -7,7 +7,7 @@
 //! written to anything in it.
 //!
 //! Once a frame has been handed over, `make_ready` makes the rows that may be next. Those aren't in the list: nothing that shows knows of
-//! them, so every frame is what it'd be without. One that then takes such a row finds the work done. A row that can't be made without anyone
+//! them, so every frame is what it'd be without, as long as rows are made from signals and the library's own. One that then takes such a row finds the work done. A row that can't be made without anyone
 //! noticing is left for the frame that needs it: see `Scope::is_spoilt`.
 //!
 //! What makes no sense doesn't compile: a size for each row when a row is two things, a size both ways, forgetting
@@ -1316,9 +1316,17 @@ impl Own {
             goes_on = false;
             let is_new = self.make(i, true);
             let Kept { scope, kids: row, .. } = &self.kept[&i];
+            // The frame that needs it makes it again. The next ones are likely no use either, so at most one is made for nothing in each go.
+            if scope.is_spoilt() {
+                return true;
+            }
             // What it was made from has changed. Once it's needed it's made again.
             if !scope.is_good() {
-                continue;
+                if crate::slow::has_room() {
+                    continue;
+                }
+                self.next = Some(next);
+                return false;
             }
             let at = self
                 .last
@@ -1331,7 +1339,11 @@ impl Own {
             row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
             let is_done = crate::slow::ready(&els, self.list.axis, is_new);
             *self.list.now.borrow_mut() = was;
-            if !is_done && !self.kept[&i].scope.is_spoilt() {
+            // As above, if that came up as it was laid out.
+            if self.kept[&i].scope.is_spoilt() {
+                return true;
+            }
+            if !is_done {
                 next.push_front(i)
             }
             if !is_done || is_new && !crate::slow::has_room() {
