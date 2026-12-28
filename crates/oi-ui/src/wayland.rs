@@ -228,9 +228,10 @@ impl ApplicationHandler<Note> for Host {
                     if let Some(s) = &mut self.shown {
                         s.told = u64::MAX
                     }
+                    self.stage.read_out(true)
                 }
                 accesskit_winit::WindowEvent::ActionRequested(r) => self.asked(r),
-                accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+                accesskit_winit::WindowEvent::AccessibilityDeactivated => self.stage.read_out(false),
             },
         }
     }

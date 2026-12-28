@@ -51,10 +51,7 @@ impl<T: 'static> List<T> {
         self.insert(end, item)
     }
     pub fn insert(&mut self, at: usize, item: T) {
-        if self.items.is_off_limits() {
-            return;
-        }
-        let s = self.scope.run(|| Signal::new(item));
+        let s = self.home().run(|| Signal::new(item));
         self.items.edit(|v| v.insert(at, s))
     }
     /// Adds any number at the end, in one go.
@@ -64,10 +61,7 @@ impl<T: 'static> List<T> {
     }
     /// The same, ahead of the item that's at `at` now.
     pub fn splice(&mut self, at: usize, items: impl IntoIterator<Item = T>) {
-        if self.items.is_off_limits() {
-            return;
-        }
-        let new: Vec<_> = self.scope.run(|| items.into_iter().map(Signal::new).collect());
+        let new: Vec<_> = self.home().run(|| items.into_iter().map(Signal::new).collect());
         if !new.is_empty() {
             self.items.edit(|v| {
                 v.splice(at..at, new);
@@ -92,6 +86,11 @@ impl<T: 'static> List<T> {
         }
         self.items.set(keep);
         gone.into_iter().for_each(|s| self.discard(s));
+    }
+    /// What new items are part of. If a row that's only made ready adds them, they go along with that, as they aren't in here for long.
+    fn home(&self) -> Scope {
+        let own = Scope::current().filter(|_| self.items.is_off_limits());
+        own.unwrap_or(self.scope)
     }
     /// Items of a list that this one was filtered from live on in there.
     fn discard(&self, item: Signal<T>) {

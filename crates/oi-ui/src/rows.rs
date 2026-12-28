@@ -368,9 +368,11 @@ const REACH: f64 = 4.0;
 fn around(scroller: &Rc<El>, a: Axis, view: f64, overhang: f64) -> ([f64; 2], [f64; 2]) {
     let both = scroller.scrolls(a.other());
     let ((ready, keep), (back, on)) = (spare(view, both), scroll::slack(scroller, a));
-    // A little is always there, and the rest is for in between frames.
+    // A little is always there, and the rest is for in between frames, unless a screen reader is to know of it.
     let past = if both {
         REACH
+    } else if *clocks().read.it() {
+        ready.max(REACH)
     } else {
         (ready / 4.0).clamp(REACH, crate::paint::SLACK)
     }
@@ -1314,7 +1316,7 @@ impl Own {
                 }
             }
             goes_on = false;
-            let is_new = self.make(i, true);
+            let is_new = crate::reactive::unnoticed(|| self.make(i, true));
             let Kept { scope, kids: row, .. } = &self.kept[&i];
             // The frame that needs it makes it again. The next ones are likely no use either, so at most one is made for nothing in each go.
             if scope.is_spoilt() {
@@ -1337,7 +1339,7 @@ impl Own {
             let was = self.list.now.replace(Some((edge, row.clone())));
             let mut els = Vec::new();
             row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-            let is_done = crate::slow::ready(&els, self.list.axis, is_new);
+            let is_done = crate::reactive::unnoticed(|| crate::slow::ready(&els, self.list.axis, is_new));
             *self.list.now.borrow_mut() = was;
             // As above, if that came up as it was laid out.
             if self.kept[&i].scope.is_spoilt() {
@@ -1622,6 +1624,8 @@ impl Own {
 
     /// Goes along with a new set of items: rows go with their keys, and so does the one the scroller holds on to.
     fn follow(&mut self, moves: Moves) {
+        // What they show may be about to go.
+        self.over.drain(..).for_each(Kept::end);
         let Moves { new, head, tail, to } = moves;
         let old = core::mem::replace(&mut self.n, new);
         let was = head..old - tail;

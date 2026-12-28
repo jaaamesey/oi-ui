@@ -238,25 +238,44 @@ pub mod storage {
     use crate::web as host;
     use crate::{
         Signal, Str,
-        reactive::{Scope, effect, on_cleanup, spoil},
+        reactive::{Scope, effect, on_cleanup, put_back, spoil},
     };
-    use alloc::rc::Rc;
-    use core::cell::Cell;
+    use alloc::{collections::BTreeMap, rc::Rc, string::String};
+    use core::cell::{Cell, RefCell};
+
+    crate::local!(static DRAFTS: RefCell<BTreeMap<String, Option<Str>>> = RefCell::default());
+    /// What a row that's only made ready keeps is there for as long as that's being made, and never gets to the host.
+    fn draft(key: &str, value: Option<&str>) {
+        let key = String::from(key);
+        let was = DRAFTS.with(|d| d.borrow_mut().insert(key.clone(), value.map(Str::from)));
+        put_back(move || {
+            DRAFTS.with(|d| match was {
+                Some(v) => d.borrow_mut().insert(key, v),
+                None => d.borrow_mut().remove(&key),
+            });
+        })
+    }
 
     pub fn load(key: impl AsRef<str>) -> Option<Str> {
         // Nothing tells when it changes.
-        spoil();
+        if spoil()
+            && let Some(v) = DRAFTS.with(|d| d.borrow().get(key.as_ref()).cloned())
+        {
+            return v;
+        }
         host::load(key.as_ref())
     }
     pub fn save(key: impl AsRef<str>, value: impl AsRef<str>) {
-        if !spoil() {
-            host::save(key.as_ref(), value.as_ref())
+        if spoil() {
+            return draft(key.as_ref(), Some(value.as_ref()));
         }
+        host::save(key.as_ref(), value.as_ref())
     }
     pub fn forget(key: impl AsRef<str>) {
-        if !spoil() {
-            host::forget(key.as_ref())
+        if spoil() {
+            return draft(key.as_ref(), None);
         }
+        host::forget(key.as_ref())
     }
 
     /// Text that's kept under `key`, and starts as `default`. When the key changes it goes over to what's kept there.
@@ -297,15 +316,14 @@ pub mod storage {
             _ => load(&*key.it()).unwrap_or_else(|| (*default.peek()).clone()),
         });
         value.written(move |v| {
-            // What saves it isn't in the row, so it wouldn't notice.
-            if spoil() {
-                return;
-            }
             let k = (*key.peek()).clone();
-            if (*last.peek()).as_ref().is_some_and(|l| l.0 != k) {
-                put()
+            // What saves it isn't in the row, so it wouldn't notice.
+            if !spoil() {
+                if (*last.peek()).as_ref().is_some_and(|l| l.0 != k) {
+                    put()
+                }
+                unsaved.set(true)
             }
-            unsaved.set(true);
             last.set(Some((k, v.clone())))
         })
     }

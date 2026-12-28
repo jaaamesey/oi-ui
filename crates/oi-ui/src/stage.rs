@@ -285,6 +285,7 @@ impl Stage {
                 starts: Default::default(),
                 tags: Default::default(),
                 blink: Signal::new(true),
+                read: Signal::new(false),
                 focused: Signal::new(None),
                 typing: Signal::new(false),
                 ringed: Signal::new(0),
@@ -425,6 +426,10 @@ impl Stage {
             self.next_wake().map_or(Next::Wait, Next::At)
         }
     }
+    /// For hosts: whether a screen reader is on. It's told of rows up to a screen away, so those have to be in their lists.
+    pub(crate) fn read_out(&mut self, on: bool) {
+        clocks().read.set(on)
+    }
     /// Whether there's something to make ready for later frames: see `make_ready`.
     pub(crate) fn has_more_ahead(&self) -> bool {
         !clocks().ahead.borrow().is_empty()
@@ -461,7 +466,8 @@ impl Stage {
             .borrow()
             .iter()
             .filter(|a| a.scope.is_live())
-            .filter_map(|a| a.at)
+            // One that was asked for since the last time begins now.
+            .filter_map(|a| a.at.or_else(|| (!a.scope.is_ahead()).then_some(self.now + a.ms)))
             .reduce(f64::min);
         let press = self.press.as_ref();
         let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));

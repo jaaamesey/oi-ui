@@ -118,6 +118,10 @@ impl Harness {
     pub fn describe_pictures(&self) -> String {
         crate::image::describe()
     }
+    /// As if a screen reader were on, or not.
+    pub fn read_out(&mut self, on: bool) {
+        self.stage.read_out(on)
+    }
     /// As if there were only time to make so many rows ready after each frame. Otherwise there's always enough.
     pub fn rows_per_frame(&mut self, n: usize) {
         crate::slow::only(n)

@@ -41,6 +41,8 @@ pub(crate) struct Clocks {
     /** What the last frame's looked like, and what goes over everything. */
     pub tags: crate::morph::Tags,
     pub blink: Signal<bool>,
+    /** Whether a screen reader is told what's there: see `Stage::read_out`. */
+    pub read: Signal<bool>,
     pub focused: Signal<Option<u32>>,
     /** Whether that takes text. */
     pub typing: Signal<bool>,

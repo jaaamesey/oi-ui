@@ -1461,6 +1461,7 @@ impl Host {
     /// Mirrors everything, or only text fields.
     fn reflect(&mut self, whole: bool) {
         (self.whole, self.stage.lets_out, self.synced.1) = (whole, !whole, u64::MAX);
+        self.stage.read_out(whole);
         self.end.set_tab_index(if whole { -1 } else { 0 });
         if whole {
             self.offer.remove()

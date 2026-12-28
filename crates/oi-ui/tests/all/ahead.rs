@@ -5,7 +5,7 @@ use oi_ui::{
     element::component,
     headless::{Harness, Part, watch},
     reactive::{Untracked, computed, root},
-    semantics::semantics,
+    semantics::{nearby, semantics},
     stage::Event::{self, *},
 };
 use oi_ui_kit::prelude::*;
@@ -38,6 +38,31 @@ fn meddle(i: usize) -> usize {
     }
     storage::save("last", i.to_string());
     was
+}
+/// Goes wrong unless what's written is there right after.
+fn rely(i: usize) -> usize {
+    let mut o = outside();
+    let n = o.names.len();
+    o.names.push(i);
+    assert_eq!(*o.names.signals()[n].peek(), i);
+    while o.names.len() < n + 3 {
+        o.names.extend([i, i])
+    }
+    o.names.retain(|x| *x != i);
+    assert!(!o.names.snapshot().contains(&i));
+    o.names.push(i);
+    o.built.set(i);
+    assert_eq!(*o.built.peek(), i);
+    o.last.set(i);
+    assert_eq!(o.last.get(), i);
+    storage::save("last", i.to_string());
+    assert_eq!(storage::load("last").unwrap(), i.to_string().as_str());
+    storage::forget("last");
+    assert!(storage::load("last").is_none());
+    let kept = storage::storage("last", "");
+    kept.set(i.to_string().into());
+    assert_eq!(kept.get(), i.to_string().as_str());
+    n
 }
 fn told() -> String {
     let o = outside();
@@ -218,6 +243,40 @@ ui! {
     Meddled(i: usize) =
         was := untrack(|| meddle(i))
         on_cleanup(|| outside().gone.update(|n| *n += 1))
+        <v h=10><text>"{i} {was}"</></>
+    /// Each tells what the list is in that it's there, as it's built. That shows it, and keeps it.
+    Calls(ids: List<usize>) =
+        mut count := 0
+        mut last := 0
+        <v h=fill>
+            <text>"{count} {last}"</>
+            <Callers
+                ids
+                onBuilt={|n| {
+                    count += 1;
+                    last = n;
+                    storage::save("last", n.to_string());
+                    after(50, || last += 1000)
+                }}
+            />
+        </>
+    Callers(ids: List<usize>, on_built: On<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Caller i onBuilt={on_built} /> }
+        </>
+    Caller(i: usize, on_built: On<usize>) =
+        n := untrack(|| {
+            on_built.call_with(i);
+            i
+        })
+        <v h=10><text>"{n}"</></>
+    /// Each counts on finding what it wrote a moment ago.
+    Counts(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Counted i /> }
+        </>
+    Counted(i: usize) =
+        was := untrack(|| rely(i))
         <v h=10><text>"{i} {was}"</></>
     /// Shows what another row has stored last.
     Stores(ids: List<usize>) =
@@ -442,7 +501,7 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
 
 /// It would be no use otherwise.
 #[test]
@@ -615,4 +674,34 @@ fn a_row_is_made_from_what_there_is_when_it_comes() {
         h.pixels().2
     };
     assert!(play(true) == play(false))
+}
+
+/// A screen reader is told of rows up to a screen away, as going through them is how it gets any further.
+#[test]
+fn a_screen_reader_finds_rows_further_on() {
+    let ids = root(|| List::from((0..300).collect::<Vec<_>>()));
+    let window = Window {
+        w: 60.0,
+        h: 90.0,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, move |_| component(Same::props().ids(ids))).real_pixels(1.0);
+    // They're 9 tall, so ten are in view.
+    let last = |h: &Harness| {
+        let all = nearby(&h.stage);
+        all.iter()
+            .filter_map(|n| n.label.strip_prefix("Row ")?.parse::<usize>().ok())
+            .max()
+            .unwrap()
+    };
+    h.wait(16.0);
+    let before = h.pixels().2;
+    assert!(last(&h) < 19, "nobody listens, so few are built");
+    h.read_out(true);
+    h.wait(16.0);
+    assert!(last(&h) >= 19, "up to a screen away, and not only to {}", last(&h));
+    assert_eq!(h.pixels().2, before, "it looks no different");
+    h.read_out(false);
+    h.wait(16.0);
+    assert_eq!(h.pixels().2, before);
 }

@@ -241,6 +241,8 @@ impl Node {
     }
 }
 
+/// Puts back what was there before.
+type Borrowed = Box<dyn FnOnce()>;
 #[derive(Default)]
 struct Runtime {
     nodes: Blocks<Node>,
@@ -270,6 +272,8 @@ struct Runtime {
     fresh: Vec<Id>,
     /// Whether rows are being made ready.
     readying: bool,
+    /// What such a row wrote to that isn't its own, with what was there. It sees what it wrote for as long as it's being made.
+    borrowed: Vec<Borrowed>,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -447,10 +451,14 @@ impl Runtime {
     fn ahead_in(&mut self, id: Id) -> Option<Id> {
         self.new_around(id, |n| n.ahead)
     }
-    /// Whether what's going on is for a row that's only made ready, and `id` isn't part of that. Then nothing may be done to it, as every
-    /// frame has to be as it'd be without that row. Once it's needed it's made again, and does so then.
+    /// The row that what's going on is for, if that's only made ready.
+    fn row_made_ready(&mut self) -> Option<Id> {
+        self.owner.filter(|_| self.readying).and_then(|o| self.ahead_in(o))
+    }
+    /// Whether what's going on is for a row that's only made ready, and `id` isn't part of that. Then whatever is done to it is taken back,
+    /// as every frame has to be as it'd be without that row. Once it's needed it's made again, and does so then.
     fn is_off_limits(&mut self, id: Id) -> bool {
-        let Some(row) = self.owner.filter(|_| self.readying).and_then(|o| self.ahead_in(o)) else {
+        let Some(row) = self.row_made_ready() else {
             return false;
         };
         let mut at = Some(id);
@@ -707,6 +715,11 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
         };
         r.stack.push(id);
         r.computed += 1;
+        // It may go by what's put back later, so then it's worked out again.
+        if !r.borrowed.is_empty() && r.ahead_in(id).is_none() {
+            r.borrowed
+                .push(Box::new(move || rt(|r| r.stale(alloc::vec![(id, State::Dirty)]))))
+        }
         #[cfg(feature = "headless")]
         {
             let (epoch, most, _) = r.repeats;
@@ -1248,6 +1261,20 @@ pub(crate) fn readying<R>(f: impl FnOnce() -> R) -> R {
     rt(|r| r.readying = false);
     out
 }
+/// Does something for a row that's only made ready, and then takes back whatever that did to anything outside of it.
+pub(crate) fn unnoticed<R>(f: impl FnOnce() -> R) -> R {
+    let from = rt(|r| r.borrowed.len());
+    let out = f();
+    // The last first, as something may have been written to twice.
+    while let Some(back) = rt(|r| (r.borrowed.len() > from).then(|| r.borrowed.pop()).flatten()) {
+        back()
+    }
+    out
+}
+/// Something was written to that's to be put back: see `unnoticed`.
+pub(crate) fn put_back(f: impl FnOnce() + 'static) {
+    rt(|r| r.borrowed.push(Box::new(f)))
+}
 
 /// Says so if something is read that hadn't been put back yet when this was called. For what's remembered, `nth` is which.
 fn early(id: Id, nth: u32) {
@@ -1349,7 +1376,7 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
                     let is = r.ahead_in(o).is_some();
                     is.then(|| (r.owner.replace(o), core::mem::replace(&mut r.readying, true)))
                 });
-                f();
+                unnoticed(f);
                 if let Some(was) = was {
                     rt(|r| (r.owner, r.readying) = was)
                 }
@@ -1362,7 +1389,7 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
 /// it about, or can't wait.
 pub(crate) fn spoil() -> bool {
     rt(|r| {
-        let row = r.owner.filter(|_| r.readying).and_then(|o| r.ahead_in(o));
+        let row = r.row_made_ready();
         row.map(|row| r.fresh(row).spoilt = true).is_some()
     })
 }
@@ -1500,9 +1527,11 @@ impl<T> Kept<T> {
         let v = v.expect("oi-ui: used a callback after the component that owns it was removed");
         v.downcast().unwrap()
     }
-    /// Runs `f` as part of whatever this was made in.
+    /// Runs `f` as part of whatever this was made in. When a row that's only made ready asks for it, that's as part of the row, so that what
+    /// it does is held to the same and what it makes goes along with it. The row is no good after that.
     pub fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
-        self.home.run(f)
+        let row = rt(|r| r.is_off_limits(self.home.0).then(|| r.row_made_ready()).flatten());
+        row.map_or(self.home, Scope).run(f)
     }
 }
 
@@ -2104,16 +2133,19 @@ impl<T: 'static> Untracked<T> {
         (*self.peek()).clone()
     }
     pub fn set(self, value: T) {
-        if rt(|r| r.is_off_limits(self.0.home.0)) {
-            return;
-        }
-        rt(|r| {
-            if r.starting == 0 {
+        let is_lent = rt(|r| {
+            let is = r.is_off_limits(self.0.home.0);
+            if !is && r.starting == 0 {
                 r.touch(self.0.home.0)
             }
+            is
         });
+        let (it, value) = (self.0.get(), Rc::new(value));
         // What was there may do anything as it goes, such as write to this.
-        let _was = self.0.get().replace(Rc::new(value));
+        let was = it.replace(value);
+        if is_lent {
+            put_back(move || drop(it.replace(was)))
+        }
     }
     pub fn update(self, f: impl FnOnce(&mut T))
     where
@@ -2302,7 +2334,13 @@ impl<T: 'static> Signal<T> {
             );
         }
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) {
-            return w(value);
+            let is_lent = self.is_off_limits() && rt(|r| r.node(self.id).state == State::Clean);
+            let lent = is_lent.then(|| value.clone());
+            w(value);
+            if let Some(value) = lent {
+                self.lend(value)
+            }
+            return;
         }
         self.put_here(value, ours)
     }
@@ -2319,12 +2357,29 @@ impl<T: 'static> Signal<T> {
     pub(crate) fn is_off_limits(self) -> bool {
         rt(|r| r.is_off_limits(self.id))
     }
+    /// Has it hold something else until that's taken back. Only what's in the row that wrote it is told.
+    fn lend(self, value: Shared) {
+        rt(|r| {
+            let was = r.node(self.id).value.replace(Value::Shared(value));
+            r.borrowed.push(Box::new(move || {
+                rt(|r| r.try_node(self.id).map(|n| core::mem::replace(&mut n.value, was)));
+            }));
+            let row = r.row_made_ready();
+            let subs = r.node(self.id).subs.0.clone();
+            let own = subs
+                .into_iter()
+                .filter(|s| r.ahead_in(*s) == row)
+                .map(|s| (s, State::Dirty));
+            let own = own.collect();
+            r.stale(own)
+        })
+    }
     fn put_here(self, value: Shared, ours: bool) {
-        if self.is_off_limits() {
-            return;
-        }
         if rt(|r| r.node(self.id).state != State::Clean) {
             refresh(self.id)
+        }
+        if self.is_off_limits() {
+            return self.lend(value);
         }
         rt(|r| {
             r.writes += 1;
@@ -2352,10 +2407,12 @@ impl<T: 'static> Signal<T> {
     where
         T: Clone,
     {
-        if self.is_off_limits() {
-            return;
-        }
-        let Some(Value::Shared(value)) = rt(|r| r.node(self.id).value.take()) else {
+        // What's to be put back stays where it is, and `f` gets a copy.
+        let is_lent = self.is_off_limits();
+        let Some(Value::Shared(value)) = rt(|r| {
+            let value = &mut r.node(self.id).value;
+            if is_lent { value.clone() } else { value.take() }
+        }) else {
             return;
         };
         let mut value: Rc<T> = value.downcast().unwrap();
