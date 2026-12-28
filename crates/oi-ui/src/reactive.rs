@@ -185,6 +185,8 @@ struct Rare {
 struct New {
     /// Whether it was only made ready, and isn't in its list.
     ahead: bool,
+    /// Whether it did something then that only one in its list may.
+    spoilt: bool,
     /// They run once it's all there, in this order.
     effects: Vec<Id>,
     /// What's worked out again once it's in its list.
@@ -444,6 +446,21 @@ impl Runtime {
     /// The row this is in, if that was only made ready.
     fn ahead_in(&mut self, id: Id) -> Option<Id> {
         self.new_around(id, |n| n.ahead)
+    }
+    /// Whether what's going on is for a row that's only made ready, and `id` isn't part of that. Then nothing may be done to it, as every
+    /// frame has to be as it'd be without that row. Once it's needed it's made again, and does so then.
+    fn is_off_limits(&mut self, id: Id) -> bool {
+        let Some(row) = self.owner.filter(|_| self.readying).and_then(|o| self.ahead_in(o)) else {
+            return false;
+        };
+        let mut at = Some(id);
+        while let Some(id) = at.filter(|id| *id != row) {
+            at = self.try_node(id).and_then(|n| n.owner())
+        }
+        if at.is_none() {
+            self.fresh(row).spoilt = true
+        }
+        at.is_none()
     }
     fn changed(&mut self, id: Id) {
         let mut todo = core::mem::take(&mut self.todo);
@@ -1322,9 +1339,31 @@ pub fn effect(f: impl Fn() + 'static) {
 /// Runs when the surrounding component, branch or effect goes away.
 pub fn on_cleanup(f: impl FnOnce() + 'static) {
     rt(|r| {
-        if let Some(o) = r.owner {
-            r.node(o).rare().cleanups.push(Box::new(f))
-        }
+        let Some(o) = r.owner else { return };
+        let f: Box<dyn FnOnce()> = if r.ahead_in(o).is_none() {
+            Box::new(f)
+        } else {
+            // It may go without ever having been in its list. Then it's as with all else it does: nothing outside of it notices.
+            Box::new(move || {
+                let was = rt(|r| {
+                    let is = r.ahead_in(o).is_some();
+                    is.then(|| (r.owner.replace(o), core::mem::replace(&mut r.readying, true)))
+                });
+                f();
+                if let Some(was) = was {
+                    rt(|r| (r.owner, r.readying) = was)
+                }
+            })
+        };
+        r.node(o).rare().cleanups.push(f)
+    })
+}
+/// Whether what's going on is for a row that's only made ready, which it's no good for after this: it looks at something that nobody tells
+/// it about, or can't wait.
+pub(crate) fn spoil() -> bool {
+    rt(|r| {
+        let row = r.owner.filter(|_| r.readying).and_then(|o| r.ahead_in(o));
+        row.map(|row| r.fresh(row).spoilt = true).is_some()
     })
 }
 
@@ -1370,7 +1409,14 @@ impl Scope {
     }
     /// Whether a row that was made ready is still what would be made now.
     pub(crate) fn is_good(self) -> bool {
-        rt(|r| r.node(self.0).state == State::Clean)
+        rt(|r| r.node(self.0).state == State::Clean) && !self.is_spoilt()
+    }
+    /// Whether it did something that only one in its list may, so there was no use in making it ready.
+    pub(crate) fn is_spoilt(self) -> bool {
+        rt(|r| {
+            let rare = r.node(self.0).rare.as_ref();
+            rare.and_then(|r| r.new.as_ref()).is_some_and(|n| n.spoilt)
+        })
     }
     /// It's in its list from here on.
     pub(crate) fn used(self) {
@@ -2041,6 +2087,8 @@ impl<T: 'static> Untracked<T> {
         if cfg!(debug_assertions) {
             early(self.0.home.0, self.0.nth)
         }
+        // Nothing tells when it changes.
+        rt(|r| r.is_off_limits(self.0.home.0));
         self.0.get().borrow().clone()
     }
     #[doc(hidden)]
@@ -2056,6 +2104,9 @@ impl<T: 'static> Untracked<T> {
         (*self.peek()).clone()
     }
     pub fn set(self, value: T) {
+        if rt(|r| r.is_off_limits(self.0.home.0)) {
+            return;
+        }
         rt(|r| {
             if r.starting == 0 {
                 r.touch(self.0.home.0)
@@ -2264,7 +2315,14 @@ impl<T: 'static> Signal<T> {
             self.put_here(Rc::new(value), false)
         }
     }
+    /// Whether it's to be left as it is, by what's going on: see `Runtime::is_off_limits`.
+    pub(crate) fn is_off_limits(self) -> bool {
+        rt(|r| r.is_off_limits(self.id))
+    }
     fn put_here(self, value: Shared, ours: bool) {
+        if self.is_off_limits() {
+            return;
+        }
         if rt(|r| r.node(self.id).state != State::Clean) {
             refresh(self.id)
         }
@@ -2294,6 +2352,9 @@ impl<T: 'static> Signal<T> {
     where
         T: Clone,
     {
+        if self.is_off_limits() {
+            return;
+        }
         let Some(Value::Shared(value)) = rt(|r| r.node(self.id).value.take()) else {
             return;
         };

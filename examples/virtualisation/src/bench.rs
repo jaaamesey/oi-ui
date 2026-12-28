@@ -1,7 +1,7 @@
 //! Holds the long lists to what they promise: no frame of a fling, and no jump, takes over 8 ms.
 //!
 //!   cargo run --release -p virtualisation --features headless --bin virtualisation-bench            everything
-//!   … -- feed|sheet                                                                                  one of them
+//!   … -- feed|sheet|more                                                                             one of them, or only loading more of the feed
 //!
 //! Times are for everything up to handing over a frame, without the GPU's part. Rows built ahead after that are listed apart: hosts give
 //! those a few milliseconds at a time, and so does this. `AHEAD=off` leaves it out, to see what it's good for.
@@ -168,7 +168,7 @@ fn main() {
         "{:34}{:>8}{:>8}{:>8}{:>12}{:>8}{:>8}",
         "", "middle", "99%", "most", "middle", "99%", "most"
     );
-    if only != "sheet" {
+    if only != "sheet" && only != "more" {
         let base = mib();
         let mut h = feed(100_000);
         let built = mib() - base;
@@ -186,7 +186,7 @@ fn main() {
             mib() - base
         );
     }
-    if only != "feed" {
+    if only != "feed" && only != "more" {
         let mut h = sheet();
         ok &= say(
             "sheet: fling",

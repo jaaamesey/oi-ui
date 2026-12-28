@@ -7,7 +7,8 @@
 //! written to anything in it.
 //!
 //! Once a frame has been handed over, `make_ready` makes the rows that may be next. Those aren't in the list: nothing that shows knows of
-//! them, so every frame is what it'd be without, but for what's `deferred`, which goes by time as it is and shows sooner. One that then takes such a row finds the work done.
+//! them, so every frame is what it'd be without. One that then takes such a row finds the work done. A row that can't be made without anyone
+//! noticing is left for the frame that needs it: see `Scope::is_spoilt`.
 //!
 //! What makes no sense doesn't compile: a size for each row when a row is two things, a size both ways, forgetting
 //! rows that are all kept, or asking for the end of something that doesn't scroll.
@@ -1301,6 +1302,10 @@ impl Own {
         }
         let mut next = self.next.take().unwrap_or_else(|| self.next_ones());
         while let Some(i) = next.pop_front() {
+            // There's no use in that, as has turned out. It stays, so that it isn't tried again for as long as it's near.
+            if self.kept.get(&i).is_some_and(|k| k.coming && k.scope.is_spoilt()) {
+                continue;
+            }
             // Made from something that has changed since. If that goes on while it's being made, it waits for the next frame.
             if self.kept.get(&i).is_some_and(|k| k.coming && !k.scope.is_good()) {
                 self.drop(i);
@@ -1326,7 +1331,7 @@ impl Own {
             row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
             let is_done = crate::slow::ready(&els, self.list.axis, is_new);
             *self.list.now.borrow_mut() = was;
-            if !is_done {
+            if !is_done && !self.kept[&i].scope.is_spoilt() {
                 next.push_front(i)
             }
             if !is_done || is_new && !crate::slow::has_room() {

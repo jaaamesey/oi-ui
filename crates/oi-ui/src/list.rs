@@ -51,6 +51,9 @@ impl<T: 'static> List<T> {
         self.insert(end, item)
     }
     pub fn insert(&mut self, at: usize, item: T) {
+        if self.items.is_off_limits() {
+            return;
+        }
         let s = self.scope.run(|| Signal::new(item));
         self.items.edit(|v| v.insert(at, s))
     }
@@ -61,6 +64,9 @@ impl<T: 'static> List<T> {
     }
     /// The same, ahead of the item that's at `at` now.
     pub fn splice(&mut self, at: usize, items: impl IntoIterator<Item = T>) {
+        if self.items.is_off_limits() {
+            return;
+        }
         let new: Vec<_> = self.scope.run(|| items.into_iter().map(Signal::new).collect());
         if !new.is_empty() {
             self.items.edit(|v| {
@@ -89,7 +95,7 @@ impl<T: 'static> List<T> {
     }
     /// Items of a list that this one was filtered from live on in there.
     fn discard(&self, item: Signal<T>) {
-        if self.scope.made(item) {
+        if self.scope.made(item) && !self.items.is_off_limits() {
             dispose_later(item.id)
         }
     }

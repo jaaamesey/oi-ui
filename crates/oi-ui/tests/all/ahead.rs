@@ -4,7 +4,7 @@ use oi_ui::{
     Color,
     element::component,
     headless::{Harness, Part, watch},
-    reactive::{computed, root},
+    reactive::{Untracked, computed, root},
     semantics::semantics,
     stage::Event::{self, *},
 };
@@ -13,6 +13,39 @@ use std::cell::Cell;
 
 // How often anything was asked of the library.
 thread_local!(static TURNS: Cell<usize> = const { Cell::new(0) });
+// What rows get at while they're built, though it's not theirs.
+thread_local!(static OUTSIDE: Cell<Option<Outside>> = const { Cell::new(None) });
+#[derive(Clone, Copy)]
+struct Outside {
+    built: Signal<usize>,
+    last: Untracked<usize>,
+    names: List<usize>,
+    gone: Signal<usize>,
+}
+fn outside() -> Outside {
+    OUTSIDE.get().unwrap()
+}
+/// Writes to all of it, and says what was there.
+fn meddle(i: usize) -> usize {
+    let mut o = outside();
+    o.built.update(|n| *n += 1);
+    let was = o.last.get();
+    o.last.set(i);
+    o.names.push(i);
+    if o.names.len() > 3 {
+        let first = o.names.signals()[0];
+        o.names.remove(first)
+    }
+    storage::save("last", i.to_string());
+    was
+}
+fn told() -> String {
+    let o = outside();
+    format!("{} {} {:?}", o.built.get(), o.gone.get(), o.names.snapshot())
+}
+fn stored() -> String {
+    storage::load("last").map_or(String::new(), |s| s.to_string())
+}
 thread_local!(static MADE: Cell<usize> = const { Cell::new(0) });
 const RED: Color = Color::rgb(0xff0000);
 const BLUE: Color = Color::rgb(0x0000ff);
@@ -165,6 +198,36 @@ ui! {
             if *y.peek() == 1 { <v w=5 h=5 bg={GREEN} /> }
             for j in 0..*y.peek() key=j { <v w=3 h=8 bg={GREEN} /> }
         </>
+    /// Each writes to what isn't its own as it's built and as it goes, and shows what it found there.
+    Meddles(ids: List<usize>) =
+        <v h=fill>
+            <text>{told()}</>
+            <v scroll h=fill>
+                for i in ids key=i { <Meddled i /> }
+            </>
+        </>
+    Meddled(i: usize) =
+        was := untrack(|| meddle(i))
+        _ = on_cleanup(|| outside().gone.update(|n| *n += 1))
+        <v h=10><text>"{i} {was}"</></>
+    /// Shows what another row has stored last.
+    Stores(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i { <Stored i /> }
+        </>
+    Stored(i: usize) =
+        was := stored()
+        effect(|| storage::save("last", i.to_string()))
+        <v h=10><text>"{i} {was}"</></>
+    /// What takes long is left for later, which goes by time.
+    Defers(ids: List<usize>) =
+        <v scroll h=fill>
+            for i in ids key=i {
+                <v h=10 deferred fallback={<v h=fill bg={GREEN} />}>
+                    <v h=fill bg={if i % 2 == 0 { RED } else { BLUE }} />
+                </>
+            }
+        </>
     /// Opens something with a field that wants focus, in a loop.
     Opens() =
         mut open := false
@@ -273,6 +336,13 @@ fn play(app: fn(List<usize>), script: Vec<Option<Do>>, ahead: Option<usize>) -> 
         }
     });
     let mut ids = List::from((0..300).collect::<Vec<_>>());
+    storage::forget("last");
+    OUTSIDE.set(Some(root(|| Outside {
+        built: Signal::new(0),
+        last: Untracked::new(0),
+        names: List::from(vec![0]),
+        gone: Signal::new(0),
+    })));
     let window = Window {
         w: 60.0,
         h: 60.0,
@@ -341,7 +411,7 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_are_deferred Defers);
 
 /// It would be no use otherwise.
 #[test]
@@ -376,10 +446,21 @@ fn what_takes_many_goes_is_finished() {
             // is in view.
             let step = |i| {
                 let (dx, dy) = if i < 8 { (0.0, 7.0) } else { (7.0, 0.0) };
-                Some(Do::Send(Wheel { x: 30.0, y: 30.0, dx, dy }))
+                Some(Do::Send(Wheel {
+                    x: 30.0,
+                    y: 30.0,
+                    dx,
+                    dy,
+                }))
             };
-            let script = (0..16 * 300).map(|i| if i % 300 == 299 { step(i / 300) } else { None }).collect();
-            let made: Vec<_> = play(app, script, Some(1))[1..].iter().map(|f| f.1).filter(|n| *n > 0).collect();
+            let script = (0..16 * 300)
+                .map(|i| if i % 300 == 299 { step(i / 300) } else { None })
+                .collect();
+            let made: Vec<_> = play(app, script, Some(1))[1..]
+                .iter()
+                .map(|f| f.1)
+                .filter(|n| *n > 0)
+                .collect();
             assert!(made.is_empty(), "{name}: {made:?} made in frames")
         })
     });

@@ -232,19 +232,25 @@ pub mod storage {
     use crate::web as host;
     use crate::{
         Signal, Str,
-        reactive::{Scope, effect, on_cleanup},
+        reactive::{Scope, effect, on_cleanup, spoil},
     };
     use alloc::rc::Rc;
     use core::cell::Cell;
 
     pub fn load(key: impl AsRef<str>) -> Option<Str> {
+        // Nothing tells when it changes.
+        spoil();
         host::load(key.as_ref())
     }
     pub fn save(key: impl AsRef<str>, value: impl AsRef<str>) {
-        host::save(key.as_ref(), value.as_ref())
+        if !spoil() {
+            host::save(key.as_ref(), value.as_ref())
+        }
     }
     pub fn forget(key: impl AsRef<str>) {
-        host::forget(key.as_ref())
+        if !spoil() {
+            host::forget(key.as_ref())
+        }
     }
 
     /// Text that's kept under `key`, and starts as `default`. When the key changes it goes over to what's kept there.

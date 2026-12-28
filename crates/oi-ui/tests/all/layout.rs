@@ -292,7 +292,11 @@ fn typing_asks_for_a_frame_and_the_caret_blinks() {
     assert!(s.draw(1100.0).is_some(), "and comes back");
     s.event(oi_ui::stage::Event::Text("b".into()), 1400.0);
     assert!(s.draw(1401.0).is_some());
-    assert_eq!(s.idle(1401.0), Next::At(1930.0), "it stays for as long after each letter");
+    assert_eq!(
+        s.idle(1401.0),
+        Next::At(1930.0),
+        "it stays for as long after each letter"
+    );
 }
 
 ui! {

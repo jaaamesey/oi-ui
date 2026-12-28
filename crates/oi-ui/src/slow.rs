@@ -27,7 +27,7 @@ use crate::{
         Slot,
     },
     morph::Picture,
-    reactive::{Signal, untrack},
+    reactive::{Signal, spoil, untrack},
     scroll,
 };
 use alloc::{
@@ -301,8 +301,11 @@ fn spent() -> bool {
     all(|a| a.until.is_some_and(|u| now >= u))
 }
 
-/// Something `deferred` was made, which is seen to from now on.
+/// Something `deferred` was made, which is seen to from now on. That goes by time, so one in a row that's made ready would show sooner.
 pub(crate) fn enlist(el: &Rc<El>) {
+    if spoil() {
+        return;
+    }
     let el = Rc::downgrade(el);
     all(|a| {
         a.list.push(el);

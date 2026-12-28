@@ -430,7 +430,7 @@ impl Stage {
         !clocks().ahead.borrow().is_empty()
     }
     /// Does some of the work of later frames, for a few milliseconds. No frame does that itself. All it changes is how long later frames take,
-    /// and never what's in them, but for what's `deferred`: that goes by time as it is.
+    /// and never what's in them, as a row that would change that isn't made ready.
     pub(crate) fn make_ready(&mut self) {
         // What happened since comes first. Where the next frame begins changes nothing about the rows.
         if self.is_stale() || crate::task::woken() {
