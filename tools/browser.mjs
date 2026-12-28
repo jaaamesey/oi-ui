@@ -91,8 +91,8 @@ try {
   const { page, centre, see } = await open({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 2 });
   const field = page.getByRole("textbox", { name: "What needs to be done?" });
   const click = async (l) => page.mouse.click(...(await centre(l)));
-  // Not `dblclick`: with everything sent at once, about one in three didn't open the editor. At any pace of a person's, none of 240 failed.
-  const twice = async (l) => { await page.mouse.move(...(await centre(l))); for (let i = 0; i < 2; i++) { await page.mouse.down(); await page.waitForTimeout(20); await page.mouse.up(); await page.waitForTimeout(20) } };
+  // `dblclick` sends everything at once, so what's there has to have been drawn first: until then a press can only find what was there before.
+  const twice = async (l) => { await page.evaluate(() => new Promise(requestAnimationFrame)); await page.mouse.dblclick(...(await centre(l))) };
   await shot(page, "web-empty");
   assert(await field.evaluate((e) => e === document.activeElement), "the new-todo field starts focused");
   for (const t of ["Buy milk", "Walk the dog", "Ring Åsa — café at 3 🎉"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
