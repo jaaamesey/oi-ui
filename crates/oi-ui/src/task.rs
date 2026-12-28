@@ -6,7 +6,7 @@
 use crate::{
     Signal, Str,
     element::{Child, On, bind, place, push},
-    reactive::{Id, Scope, batch, effect, on_cleanup, warn},
+    reactive::{Id, Scope, batch, effect, on_end, warn},
 };
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, sync::Arc, task::Wake, vec::Vec};
 use core::{
@@ -185,7 +185,7 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
             );
             t.made
         });
-        on_cleanup(move || drop(tasks(|t| t.all.remove(&id))));
+        on_end(move || drop(tasks(|t| t.all.remove(&id))));
         step(id);
     });
     out
@@ -195,7 +195,7 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
 local!(static BUSY: RefCell<BTreeMap<Id, Signal<bool>>> = RefCell::default());
 fn know(id: Id, busy: Signal<bool>) {
     BUSY.with(|b| b.borrow_mut().insert(id, busy));
-    on_cleanup(move || {
+    on_end(move || {
         BUSY.with(|b| {
             b.borrow_mut().remove(&id);
         })

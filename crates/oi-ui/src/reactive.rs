@@ -119,6 +119,8 @@ enum What {
     Branch,
     /** Sets off again when its target changes. */
     Ease,
+    /** What the app has worked out from other signals. */
+    Derived,
 }
 
 /// What a node either is or isn't. They're a bit each, as there's a node for nearly everything.
@@ -274,6 +276,8 @@ struct Runtime {
     readying: bool,
     /// What such a row wrote to that isn't its own, with what was there. It sees what it wrote for as long as it's being made.
     borrowed: Vec<Borrowed>,
+    /// That row, from the first time it does so until it's all put back.
+    borrower: Option<Id>,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -421,6 +425,18 @@ impl Runtime {
                 continue;
             }
             let was_clean = n.state == State::Clean;
+            // Only a row that's made ready sees this, and what it asks for. All else stays as it is, as that's how it'll be again.
+            if self.is_lent(id) {
+                match self.node(id).what {
+                    What::Effect => continue,
+                    What::Derived if was_clean => self.borrowed.push(Box::new(move || {
+                        rt(|r| r.try_node(id).map(|n| n.state = State::Clean));
+                    })),
+                    _ if was_clean => continue,
+                    _ => (),
+                }
+            }
+            let n = self.node(id);
             n.state = state;
             if was_clean {
                 n.subs.mark(State::Check, todo);
@@ -461,14 +477,22 @@ impl Runtime {
         let Some(row) = self.row_made_ready() else {
             return false;
         };
+        let is = !self.is_within(id, row);
+        if is {
+            self.fresh(row).spoilt = true
+        }
+        is
+    }
+    fn is_within(&mut self, id: Id, row: Id) -> bool {
         let mut at = Some(id);
         while let Some(id) = at.filter(|id| *id != row) {
             at = self.try_node(id).and_then(|n| n.owner())
         }
-        if at.is_none() {
-            self.fresh(row).spoilt = true
-        }
-        at.is_none()
+        at.is_some()
+    }
+    /// Whether something was written to that's to be put back, and `id` isn't part of the row that did.
+    fn is_lent(&mut self, id: Id) -> bool {
+        self.borrower.is_some_and(|row| !self.is_within(id, row))
     }
     fn changed(&mut self, id: Id) {
         let mut todo = core::mem::take(&mut self.todo);
@@ -620,6 +644,13 @@ fn refresh(id: Id) {
     let (state, running) = rt(|r| {
         let n = r.node(id);
         let was = (n.state, n.has(Flag::Running));
+        // It may be found to be up to date by something that's to be put back.
+        if was.0 != State::Clean && !was.1 && r.is_lent(id) {
+            r.borrowed.push(Box::new(move || {
+                rt(|r| r.try_node(id).filter(|n| n.state < was.0).map(|n| n.state = was.0));
+            }))
+        }
+        let n = r.node(id);
         if was == (State::Check, false) {
             n.set(Flag::Running, true);
             r.stack.push(id)
@@ -692,8 +723,62 @@ fn run(id: Id) {
     });
     end(id, new, before)
 }
+/// It's about to be worked out from what's to be put back. What it was and all that's in it are set aside for as long, so that nobody can
+/// tell afterwards. Other than for what the app has worked out itself, it's enough that it's done again.
+fn lend(id: Id) {
+    let Some(is_derived) = rt(|r| r.is_lent(id).then(|| r.node(id).what == What::Derived)) else {
+        return;
+    };
+    if !is_derived {
+        return put_back(move || {
+            rt(|r| r.try_node(id).map(|n| n.state = State::Dirty));
+        });
+    }
+    rt(|r| {
+        let row = r.borrower.map(Scope).unwrap();
+        let sources = r.node(id).sources.clone();
+        r.unsubscribe(id);
+        let n = r.node(id);
+        let (value, newest) = (n.value.clone(), core::mem::replace(&mut n.newest, Half::MAX));
+        let cleanups = n
+            .rare
+            .as_mut()
+            .map(|r| core::mem::take(&mut r.cleanups))
+            .unwrap_or_default();
+        let mut kept = Vec::new();
+        if n.set(Flag::Keeps, false) {
+            let all: Vec<_> = r.kept.range((id, 0)..=(id, u32::MAX)).map(|k| *k.0).collect();
+            kept.extend(all.into_iter().filter_map(|k| Some((k, r.kept.remove(&k)?))))
+        }
+        r.borrowed.push(Box::new(move || {
+            if rt(|r| r.try_node(id).is_none()) {
+                return;
+            }
+            // What was made for it cleans up as part of the row, so that's put back too.
+            row.run(|| clear(id));
+            let _was = rt(|r| {
+                r.unsubscribe(id);
+                for s in &sources {
+                    if let Some(n) = r.try_node(*s) {
+                        n.subs.insert(id);
+                    }
+                }
+                let n = r.node(id);
+                n.set(Flag::Keeps, !kept.is_empty());
+                (n.sources, n.newest, n.state) = (sources, newest, State::Clean);
+                if !cleanups.is_empty() {
+                    n.rare().cleanups = cleanups
+                }
+                let was = core::mem::replace(&mut n.value, value);
+                r.kept.extend(kept);
+                was
+            });
+        }))
+    })
+}
 #[inline(never)]
 fn begin(id: Id) -> (Compute, Option<Value>, Before) {
+    lend(id);
     let (steady, owns) = rt(|r| {
         let room = (!r.node(id).has(Flag::Steady)).then(|| r.unsubscribe(id));
         let n = r.node(id);
@@ -715,11 +800,6 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
         };
         r.stack.push(id);
         r.computed += 1;
-        // It may go by what's put back later, so then it's worked out again.
-        if !r.borrowed.is_empty() && r.ahead_in(id).is_none() {
-            r.borrowed
-                .push(Box::new(move || rt(|r| r.stale(alloc::vec![(id, State::Dirty)]))))
-        }
         #[cfg(feature = "headless")]
         {
             let (epoch, most, _) = r.repeats;
@@ -765,6 +845,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
         r.starting -= before.first as u32;
         r.stack.pop();
         r.was_late(id);
+        let is_lent = r.is_lent(id);
         let n = r.try_node(id)?;
         n.set(Flag::Running, false);
         if let Some(v) = new {
@@ -772,7 +853,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
             r.changed(id)
         }
         let n = r.node(id);
-        (n.is_constant() && !n.owns()).then(|| core::mem::replace(&mut n.compute, Compute::Held))
+        (n.is_constant() && !n.owns() && !is_lent).then(|| core::mem::replace(&mut n.compute, Compute::Held))
     });
 }
 
@@ -1190,6 +1271,10 @@ pub(crate) fn is_early() -> bool {
     })
 }
 
+/// Whether there are rows whose effects wait for that.
+pub(crate) fn has_unsettled() -> bool {
+    rt(|r| !r.fresh.is_empty())
+}
 /// All that's in new rows has been built, so their effects run. That's when they do whether a row was made ready before or not.
 pub(crate) fn settle() {
     rt(|r| {
@@ -1268,6 +1353,9 @@ pub(crate) fn unnoticed<R>(f: impl FnOnce() -> R) -> R {
     // The last first, as something may have been written to twice.
     while let Some(back) = rt(|r| (r.borrowed.len() > from).then(|| r.borrowed.pop()).flatten()) {
         back()
+    }
+    if from == 0 {
+        rt(|r| r.borrower = None)
     }
     out
 }
@@ -1363,8 +1451,30 @@ pub fn effect(f: impl Fn() + 'static) {
     flush();
 }
 
-/// Runs when the surrounding component, branch or effect goes away.
+/// Runs when the surrounding component, branch or effect goes away. As with effects, that's only in what has been in the interface: a row
+/// that was made ready and never got there has nothing to clean up.
 pub fn on_cleanup(f: impl FnOnce() + 'static) {
+    rt(|r| {
+        let Some(o) = r.owner else { return };
+        let f: Box<dyn FnOnce()> = if r.ahead_in(o).is_none() {
+            Box::new(f)
+        } else {
+            Box::new(move || {
+                let is_unseen = rt(|r| {
+                    let row = r.ahead_in(o);
+                    // If it's only part of the row that goes, it did count on this.
+                    row.map(|row| r.fresh(row).spoilt = true).is_some()
+                });
+                if !is_unseen {
+                    f()
+                }
+            })
+        };
+        r.node(o).rare().cleanups.push(f)
+    })
+}
+/// The same for what the library itself has to let go of, whether it has been there or not.
+pub(crate) fn on_end(f: impl FnOnce() + 'static) {
     rt(|r| {
         let Some(o) = r.owner else { return };
         let f: Box<dyn FnOnce()> = if r.ahead_in(o).is_none() {
@@ -1633,7 +1743,7 @@ pub fn ctx_mut<T: Default + Clone + PartialEq + 'static>() -> Signal<T> {
         "a `{0}` that's provided without a `mut` isn't written to by what's inside: write `<provide {{mut x}}>`, or leave out the `mut` in `mut x := ctx({0})`",
         core::any::type_name::<T>().rsplit("::").next().unwrap_or_default()
     ));
-    Signal::named("ctx", move || found.get())
+    Signal::named("ctx", move || found.get()).derived()
 }
 fn find<T: Default + 'static>() -> (Signal<T>, bool) {
     let mut last = None;
@@ -1719,7 +1829,7 @@ impl<T, const N: usize> From<[T; N]> for Signal<Vec<T>> {
 }
 impl From<Signal<&'static str>> for Signal<Str> {
     fn from(v: Signal<&'static str>) -> Self {
-        Signal::named("text", move || (*v.it()).into())
+        Signal::named("text", move || (*v.it()).into()).derived()
     }
 }
 
@@ -2211,6 +2321,7 @@ impl<T: 'static> Signal<T> {
             let new = f();
             prev.is_none_or(|p| !p.same(&new)).then_some(new)
         })
+        .derived()
     }
 
     pub(crate) fn named(name: &'static str, f: impl Fn() -> T + 'static) -> Self
@@ -2248,6 +2359,11 @@ impl<T: 'static> Signal<T> {
         self
     }
 
+    /// Notes that it's the app that has it worked out: see `What::Derived`.
+    pub(crate) fn derived(self) -> Self {
+        rt(|r| r.node(self.id).what = What::Derived);
+        self
+    }
     /// Notes that this goes by when what it reads changed.
     pub(crate) fn picks(self) -> Self {
         rt(|r| r.node(self.id).what = What::Branch);
@@ -2334,13 +2450,7 @@ impl<T: 'static> Signal<T> {
             );
         }
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) {
-            let is_lent = self.is_off_limits() && rt(|r| r.node(self.id).state == State::Clean);
-            let lent = is_lent.then(|| value.clone());
-            w(value);
-            if let Some(value) = lent {
-                self.lend(value)
-            }
-            return;
+            return w(value);
         }
         self.put_here(value, ours)
     }
@@ -2357,21 +2467,18 @@ impl<T: 'static> Signal<T> {
     pub(crate) fn is_off_limits(self) -> bool {
         rt(|r| r.is_off_limits(self.id))
     }
-    /// Has it hold something else until that's taken back. Only what's in the row that wrote it is told.
+    /// Has it hold something else until that's taken back.
     fn lend(self, value: Shared) {
         rt(|r| {
-            let was = r.node(self.id).value.replace(Value::Shared(value));
+            r.borrower = r.row_made_ready();
+            let n = r.node(self.id);
+            let was = n.value.replace(Value::Shared(value));
+            let mut todo: Vec<_> = n.paths().iter().map(|p| (p.1, State::Dirty)).collect();
+            n.subs.mark(State::Dirty, &mut todo);
             r.borrowed.push(Box::new(move || {
                 rt(|r| r.try_node(self.id).map(|n| core::mem::replace(&mut n.value, was)));
             }));
-            let row = r.row_made_ready();
-            let subs = r.node(self.id).subs.0.clone();
-            let own = subs
-                .into_iter()
-                .filter(|s| r.ahead_in(*s) == row)
-                .map(|s| (s, State::Dirty));
-            let own = own.collect();
-            r.stale(own)
+            r.stale(todo)
         })
     }
     fn put_here(self, value: Shared, ours: bool) {
@@ -2458,7 +2565,7 @@ impl<T: 'static> Signal<T> {
             };
             core::mem::replace(&mut r.owner, owner)
         });
-        let s = Signal::named(path, move || part(|| get(&self.it()).clone()));
+        let s = Signal::named(path, move || part(|| get(&self.it()).clone())).derived();
         rt(|r| {
             r.owner = saved;
             let fixed = r.node(self.id).has(Flag::ReadOnly);
@@ -2490,7 +2597,7 @@ impl<T: 'static> Signal<T> {
     where
         T: Clone + PartialEq,
     {
-        Self::named("split", get).written(move |v| set(v.clone()))
+        Self::named("split", get).derived().written(move |v| set(v.clone()))
     }
 
     /// Has what's written to this go to `f` instead.

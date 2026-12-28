@@ -531,6 +531,7 @@ impl Stage {
     /// Something did, so whatever goes by when has to know. Layout doesn't, which is why it waits for the frame: however much happens
     /// before that, there's only one.
     fn has_changed(&mut self, moved: bool) {
+        self.settle_rows();
         let picked = tell_all();
         for e in scroll::asked() {
             self.tend(&e)
@@ -670,6 +671,13 @@ impl Stage {
             settle()
         });
         layers
+    }
+    /// Rows can also come up in between frames. All that's in them is built right away then, so that their effects run before anything else
+    /// happens, such as that they go again.
+    fn settle_rows(&self) {
+        if has_unsettled() {
+            self.build();
+        }
     }
     /// Says so if effects change something after every single frame, as then there's no end to it.
     fn watch_for_unrest(&mut self) {
@@ -869,8 +877,11 @@ impl Stage {
         }
         self.leave_as_it_looks();
         for e in self.scrollers() {
-            scroll::catch_up(&e);
-            self.tend(&e)
+            // One can go as what it's in catches up.
+            if e.scope.is_live() {
+                scroll::catch_up(&e);
+                self.tend(&e)
+            }
         }
     }
     /// What scrolls right now.
@@ -1163,6 +1174,7 @@ impl Stage {
         self.drew = false;
         crate::slow::between(self.now.max(now));
         self.pass(now);
+        self.settle_rows();
         self.leave_as_it_looks();
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });

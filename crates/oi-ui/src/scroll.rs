@@ -577,9 +577,13 @@ pub(crate) fn catch_up(el: &Rc<El>) {
         .filter(|l| l.is_odd())
         .collect();
     odd.iter().for_each(|l| l.give_in());
-    if !is_moved(el) {
+    // What it's in may have let go of it by now.
+    let is_live = || el.scope.is_live();
+    if is_live() && !is_moved(el) {
         for a in BOTH {
-            if let Some(to) = astray(el, s, a) {
+            if is_live()
+                && let Some(to) = astray(el, s, a)
+            {
                 go(el, a, to, false)
             }
         }
@@ -999,6 +1003,10 @@ impl Way {
             side: None,
         }
     }
+    /// Whether there's anywhere to go, and it's still there: what it's in may let go of it as something else moves.
+    fn goes(&self) -> bool {
+        self.goes && self.el.scope.is_live()
+    }
     fn is(&self, el: &Rc<El>, a: Axis) -> bool {
         self.goes && self.a == a && Rc::ptr_eq(&self.el, el)
     }
@@ -1248,7 +1256,7 @@ impl Fling {
         }
     }
     fn ways(&mut self) -> impl Iterator<Item = &mut Way> {
-        self.ways.iter_mut().filter(|w| w.goes)
+        self.ways.iter_mut().filter(|w| w.goes())
     }
     /// Stops dead, exactly where the content is on screen, past an edge or not.
     pub fn catch(&mut self) {
@@ -1262,7 +1270,7 @@ impl Fling {
                 let at = self.ways.iter().zip(&at).find(|(w, _)| w.a == a).map(|w| *w.1);
                 self.from = at.and_then(|at| rest_near(&self.el, a, to, at)).map(|r| r.0)
             }
-            for (w, at) in self.ways.iter_mut().zip(at).filter(|(w, _)| w.goes) {
+            for (w, at) in self.ways.iter_mut().zip(at).filter(|(w, _)| w.goes()) {
                 let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
                 if raw(&w.el, w.a) != at {
                     go(&w.el, w.a, at, false)
@@ -1407,7 +1415,13 @@ impl Fling {
     fn set_off(&mut self, since: f64, speed: impl Fn(usize) -> f64) {
         untrack(|| {
             let goals = self.goals();
-            for (i, (w, to)) in self.ways.iter_mut().zip(goals).enumerate().filter(|(_, (w, _))| w.goes) {
+            for (i, (w, to)) in self
+                .ways
+                .iter_mut()
+                .zip(goals)
+                .enumerate()
+                .filter(|(_, (w, _))| w.goes())
+            {
                 let (at, speed) = (w.at, speed(i));
                 w.course = Some(match (to, &self.to) {
                     (Some(to), Goal::Focus(_)) => Course::toward(since, at, speed, to, SHOWS, f64::INFINITY),
@@ -1424,7 +1438,8 @@ impl Fling {
         match &self.to {
             Goal::Anywhere => {}
             Goal::Child(n, _) => {
-                if let Some((a, to)) = snaps(&self.el)
+                if self.el.scope.is_live()
+                    && let Some((a, to)) = snaps(&self.el)
                     && let Some(i) = self.ways.iter().position(|w| w.is(&self.el, a))
                 {
                     goals[i] = Some(rest_of(&self.el, a, to, *n))
@@ -1467,7 +1482,7 @@ impl Fling {
         let moving = untrack(|| {
             self.ways().for_each(Way::keep_up);
             let goals = self.goals();
-            for (w, to) in self.ways.iter_mut().zip(goals).filter(|(w, _)| w.goes) {
+            for (w, to) in self.ways.iter_mut().zip(goals).filter(|(w, _)| w.goes()) {
                 w.go_on(now, to)
             }
             self.put();
@@ -1490,7 +1505,7 @@ impl Fling {
     /// When to look again, whatever the frames do: when a way goes on differently, and when it comes past what someone wants to know of.
     fn turns(&self, now: f64) -> f64 {
         let mut next = f64::INFINITY;
-        for w in self.ways.iter().filter(|w| w.goes) {
+        for w in self.ways.iter().filter(|w| w.goes()) {
             let (Some(c), Some(turns)) = (w.course, w.turns()) else {
                 continue;
             };
@@ -1529,7 +1544,7 @@ impl Fling {
         for i in 0..self.ways.len() {
             let mut to = [None; 2];
             let el = self.ways[i].el.clone();
-            for w in self.ways[i..].iter_mut().filter(|w| w.goes && Rc::ptr_eq(&w.el, &el)) {
+            for w in self.ways[i..].iter_mut().filter(|w| w.goes() && Rc::ptr_eq(&w.el, &el)) {
                 if w.at != w.shown {
                     (to[w.a as usize], w.shown) = (Some(w.at), w.at)
                 }
@@ -1539,7 +1554,7 @@ impl Fling {
                 moved = true
             }
         }
-        if moved {
+        if moved && self.el.scope.is_live() {
             shown(&self.el)
         }
     }

@@ -291,7 +291,7 @@ ui! {
 }
 ```
 
-> **Rows off screen may not exist.** A row is built when it first comes near the screen, and may be dropped once it's far away. Its effects and awaits only run while it exists. Rows about to come into view may be made ready early, to save time later. Their effects and awaits wait until they're really in the list, but their pictures may load by then. **Neither a picture that loaded nor an effect that ran means anyone has seen the row**: it's in the list a little before it can be seen. Put work that must happen for every item outside the loop, or write `for m in messages eager { .. }` to build every row and keep it.
+> **Rows off screen may not exist.** A row is built when it first comes near the screen, and may be dropped once it's far away. Its effects and awaits only run while it exists. Rows about to come into view may be made ready early, to save time later. Their effects and awaits wait until they're really in the list, but their pictures may load by then. One that never gets there runs no `on_cleanup` either, so set up in an effect whatever has to be taken down. **Neither a picture that loaded nor an effect that ran means anyone has seen the row**: it's in the list a little before it can be seen. Put work that must happen for every item outside the loop, or write `for m in messages eager { .. }` to build every row and keep it.
 
 - A row whose state has changed is kept. `forget` drops those too, which saves memory but loses what was typed or opened in them.
 - `h=8` (or `w=8` in a row) after the list sets every row's size, so none need measuring. The body then has to be a single element.

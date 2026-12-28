@@ -238,7 +238,7 @@ pub mod storage {
     use crate::web as host;
     use crate::{
         Signal, Str,
-        reactive::{Scope, effect, on_cleanup, put_back, spoil},
+        reactive::{Scope, effect, on_end, put_back, spoil},
     };
     use alloc::{collections::BTreeMap, rc::Rc, string::String};
     use core::cell::{Cell, RefCell};
@@ -306,7 +306,7 @@ pub mod storage {
         }
         {
             let put = put.clone();
-            on_cleanup(move || {
+            on_end(move || {
                 put();
                 saver.dispose()
             })

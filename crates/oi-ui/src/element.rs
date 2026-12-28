@@ -1051,7 +1051,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     };
     {
         let hold = hold.clone();
-        on_cleanup(move || hold(false))
+        on_end(move || hold(false))
     }
     push(Child::Slot(
         Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
@@ -1161,6 +1161,7 @@ pub fn bind<T: PartialEq + Clone + 'static>(f: impl Fn() -> Option<T> + 'static)
         let new = f().or_else(|| prev.cloned());
         if new.as_ref() == prev { None } else { new }
     })
+    .derived()
 }
 
 /// The room the container offers here: all of it, whatever else is inside. Never this content's own

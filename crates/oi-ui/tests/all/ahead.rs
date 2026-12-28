@@ -64,6 +64,17 @@ fn rely(i: usize) -> usize {
     assert_eq!(kept.get(), i.to_string().as_str());
     n
 }
+#[derive(Clone, PartialEq, Default, Debug)]
+struct Both {
+    a: usize,
+    b: usize,
+}
+/// Something that's worked out, and cleans up after itself each time.
+fn weigh(n: usize) -> usize {
+    let made = Signal::new(2 * n);
+    on_cleanup(move || outside().gone.update(|g| *g += *made.peek()));
+    *made.peek()
+}
 fn told() -> String {
     let o = outside();
     format!("{} {} {:?}", o.built.get(), o.gone.get(), o.names.snapshot())
@@ -268,6 +279,91 @@ ui! {
         n := untrack(|| {
             on_built.call_with(i);
             i
+        })
+        <v h=10><text>"{n}"</></>
+    /// Each writes to what other things follow from, and counts on those right after. Nothing else may hear of it before the row is there.
+    Follows(ids: List<usize>) =
+        mut xs := vec![0usize]
+        mut ys: List<usize> := List::from(vec![0usize])
+        mut both := Both::default()
+        count := xs.len()
+        twice := weigh(count)
+        odd := ys.filter(|x| *x % 2 == 1)
+        effect(|| {
+            let _ = (count, odd.len(), both.a);
+            untrack(|| outside().built.update(|n| *n += 1))
+        })
+        <v h=fill>
+            <text>"{count} {twice} {odd.len()} {both.a} {both.b} {told()}"</>
+            <v scroll h=fill>
+                for i in ids key=i {
+                    <Follower
+                        i
+                        onAdd={|| {
+                            for _ in 0..500 {
+                                if twice > 2 * (i % 50) {
+                                    break;
+                                }
+                                xs.push(1)
+                            }
+                            assert!(twice > 2 * (i % 50), "it never gets there");
+                            ys.push(2 * i + 1);
+                            assert_eq!(*odd.peek().signals().last().unwrap().peek(), 2 * i + 1);
+                            both = Both { a: i, b: i + 1 };
+                            assert_eq!((both.a, both.b), (i, i + 1));
+                            both.a += 1;
+                            assert_eq!(both, Both { a: i + 1, b: i + 1 })
+                        }}
+                    />
+                }
+            </>
+        </>
+    Follower(i: usize, on_add: On) =
+        n := untrack(|| {
+            on_add.call();
+            i
+        })
+        <v h=10><text>"{n}"</></>
+    /// Each takes back what it did, some of it as it was built and some later. That goes wrong if it never did it.
+    Undoes(ids: List<usize>) =
+        mut open := 0usize
+        mut later := 0usize
+        <v h=fill>
+            <text>"{open} {later}"</>
+            <v scroll h=fill>
+                for i in ids key=i {
+                    <Undoer
+                        i
+                        onOpen={|| open += 1}
+                        onClose={|| open -= 1}
+                        onLater={|| later += 1}
+                        onLeave={|| later -= 1}
+                    />
+                }
+            </>
+        </>
+    Undoer(i: usize, on_open: On, on_close: On, on_later: On, on_leave: On) =
+        untracked mut handle := None::<usize>
+        n := untrack(|| {
+            if i % 7 == 6 {
+                on_open.call()
+            }
+            i
+        })
+        effect(|| {
+            handle = Some(i);
+            if i % 5 == 4 {
+                on_later.call()
+            }
+        })
+        on_cleanup(|| {
+            assert_eq!(handle, Some(i));
+            if i % 7 == 6 {
+                on_close.call()
+            }
+            if i % 5 == 4 {
+                on_leave.call()
+            }
         })
         <v h=10><text>"{n}"</></>
     /// Each counts on finding what it wrote a moment ago.
@@ -476,12 +572,16 @@ fn play(app: App, script: Vec<Option<Do>>, ahead: Option<usize>) -> Vec<(Vec<u8>
     rests(&mut h, ahead.is_some());
     all
 }
-/// More of them with `SEEDS=100`.
+/// More of them with `SEEDS=100`, and with `FROM=50` it starts there.
 fn seeds() -> std::ops::RangeInclusive<u64> {
-    1..=std::env::var("SEEDS").map_or(3, |n| n.parse().unwrap())
+    let or = |name, or| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    or("FROM", 1)..=or("SEEDS", 3)
 }
 fn same(name: &str, app: App) {
-    for seed in seeds() {
+    same_in(name, app, seeds())
+}
+fn same_in(name: &str, app: App, seeds: std::ops::RangeInclusive<u64>) {
+    for seed in seeds {
         // As much as there's to do, or hardly anything at a time.
         let ahead = [0, 1, 9][seed as usize % 3];
         let (without, with) = (play(app, script(seed), None), play(app, script(seed), Some(ahead)));
@@ -501,7 +601,15 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_count_on_what_follows Follows, rows_that_take_back_what_they_did Undoes, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
+
+/// One that scrolls went as what it was in caught up, or while it still glided, and rows came and went before their effects ran.
+#[test]
+fn what_went_wrong_before() {
+    same_in("Shows", |ids| component(Shows::props().ids(ids)), 13..=13);
+    same_in("Shows", |ids| component(Shows::props().ids(ids)), 18..=18);
+    same_in("Undoes", |ids| component(Undoes::props().ids(ids)), 14..=14)
+}
 
 /// It would be no use otherwise.
 #[test]
