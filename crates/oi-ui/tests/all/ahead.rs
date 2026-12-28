@@ -366,6 +366,112 @@ ui! {
             }
         })
         <v h=10><text>"{n}"</></>
+    /// What's in a row is only built as the frame comes to it, and begins with what those before it wrote by then.
+    Titles(ids: List<usize>) =
+        mut section := 0usize
+        <v scroll h=fill>
+            for i in ids key=i {
+                <v h=20>
+                    match i % 7 {
+                        3 => { <Title onTitle={|| section += 1} /> }
+                        5 => { for j in 0..2 key=j { <Under i={i * 10 + j} section /> } }
+                        6 => { <text>"{i}, {section.peek()}"</> }
+                        _ => { <Under i section /> }
+                    }
+                </>
+            }
+        </>
+    Title(on_title: On) =
+        n := untrack(|| {
+            on_title.call();
+            1
+        })
+        <text>"Title {n}"</>
+    Under(i: usize, section: usize) =
+        mut at := *section.peek()
+        <text onClick={|| at += 1}>"{i}, {at}"</>
+    /// What's worked out for all of them remembers what it was, says so elsewhere, and comes up as the first row asks for it.
+    Wonders(ids: List<usize>) =
+        mut a := 3usize
+        mut last := 0usize
+        since := {
+            let now = a;
+            untrack(|| {
+                let d = now + 1000 - last;
+                last = now;
+                d
+            })
+        }
+        wide := ease(if ids.len() % 2 == 0 { 40.0 } else { 5.0 }, 400)
+        <v h=fill>
+            <text>"{last}"</>
+            <v scroll h=fill>
+                for i in ids key=i {
+                    <v h=10>
+                        if i % 23 == 22 {
+                            <v h=4 w={wide} bg={RED} />
+                            <Wonderer
+                                i
+                                since
+                                onAsk={|| {
+                                    if i % 2 == 0 {
+                                        a = i
+                                    }
+                                }}
+                            />
+                        }
+                    </>
+                }
+            </>
+        </>
+    Wonderer(i: usize, since: usize, on_ask: On) =
+        n := untrack(|| {
+            on_ask.call();
+            since
+        })
+        <text>"{i} {n}"</>
+    /// The 39th writes to what those after it begin with.
+    Sections() =
+        mut section := 0usize
+        <v scroll h=fill>
+            for i in 0..300 key=i {
+                <v h=10>if i == 39 { <Title onTitle={|| section += 1} /> } else { <Under i section /> }</>
+            }
+        </>
+    /// The 39th writes to something, and what's worked out from it remembers what it was.
+    Since(a: usize) =
+        mut now := a
+        mut last := 0usize
+        since := {
+            let n = now;
+            untrack(|| {
+                let d = n - last;
+                last = n;
+                d
+            })
+        }
+        <v h=fill>
+            <text>"{since}"</>
+            <v scroll h=fill>
+                for i in 0..300 key=i {
+                    <Comes
+                        i
+                        onCome={|| {
+                            now = 100;
+                            _ = *since.peek()
+                        }}
+                    />
+                }
+            </>
+        </>
+    Comes(i: usize, on_come: On) =
+        n := untrack(|| {
+            if i == 39 {
+                on_come.call()
+            }
+            i
+        })
+        <v h=10><text>"row {n}"</></>
     /// Each counts on finding what it wrote a moment ago.
     Counts(ids: List<usize>) =
         <v scroll h=fill>
@@ -601,7 +707,7 @@ macro_rules! same {
         }
     )*};
 }
-same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_count_on_what_follows Follows, rows_that_take_back_what_they_did Undoes, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
+same!(a_list Plain, rows_of_one_size Same, one_that_goes_sideways Sideways, a_grid Tiles, a_grid_with_a_wide_one Odd, one_that_snaps Snaps, rows_that_something_hangs_out_of Hangs, columns_that_something_hangs_out_of Leans, one_that_goes_any_way Sheet, rows_that_do_something_later Late, rows_that_ease_in Eases, lists_in_a_list Nested, lists_that_scroll_to_a_row Shows, rows_that_change_what_is_not_theirs Meddles, rows_that_store_something Stores, rows_that_call_what_they_are_in Calls, rows_that_count_on_what_they_wrote Counts, rows_that_count_on_what_follows Follows, rows_that_take_back_what_they_did Undoes, rows_that_begin_with_what_others_wrote Titles, rows_that_are_the_first_to_ask Wonders, rows_that_are_deferred Defers, rows_that_keep_something Keeps, rows_that_wait Waits);
 
 /// One that scrolls went as what it was in caught up, or while it still glided, and rows came and went before their effects ran.
 #[test]
@@ -609,6 +715,47 @@ fn what_went_wrong_before() {
     same_in("Shows", |ids| component(Shows::props().ids(ids)), 13..=13);
     same_in("Shows", |ids| component(Shows::props().ids(ids)), 18..=18);
     same_in("Undoes", |ids| component(Undoes::props().ids(ids)), 14..=14)
+}
+
+fn down(h: &mut Harness, by: f32) {
+    h.send(Wheel {
+        x: 30.0,
+        y: 30.0,
+        dx: 0.0,
+        dy: by,
+    });
+    h.wait(16.0)
+}
+fn small(app: impl FnOnce() + 'static) -> Harness {
+    let mut h = Harness::new(
+        Window {
+            w: 60.0,
+            h: 60.0,
+            ..Window::default()
+        },
+        move |_| app(),
+    )
+    .real_pixels(1.0);
+    h.wait(16.0);
+    h
+}
+/// Several come in one frame, and one of them writes to what the next was made ready with.
+#[test]
+fn a_row_begins_with_what_the_one_before_it_wrote() {
+    let mut h = small(|| component(Sections::props()));
+    (0..30).for_each(|_| down(&mut h, 10.0));
+    down(&mut h, 60.0);
+    h.get("38, 0");
+    h.get("40, 1");
+}
+/// What's worked out for a row that isn't there yet hasn't been worked out for anyone else.
+#[test]
+fn what_a_row_asks_for_early_remembers_nothing() {
+    let a = root(|| Signal::new(3usize));
+    let mut h = small(move || component(Since::props().a(a)));
+    h.get("3");
+    (0..40).for_each(|_| down(&mut h, 10.0));
+    h.get("97");
 }
 
 /// It would be no use otherwise.

@@ -1339,7 +1339,10 @@ impl Own {
             let was = self.list.now.replace(Some((edge, row.clone())));
             let mut els = Vec::new();
             row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-            let is_done = crate::reactive::unnoticed(|| crate::slow::ready(&els, self.list.axis, is_new));
+            let is_done = crate::reactive::unnoticed(|| {
+                scope.goes_on();
+                crate::slow::ready(&els, self.list.axis, is_new)
+            });
             *self.list.now.borrow_mut() = was;
             // As above, if that came up as it was laid out.
             if self.kept[&i].scope.is_spoilt() {

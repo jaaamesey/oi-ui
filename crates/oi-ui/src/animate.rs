@@ -3,7 +3,7 @@ use crate::{
     Color,
     element::{Child, El, Num},
     layout::Axis,
-    reactive::{Scope, Signal, untrack, writes},
+    reactive::{Scope, Signal, is_early, spoil_from_outside, untrack, writes},
     theme::Paint,
     window::Live,
 };
@@ -79,6 +79,9 @@ pub(crate) fn clocks() -> Rc<Clocks> {
 /// Runs something once, `ms` from now, unless what asked for it is gone by then. It takes a millisecond at least, so that whatever keeps
 /// asking again doesn't stop time.
 pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
+    if spoil_from_outside() {
+        return;
+    }
     let (clocks, scope) = (
         clocks(),
         Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
@@ -424,7 +427,7 @@ fn follow<T: Lerp>(from: Option<(T, Signal<Option<f64>>)>, target: impl Fn() -> 
             (Some(s), _) => s,
             // In a row that's only made ready it has yet to come from anywhere. What time it is may not be asked before this, or the row
             // would be out of date as soon as that goes on.
-            (None, None) if crate::reactive::is_early() => return to,
+            (None, None) if is_early() || spoil_from_outside() => return to,
             (s, None) => s.insert((to.clone(), Vec::new())),
             (s, Some((from, start))) => {
                 let Some(since) = start.get() else { return from.clone() };

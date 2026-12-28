@@ -179,6 +179,8 @@ struct Rare {
     paths: Vec<(&'static str, Id)>,
     /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
     stays: Option<Rc<dyn Fn() -> bool>>,
+    /// For an arm: what picked it.
+    picked_by: Option<Id>,
     /// On a row, until all that's in it has been built.
     new: Option<Box<New>>,
 }
@@ -278,6 +280,9 @@ struct Runtime {
     borrowed: Vec<Borrowed>,
     /// That row, from the first time it does so until it's all put back.
     borrower: Option<Id>,
+    /// The row that's being made ready, and how many times over what it does is to go unnoticed.
+    making: Option<Id>,
+    unnoticed: u32,
     /// What goes by when it was that something changed, and hasn't noticed yet.
     late_to_know: Vec<Id>,
     /// Room for `historians`, which is asked in every frame.
@@ -469,7 +474,45 @@ impl Runtime {
     }
     /// The row that what's going on is for, if that's only made ready.
     fn row_made_ready(&mut self) -> Option<Id> {
-        self.owner.filter(|_| self.readying).and_then(|o| self.ahead_in(o))
+        let o = self.owner.filter(|_| self.readying)?;
+        // Something outside may be worked out only because the row asks for it.
+        self.ahead_in(o)
+            .or_else(|| self.making.filter(|_| self.is_worked_out(o)))
+    }
+    /// Whether `id` is part of something that's worked out, and not of what's shown.
+    fn is_worked_out(&mut self, id: Id) -> bool {
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|id| self.try_node(id)) {
+            if matches!(n.what, What::Derived | What::Ease) {
+                return true;
+            }
+            at = n.owner()
+        }
+        false
+    }
+    /// The row is no good after this, so nothing that it does or asks for from here on stays. That goes for what's being worked out for it
+    /// right now as well: it's done again once someone needs it.
+    fn spoil(&mut self, row: Id) {
+        self.fresh(row).spoilt = true;
+        if self.unnoticed == 0 || self.borrower.replace(row).is_some() {
+            return;
+        }
+        for id in self.stack.clone() {
+            if self.is_within(id, row) || self.node(id).is_effect() {
+                continue;
+            }
+            let (value, is_derived) = (self.node(id).value.clone(), self.node(id).what == What::Derived);
+            self.borrowed.push(Box::new(move || {
+                if is_derived && rt(|r| r.try_node(id).is_some()) {
+                    Scope(row).run(|| clear(id))
+                }
+                let _was = rt(|r| {
+                    let n = r.try_node(id)?;
+                    n.state = State::Dirty;
+                    core::mem::replace(&mut n.value, value)
+                });
+            }))
+        }
     }
     /// Whether what's going on is for a row that's only made ready, and `id` isn't part of that. Then whatever is done to it is taken back,
     /// as every frame has to be as it'd be without that row. Once it's needed it's made again, and does so then.
@@ -479,7 +522,7 @@ impl Runtime {
         };
         let is = !self.is_within(id, row);
         if is {
-            self.fresh(row).spoilt = true
+            self.spoil(row)
         }
         is
     }
@@ -541,10 +584,8 @@ impl Runtime {
                 && !self.node(id).is_constant()
                 && let Some(o) = self.owner
                 && let Some(row) = self.ahead_in(o)
-                && !self.fresh(row).waiting.has(o)
-                && self.node(id).subs.insert(row)
             {
-                self.node(row).sources.push(id)
+                self.begins_with(id, o, row)
             }
             return;
         };
@@ -560,6 +601,37 @@ impl Runtime {
         }
         if o != id && self.node(id).subs.insert(o) {
             self.node(o).sources.push(id)
+        }
+    }
+    /// `o` looked at `id`, and is in a row that's only made ready. What's built with the row was built with what there was then. The rest
+    /// would only be built, or worked out, as the frame comes to it, and something before it may have written to `id` by then.
+    fn begins_with(&mut self, id: Id, o: Id, row: Id) {
+        let is_known = self.fresh(row).waiting.has(o);
+        let mut part = Some(o).filter(|p| *p != row);
+        while let Some(p) = part
+            && let Some(n) = self.try_node(p)
+        {
+            if matches!(n.what, What::Derived | What::Branch) {
+                self.fresh(row).waiting.insert(p);
+                break;
+            }
+            let picked_by = n.rare.as_ref().and_then(|r| r.picked_by);
+            if n.what == What::Row || picked_by.is_some() {
+                self.goes_by(p, id);
+                if let Some(slot) = picked_by {
+                    self.fresh(row).waiting.insert(slot);
+                }
+                break;
+            }
+            part = n.owner().filter(|p| *p != row)
+        }
+        if !is_known || self.node(o).what == What::Derived {
+            self.goes_by(row, id)
+        }
+    }
+    fn goes_by(&mut self, id: Id, source: Id) {
+        if self.node(source).subs.insert(id) {
+            self.node(id).sources.push(source)
         }
     }
     /// Subscribes a steady node to what it read since `from`, and to nothing else.
@@ -1348,15 +1420,22 @@ pub(crate) fn readying<R>(f: impl FnOnce() -> R) -> R {
 }
 /// Does something for a row that's only made ready, and then takes back whatever that did to anything outside of it.
 pub(crate) fn unnoticed<R>(f: impl FnOnce() -> R) -> R {
-    let from = rt(|r| r.borrowed.len());
+    let (from, making) = rt(|r| {
+        r.unnoticed += 1;
+        (r.borrowed.len(), r.making)
+    });
     let out = f();
     // The last first, as something may have been written to twice.
     while let Some(back) = rt(|r| (r.borrowed.len() > from).then(|| r.borrowed.pop()).flatten()) {
         back()
     }
-    if from == 0 {
-        rt(|r| r.borrower = None)
-    }
+    rt(|r| {
+        r.unnoticed -= 1;
+        r.making = making;
+        if r.unnoticed == 0 {
+            r.borrower = None
+        }
+    });
     out
 }
 /// Something was written to that's to be put back: see `unnoticed`.
@@ -1500,8 +1579,12 @@ pub(crate) fn on_end(f: impl FnOnce() + 'static) {
 pub(crate) fn spoil() -> bool {
     rt(|r| {
         let row = r.row_made_ready();
-        row.map(|row| r.fresh(row).spoilt = true).is_some()
+        row.map(|row| r.spoil(row)).is_some()
     })
+}
+/// The same, but only for what's worked out for such a row and isn't part of it.
+pub(crate) fn spoil_from_outside() -> bool {
+    rt(|r| r.owner.is_some_and(|o| r.ahead_in(o).is_none())) && spoil()
 }
 
 /// Owns signals; dropping what's inside is explicit via `dispose`.
@@ -1532,9 +1615,31 @@ impl Scope {
         let s = Self::new();
         rt(|r| {
             r.node(s.0).what = What::Row;
-            r.fresh(s.0).ahead = ahead
+            r.fresh(s.0).ahead = ahead;
+            if ahead {
+                r.making = Some(s.0)
+            }
         });
         s
+    }
+    /// There's more to make ready of this.
+    pub(crate) fn goes_on(self) {
+        rt(|r| r.making = Some(self.0))
+    }
+    /// For an arm: what's being worked out right now picked it.
+    pub(crate) fn picked(self) {
+        rt(|r| r.node(self.0).rare().picked_by = r.stack.last().copied())
+    }
+    /// For an arm: whether what it began with has changed since it was made ready. Once that's needed it no longer goes by it.
+    pub(crate) fn is_outdated(self) -> bool {
+        rt(|r| {
+            let is = r.node(self.0).state != State::Clean;
+            if r.ahead_in(self.0).is_none() {
+                r.unsubscribe(self.0);
+                r.node(self.0).state = State::Clean
+            }
+            is
+        })
     }
     /// It isn't in its list any more, and only ready for when it's used.
     pub(crate) fn set_aside(self) {
@@ -2470,7 +2575,6 @@ impl<T: 'static> Signal<T> {
     /// Has it hold something else until that's taken back.
     fn lend(self, value: Shared) {
         rt(|r| {
-            r.borrower = r.row_made_ready();
             let n = r.node(self.id);
             let was = n.value.replace(Value::Shared(value));
             let mut todo: Vec<_> = n.paths().iter().map(|p| (p.1, State::Dirty)).collect();
