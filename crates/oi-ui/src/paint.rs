@@ -1377,10 +1377,15 @@ pub(crate) struct Looks {
 impl Looks {
     /// Whether it's the very same, so that nothing can look different.
     pub(crate) fn is(&self, o: &Self) -> bool {
-        self.same_but_scrolled(o) && Rc::ptr_eq(&self.steps, &o.steps)
+        Rc::ptr_eq(&self.late, &o.late) && Rc::ptr_eq(&self.steps, &o.steps)
     }
-    pub(crate) fn same_but_scrolled(&self, o: &Self) -> bool {
-        Rc::ptr_eq(&self.late, &o.late)
+    /// Whether nothing has moved by itself, for two of the same frame that was laid out.
+    pub(crate) fn is_as_far(&self, o: &Self) -> bool {
+        let by = |s: &Seen| match s {
+            Seen::One(l) => l.by,
+            Seen::Set(_) => (0.0, 0.0),
+        };
+        Rc::ptr_eq(&self.late, &o.late) || self.late.iter().map(by).eq(o.late.iter().map(by))
     }
 }
 impl Look {

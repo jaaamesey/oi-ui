@@ -144,7 +144,6 @@ impl Heap {
         }
     }
 }
-#[expect(static_mut_refs, reason = "there's one thread, and no interrupts are on")]
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         unsafe {

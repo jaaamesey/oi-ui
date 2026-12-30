@@ -320,7 +320,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 - Only the list and its scroll bar move. Whatever else depends on how far it has scrolled catches up afterwards. In browsers without [scroll-driven animations](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_scroll-driven_animations) the bar does too.
 - A list scrolls the usual way if its corners are rounded, if it's see-through or on its way somewhere, if it's in another one that scrolls, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, if it's over about 6,500 real pixels long on screen, or while there's anything on screen that oi-ui doesn't draw.
 - What starts on a text field, on a list in it, on something that can be dragged or on something in front of it still waits for the app.
-- On Linux, so does any finger on a touch screen. A wheel and a trackpad don't, but a trackpad stops dead at either end instead of stretching past it.
+- On Linux, so does any finger on a touch screen. A wheel and a trackpad don't, but when a trackpad gets to either end it stops dead instead of stretching past it.
 
 **Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 

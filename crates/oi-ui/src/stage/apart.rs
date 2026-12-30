@@ -236,9 +236,7 @@ impl Stage {
         let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
         let taken = match old {
             // With nothing moved by itself, they only move with it.
-            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view && o.looks.same_but_scrolled(&looks) => {
-                o.taken.clone()
-            }
+            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view && o.looks.is_as_far(&looks) => o.taken.clone(),
             _ => Taken {
                 places: Rc::new(laid.taken(el, l.view)),
                 from: l.travel,

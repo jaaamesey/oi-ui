@@ -279,7 +279,12 @@ impl Loose {
         if self.id.take().is_some() {
             self.style("all display", "none".into());
             (self.hole, self.over) = (None, None);
-            self.surround(None)
+            self.surround(None);
+            // That's the memory of many screens.
+            self.lose();
+            for o in [&self.inside, &self.front] {
+                o.canvas.set_width(0)
+            }
         }
     }
     /// Puts it on the page as it is now.
