@@ -72,12 +72,13 @@ pub fn tidy(source: &str, caret: usize) -> Option<(Str, usize)> {
         if i == 0 || lines > 0 {
             // Comments go with what they're about.
             let about = (i..tokens.len()).find(|&i| !comment(i)).unwrap_or(i);
-            if matches!(kind, Some(Open::Ui | Open::Body)) && names(about, &text) {
+            let is_type = types(about, &text);
+            if matches!(kind, Some(Open::Ui | Open::Body)) && (is_type || names(about, &text)) {
                 if kind == Some(Open::Body) {
                     open.pop();
                 }
                 cur = open.last()?.line + STEP;
-                if about == i {
+                if about == i && !is_type {
                     open.push(Frame {
                         open: Open::Body,
                         line: cur,
@@ -197,6 +198,10 @@ pub fn tidy(source: &str, caret: usize) -> Option<(Str, usize)> {
     Some((out.into(), caret))
 }
 
+/// Whether an `enum` or a `struct` starts here.
+fn types<'a>(i: usize, text: &impl Fn(usize) -> &'a str) -> bool {
+    matches!(text(if text(i) == "pub" { i + 1 } else { i }), "enum" | "struct")
+}
 /// Whether a component starts here: `Name(..) =`.
 fn names<'a>(i: usize, text: &impl Fn(usize) -> &'a str) -> bool {
     let i = if text(i) == "pub" { i + 1 } else { i };

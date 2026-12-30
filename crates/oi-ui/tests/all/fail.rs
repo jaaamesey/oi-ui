@@ -576,15 +576,29 @@ ui! {
             })
         })
         <text>{count(&tries, ["fine", "no"], if up { many + 2 } else { 0 })}</>
+    /// It waits before it breaks, and that it has waited isn't news.
+    Waits(tries: Rc<Cell<u32>>) =
+        mut left := 0
+        mut up := false
+        <v>
+            <v role=button label="break" w=10 h=10 onClick={|| up = !up} />
+            <v failed={|why, retry| <Oops why retry />}><Waiter left={mut left} up tries /></>
+        </>
+    Waiter(mut left: usize, up: bool, tries: Rc<Cell<u32>>) =
+        mut here := false
+        on_cleanup(|| left += 1)
+        after(5, || here = true)
+        <text>{count(&tries, ["fine", "no"], if up && here { left + 2 } else { 0 })}</>
 }
 /// Nor does it for good when that takes a detour.
 #[test]
 fn it_comes_to_rest_whatever_trying_again_changes() {
     type App = fn(Rc<Cell<u32>>) -> Harness;
-    let apps: [App; 3] = [
+    let apps: [App; 4] = [
         |t| show(move || oi_ui::element::component(Follows::props().tries(t.clone()))),
         |t| show(move || oi_ui::element::component(Rivals::props().tries(t.clone()))),
         |t| show(move || oi_ui::element::component(Lists::props().tries(t.clone()))),
+        |t| show(move || oi_ui::element::component(Waits::props().tries(t.clone()))),
     ];
     for (i, app) in apps.into_iter().enumerate() {
         let tries = Rc::new(Cell::new(0));

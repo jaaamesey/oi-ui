@@ -132,7 +132,7 @@ fn outline(all: &List<Definition>) -> Vec<String> {
     let mut out = Vec::new();
     for entry in all {
         let What::Node(definition) = &entry.what else { continue };
-        out.push(definition.name.clone());
+        out.push(says(&definition.name));
         for entry in &definition.body.items {
             let What::Node(statement) = &entry.what else { continue };
             out.push(match statement {

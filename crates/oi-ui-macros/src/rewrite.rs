@@ -323,12 +323,31 @@ pub fn immutable(pat: &mut Pat) -> Vec<(syn::Token![mut], Ident)> {
     t.0
 }
 
-/// What's taken out of a list is a copy: `names[i]`.
-pub fn item(e: Expr) -> Expr {
-    if matches!(&e, Expr::Index(i) if !matches!(*i.index, Expr::Range(_))) {
-        parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#e))
-    } else {
-        e
+/// What's taken out of a list is a copy, whichever way it gets there: `names[i]`, and `if a { names[0] } else { names[1] }`.
+pub fn item(mut e: Expr) -> Expr {
+    copied(&mut e);
+    e
+}
+fn copied(e: &mut Expr) {
+    let last = |b: &mut syn::Block| {
+        if let Some(syn::Stmt::Expr(e, None)) = b.stmts.last_mut() {
+            copied(e)
+        }
+    };
+    match e {
+        Expr::Index(i) if !matches!(*i.index, Expr::Range(_)) => {
+            *e = parse_quote_spanned!(e.span()=> ::core::clone::Clone::clone(&#e))
+        }
+        Expr::Paren(p) => copied(&mut p.expr),
+        Expr::Block(b) => last(&mut b.block),
+        Expr::Match(m) => m.arms.iter_mut().for_each(|a| copied(&mut a.body)),
+        Expr::If(i) => {
+            last(&mut i.then_branch);
+            if let Some((_, e)) = &mut i.else_branch {
+                copied(e)
+            }
+        }
+        _ => {}
     }
 }
 
@@ -985,17 +1004,16 @@ impl VisitMut for Rewriter {
                 self.after = self.after.take().or(after);
                 match name(&c.func).filter(|n| self.scope.get(n) == Some(Kind::Callback)) {
                     Some(f) => {
-                        let args = &c.args;
-                        let watched = self.borrowed.iter().any(|h| !h.outside);
-                        *e = match (args.is_empty(), watched) {
-                            (true, false) => parse_quote!(#f.call()),
-                            (true, true) => parse_quote!(::oi_ui::reactive::called(|| #f.call())),
-                            (false, false) => parse_quote!(#f.call_with(#args)),
-                            (false, true) => {
-                                let args = args.iter();
-                                parse_quote!({ let __a = #(#args),*; ::oi_ui::reactive::called(|| #f.call_with(__a)) })
-                            }
-                        };
+                        // What it gives back may go by anything.
+                        self.reads = true;
+                        let args = c.args.iter().map(argument);
+                        let args = quote!(#(#args),*);
+                        let args = if c.args.len() == 1 { args } else { quote!((#args)) };
+                        *e = if self.borrowed.iter().any(|h| !h.outside) {
+                            parse_quote_spanned!(f.span()=> { #[allow(unused_imports)] use ::oi_ui::element::Gives as _; let __a = #args; ::oi_ui::reactive::called(|| #f.ask(__a)) })
+                        } else {
+                            parse_quote_spanned!(f.span()=> { #[allow(unused_imports)] use ::oi_ui::element::Gives as _; #f.ask(#args) })
+                        }
                     }
                     None if takes_out => *e = done(e),
                     None => self.visit_expr_mut(&mut c.func),
@@ -1341,7 +1359,7 @@ pub fn interpolate(parts: &[Part]) -> syn::Result<Expr> {
 /// Whether calling this makes something that lasts, and takes signals rather than their values. Macros can't
 /// look a function up, so other people's say so in their names.
 pub fn is_hook(name: &str) -> bool {
-    matches!(name, "ease" | "ease_from" | "storage" | "ctx") || name.starts_with("use_")
+    matches!(name, "ease" | "ease_from" | "every" | "storage" | "ctx") || name.starts_with("use_")
 }
 
 /// The call to a hook, if that's what `e` is.
@@ -1354,6 +1372,7 @@ fn hook(e: &Expr, scope: &Scope) -> Option<TokenStream> {
         && match &*last.to_string() {
             "ease" | "storage" => c.args.len() == 2,
             "ease_from" => c.args.len() == 3,
+            "every" => c.args.len() == 1,
             "ctx" => {
                 c.args.len() == 1
                     && matches!(&c.args[0], Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(char::is_uppercase)))
@@ -1678,12 +1697,8 @@ fn pass(e: Expr, scope: &Scope, to: To) -> TokenStream {
     if let Some(h) = hook(&e, scope) {
         return h;
     }
-    if let Expr::Closure(c) = &e {
-        let (make, c) = (
-            if c.inputs.is_empty() { quote!(new) } else { quote!(with) },
-            once(e.clone(), scope).0,
-        );
-        return quote!(::oi_ui::element::On::#make(#c));
+    if let Expr::Closure(_) = &e {
+        return function(e, scope, &quote!(::oi_ui::element::On));
     }
     let (e, uses) = expression(e, scope);
     let e = item(e);
@@ -1725,11 +1740,75 @@ pub fn is_literal(e: &Expr) -> bool {
 
 /// Like `handle`, for a prop of `of` by the name that hashes to `prop`. A closure learns what it's given from that.
 pub fn prop(e: Expr, scope: &Scope, of: &TokenStream, prop: u64) -> TokenStream {
-    if !matches!(&e, Expr::Closure(c) if c.inputs.len() == 1) {
+    if !matches!(&e, Expr::Closure(c) if !c.inputs.is_empty()) {
         return handle(e, scope);
     }
-    let c = once(e, scope).0;
-    quote!(<<#of as ::oi_ui::element::Takes<#prop, _>>::Prop>::with(#c))
+    function(e, scope, &quote!(<<#of as ::oi_ui::element::Takes<#prop, _>>::Prop>))
+}
+/// A closure as the `On` that `of` is. That's given one thing, so several go in a tuple.
+fn function(e: Expr, scope: &Scope, of: &TokenStream) -> TokenStream {
+    let Expr::Closure(mut c) = e else {
+        return handle(e, scope);
+    };
+    for p in &c.inputs {
+        if let Pat::Type(t) = p
+            && let syn::Type::Reference(r) = &*t.ty
+            && r.lifetime.is_none()
+        {
+            let to = r.elem.to_token_stream().to_string().replace("str", "Str");
+            return fail(
+                r.span(),
+                &format!("a function in `ui!` is given values of its own, so this is a `{to}`"),
+            )
+            .to_compile_error();
+        }
+    }
+    if c.inputs.len() != 1 {
+        let inputs = core::mem::take(&mut c.inputs);
+        let (names, types): (Vec<Pat>, Vec<syn::Type>) = inputs
+            .into_iter()
+            .map(|p| match p {
+                Pat::Type(t) => (*t.pat, *t.ty),
+                p => (p, parse_quote!(_)),
+            })
+            .unzip();
+        c.inputs.push(Pat::Type(parse_quote!((#(#names),*): (#(#types),*))))
+    }
+    strings(&mut c.body);
+    let mut c = once(Expr::Closure(c), scope).0;
+    if let Expr::Closure(c) = &mut c {
+        copied(&mut c.body)
+    }
+    quote!(#of::with(#c))
+}
+/// What a function in `ui!` is given becomes what it takes, as with props. A number is already whichever kind that is.
+fn argument(e: &Expr) -> TokenStream {
+    if is_literal(e) && !matches!(e, Expr::Lit(ExprLit { lit: Lit::Str(_), .. })) {
+        e.to_token_stream()
+    } else {
+        quote_spanned!(e.span()=> ::core::convert::Into::into(#e))
+    }
+}
+/// The type of a prop. `Fn(f32) -> Str` is one here, though in Rust it's only something that others can be.
+pub fn typed(ty: TokenStream) -> syn::Result<Type> {
+    if !ty.clone().into_iter().next().is_some_and(|t| t.to_string() == "Fn") {
+        return syn::parse2(ty);
+    }
+    let of: syn::TraitBound = syn::parse2(ty)?;
+    let Some(syn::PathArguments::Parenthesized(a)) = of.path.segments.last().map(|s| &s.arguments) else {
+        return Err(fail(of.span(), "expected what it's given, as in `Fn(f32) -> Str`"));
+    };
+    let given = a.inputs.iter();
+    let given = if a.inputs.len() == 1 {
+        quote!(#(#given)*)
+    } else {
+        quote!((#(#given),*))
+    };
+    let back = match &a.output {
+        syn::ReturnType::Type(_, ty) => quote!(#ty),
+        syn::ReturnType::Default => quote!(()),
+    };
+    Ok(parse_quote_spanned!(of.span()=> ::oi_ui::element::On<#given, #back>))
 }
 
 /// The right side of `untracked mut x := ..`, which is only gone by at the start.

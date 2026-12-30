@@ -4,7 +4,7 @@ mod parse;
 mod rewrite;
 
 use parse::{Tokens, fail};
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use rewrite::{Kind, Scope, Writes};
 use std::rc::Rc;
@@ -47,8 +47,11 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     if !t.at_definition() {
         return Err(fail(
             t.span(),
-            "expected a component (`Name =`) or a hook (`use_name(..) -> Type =`)",
+            "expected a component (`Name =`), a hook (`use_name(..) -> Type =`), an `enum` or a `struct`",
         ));
+    }
+    if t.at_type().is_some() {
+        return own_type(attrs, t);
     }
     let name = t.ident()?;
     // Without it, calling one would hand it values, and make it again whenever they changed.
@@ -213,6 +216,36 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     })
 }
 
+/// An `enum` or a `struct`. What a signal holds is copied out when it's read, and compared when it's written. So that comes with it.
+fn own_type(attrs: TokenStream, t: &mut Tokens) -> syn::Result<TokenStream> {
+    let mut all = attrs;
+    while let Some(next) = t.next() {
+        let last = matches!(&next, TokenTree::Punct(p) if p.as_char() == ';')
+            || matches!(&next, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace);
+        all.extend([next]);
+        if last {
+            break;
+        }
+    }
+    let item: syn::DeriveInput = syn::parse2(all)?;
+    let mut has = Vec::new();
+    for a in item.attrs.iter().filter(|a| a.path().is_ident("derive")) {
+        a.parse_nested_meta(|m| {
+            has.extend(m.path.segments.last().map(|s| s.ident.to_string()));
+            Ok(())
+        })?
+    }
+    let adds = [
+        ("Clone", quote!(::core::clone::Clone)),
+        ("PartialEq", quote!(::core::cmp::PartialEq)),
+    ];
+    let adds = adds
+        .iter()
+        .filter(|(name, _)| !has.iter().any(|h| h == name))
+        .map(|a| &a.1);
+    Ok(quote!(#[derive(#(#adds),*)] #item))
+}
+
 fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
     let mut out: Vec<Param> = Vec::new();
     while !t.done() {
@@ -220,7 +253,7 @@ fn params(mut t: Tokens) -> syn::Result<Vec<Param>> {
         let name = t.ident()?;
         let ty = if t.eat(":") {
             let tokens = t.until_type_end();
-            Some(syn::parse2::<Type>(tokens)?)
+            Some(rewrite::typed(tokens)?)
         } else {
             None
         };
@@ -381,6 +414,12 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                     declared.push((core::mem::take(&mut out), vec![writes]));
                     late.push((name.ident.to_string(), needs));
                     continue;
+                }
+                if parse::gives_markup(tokens.clone()) {
+                    return Err(fail(
+                        pat.span(),
+                        "what gives markup is a component, and those go next to this one: `Name(prop: Type) = <..>`",
+                    ));
                 }
                 let e: syn::Expr = syn::parse2(tokens)?;
                 let from = scope.lists(&e);

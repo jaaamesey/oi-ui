@@ -97,6 +97,9 @@ impl Printer {
     fn definition(&self, d: &Definition, depth: usize) -> String {
         let new_line = self.new_line(depth);
         let mut out: String = d.attributes.iter().flat_map(|a| [a, &new_line]).cloned().collect();
+        if let Some(all) = &d.own_type {
+            return out + self.code(all);
+        }
         if let Some(s) = self.flat_definition(d).filter(|s| self.fits(depth, 0, s)) {
             return out + &s;
         }

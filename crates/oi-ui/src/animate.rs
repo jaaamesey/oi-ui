@@ -16,7 +16,8 @@ pub(crate) struct Alarm {
     /** When that is, once it has begun. */
     pub at: Option<f64>,
     pub scope: Scope,
-    pub run: alloc::boxed::Box<dyn FnOnce()>,
+    /** It's told when it was due. */
+    pub run: alloc::boxed::Box<dyn FnOnce(f64)>,
 }
 /// Something that goes on by itself once `kids` are in view, all that came with it.
 pub(crate) struct Start {
@@ -89,19 +90,41 @@ pub(crate) fn arrived(of: impl FnOnce(&Clocks) -> Signal<u32>) {
 /// Runs something once, `ms` from now, unless what asked for it is gone by then. It takes a millisecond at least, so that whatever keeps
 /// asking again doesn't stop time.
 pub fn after(ms: impl Into<Num>, f: impl FnOnce() + 'static) {
+    let scope = Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect");
+    ask(scope, ms.into().0 as f64, move |_| f())
+}
+/// The same as part of `scope`, which may be a different one than what's running. It's told when it was due.
+fn ask(scope: Scope, ms: f64, f: impl FnOnce(f64) + 'static) {
     if spoil_from_outside() {
         return;
     }
-    let (clocks, scope) = (
-        clocks(),
-        Scope::current().expect("oi-ui: `after` is called while something is built, or in an effect"),
-    );
-    clocks.alarms.borrow_mut().push(Alarm {
-        ms: (ms.into().0 as f64).max(1.0),
+    clocks().alarms.borrow_mut().push(Alarm {
+        ms: ms.max(1.0),
         at: None,
         scope,
         run: alloc::boxed::Box::new(f),
     });
+}
+/// How many times `ms` have gone by since this was made: `seconds := every(1000)` is 0, then 1, and so on. That goes by time and not by
+/// how often anyone looks, and while nobody does, nothing happens. In a list it's since the row is really there.
+pub fn every(ms: impl Into<Num>) -> Signal<i32> {
+    let ms = (ms.into().0 as f64).max(1.0);
+    let scope = Scope::current().expect("oi-ui: `every` is called while something is built");
+    // The first time that was due. When that began is only known by then.
+    let first = Signal::new(None::<f64>);
+    ask(scope, ms, move |at| first.set(Some(at)));
+    let due = Signal::new(0_u32);
+    Signal::named("every", move || {
+        due.it();
+        let Some(first) = first.get() else { return 0 };
+        let now = *clocks().now.peek();
+        // It may be a hair short of when it was due.
+        let more = libm::floor((now - first) / ms + 1e-6).max(0.0);
+        let left = first + (more + 1.0) * ms - now;
+        ask(scope, left, move |_| due.update(|n| *n = n.wrapping_add(1)));
+        1 + more as i32
+    })
+    .read_only()
 }
 /// What was asked for since the last time begins now, but for what's in rows that aren't there yet.
 pub(crate) fn begin(now: f64) {

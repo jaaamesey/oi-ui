@@ -170,6 +170,19 @@ pub(crate) fn clean_up(f: impl FnOnce()) {
 /// How often something may try again by itself before there are any news. More than one thing it goes by may change, one after the other.
 const TRIES: u32 = 10;
 
+/// Something came back, or is due, that `of` waited for. That's news for everything but what it's in: if that's what breaks each time, it
+/// would go on asking for ever.
+pub(crate) fn is_news_from(of: Scope) {
+    let before = news();
+    crate::reactive::is_news();
+    for b in of.boundaries() {
+        let (then, many) = b.tried.get();
+        if then == before {
+            b.tried.set((news(), many))
+        }
+    }
+}
+
 /// What's inside something with a `failed`.
 pub(crate) struct Boundary {
     /// What it's in itself.

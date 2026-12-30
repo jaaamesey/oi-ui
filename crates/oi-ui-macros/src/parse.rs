@@ -6,6 +6,19 @@ pub fn fail(span: Span, message: &str) -> syn::Error {
     syn::Error::new(span, message)
 }
 
+/// `|name| <text>..</>`, or with a block around that.
+pub fn gives_markup(function: TokenStream) -> bool {
+    let mut t = Tokens::new(function);
+    if !t.eat("|") {
+        return false;
+    }
+    t.until(|t| t.punct("|"));
+    t.eat("|");
+    let mut inside = t.group('{');
+    let t = inside.as_mut().unwrap_or(&mut t);
+    t.punct("<") && matches!(t.peek(1), Some(TokenTree::Ident(_))) || t.punct("</")
+}
+
 pub struct Tokens {
     all: Vec<TokenTree>,
     at: usize,
@@ -206,8 +219,20 @@ impl Tokens {
             || self.at >= self.all.len()
             || self.all[self.at].span().start().line > self.all[self.at - 1].span().end().line
     }
-    /// `Name =`, `Name(..) =` or `name(..) [-> Type] =` at the start of a line.
+    /// How many words come ahead of the name in `enum Name` or `pub struct Name`, at the start of a line.
+    pub fn at_type(&self) -> Option<usize> {
+        let is = |n: usize, w: &str| matches!(self.peek(n), Some(TokenTree::Ident(i)) if i == w);
+        let mut n = is(0, "pub") as usize;
+        if n == 1 && matches!(self.peek(1), Some(TokenTree::Group(_))) {
+            n = 2
+        }
+        (self.first_on_line() && (is(n, "enum") || is(n, "struct"))).then_some(n + 1)
+    }
+    /// `Name =`, `Name(..) =` or `name(..) [-> Type] =` at the start of a line, or a type of the app's own.
     pub fn at_definition(&self) -> bool {
+        if self.at_type().is_some() {
+            return true;
+        }
         let Some(TokenTree::Ident(name)) = self.peek(0) else {
             return false;
         };

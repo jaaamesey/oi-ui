@@ -145,7 +145,7 @@ pub mod prelude {
         typing, ui,
     };
     pub use crate::{
-        animate::{Between, Motion, after, at_once, ease, ease_from, over, spring, thrown, turning},
+        animate::{Between, Motion, after, at_once, ease, ease_from, every, over, spring, thrown, turning},
         element::{Align, Drag, Key, Len, Num, On, Pull, Role, Spot, Ui},
         grid::{at_least, each, fr},
         image::{Src, tiled},

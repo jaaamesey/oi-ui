@@ -211,3 +211,20 @@ fn only_macros_are_touched() {
     let source = "// ui! { A = <v/> }\nconst A: &str = \"ui! { A = <v/> }\";\n";
     assert_eq!(markup(source.into(), near).unwrap().text, source);
 }
+
+#[test]
+fn types_are_laid_out_as_rust_is() {
+    becomes(
+        "/// What's going on.\n#[derive(Copy)]\nenum Order { Cooking{minutes:u32},\n// Over there.\nReady }\npub struct Seat(i32) ;\nA = <a />",
+        "
+    /// What's going on.
+    #[derive(Copy)]
+    enum Order {
+        Cooking { minutes: u32 },
+        // Over there.
+        Ready,
+    }
+    pub struct Seat(i32);
+    A = <a />",
+    );
+}

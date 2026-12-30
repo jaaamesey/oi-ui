@@ -626,8 +626,8 @@ impl Stage {
         due.sort_by(|a, b| a.at.unwrap_or(now).total_cmp(&b.at.unwrap_or(now)));
         for a in due {
             if a.scope.is_live() {
-                crate::reactive::is_news();
-                crate::fail::call(a.scope, || batch(|| a.scope.run(a.run)))
+                crate::fail::is_news_from(a.scope);
+                crate::fail::call(a.scope, || batch(|| a.scope.run(|| (a.run)(a.at.unwrap_or(now)))))
             }
         }
         crate::animate::begin(now);
@@ -2037,9 +2037,11 @@ impl Stage {
             out.push(e.clone());
             e.shown().0.iter().for_each(|c| go(c, out))
         }
-        let mut out = Vec::new();
-        go(&self.root, &mut out);
-        out
+        self.ask(|| {
+            let mut out = Vec::new();
+            go(&self.root, &mut out);
+            out
+        })
     }
     pub fn by_id(&self, id: u32) -> Option<Rc<El>> {
         self.elements().into_iter().find(|e| e.id == id)

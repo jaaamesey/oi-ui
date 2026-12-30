@@ -96,8 +96,8 @@ pub(crate) fn run() {
             .collect()
     });
     for id in ready {
-        crate::reactive::is_news();
         if let Some(home) = tasks(|t| t.all.get(&id).map(|t| t.home)) {
+            crate::fail::is_news_from(home);
             batch(|| home.run(|| step(id)))
         }
     }

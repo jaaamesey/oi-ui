@@ -22,6 +22,8 @@ pub struct Definition {
     pub params: Option<List<Param>>,
     pub returns: Option<Code>,
     pub body: Block<Statement>,
+    /// All of it, if it's an `enum` or a `struct`.
+    pub own_type: Option<Code>,
 }
 pub struct Param {
     pub name: String,
@@ -230,7 +232,17 @@ impl Cursor<'_> {
     fn starts_line(&self) -> bool {
         self.at == 0 || self.on_new_line()
     }
+    /// Whether an `enum` or a `struct` starts here, whatever `pub` it has.
+    fn is_type(&self) -> bool {
+        let is = |n: usize, w: &str| matches!(self.peek(n), Some(TokenTree::Ident(i)) if i == w);
+        let n = is(0, "pub") as usize;
+        let n = n + (n == 1 && self.is_group(1, Delimiter::Parenthesis)) as usize;
+        self.starts_line() && (is(n, "enum") || is(n, "struct"))
+    }
     fn is_definition(&self) -> bool {
+        if self.is_type() {
+            return true;
+        }
         let Some(TokenTree::Ident(name)) = self.peek(0) else {
             return false;
         };
@@ -370,7 +382,27 @@ impl Cursor<'_> {
             }
         }
         if !self.is_definition() {
-            return self.error("expected a component (`Name =`) or a hook (`use_name(..) -> Type =`)");
+            return self
+                .error("expected a component (`Name =`), a hook (`use_name(..) -> Type =`), an `enum` or a `struct`");
+        }
+        if self.is_type() {
+            let start = self.at;
+            let ends = |t: &TokenTree| {
+                matches!(t, TokenTree::Punct(p) if p.as_char() == ';')
+                    || matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)
+            };
+            let all = self.code(Shape::Item, |c| c.at > start && ends(&c.tokens[c.at - 1]))?;
+            return Ok(Definition {
+                attributes,
+                name: on_one_line(&all.source),
+                params: None,
+                returns: None,
+                body: Block {
+                    items: List::new(),
+                    spread: true,
+                },
+                own_type: Some(all),
+            });
         }
         let name = self.name()?;
         let is_component = name.starts_with(char::is_uppercase);
@@ -407,6 +439,7 @@ impl Cursor<'_> {
             params,
             returns,
             body: body.block(|_| false, |c| c.statement(is_component))?,
+            own_type: None,
         })
     }
     /// A name that may have a `mut` ahead of it.

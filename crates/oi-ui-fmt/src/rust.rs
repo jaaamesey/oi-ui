@@ -24,6 +24,8 @@ pub enum Shape {
     /// On its own.
     Statement,
     Type,
+    /// An `enum` or a `struct`.
+    Item,
     /// These come with the `{` that follows.
     If,
     ElseIf,
@@ -123,6 +125,7 @@ impl Code {
             Shape::Braces(first) => (format!("{}(", stand_in(first)), ");"),
             Shape::Statement => (String::new(), ";"),
             Shape::Type => ("type A = ".into(), ";"),
+            Shape::Item => (String::new(), ""),
             Shape::If => ("if ".into(), "{ a; }"),
             Shape::ElseIf => ("if a { a; } else if ".into(), "{ a; }"),
             Shape::For => ("for ".into(), "{ a; }"),
@@ -138,7 +141,7 @@ impl Code {
         let (before, after) = match self.shape {
             Shape::Value(_) => (self.around().0.trim_end().to_string(), ";".into()),
             Shape::Braces(_) => (self.around().0, ");".into()),
-            Shape::Statement => (String::new(), String::new()),
+            Shape::Statement | Shape::Item => (String::new(), String::new()),
             Shape::Type => ("type A =".into(), ";".into()),
             Shape::If => ("if ".into(), format!("\n{block}")),
             Shape::ElseIf => (format!("if a {{\n{block} else if "), format!("\n{block}")),

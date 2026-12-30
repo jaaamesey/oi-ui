@@ -389,21 +389,39 @@ pub mod kw {
     pub const decoration: Role = Role::None;
 }
 
-/// A callback prop. Copy, like everything else a component touches.
-pub struct On<T: 'static = ()>(Kept<Rc<dyn Fn(T)>>);
-impl<T> Clone for On<T> {
+/// A callback, or a function that gives something back: `Fn(f32) -> Str` in `ui!`. Copy, like everything else a component touches.
+pub struct On<T: 'static = (), R: 'static = ()>(Kept<Rc<dyn Fn(T) -> R>>);
+impl<T, R> Clone for On<T, R> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T> Copy for On<T> {}
-impl<T> On<T> {
-    pub fn with(f: impl Fn(T) + 'static) -> Self {
+impl<T, R> Copy for On<T, R> {}
+impl<T, R> On<T, R> {
+    pub fn with(f: impl Fn(T) -> R + 'static) -> Self {
         On(Kept::new(Rc::new(f)))
     }
+}
+impl<T> On<T> {
     pub fn call_with(self, v: impl Into<T>) {
-        let (f, v) = (self.0.get(), v.into());
+        self.ask(v.into())
+    }
+    /// It does something, which is one change, and nothing of whoever calls it.
+    #[doc(hidden)]
+    pub fn ask(self, v: T) {
+        let f = self.0.get();
         crate::fail::call(self.0.home(), || self.0.at_home(|| batch(|| untrack(|| f(v)))))
+    }
+}
+/// What gives something back is part of what asks: that goes by whatever this reads, and fails with it.
+#[doc(hidden)]
+pub trait Gives<T, R> {
+    fn ask(self, v: T) -> R;
+}
+impl<T, R> Gives<T, R> for On<T, R> {
+    // Rust prefers the one above for what gives nothing.
+    fn ask(self, v: T) -> R {
+        (self.0.get())(v)
     }
 }
 impl On {

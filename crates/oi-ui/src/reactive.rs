@@ -573,6 +573,15 @@ impl Runtime {
         }
         None
     }
+    /// All of those, from the nearest on.
+    fn boundaries(&mut self, id: Id) -> Vec<Rc<Boundary>> {
+        let (mut all, mut at) = (Vec::new(), Some(id));
+        while let Some((b, of)) = at.and_then(|id| self.boundary(id)) {
+            all.push(b);
+            at = self.try_node(of).and_then(|n| n.owner())
+        }
+        all
+    }
     fn is_within(&mut self, id: Id, row: Id) -> bool {
         let mut at = Some(id);
         while let Some(id) = at.filter(|id| *id != row) {
@@ -1947,6 +1956,10 @@ impl Scope {
     pub(crate) fn goes_to(self, b: Rc<Boundary>) {
         rt(|r| r.node(self.0).rare().boundary = Some(b))
     }
+    /// All that this is in, from the nearest on.
+    pub(crate) fn boundaries(self) -> Vec<Rc<Boundary>> {
+        rt(|r| r.boundaries(self.0))
+    }
     /// The nearest that takes what fails in here, if that's further in than `end`.
     pub(crate) fn boundary(self, end: Option<Self>) -> Option<Rc<Boundary>> {
         let (b, of) = rt(|r| r.boundary(self.0))?;
@@ -1992,11 +2005,11 @@ impl<T> Kept<T> {
         v.downcast()
             .expect("a callback is called with the type it was made for")
     }
-    /// Runs `f` as part of whatever this was made in. When a row that's only made ready asks for it, that's as part of the row, so that what
-    /// it does is held to the same and what it makes goes along with it. The row is no good after that.
     pub fn home(self) -> Scope {
         self.home
     }
+    /// Runs `f` as part of whatever this was made in. When a row that's only made ready asks for it, that's as part of the row, so that what
+    /// it does is held to the same and what it makes goes along with it. The row is no good after that.
     pub fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
         let row = rt(|r| r.is_off_limits(self.home.0).then(|| r.row_made_ready()).flatten());
         row.map_or(self.home, Scope).run(f)

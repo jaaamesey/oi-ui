@@ -194,6 +194,10 @@ fn tidying_knows_rust() {
             "ui! {\nA(n: u32) =\nif n < 3 && n > 1 { <v/> }\n/// B's.\nB() = <v />\n}",
             "ui! {\n    A(n: u32) =\n        if n < 3 && n > 1 { <v /> }\n    /// B's.\n    B() = <v />\n}\n",
         ),
+        (
+            "ui! {\nenum A {\nB,\n}\npub struct C(i32);\nD() =\n<v />\nstruct E;\n}",
+            "ui! {\n    enum A {\n        B,\n    }\n    pub struct C(i32);\n    D() =\n        <v />\n    struct E;\n}\n",
+        ),
         ("", ""),
     ] {
         assert_eq!(repl::tidy::tidy(from, 0).map(|t| t.0).as_deref(), Some(to))
