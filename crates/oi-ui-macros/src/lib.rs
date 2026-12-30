@@ -372,7 +372,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
                     let work = rewrite::alone(work, scope);
                     let task = format_ident!("__{}", name.ident);
                     out.extend(quote!(
-                        let #task = ::oi_ui::task::#start(move || true #(&& #needs.it().is_some())*, move || #work);
+                        let #task = ::oi_ui::task::#start(move || true #(&& ::oi_ui::task::is_here(#needs))*, move || #work);
                         let #pat #ty = ::oi_ui::task::value(#task);
                     ));
                     needs.push(task.clone());
@@ -425,7 +425,7 @@ fn statements(t: &mut Tokens, scope: &mut Scope, component: bool) -> syn::Result
     }
     if !tasks.is_empty() {
         let rest = statements(t, scope, component)?;
-        out.extend(quote!(::oi_ui::element::ready(move || #(#tasks.it().is_some())&&*, move || { #rest });));
+        out.extend(quote!(::oi_ui::element::ready(move || #(::oi_ui::task::is_here(#tasks))&&*, move || { #rest });));
     }
     let declared = declared.iter().map(|(made, writes)| {
         let checks = writes.iter().map(|w| w.check());

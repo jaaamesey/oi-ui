@@ -106,7 +106,8 @@ impl<T> Outcome for Option<T> {
     }
 }
 
-/// Starts work once `when` allows, and again when anything it read before its first wait changes. The old value stays until the new one is here.
+/// Starts work once `when` allows, and again when anything it read before its first wait changes. Until that's done there's only the old
+/// value, which nothing may go by: see `is_here`.
 pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(
     when: impl Fn() -> bool + 'static,
     work: impl Fn() -> F + 'static,
@@ -144,6 +145,8 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
             match good(v) {
                 Ok(v) => out.sync(Some(v)),
                 Err(e) => {
+                    // What was there before isn't an answer to this.
+                    out.sync(None);
                     if !core::iter::successors(at.upgrade(), |e| e.parent.upgrade()).any(|e| e.style.failed().is_some())
                     {
                         warn(alloc::format!(
@@ -159,11 +162,12 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
     };
     let done = Rc::new(done);
     effect(move || {
+        // Also while it can't begin yet, as something it goes by is itself on its way.
+        busy.sync(true);
         if !when() {
             return;
         }
         let (work, done) = (work(), done.clone());
-        busy.sync(true);
         if let Some(why) = why {
             why.sync(None)
         }
@@ -203,6 +207,10 @@ fn know(id: Id, busy: Signal<bool>) {
 }
 fn busy(id: Id) -> Option<Signal<bool>> {
     BUSY.with(|b| b.borrow().get(&id).copied())
+}
+/// Whether an `await` has come to something, and nothing newer is on its way.
+pub fn is_here<T>(of: Signal<Option<T>>) -> bool {
+    of.it().is_some() && !loading(of)
 }
 /// What an `await` came to, once it's there.
 pub fn value<T: PartialEq + Clone + 'static>(of: Signal<Option<T>>) -> Signal<T> {

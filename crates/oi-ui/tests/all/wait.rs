@@ -133,17 +133,23 @@ fn what_is_out_of_date_can_say_so() {
             <text opacity={if loading(name) { 0.5 } else { 1.0 }}>
                 {name.unwrap_or_default()} {if loading(name) { "..." } else { "." }}
             </>
+        Anyone(id: i32, mut busy: bool) =
+            <v keepOld busy={mut busy}>
+                <Who id />
+            </>
     }
-    let id = oi_ui::reactive::root(|| Signal::new(1));
-    let mut h = show_slowly(move || oi_ui::element::component(Who::props().id(id)));
+    let (id, busy) = oi_ui::reactive::root(|| (Signal::new(1), Signal::new(false)));
+    let mut h = show_slowly(move || oi_ui::element::component(Anyone::props().id(id).busy(Mut(busy))));
     let mut net = Net(Vec::new());
     net.answer(&mut h, "name/1", "Ada");
     h.get("Ada.");
     id.set(2);
     h.wait(40.0);
     h.get("Ada...");
+    assert!(*busy.peek());
     net.answer(&mut h, "name/2", "Joan");
     h.get("Joan.");
+    assert!(!*busy.peek());
 }
 
 ui! {

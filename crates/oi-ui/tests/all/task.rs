@@ -92,7 +92,7 @@ fn everything_loads_side_by_side() {
 }
 
 #[test]
-fn a_change_loads_again_and_keeps_the_old_value_meanwhile() {
+fn a_change_loads_again_and_shows_nothing_old_meanwhile() {
     ui! {
         Pick(id: i32) =
             <v fallback={<text>"One moment"</>}><Name id /></>
@@ -113,11 +113,59 @@ fn a_change_loads_again_and_keeps_the_old_value_meanwhile() {
     h.wait(20.0);
     id.set(3);
     h.wait(20.0);
-    assert!(h.find("Ada").is_some() && h.find("One moment").is_none());
+    assert!(h.find("Ada").is_none() && h.find("One moment").is_some());
     net.answer(&mut h, "name/3", "Joan");
     assert!(h.find("Joan").is_some());
     net.answer(&mut h, "name/2", "too late");
     assert!(h.find("Joan").is_some(), "an answer to an old question is ignored");
+}
+
+/// What came with one `id` never shows next to another, whether that's said in the same component or around it. Nor does anything in there
+/// go by such a mix, or ask for something by it.
+#[test]
+fn nothing_shows_two_different_answers_at_once() {
+    ui! {
+        Person(id: i32, seen: Rc<RefCell<Vec<Str>>>) =
+            name := await fetch_text("name/{id}")
+            place := await fetch_text("place/{id}/{name:?}")
+            mut opened := 0
+            effect(|| {
+                seen.borrow_mut()
+                    .push(format!("{} {}", id, name.clone().unwrap_or_default()).into())
+            })
+            <text>"{id} is {name.unwrap_or_default()} in {place.unwrap_or_default()}"</>
+            <v role=button label="Open" onClick={|| opened += 1} w=20 h=10 />
+            <text>"opened {opened}"</>
+        Around(id: i32, seen: Rc<RefCell<Vec<Str>>>) =
+            <v>
+                <text>"Person {id}"</>
+                <Person id seen />
+            </>
+    }
+    let (id, seen) = (oi_ui::reactive::root(|| Signal::new(1)), Rc::default());
+    let mut h = show({
+        let seen = Rc::clone(&seen);
+        move || oi_ui::element::component(Around::props().id(id).seen(seen))
+    });
+    let mut net = Net(Vec::new());
+    net.answer(&mut h, "name/1", "Ada");
+    net.answer(&mut h, "place/1/Some(\"Ada\")", "London");
+    h.get("1 is Ada in London");
+    h.click("Open");
+    h.wait(20.0);
+    id.set(2);
+    h.wait(20.0);
+    h.get("Person 2");
+    assert!(
+        h.find("1 is Ada in London").is_none() && h.find("2 is Ada in London").is_none() && h.find("Open").is_none()
+    );
+    assert_eq!(net.asked(), ["name/2"], "where is only asked once it's known who");
+    net.answer(&mut h, "name/2", "Grace");
+    assert!(h.find("2 is Grace in London").is_none());
+    net.answer(&mut h, "place/2/Some(\"Grace\")", "New York");
+    h.get("2 is Grace in New York");
+    h.get("opened 1");
+    assert_eq!(*seen.borrow(), ["1 Ada", "2 Grace"]);
 }
 
 #[test]

@@ -221,9 +221,9 @@ ui! {
 }
 ```
 
-All four requests here run in parallel. When `id` changes they're sent again, and the old values stay until the new ones arrive. Unmounting cancels them. Any `Future` works, not only `fetch`.
+All four requests here run in parallel. When `id` changes they're sent again. Until the new values are here, what uses them isn't shown, so a page never says one thing in one place and another in the next. It keeps its state, and is back once they are. Unmounting cancels them. Any `Future` works, not only `fetch`.
 
-`loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
+To keep the old ones on screen meanwhile, put the component right inside something with `keepOld`. Then `loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
 
 **What comes late.** A picture, text that waits for its font, or anything with a `fallback` grows to its new height once what it waited for is here, and what's around it goes along rather than jumping. `<provide {Motions { arriving: at_once(), ..Motions::default() }}>` turns that off, or has it move some other way. Without anything to wait for it's as tall as it is from the start, and changes for any other reason are never animated by themselves.
 
@@ -245,7 +245,7 @@ ui! {
 
 `retry` sends only what failed. Panics aren't caught.
 
-**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something new inside waits for a value, like another page. It doesn't for values that reload, for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if` or `match` directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
+**Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something inside waits for a value, like another page, or a newer value. It doesn't for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if`, a `match` or a component directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
 **Layout that takes long.** `deferred` builds and measures what's inside for at most 8 ms of each frame, so that the rest of the app keeps moving. Later changes only measure again what they affect, and go the same way:
 

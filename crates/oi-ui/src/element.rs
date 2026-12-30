@@ -1040,22 +1040,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
     let kept: RefCell<Vec<Arm>> = RefCell::default();
     // One that isn't ready to take over yet.
     let next: RefCell<Option<Arm>> = RefCell::default();
-    // Whether it's this that has its container show what's out of date.
-    let held = Rc::new(Cell::new(false));
-    let hold = {
-        let (held, of) = (held.clone(), at.parent.clone());
-        move |on: bool| {
-            if held.replace(on) != on
-                && let Some(p) = of.upgrade()
-            {
-                p.holds(on)
-            }
-        }
-    };
-    {
-        let hold = hold.clone();
-        on_end(move || hold(false))
-    }
+    let hold = holder(&at);
     push(Child::Slot(
         Signal::memo("branch", move |was: Option<&Rc<Vec<Child>>>| {
             let k = key();
@@ -1099,12 +1084,7 @@ pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static
                     kids: Rc::new(collect(at.clone(), || scope.run(|| build(k)))),
                 }
             });
-            if shown.get().is_some()
-                && at
-                    .parent
-                    .upgrade()
-                    .is_some_and(|p| p.style.keep_old().is_some_and(Val::get))
-            {
+            if shown.get().is_some() && keeps_old(&at.parent) {
                 let mut failed = Vec::new();
                 crate::slow::failures(kids.iter(), &mut failed);
                 if failed.is_empty() && El::any_waits(&kids) {
@@ -1144,22 +1124,68 @@ fn put(kids: &[Child], away: bool) {
     }
 }
 
-/// The rest of a component, once what it awaits is there.
+/// The rest of a component, for as long as what it awaits `is` there. While a newer value is on its way nothing of it shows, or everything
+/// around it would say one thing and this another. What's in it is kept until then, and its effects wait. With `keepOld` right around it
+/// all of it just goes on.
 pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
     let (home, at, build) = (
         Scope::current().expect("elements are only made inside a component"),
         place(),
         Cell::new(Some(build)),
     );
-    push(Child::Slot(Signal::memo("await", move |was| {
-        let b = build.take()?;
-        if !is() {
-            build.set(Some(b));
-            return was.is_none().then(|| Rc::new(alloc::vec![Child::Late]));
+    let is = Rc::new(is);
+    let made: OnceCell<Rc<Vec<Child>>> = OnceCell::new();
+    let shows = Cell::new(false);
+    let hold = holder(&at);
+    push(Child::Slot(
+        Signal::memo("await", move |was| {
+            let is_here = is();
+            release();
+            if let Some(build) = is_here.then(|| build.take()).flatten() {
+                let scope = home.run(Scope::new);
+                let (is, of) = (is.clone(), at.parent.clone());
+                scope.stays(Rc::new(move || is() || keeps_old(&of)));
+                shows.set(true);
+                return Some(
+                    made.get_or_init(|| Rc::new(collect(at.clone(), || scope.run(build))))
+                        .clone(),
+                );
+            }
+            let Some(kids) = made.get() else {
+                return was.is_none().then(|| Rc::new(alloc::vec![Child::Late]));
+            };
+            let stays = !is_here && shows.get() && keeps_old(&at.parent);
+            hold(stays);
+            if stays || shows.replace(is_here) == is_here {
+                return None;
+            }
+            put(kids, !is_here);
+            Some(if is_here {
+                kids.clone()
+            } else {
+                Rc::new(alloc::vec![Child::Late])
+            })
+        })
+        .picks(),
+    ))
+}
+/// Whether an element may show what's out of date.
+fn keeps_old(of: &Weak<El>) -> bool {
+    of.upgrade().is_some_and(|p| p.keeps_old())
+}
+/// Has what this is in say that it shows what's out of date, or no longer. That ends with whatever asked.
+fn holder(at: &Place) -> impl Fn(bool) + Clone + 'static {
+    let (held, of) = (Rc::new(Cell::new(false)), at.parent.clone());
+    let hold = move |on: bool| {
+        if held.replace(on) != on
+            && let Some(p) = of.upgrade()
+        {
+            p.holds(on)
         }
-        let scope = home.run(Scope::new);
-        Some(Rc::new(collect(at.clone(), || scope.run(b))))
-    })))
+    };
+    let end = hold.clone();
+    on_end(move || end(false));
+    hold
 }
 
 /// A pattern's binding inside a `match` or `if let` arm. It holds its last value while the arm is on its way out.
