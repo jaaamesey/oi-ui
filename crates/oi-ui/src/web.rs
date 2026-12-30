@@ -1,6 +1,7 @@
 //! The browser host: a canvas that fills the page, and over it invisible text inputs, which are the real
 //! ones, so keyboards, input methods, dictation, autocorrect and the clipboard all work natively. Screen
 //! readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
+mod apart;
 use crate::{
     Font, Signal, Str,
     element::{Cursor, Role},
@@ -10,7 +11,7 @@ use crate::{
     raster::Mask,
     reactive::writes,
     semantics::{self, Node},
-    stage::{Event, Foreign, Next, Stage},
+    stage::{Drawn, Event, Foreign, Next, Stage},
     text::{self, Full},
     window::{FOREIGN, Window},
 };
@@ -32,8 +33,6 @@ use web_sys as dom;
 
 type Agreed = (u32, Str, (usize, usize), (u32, u32));
 struct Host {
-    /// How many pixels the canvas has, and how large the page was told they are.
-    sized: (u32, u32, f32),
     /// Whether the page mirrors everything, or only text fields. That's until someone presses `offer`, which is there for screen readers.
     whole: bool,
     offer: dom::HtmlElement,
@@ -47,6 +46,8 @@ struct Host {
     canvas: dom::HtmlCanvasElement,
     /// Lies over the canvas and takes the input.
     pad: dom::HtmlElement,
+    /// What the browser scrolls by itself, over that.
+    apart: apart::Loose,
     mirror: dom::HtmlElement,
     /// Holds what's in the mirror, and moves it all at once when it scrolls. Where that is, and what's in it is placed from there.
     moved: dom::HtmlElement,
@@ -73,11 +74,81 @@ struct Times {
     ahead: f64,
 }
 
-/// The graphics device, and the canvas's connection to it.
-struct Screen {
-    gpu: Gpu,
+/// A canvas, and its connection to the graphics device.
+struct Board {
+    canvas: dom::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// How many pixels it has, and how large the page was told they are.
+    sized: (u32, u32, f32),
+}
+impl Board {
+    fn new(
+        canvas: &dom::HtmlCanvasElement,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    ) -> Self {
+        Board {
+            canvas: canvas.clone(),
+            surface,
+            config,
+            sized: (0, 0, 0.0),
+        }
+    }
+    /// Shows part of a picture, given as where it starts, how wide it is and how high. That goes on whatever `put` is handed. False if it has to be
+    /// tried again.
+    fn show(
+        &mut self,
+        gpu: &mut Gpu,
+        target: &wgpu::Texture,
+        [x, y, w, h]: [u32; 4],
+        zoom: f32,
+        put: impl FnOnce(&mut Gpu, &wgpu::Texture),
+    ) -> bool {
+        if (self.config.width, self.config.height) != (w, h) {
+            (self.config.width, self.config.height) = (w, h);
+            self.canvas.set_width(w);
+            self.canvas.set_height(h);
+            self.surface.configure(gpu.device(), &self.config);
+        }
+        // Zooming in the browser changes how large its pixels are, but not how many there are.
+        if self.sized != (w, h, zoom) {
+            self.sized = (w, h, zoom);
+            property(&self.canvas, "width", &format!("{}px", w as f32 / zoom));
+            property(&self.canvas, "height", &format!("{}px", h as f32 / zoom))
+        }
+        use wgpu::CurrentSurfaceTexture::*;
+        let texture = match self.surface.get_current_texture() {
+            Success(t) | Suboptimal(t) => t,
+            _ => {
+                self.surface.configure(gpu.device(), &self.config);
+                return false;
+            }
+        };
+        let mut e = gpu.device().create_command_encoder(&Default::default());
+        let from = wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            ..target.as_image_copy()
+        };
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        e.copy_texture_to_texture(from, texture.texture.as_image_copy(), size);
+        gpu.queue().submit([e.finish()]);
+        put(gpu, &texture.texture);
+        gpu.queue().present(texture);
+        true
+    }
+}
+
+/// The graphics device, and what's shown with it.
+struct Screen {
+    /** For the canvases that come with something drawn apart. */
+    instance: wgpu::Instance,
+    gpu: Gpu,
+    page: Board,
     /** Whether the device has been taken away, which can be before it's ever used. */
     lost: Arc<AtomicBool>,
 }
@@ -116,9 +187,9 @@ impl Screen {
             gpu.copy(&b);
         }
         Ok(Screen {
+            instance,
             gpu,
-            surface,
-            config,
+            page: Board::new(canvas, surface, config),
             lost,
         })
     }
@@ -163,6 +234,7 @@ fn reopen() {
         host(|h| {
             if h.screen.is_none() {
                 h.screen = Some(screen);
+                h.apart.lose();
                 h.stage.redraw()
             }
         });
@@ -294,7 +366,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     tried(body.append_child(&canvas));
     let style = self::make("style");
     // What's selected is drawn on the canvas.
-    style.set_text_content(Some(".oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
+    style.set_text_content(Some("#oi-scroll::-webkit-scrollbar{display:none}.oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
     tried(body.append_child(&style));
     let pad = make(
         "div",
@@ -304,6 +376,8 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
         attribute(&pad, k, v)
     }
     tried(body.append_child(&pad));
+    let apart = apart::Loose::new(&pad);
+    tried(body.append_child(&apart.all));
     let mirror = make(
         "div",
         "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none",
@@ -341,11 +415,11 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     stage.set_real_pixels(real_pixels());
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
+    stage.takes_apart();
     ready.await;
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {
             whole: false,
-            sized: (0, 0, 0.0),
             offer,
             end,
             offered: false,
@@ -353,6 +427,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
             screen: Some(screen),
             canvas,
             pad,
+            apart,
             mirror,
             moved,
             shift: (0.0, 0.0),
@@ -759,8 +834,16 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
 }
 
 fn listen() {
-    let Some((pad, mirror, offer, end)) = host(|h| (h.pad.clone(), h.mirror.clone(), h.offer.clone(), h.end.clone()))
-    else {
+    let Some((pad, over, scroller, mirror, offer, end)) = host(|h| {
+        (
+            h.pad.clone(),
+            h.apart.all.clone(),
+            h.apart.scroller.clone(),
+            h.mirror.clone(),
+            h.offer.clone(),
+            h.end.clone(),
+        )
+    }) else {
         return;
     };
     on(&offer, "click", |_: dom::Event| {
@@ -790,10 +873,12 @@ fn listen() {
             };
         }
     };
-    for target in [&pad, &mirror] {
+    for target in [&pad, &over, &mirror] {
         let c = pad.clone();
         on(target, "pointerdown", move |e: dom::PointerEvent| {
-            if e.button() == 0 {
+            // A finger that lands on what the browser still scrolls stops it, and means nothing else.
+            let stops = touch(&e) && host(|h| h.apart.is_stopped(&e, now())) == Some(true);
+            if e.button() == 0 && !stops {
                 // In a frame, or keys would go on to the page around it.
                 if !document().has_focus().unwrap_or(true) {
                     let _ = window().focus();
@@ -867,29 +952,26 @@ fn listen() {
             send(Event::Cancel { id: e.pointer_id() })
         });
     }
-    on(&pad, "pointerleave", |_: dom::Event| send(Event::Leave));
-    // Focus is ours to move, and there are no compatibility mouse events to want.
-    on(&pad, "mousedown", |e: dom::Event| e.prevent_default());
-    on(&pad, "touchend", |e: dom::Event| {
-        if e.cancelable() {
-            e.prevent_default()
-        }
-        // A field this tap brought up. Some phones only open a keyboard for focus given right here.
-        host(|h| {
-            if h.stage
-                .focused()
-                .is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id))
-            {
-                {
-                    let _quiet = Quiet::new();
-                    if let Some(a) = active() {
-                        let _ = a.blur();
-                    }
-                }
-                h.sync_focus();
-                h.touched = h.stage.focused().map(|f| f.id)
+    for target in [&pad, &over] {
+        on(target, "pointerleave", |e: dom::PointerEvent| {
+            // From one to the other it's still here.
+            let to = e.related_target().and_then(|t| t.dyn_into::<dom::Element>().ok());
+            if !to.is_some_and(|t| t.closest("#oi-pad,#oi-over").ok().flatten().is_some()) {
+                send(Event::Leave)
             }
         });
+        // Focus is ours to move, and there are no compatibility mouse events to want.
+        on(target, "mousedown", |e: dom::Event| e.prevent_default());
+        on(target, "touchend", let_go);
+    }
+    on(&scroller, "scroll", |_: dom::Event| {
+        let by = host(|h| {
+            h.apart.at = now();
+            h.apart.moved()
+        });
+        if let Some((dx, dy)) = by.flatten() {
+            send(Event::Scrolled { dx, dy })
+        }
     });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| {
@@ -897,27 +979,6 @@ fn listen() {
             e.prevent_default()
         }
     });
-    // A trackpad's too. Its glide comes from the system, whose fingers it knows and we would have to guess, so
-    // lists go exactly as far as it says and stop at their edges.
-    on(&pad, "wheel", |e: dom::WheelEvent| {
-        if !e.ctrl_key() {
-            let before = writes();
-            let unit = match e.delta_mode() {
-                1 => 4.0,
-                2 => 100.0,
-                _ => 1.0 / FOREIGN,
-            };
-            let (x, y) = (e.client_x() as f32 / FOREIGN, e.client_y() as f32 / FOREIGN);
-            let dy = e.delta_y() as f32 * unit;
-            let dx = e.delta_x() as f32 * unit;
-            send(Event::Wheel { x, y, dx, dy });
-            // Zoomed in, whatever the interface has no use for moves the view.
-            if !zoomed() || writes() != before {
-                e.prevent_default()
-            }
-        }
-    });
-
     on(&document(), "keydown", |e: dom::KeyboardEvent| {
         // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
         if e.is_composing() || e.key_code() == 229 {
@@ -1104,14 +1165,62 @@ fn listen() {
     }
 }
 
+/// A finger has left.
+fn let_go(e: dom::Event) {
+    if e.cancelable() {
+        e.prevent_default()
+    }
+    // A field this tap brought up. Some phones only open a keyboard for focus given right here.
+    host(|h| {
+        if h.stage
+            .focused()
+            .is_some_and(|f| f.edit.is_some() && h.touched != Some(f.id))
+        {
+            {
+                let _quiet = Quiet::new();
+                if let Some(a) = active() {
+                    let _ = a.blur();
+                }
+            }
+            h.sync_focus();
+            h.touched = h.stage.focused().map(|f| f.id)
+        }
+    });
+}
+/// Turns of a wheel, and of a trackpad. Its glide comes from the system, whose fingers it knows and we would have to guess, so
+/// lists go exactly as far as it says and stop at their edges.
+fn wheel(e: dom::WheelEvent) {
+    if !e.ctrl_key() {
+        let before = writes();
+        let unit = match e.delta_mode() {
+            1 => 4.0,
+            2 => 100.0,
+            _ => 1.0 / FOREIGN,
+        };
+        let (x, y) = (e.client_x() as f32 / FOREIGN, e.client_y() as f32 / FOREIGN);
+        let dy = e.delta_y() as f32 * unit;
+        let dx = e.delta_x() as f32 * unit;
+        send(Event::Wheel { x, y, dx, dy });
+        // Zoomed in, whatever the interface has no use for moves the view.
+        if !zoomed() || writes() != before {
+            e.prevent_default()
+        }
+    }
+}
+
 /// Where it's remembered that someone wants everything described.
 const TOLD: &str = "oi-accessibility";
+/// How long after it last moved something is done scrolling.
+const RESTS: f64 = 120.0;
 local!(static MENU_KEY: Cell<bool> = const { Cell::new(false) });
 /// Whether something is the page's own.
 fn is_outside(e: &dom::Element) -> bool {
     !e.has_attribute("data-oi")
         && e.tag_name() != "BODY"
-        && !matches!(&*e.id(), "oi-pad" | "oi-end" | "oi-accessibility")
+        && !matches!(
+            &*e.id(),
+            "oi-pad" | "oi-over" | "oi-scroll" | "oi-end" | "oi-accessibility"
+        )
         && e.closest("[data-oi],#oi-mirror").ok().flatten().is_none()
 }
 fn focus(e: &dom::HtmlElement) {
@@ -1272,7 +1381,10 @@ fn send(e: Event) {
         catch_up()
     }
     host(|h| {
-        let (wheel, moves) = (matches!(e, Event::Wheel { .. }), matches!(e, Event::Move { .. }));
+        let (wheel, moves) = (
+            matches!(e, Event::Wheel { .. } | Event::Scrolled { .. }),
+            matches!(e, Event::Move { .. }),
+        );
         h.stage.event(e, now());
         // A finger does too, and may well take longer than a frame for each.
         if wheel || moves && h.stage.is_scrolling() {
@@ -1333,12 +1445,13 @@ fn frame(t: f64) {
         let moving = h.stage.is_dirty();
         // Describing every step of a movement would cost more than drawing it.
         // A wheel moves in steps, each of which looks like the last.
-        let wheeling = t - h.wheeled < 120.0;
+        let wheeling = t - h.wheeled < RESTS;
         // A finger that rests a moment isn't done either.
         let held = h.stage.is_scrolling();
         // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
         if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) {
-            h.sync(t)
+            h.sync(t);
+            h.apart.settle()
         }
         // What's ahead goes on in there, also in between frames.
         if h.stage.has_more_ahead() {
@@ -1389,42 +1502,34 @@ fn idle() {
 
 impl Host {
     fn draw(&mut self, t: f64) {
-        let Some(Screen {
-            gpu, surface, config, ..
-        }) = &mut self.screen
-        else {
-            return;
-        };
-        let drawn = self.stage.draw(t);
-        let Some(d) = &drawn else { return };
-        gpu.draw(d);
-        let Some(target) = &gpu.target else { return };
-        let (w, h) = (target.width(), target.height());
-        if (config.width, config.height) != (w, h) {
-            (config.width, config.height) = (w, h);
-            self.canvas.set_width(w);
-            self.canvas.set_height(h);
-            surface.configure(gpu.device(), config);
+        let Some(screen) = &mut self.screen else { return };
+        let Some(d) = self.stage.draw(t) else { return };
+        let gpu = &mut screen.gpu;
+        let mut changed = !d.damage.is_empty() || d.moved.is_some();
+        if changed {
+            gpu.draw(&d)
         }
-        // Zooming in the browser changes how large its pixels are, but not how many there are.
-        let zoom = self.stage.real_pixels_because("the canvas is made of them") / FOREIGN;
-        if self.sized != (w, h, zoom) {
-            self.sized = (w, h, zoom);
-            property(&self.canvas, "width", &format!("{}px", w as f32 / zoom));
-            property(&self.canvas, "height", &format!("{}px", h as f32 / zoom))
-        }
-        use wgpu::CurrentSurfaceTexture::*;
-        let texture = match surface.get_current_texture() {
-            Success(t) | Suboptimal(t) => t,
-            _ => {
-                surface.configure(gpu.device(), config);
-                return schedule();
+        let mut done = true;
+        match &d.apart {
+            Some(a) => {
+                done = self.apart.show(a, gpu, &screen.instance, &screen.page.config);
+                changed |= self.apart.is_around(a)
             }
-        };
-        let mut e = gpu.device().create_command_encoder(&Default::default());
-        e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
-        gpu.queue().submit([e.finish()]);
-        gpu.queue().present(texture);
+            None => self.apart.hide(),
+        }
+        if let Some(target) = gpu.target.clone().filter(|_| changed) {
+            let zoom = self.stage.real_pixels_because("the canvas is made of them") / FOREIGN;
+            let all = [0, 0, target.width(), target.height()];
+            done &= screen.page.show(gpu, &target, all, zoom, |gpu, on| {
+                if let Some(a) = &d.apart {
+                    self.apart.go_around(a, gpu, on)
+                }
+            })
+        }
+        if !done {
+            self.stage.redraw();
+            schedule()
+        }
     }
 
     /// Lays the page's own elements over the places kept for them.
@@ -1493,6 +1598,7 @@ impl Host {
                 Cursor::Columns => "col-resize",
             };
             property(&self.pad, "cursor", name);
+            property(&self.apart.all, "cursor", name);
         }
         let (route, location) = (self.stage.window.peek().route.clone(), window().location());
         if location.hash().unwrap_or_default().trim_start_matches('#') != &*route {

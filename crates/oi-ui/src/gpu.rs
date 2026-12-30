@@ -143,6 +143,8 @@ enum Full {
 /// What a frame comes to, in order.
 enum Op {
     Region([u32; 4]),
+    /// Takes away all there is in this quad.
+    Clear(u32),
     Quads(Range<u32>),
     /// Everything from here on goes on a sheet of its own, until it's closed.
     Open(usize),
@@ -227,6 +229,7 @@ struct Pipelines {
     step: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
     /** Over what's there, and adding up with it. */
     pose: [wgpu::RenderPipeline; 2],
 }
@@ -285,6 +288,7 @@ impl Pipelines {
             step: make(most, "vs_step", "fs_step", None),
             glass: make(&both, "vs", "fs_glass", over),
             mask: make(most, "vs", "fs_mask", keep),
+            clear: make(most, "vs", "fs", None),
             pose: [over, add].map(|blend| make(most, "vs_pose", "fs_pose", blend)),
         };
         drop(pass);
@@ -303,6 +307,13 @@ struct Sheet {
     idle: u32,
 }
 
+/// A picture that's drawn on, frame after frame. A [`Gpu`] has one of its own, and can draw on others.
+#[derive(Default)]
+pub struct Canvas {
+    pub target: Option<wgpu::Texture>,
+    sheets: Vec<Sheet>,
+}
+
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -314,6 +325,8 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
+    /// How large the picture is that this last said.
+    size: (u32, u32),
     atlas: wgpu::Texture,
     /// Glyphs with colours of their own.
     colors: wgpu::Texture,
@@ -436,6 +449,7 @@ impl Gpu {
             layout,
             bind,
             screen,
+            size: (0, 0),
             atlas,
             colors,
             ramps,
@@ -1555,14 +1569,10 @@ impl Backend for Gpu {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             }));
-            self.queue.write_buffer(
-                &self.screen,
-                0,
-                bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
-            );
             // Most are as large as that.
             self.sheets.clear()
         }
+        self.measure((width, height));
         self.now += 1;
         for s in &mut self.sheets {
             s.idle = if s.used { 0 } else { s.idle + 1 }
@@ -1626,6 +1636,54 @@ impl Backend for Gpu {
 }
 
 impl Gpu {
+    /// Draws on something else than what's on screen.
+    pub fn draw_on(&mut self, canvas: &mut Canvas, frame: &Drawn) {
+        let swap = |g: &mut Self, c: &mut Canvas| {
+            core::mem::swap(&mut g.target, &mut c.target);
+            core::mem::swap(&mut g.sheets, &mut c.sheets)
+        };
+        if frame.damage.is_empty() && frame.moved.is_none() {
+            return;
+        }
+        swap(self, canvas);
+        self.draw(frame);
+        swap(self, canvas)
+    }
+    /// Puts parts of what's drawn on something else over a picture as large as that. Each is given as where it starts, how wide it is and how high.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn lay_over(&mut self, to: &wgpu::Texture, from: &Canvas, parts: &[[u32; 4]]) {
+        let Some(target) = &from.target else { return };
+        let (w, h) = (target.width(), target.height());
+        self.measure((w, h));
+        let quad = |at: [f32; 4]| Quad {
+            rect: at,
+            uv: [at[0] / w as f32, at[1] / h as f32, at[2] / w as f32, at[3] / h as f32],
+            color: [1.0; 4],
+            clip: at,
+            shape: [0.0, 0.0, 0.0, 2.0],
+            bounds: [at[0], at[1], at[0] + at[2], at[1] + at[3]],
+            extra: [0.0, 0.0, SHEETS as f32, 0.0],
+            more: [0.0; 4],
+        };
+        let quads: Vec<Quad> = parts.iter().map(|p| quad(p.map(|v| v as f32))).collect();
+        self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
+        let bind = self.binding(&target.create_view(&Default::default()));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut pass = Self::pass(&mut encoder, &to.create_view(&Default::default()), false);
+        pass.set_pipeline(&self.pipelines.plain);
+        pass.set_vertex_buffer(0, self.quads.slice(..));
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..4, 0..quads.len() as u32);
+        drop(pass);
+        self.queue.submit([encoder.finish()]);
+    }
+    /// How large what's drawn on is from now on.
+    fn measure(&mut self, size: (u32, u32)) {
+        if core::mem::replace(&mut self.size, size) != size {
+            let size = [size.0 as f32, size.1 as f32, 0.0, 0.0];
+            self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size))
+        }
+    }
     /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
     fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
         let by = m.by(whole(scale));
@@ -1706,13 +1764,17 @@ impl Gpu {
         quads.push(Quad {
             rect: page,
             uv: [0.0; 4],
-            color: [1.0; 4],
+            color: [if frame.see_through { 0.0 } else { 1.0 }; 4],
             clip: page,
             shape: [0.0, 0.0, 0.0, 2.0],
             bounds: [0.0, 0.0, width as f32, height as f32],
             extra: [0.0; 4],
             more: [0.0; 4],
         });
+        if frame.see_through {
+            ops.push(Op::Clear(from));
+            from += 1
+        }
         let near = d.grow(0.25 + more);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
@@ -2069,6 +2131,13 @@ impl Gpu {
                         &self.sheets[(quads[*quad as usize].extra[2] as u32 - SHEETS) as usize].bind,
                         &[],
                     );
+                    p.draw(0..4, *quad..quad + 1);
+                }
+                Op::Clear(quad) => {
+                    drop(pass.take());
+                    let mut p = begin(&mut encoder, &view, false, &self.pipelines.clear);
+                    p.set_scissor_rect(region[0], region[1], region[2], region[3]);
+                    p.set_bind_group(0, &self.bind, &[]);
                     p.draw(0..4, *quad..quad + 1);
                 }
                 Op::Blur(b) => {

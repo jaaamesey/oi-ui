@@ -25,6 +25,9 @@ pub struct Window {
     /// How many screens of a long list are built past what shows, on either side of it. A screen reader can
     /// read on into those, and they take memory.
     pub ahead: f32,
+    /// Whether the largest list goes on scrolling while the app is busy, where the platform can do that. There's nothing to see where it
+    /// isn't drawn yet, rather than that everything waits for it. It takes the memory of a few more screens.
+    pub async_scroll: bool,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,
     /// Where the app is, for making links to it: this, `#` and a route. Empty in a window.
@@ -41,6 +44,7 @@ impl Default for Window {
             reduced_motion: false,
             touch: false,
             ahead: 1.0,
+            async_scroll: false,
             route: "".into(),
             address: "".into(),
         }

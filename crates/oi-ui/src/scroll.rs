@@ -37,6 +37,8 @@ pub struct Scroller {
     held: [OnceCell<Signal<Option<f64>>>; 2],
     max: [OnceCell<Signal<f64>>; 2],
     stretches: [OnceCell<Signal<(f64, f64)>>; 2],
+    /** How far past the view all is drawn too, for a host that scrolls by itself. */
+    margins: [Signal<f64>; 2],
 }
 impl Default for Scroller {
     fn default() -> Self {
@@ -50,6 +52,7 @@ impl Default for Scroller {
             held: [const { OnceCell::new() }; 2],
             max: [const { OnceCell::new() }; 2],
             stretches: [const { OnceCell::new() }; 2],
+            margins: [Signal::new(0.0), Signal::new(0.0)],
         }
     }
 }
@@ -181,6 +184,17 @@ pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
 pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
     let hold = el.scroll.as_ref().map(|s| s.holds[a as usize].it());
     hold.and_then(|h| h.room).unwrap_or_else(|| (0.0, wide(el.view(a))))
+}
+/// How far past the view, and past the stretch it's in, there's to be all there is, as a host may show that before the next frame.
+pub(crate) fn margin(el: &Rc<El>, a: Axis) -> f64 {
+    el.scroll.as_ref().map_or(0.0, |s| *s.margins[a as usize].it())
+}
+pub(crate) fn set_margin(el: &Rc<El>, a: Axis, to: f64) {
+    if let Some(s) = &el.scroll
+        && *s.margins[a as usize].peek() != to
+    {
+        s.margins[a as usize].set(to)
+    }
 }
 /// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often, but there
 /// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more.
@@ -416,6 +430,11 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
     batch(|| {
         for (i, new) in new.into_iter().enumerate() {
             let Some((spot, hold)) = new else { continue };
+            // None of what's there is of any use where it goes. What's in view comes first, and what's around that once there's time.
+            let far = (spot.at - s.spots[i].peek().at).abs();
+            if far > el.view(BOTH[i]) as f64 + *s.margins[i].peek() {
+                set_margin(el, BOTH[i], 0.0)
+            }
             s.spots[i].set(spot);
             if let Some(hold) = hold {
                 s.holds[i].set(hold)
@@ -1618,6 +1637,15 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
             move_both(&on[1], [None, to[1]])
         }
         Some(e)
+    })
+}
+/// Scrolls just this one by so much, as whoever did it has already.
+pub(crate) fn go_by(el: &Rc<El>, by: [f64; 2]) {
+    untrack(|| {
+        move_both(
+            el,
+            BOTH.map(|a| (by[a as usize] != 0.0).then(|| offset(el, a) + by[a as usize])),
+        )
     })
 }
 /// The scroller a trackpad moves: the nearest that can go that way, or else the nearest there is.

@@ -1,0 +1,198 @@
+//! Scrolling that goes on while the app is busy.
+//!
+//! A host that can move a picture without asking the app gets the largest list there is as a picture of its own, along with one of what's
+//! behind it and one of what's in front: see [`Apart`]. It scrolls that by itself, tells the app how far with [`Event::Scrolled`], and is
+//! handed more of the list in time. When it isn't, there's nothing to see where the list would go on, and the scrolling doesn't stop.
+use super::*;
+
+/// Something that scrolls as a picture of its own, for the host to move by itself. The frame it comes with is of what's behind it.
+#[derive(Clone)]
+pub struct Apart {
+    /// Which element it is. For another one, everything starts over.
+    pub id: u32,
+    /// What it's seen through, on screen. It's cut off there.
+    pub view: Rect,
+    /// How far it has scrolled, as far as the app knows. Any number of these can stand for the start.
+    pub travel: (f64, f64),
+    /// What `travel` is at the very start, and at the very end.
+    pub ends: [(f64, f64); 2],
+    /// Where the picture's corner would be on screen if `travel` were nothing. It's further back by however much that is.
+    pub corner: (f64, f64),
+    /// What's in it, past the view too. See-through where there's nothing.
+    pub inside: Box<Drawn>,
+    /// What's in front of it, as large as the screen, and mostly see-through.
+    pub front: Box<Drawn>,
+    /// Places that want what a finger or a wheel does there for themselves. Those with a `true` scroll along, and are said as `corner` is.
+    pub taken: Taken,
+}
+
+pub type Taken = Rc<Vec<(Rect, bool)>>;
+
+/// What was handed over last.
+pub(super) struct Last {
+    el: Rc<El>,
+    view: Rect,
+    size: (f32, f32),
+    frames: [Rc<paint::Frame>; 3],
+    /** For which of the frames that were laid out this was found. */
+    of: Rc<paint::Laid>,
+    taken: Taken,
+}
+impl Last {
+    pub(super) fn is_of(&self, el: &Rc<El>) -> bool {
+        Rc::ptr_eq(&self.el, el)
+    }
+}
+const AXES: [Axis; 2] = [Axis::X, Axis::Y];
+/// The most real pixels a picture can be long, on any graphics card.
+const MOST: f64 = 8192.0;
+
+/// Whether something around it wants to know of a finger before it scrolls.
+fn is_pulled(el: &Rc<El>) -> bool {
+    let up = core::iter::successors(Some(el.clone()), |e| e.parent.upgrade());
+    up.filter(|e| e.style.on_pull().is_some())
+        .any(|e| el.scrolls(val(e.style.axis(), Axis::Y)))
+}
+
+impl Stage {
+    /// For a host that can put up more than one picture, and scroll one of them by itself. Whether it does is up to `Window::async_scroll`.
+    pub fn takes_apart(&mut self) {
+        self.can_take_apart = true
+    }
+    /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
+    pub(super) fn find_apart(&self) -> Option<paint::Loose> {
+        if !self.can_take_apart || !self.window.peek().async_scroll {
+            return None;
+        }
+        let last = self.apart.as_ref().map(|a| &a.el);
+        self.shown.loose(last).filter(|l| {
+            untrack(|| {
+                // What isn't ours lies over everything, and what comes to rest at a row does so by itself.
+                l.el.style.snap().is_none() && AXES.iter().any(|a| scroll::max(&l.el, *a) > 0.0) && !is_pulled(&l.el)
+            }) && self.fits_apart(l)
+                && self.foreign().is_empty()
+        })
+    }
+    fn fits_apart(&self, l: &paint::Loose) -> bool {
+        // What's needed at the least: the view and a stretch.
+        l.view.w.max(l.view.h) as f64 * 1.25 * (self.scale as f64) < MOST
+    }
+    /// What there's to be in the end past the view along `a`.
+    fn wants(&self, el: &Rc<El>, a: Axis) -> f64 {
+        let view = el.view(a) as f64;
+        let both = el.scrolls(a.other());
+        let ahead = self.window.peek().ahead.min(1.0) as f64 * if both { 0.5 } else { 1.0 };
+        let room = (MOST / self.scale as f64 - view * 1.25) / 2.0;
+        (view * ahead).min(room).min(scroll::max(el, a)).max(0.0)
+    }
+    /// The next step to having that. It's taken a bit at a time, once there's nothing else to do, so that no frame has to wait for all of it.
+    fn next_margin(&self) -> Option<(Rc<El>, Axis, f64)> {
+        let el = self.apart.as_ref().map(|a| &a.el).filter(|e| e.scope.is_live())?;
+        untrack(|| {
+            AXES.into_iter().filter(|a| el.scrolls(*a)).find_map(|a| {
+                let (is, most) = (scroll::margin(el, a), self.wants(el, a));
+                (is < most - 0.25).then(|| (el.clone(), a, most.min(is + el.view(a) as f64 / 4.0)))
+            })
+        })
+    }
+    pub(super) fn has_margin_to_make(&self) -> bool {
+        self.next_margin().is_some()
+    }
+    pub(super) fn make_margin(&mut self) {
+        if let Some((el, a, to)) = self.next_margin() {
+            scroll::set_margin(&el, a, to);
+            self.changed = true
+        }
+    }
+    /// The host has scrolled it by so much.
+    pub(super) fn scrolled_apart(&mut self, by: [f64; 2]) {
+        if let Some(a) = self.apart.as_ref().filter(|a| a.el.scope.is_live()) {
+            let el = a.el.clone();
+            (self.fling, self.rolled) = (None, None);
+            scroll::go_by(&el, by)
+        }
+    }
+    /// It's drawn in one again.
+    pub(super) fn put_together(&mut self) -> bool {
+        let was = self.apart.take();
+        if let Some(l) = was.as_ref().filter(|l| l.el.scope.is_live()) {
+            AXES.into_iter().for_each(|a| scroll::set_margin(&l.el, a, 0.0))
+        }
+        was.is_some()
+    }
+    /// What's different in each of the three pictures.
+    pub(super) fn take_apart(&mut self, l: paint::Loose, anew: bool) -> Drawn {
+        if self.apart.as_ref().is_some_and(|a| !Rc::ptr_eq(&a.el, &l.el)) {
+            self.put_together();
+        }
+        let scale = self.real_pixels_because("each picture starts on a whole one, or it would look different") as f64;
+        let whole = |v: f64| libm::round(v * scale) / scale;
+        let el = &l.el;
+        let both = |f: &dyn Fn(Axis) -> f64| untrack(|| (f(Axis::X), f(Axis::Y)));
+        let offset = both(&|a| scroll::offset(el, a));
+        let stretch = untrack(|| AXES.map(|a| scroll::stretch(el, a)));
+        let max = both(&|a| scroll::max(el, a));
+        let margin = both(&|a| libm::floor(scroll::margin(el, a) * scale) / scale);
+        // It has all there is from where this stretch begins to where it ends.
+        let at = (
+            l.travel.0 - offset.0 + stretch[0].0,
+            l.travel.1 - offset.1 + stretch[1].0,
+        );
+        let view = (whole(l.view.x as f64), whole(l.view.y as f64));
+        let corner = (view.0 - margin.0, view.1 - margin.1);
+        let long = |from: f64, to: f32, m: f64, s: (f64, f64)| (whole(to as f64 + s.1 - s.0) - from + 2.0 * m) as f32;
+        let size = (
+            long(view.0, l.view.right(), margin.0, stretch[0]),
+            long(view.1, l.view.bottom(), margin.1, stretch[1]),
+        );
+        let cut = self.shown.cut(l.nth, corner, at, size);
+        let [behind, inside, front] = [cut.behind, cut.inside, cut.front].map(Rc::new);
+        let screen = self.screen();
+        let last = self.apart.take();
+        let old = last.as_ref().filter(|_| !anew);
+        let same_size = old.is_some_and(|o| o.size == size);
+        let go = |i: usize, new: &Rc<paint::Frame>, all: Rect, can: bool| match old.filter(|_| can) {
+            Some(o) => o.frames[i].clone().go_on(new, all),
+            None => (None, alloc::vec![all]),
+        };
+        let area = Rect::new(0.0, 0.0, size.0, size.1);
+        let parts = [
+            go(0, &behind, screen, true),
+            go(1, &inside, area, same_size),
+            go(2, &front, screen, true),
+        ];
+        let laid = self.shown.laid.clone();
+        let taken = match old {
+            // They only move with it.
+            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view => o.taken.clone(),
+            _ => Rc::new(laid.taken(el, l.view, l.travel)),
+        };
+        let [b, i, f] = parts;
+        let see_through = |frame: &Rc<paint::Frame>, (moved, damage), size: Rect| {
+            let mut d = self.drawn(frame.clone(), damage, moved);
+            (d.window.w, d.window.h, d.see_through) = (size.w, size.h, true);
+            Box::new(d)
+        };
+        let mut drawn = self.drawn(behind.clone(), b.1, b.0);
+        let start = (l.travel.0 - offset.0, l.travel.1 - offset.1);
+        drawn.apart = Some(Apart {
+            id: el.id,
+            view: l.view,
+            travel: l.travel,
+            ends: [start, (start.0 + max.0, start.1 + max.1)],
+            corner: (corner.0 + whole(at.0), corner.1 + whole(at.1)),
+            inside: see_through(&inside, i, area),
+            front: see_through(&front, f, screen),
+            taken: taken.clone(),
+        });
+        self.apart = Some(Last {
+            el: l.el,
+            view: l.view,
+            size,
+            frames: [behind, inside, front],
+            of: laid,
+            taken,
+        });
+        drawn
+    }
+}

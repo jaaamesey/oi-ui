@@ -1,4 +1,5 @@
 //! Runs an app: input in, frames out. Hosts are thin adapters around this.
+mod apart;
 mod once;
 use crate::{
     Signal, Str,
@@ -21,6 +22,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+pub use apart::{Apart, Taken};
 use core::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -71,6 +73,11 @@ pub enum Event {
     },
     /// They've left it.
     PadUp,
+    /// The host has scrolled what it was handed as a picture of its own, by so much: see [`Apart`].
+    Scrolled {
+        dx: f64,
+        dy: f64,
+    },
     /// A right click, or whatever else asks for a menu there.
     Menu {
         x: f32,
@@ -221,6 +228,9 @@ pub struct Stage {
     /// The same for where things are.
     since: Option<f64>,
     asked: (bool, bool),
+    /// Whether the host can scroll something by itself, and what it was handed for that last.
+    can_take_apart: bool,
+    apart: Option<apart::Last>,
 }
 
 /// What's next for whoever runs the loop, as `Stage::idle` says.
@@ -255,6 +265,10 @@ pub struct Drawn {
     /// What to move before drawing the rest, for a host that asked for that.
     pub moved: Option<paint::Moved>,
     pub window: Window,
+    /// Whether it lies over something, which shows wherever nothing is drawn.
+    pub see_through: bool,
+    /// What the host can scroll by itself, if it said it does. Then all the rest of this is only what's behind that.
+    pub apart: Option<Apart>,
     /// Not public, so that an app can't make one of these to find out.
     pub(crate) scale: f32,
 }
@@ -351,6 +365,8 @@ impl Stage {
                 drew: false,
                 since: None,
                 asked: (false, false),
+                can_take_apart: false,
+                apart: None,
                 strayed: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -370,7 +386,6 @@ impl Stage {
         crate::image::rescale(per_unit)
     }
     /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
-    #[cfg(any(target_family = "wasm", target_os = "linux"))]
     pub(crate) fn real_pixels_because(&self, why: &'static str) -> f32 {
         debug_assert!(!why.is_empty(), "say why");
         self.scale
@@ -433,7 +448,7 @@ impl Stage {
     }
     /// Whether there's something to make ready for later frames: see `make_ready`.
     pub(crate) fn has_more_ahead(&self) -> bool {
-        !clocks().ahead.borrow().is_empty()
+        !clocks().ahead.borrow().is_empty() || self.has_margin_to_make()
     }
     /// Does some of the work of later frames, for a few milliseconds. No frame does that itself. All it changes is how long later frames take,
     /// and never what's in them, as a row that would change that isn't made ready.
@@ -443,7 +458,10 @@ impl Stage {
             return;
         }
         crate::slow::after();
-        self.scope.run(crate::rows::make_ready)
+        self.scope.run(crate::rows::make_ready);
+        if clocks().ahead.borrow().is_empty() {
+            self.make_margin()
+        }
     }
     /// Whether something came of the last frame that's for the next.
     pub(crate) fn has_more(&self) -> bool {
@@ -780,6 +798,8 @@ impl Stage {
             damage,
             moved,
             window: (*self.window.peek()).clone(),
+            see_through: false,
+            apart: None,
             scale: self.scale,
         }
     }
@@ -792,20 +812,25 @@ impl Stage {
         }
         // Mostly everything is where it was, and only looks different.
         let (mut moved, mut damage) = (None, Vec::new());
+        let anew = Some(size) != self.last_size;
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
-            if Some(size) == self.last_size {
+            // What's apart is compared by itself.
+            if !anew && self.apart.is_none() {
                 (moved, damage) = self.shown.go_on(&new, screen)
             }
             self.shown = new
         } else {
             (moved, damage) = self.shown.restyle(&looks, screen)
         }
-        if Some(size) != self.last_size {
-            (moved, damage) = (None, alloc::vec![screen])
-        }
         crate::image::seen(self.shown.items());
         (self.last_size, self.styled) = (Some(size), looks);
+        if let Some(l) = self.find_apart() {
+            return Some(self.take_apart(l, anew));
+        }
+        if self.put_together() || anew {
+            (moved, damage) = (None, alloc::vec![screen])
+        }
         (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved))
     }
 
@@ -1432,8 +1457,9 @@ impl Stage {
                     && let el = el(pull.is_some()).cloned()
                     && (el.is_some() || pull.is_some())
                 {
-                    // The finger is scrolling, so it's no longer pressing anything.
-                    if self.fling.is_none() {
+                    // The finger is scrolling, so it's no longer pressing anything. What the host scrolls isn't for us to.
+                    let is_apart = |e: &Rc<El>| self.apart.as_ref().is_some_and(|a| a.is_of(e));
+                    if self.fling.is_none() && !el.as_ref().is_some_and(is_apart) {
                         self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64]))
                     }
                     p.pull = pull;
@@ -1590,6 +1616,7 @@ impl Stage {
                 }
             }
             Event::PadUp => self.lift_pad(),
+            Event::Scrolled { dx, dy } => self.scrolled_apart([dx, dy]),
             Event::Menu { x, y } => {
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned()
