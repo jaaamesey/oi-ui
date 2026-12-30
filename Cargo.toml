@@ -14,7 +14,7 @@ unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oi_outline)"] }
 
 [workspace.lints.clippy]
-# Something that goes wrong stops the whole app, so it's either dealt with, or an `expect` says why it can't.
+# Something that goes wrong takes all that the nearest `failed` is around, so it's either dealt with, or an `expect` says why it can't.
 unwrap_used = "deny"
 # A rule is only set aside with `expect`, which says why, and speaks up once there's no more need for it.
 allow_attributes = "deny"

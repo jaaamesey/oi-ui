@@ -35,6 +35,12 @@ pub(crate) fn changed() {
 pub(crate) fn warn(message: &str) {
     unreachable!()
 }
+pub(crate) fn trap(why: Str, is_known: bool) -> ! {
+    unreachable!()
+}
+pub(crate) fn caught(f: &mut dyn FnMut()) -> Result<(), (Str, bool)> {
+    unreachable!()
+}
 pub(crate) fn schedule() {
     unreachable!()
 }
