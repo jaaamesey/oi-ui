@@ -1,6 +1,6 @@
 //! Text fields of many lines: carets, keys, colours, and room for what isn't ours.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, prelude::*, stage::Event};
+use oi_ui::{headless::Harness, prelude::*, reactive::Scope, stage::Event};
 
 ui! {
     /// Everything that can be asked of a field.
@@ -589,4 +589,25 @@ fn a_word_that_scrolls_away_is_not_pointed_at() {
     });
     h.wait(300.0);
     assert_eq!(on.get(), None);
+}
+
+/// The signal is the app's, which may let go of it before the field.
+#[test]
+fn a_word_nobody_keeps_any_more_breaks_nothing() {
+    let (value, scope) = (Signal::new(Str::from("word")), Scope::new());
+    let on = scope.run(|| Signal::new(None::<Word>));
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(Pointed::props().value(Mut(value)).on(Mut(on)))
+    });
+    h.send(Event::Move {
+        id: 0,
+        x: 6.0,
+        y: 7.0,
+        touch: false,
+    });
+    assert!(on.get().is_some());
+    scope.dispose();
+    value.set("words".into());
+    h.wait(20.0);
+    assert!(h.find("Something went wrong").is_none() && h.find("Code").is_some());
 }

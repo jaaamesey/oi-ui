@@ -216,23 +216,28 @@ try {
     await page.mouse.wheel(0, 9999);
     await page.evaluate(() => window.oi("mirror on"));
     const next = page.getByRole("button", { name: "Next stop" }), again = page.getByRole("button", { name: "Start over" });
+    // `see` is ahead of the picture, and what's on the page for screen readers is behind it. Something that has just moved is only
+    // pressed where it is once both have caught up.
+    const press = async (l) => {
+      await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); window.oi("mirror on") });
+      await click_(page, await centre(l));
+    };
     for (let i = 0; i < 3; i++) {
-      for (let stop = 2; stop < 5; stop++) { await click_(page, await centre(next)); await until(async () => (await see()).includes(`Stop ${stop}`), "the next stop shows") }
-      await click_(page, await centre(next));
+      for (let stop = 2; stop < 5; stop++) { await press(next); await until(async () => (await see()).includes(`Stop ${stop}`), "the next stop shows") }
+      await press(next);
       await until(async () => (await see()).includes("index out of bounds"), "it says why it broke");
       await until(async () => (await next.count()) === 0, "what broke is gone");
       assert((await see()).includes("Breaking"), "what's around it isn't");
-      await click_(page, await centre(again));
+      await press(again);
       await until(async () => (await see()).includes("Stop 1"), "it starts over");
     }
     // Work that's awaited may have let go of things before it broke, so nothing may do that again. Starting over only sends that again.
     let broke = 0;
     page.on("console", (m) => broke += m.text().includes("index out of bounds"));
-    await click_(page, await centre(page.getByRole("button", { name: "Where does it end?" })));
+    await press(page.getByRole("button", { name: "Where does it end?" }));
     for (let i = 1; i <= 20; i++) {
       await until(async () => broke === i && (await again.count()) === 1, "it says that it broke");
-      await page.evaluate(() => new Promise(requestAnimationFrame));
-      await click_(page, await centre(again));
+      await press(again);
     }
     assert((await see()).includes("Stop 1"), "the rest is still there");
     await page.close();

@@ -10,7 +10,8 @@
 //! panic unwinds to there. In a browser it stops wasm with a trap, which goes through the page like any other exception, so that's where the
 //! guard catches it. Nothing cleans up after itself on the way then. So a guard remembers how the graph was and puts that back, wherever it
 //! runs, and nothing may be locked while an app's code runs. What a trap leaves behind is never freed, which only matters if it happens
-//! all day. Without an operating system it's the same, and `bare::Host::caught` is what gets back to a guard.
+//! all day. Without an operating system it's the same, but for how little memory
+//! there may be, and `bare::Host::caught` is what gets back to a guard. Running out of memory while the graph is locked is still the end.
 use crate::{
     Signal, Str,
     element::Notice,

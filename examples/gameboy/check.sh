@@ -8,7 +8,7 @@ cc -O2 -o target/gba tools/gba.c -lmgba
 at=$(mktemp -d) save=$at/todos.sav log=$at/log
 trap 'rm -rf "$at"' EXIT
 if [ "$1" = breaks ]; then
-  # An index too far, no memory left, and a callback. After each it goes to what's outside, and then has the broken part start again.
+  # An index too far, far more memory than there is, and a callback. After each it goes to what's outside, and then has the broken part start again.
   # What has focus goes with it, so every time that starts at the top.
   on='press vA wait 20 press vA wait 20'
   target/gba target/gameboy.gba "$save" wait 100 press vvAA wait 20 $on press vvvA wait 20 $on press vvvvA wait 20 $on press vA wait 20 > "$log" 2>&1

@@ -13,7 +13,7 @@ fn room(much: usize) -> usize {
 }
 
 ui! {
-    App(mut window: Window) =
+    App(window: Window) =
         mut outside := 0
         effect(|| say("outside {outside}"))
         <v bg=background>

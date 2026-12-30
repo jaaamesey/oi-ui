@@ -1200,7 +1200,7 @@ impl Stage {
         }
         // A word that went from under a mouse that hasn't moved. What's there now is only news once it does.
         for e in self.hovered.iter() {
-            if let Some(was) = e.style.pointed().and_then(|s| *s.peek()) {
+            if let Some(was) = e.style.pointed().filter(|s| s.is_live()).and_then(|s| *s.peek()) {
                 let (x, y) = self.mouse;
                 pointed(e, |e| self.word_at(e, x, y).filter(|w| *w == was))
             }

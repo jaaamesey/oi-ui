@@ -268,11 +268,11 @@ ui! {
 - `retry` starts what's inside anew, and sends its requests again. When it's a request that failed, everything else stays and only that is sent again. It also happens by itself when what the failure went by changes, like `id` here.
 - When `onClick` or another callback fails, everything is there again after `retry`, as it was. That doesn't happen by itself.
 - Put a `failed` around each part that can do without the others. All outside of it goes on, and keeps its state.
-- An app has one around all of it by itself, for what nothing else catches. That says that something went wrong, and trying again starts the app over. Only what didn't load says so in its own place.
+- An app has one around all of it by itself, for what nothing else catches. That says that something went wrong, and trying again starts the app over, unless it was only a callback that failed. Only what didn't load says so in its own place.
 - A `?` in an `async` block or in a closure within an expression is Rust's own.
 - On the web, nothing that was going on is cleaned up, as [WebAssembly stops where it is](https://doc.rust-lang.org/stable/rustc/platform-support/wasm32-unknown-unknown.html). Signals and all else in oi-ui are put right, but a `RefCell` of yours stays borrowed if it was.
 - Native apps need `panic = "unwind"`, which is what Cargo does unless told otherwise.
-- The Game Boy demo catches panics too, and cleans up as little as the web does. Whoever writes a host for another machine without an operating system does so with `Host::caught`. Without that a panic ends the app.
+- The Game Boy demo catches panics too, and cleans up as little as the web does. Each one costs some memory for good, and once that's full the app still ends. Whoever writes a host for another machine without an operating system does so with `Host::caught`. Without that a panic ends the app.
 
 **Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something inside waits for a value, like another page, or a newer value. It doesn't for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if`, a `match` or a component directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
