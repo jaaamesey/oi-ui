@@ -36,7 +36,7 @@ use std::{
 ///
 /// `name` is the folder its storage goes in, and `files` is where it finds fonts and pictures while it's
 /// being worked on. Installed, they belong next to the program or in `share/{name}`.
-pub fn run(name: &'static str, files: &'static str, fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn run(name: &'static str, files: &'static str, fonts: &[Font], app: impl Fn(Signal<Window>) + 'static) {
     let _ = APP.set((name, files));
     #[cfg(target_os = "linux")]
     if let Err(why) = crate::wayland::run(name, fonts, app) {

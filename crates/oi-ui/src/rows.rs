@@ -288,7 +288,10 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 me: me.clone(),
                 stays: {
                     let me = me.clone();
-                    Rc::new(move || me.upgrade().is_none_or(|o| o.borrow().items.is_current()))
+                    Rc::new(move || {
+                        me.upgrade()
+                            .is_none_or(|o| o.try_borrow().is_ok_and(|o| o.items.is_current()))
+                    })
                 },
                 list: list.clone(),
                 home,
@@ -302,6 +305,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 solved: false,
                 last: Last::default(),
                 early: false,
+                broke: false,
                 in_line: false,
                 next: None,
                 over: Vec::new(),
@@ -311,8 +315,9 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
             let (own, all) = (own.clone(), Rc::downgrade(&list));
             // Which item is in which row is settled before any of them is built, as their widths go by it.
             let _ = t.turn.set(Signal::memo("turn", move |was: Option<&(u32, usize)>| {
-                let mut o = own.borrow_mut();
-                (o.turn() || was.is_none()).then(|| (was.map_or(0, |w| w.0 + 1), o.n))
+                held(&own, |o| {
+                    (o.turn() || was.is_none()).then(|| (was.map_or(0, |w| w.0 + 1), o.n))
+                })
             }));
             let _ = t.across.set(
                 Signal::memo("across", move |_| {
@@ -327,7 +332,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
                 t.turn.get().expect("a list has one from the start").it();
                 all.across()
             });
-            own.borrow_mut().solve(was, across)
+            held(&own, |o| o.solve(was, across))
         })
         .rescaled();
         let _ = list.built.set(built);
@@ -942,6 +947,7 @@ struct Moves {
 trait Ask {
     /// Takes up a new set of items, if there's one.
     fn next(&mut self) -> Option<Moves>;
+    fn many(&self) -> usize;
     fn share_a_key(&self, i: usize, j: usize) -> bool;
     /// Whether what the items are is what it was when they were last taken up.
     fn is_current(&self) -> bool;
@@ -955,6 +961,9 @@ struct Loop<T: 'static, K: 'static, B> {
     seen: Rc<Items<T, K>>,
 }
 impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) + 'static> Ask for Loop<T, K, B> {
+    fn many(&self) -> usize {
+        self.seen.keys.len()
+    }
     fn next(&mut self) -> Option<Moves> {
         let items = self.source.items.it();
         if Rc::ptr_eq(&self.seen, &items) {
@@ -994,8 +1003,17 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static, B: Fn(Signal<T>) 
             .source
             .set
             .map(|s| (s.axis, s.of.peek()))
-            .map(|(a, of)| (a, Rc::new(move || of(&item.it())) as Rc<dyn Fn() -> Len>));
-        let kids = scope.run(|| collect(place, || (self.build)(item)));
+            .map(|(a, of)| (a, Val::of(move || of(&item.it()))));
+        let build = || scope.run(|| collect(place, || (self.build)(item)));
+        // One that can't be made ahead is made when it's needed, and found out then.
+        let kids = if ahead {
+            crate::fail::guard(build).unwrap_or_else(|_| {
+                scope.spoil();
+                Vec::new()
+            })
+        } else {
+            build()
+        };
         Kept {
             scope,
             kids,
@@ -1180,6 +1198,8 @@ pub(crate) struct Own {
     solved: bool,
     last: Last,
     /// Whether it's in a row that was only made ready.
+    /** Whether it was left halfway, so nothing in here can be counted on. */
+    broke: bool,
     early: bool,
     /// Whether it waits for its turn to make rows ready, and which are left. What those are is worked out when it's first its turn.
     in_line: bool,
@@ -1188,7 +1208,38 @@ pub(crate) struct Own {
     over: Vec<Kept>,
 }
 
+/// Has `f` do something with a list. If that breaks, all of the list is made again should it still be needed, as nobody knows how far it got.
+fn held<R>(own: &RefCell<Own>, f: impl FnOnce(&mut Own) -> R) -> R {
+    let mut o = own.borrow_mut();
+    if core::mem::replace(&mut o.broke, true) {
+        o.start_over()
+    }
+    let done = crate::fail::guard(|| f(&mut o));
+    o.broke = done.is_err();
+    drop(o);
+    done.unwrap_or_else(|e| e.throw())
+}
+
 impl Own {
+    fn start_over(&mut self) {
+        for (_, k) in core::mem::take(&mut self.kept) {
+            k.end()
+        }
+        self.n = self.items.many();
+        *self.list.now.borrow_mut() = None;
+        *self.list.sizes.borrow_mut() = Sizes::new(alloc::vec![f32::NAN; self.n]);
+        (self.moved, self.next, self.last) = (true, None, Last::default())
+    }
+    /// Works out something that goes by what's inside of rows. What breaks in there and has a `failed` in the row is that row's. The list
+    /// goes on, and has the row be as large as what shows instead.
+    fn of_rows<R>(&self, f: impl Fn() -> R) -> R {
+        loop {
+            match crate::fail::guard(&f) {
+                Ok(r) => return r,
+                Err(e) => e.settle_in(self.home),
+            }
+        }
+    }
     /// Has a row in the list, whatever it takes.
     fn build(&mut self, i: usize) {
         // One that was made ready is as good as new, or it isn't used.
@@ -1348,8 +1399,14 @@ impl Own {
             let is_done = crate::reactive::unnoticed(|| {
                 scope.goes_on();
                 let mut els = Vec::new();
-                row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
-                crate::slow::ready(&els, self.list.axis, is_new)
+                crate::fail::guard(|| {
+                    row.iter().for_each(|c| c.flatten(&mut els, &mut Vec::new()));
+                    crate::slow::ready(&els, self.list.axis, is_new)
+                })
+                .unwrap_or_else(|_| {
+                    scope.spoil();
+                    true
+                })
             });
             *self.list.now.borrow_mut() = was;
             // The frame that needs it makes it again. The next ones are likely no use either, so at most one is made for nothing in each go.
@@ -1394,13 +1451,17 @@ impl Own {
         if across.ys.is_some() || self.list.known.is_some() {
             return false;
         }
-        let Some(h) = self.kept[&i].kids.iter().find_map(|c| {
-            if let Child::El(e) = c {
-                e.in_flow().then(|| e.nat_h())
-            } else {
-                None
-            }
-        }) else {
+        let kids = &self.kept[&i].kids;
+        let h = || {
+            kids.iter().find_map(|c| {
+                if let Child::El(e) = c {
+                    e.in_flow().then(|| e.nat_h())
+                } else {
+                    None
+                }
+            })
+        };
+        let Some(h) = self.of_rows(h) else {
             return false;
         };
         let sizes = &mut *self.list.sizes.borrow_mut();
@@ -1417,11 +1478,11 @@ impl Own {
         if let Some(d) = &across.ys {
             return d.clone();
         }
-        let (asked, known, sizes) = (
-            Cell::new(false),
-            self.list.known.map(Signal::it),
-            self.list.sizes.borrow(),
-        );
+        self.of_rows(|| self.down_by(across))
+    }
+    fn down_by(&self, across: &Across) -> Rc<Down> {
+        let (asked, known) = (Cell::new(false), self.list.known.map(Signal::it));
+        let size = |i: usize| self.list.sizes.borrow().all[i];
         let kids: Vec<_> = (0..self.n)
             .map(|i| {
                 let el = self.kept.get(&i).filter(|k| !k.coming).and_then(|k| {
@@ -1438,8 +1499,8 @@ impl Own {
                 }
                 let h = match known.as_deref() {
                     Some(k) => (k.before(i + 1, 0.0) - k.before(i, 0.0)) as f32,
-                    None if sizes.all[i].is_nan() => self.last.guess,
-                    None => sizes.all[i],
+                    None if size(i).is_nan() => self.last.guess,
+                    None => size(i),
                 };
                 Kid::far(Axis::Y, across.xs[i].size, h, &asked)
             })
@@ -1542,7 +1603,7 @@ impl Own {
         }
         let (mut els, mut skips) = (Vec::new(), Vec::new());
         self.kept[&i].kids.iter().for_each(|c| c.flatten(&mut els, &mut skips));
-        let size = taken(&els, &skips, gap, self.list.axis);
+        let size = self.of_rows(|| taken(&els, &skips, gap, self.list.axis));
         self.list.sizes.borrow_mut().set(i, size as f32);
         size
     }
@@ -1924,7 +1985,8 @@ pub(crate) fn make_ready() {
         };
         let is_done = readying(|| {
             own.upgrade().is_none_or(|o| {
-                let mut o = o.borrow_mut();
+                // One that broke halfway is on its way out.
+                let Ok(mut o) = o.try_borrow_mut() else { return true };
                 o.in_line = !o.make_ready();
                 !o.in_line
             })

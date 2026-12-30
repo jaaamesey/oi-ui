@@ -647,6 +647,10 @@ impl El {
                     }
                 }
             }
+            // Those that are further in say so where they are, so there's no need to go through all of an app.
+            Content::Live(c) if self.parent.upgrade().is_none() => {
+                failures(c.iter().filter(|c| matches!(c, Child::Fails(..))), out)
+            }
             Content::Live(c) => failures(c.iter(), out),
         }
     }

@@ -3,7 +3,7 @@ use crate::{
     Color,
     element::{Child, El, Num},
     layout::Axis,
-    reactive::{Scope, Signal, is_early, spoil_from_outside, untrack, writes},
+    reactive::{Scope, Signal, as_written_here, is_early, spoil_from_outside, untrack, writes},
     theme::Paint,
     window::Live,
 };
@@ -252,7 +252,8 @@ pub struct Motion(
 );
 impl Motion {
     pub fn new(f: impl Fn(f32) -> Option<f32> + 'static) -> Self {
-        Motion(Rc::new(f), None)
+        let here = as_written_here();
+        Motion(Rc::new(move |ms| here(&|| f(ms))), None)
     }
     /// How much of the way it has come after `ms`.
     pub fn at(&self, ms: f32) -> Option<f32> {

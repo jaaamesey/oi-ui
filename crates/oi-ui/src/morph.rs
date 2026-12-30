@@ -285,7 +285,8 @@ impl Way {
 /// Says what the closure is given.
 #[doc(hidden)]
 pub fn way(f: impl Fn(Num) -> Pose + 'static) -> Way {
-    Way(Rc::new(f))
+    let here = as_written_here();
+    Way(Rc::new(move |t| here(&|| f(t))))
 }
 impl<F: Fn(Num) -> Pose + 'static> From<F> for Way {
     fn from(f: F) -> Self {
@@ -352,7 +353,8 @@ type Path = Rc<dyn Fn(Area, Area, Num) -> Area>;
 pub struct Flight(Path);
 #[doc(hidden)]
 pub fn flight(f: impl Fn(Area, Area, Num) -> Area + 'static) -> Flight {
-    Flight(Rc::new(f))
+    let here = as_written_here();
+    Flight(Rc::new(move |from, to, t| here(&|| f(from, to, t))))
 }
 impl<F: Fn(Area, Area, Num) -> Area + 'static> From<F> for Flight {
     fn from(f: F) -> Self {
@@ -1570,22 +1572,19 @@ pub(crate) fn over(w: Walk) {
 fn depart(ghosts: &mut Vec<Ghost>, mut w: Walk, at: (f64, f64)) {
     w.inert = true;
     ghosts.retain_mut(|g| {
-        let (Some(t), Some(id)) = (g.run.t(), g.picture.cmds.first().map(|c| c.id)) else {
+        // There's nothing left to show what's wrong with it, so then it just goes.
+        let mut pose = None;
+        crate::fail::clean_up(|| pose = g.run.t().map(|t| recalling(&g.known, || g.leave.at(1.0 - t))));
+        let (Some(pose), Some(id)) = (pose, g.picture.cmds.first().map(|c| c.id)) else {
             return false;
         };
         let first = *g.at.get_or_insert(at);
         let by = ((at.0 - first.0) as f32, (at.1 - first.1) as f32);
         let (x, y) = (w.x, w.y);
-        posed(
-            id,
-            w.also(),
-            g.picture.rect.at(by.0, by.1),
-            &recalling(&g.known, || g.leave.at(1.0 - t)),
-            |w| {
-                let by = (by.0 + (w.x - x) as f32, by.1 + (w.y - y) as f32);
-                again(&g.picture.cmds, g.picture.clip, by, w)
-            },
-        );
+        posed(id, w.also(), g.picture.rect.at(by.0, by.1), &pose, |w| {
+            let by = (by.0 + (w.x - x) as f32, by.1 + (w.y - y) as f32);
+            again(&g.picture.cmds, g.picture.clip, by, w)
+        });
         true
     })
 }

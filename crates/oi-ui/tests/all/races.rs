@@ -92,7 +92,7 @@ fn superseded_work_that_is_running_does_not_answer() {
         let (out, first) = (out.clone(), first.clone());
         move || {
             out.set(Some(task::start(
-                || true,
+                || task::Is::Here,
                 move || {
                     let (v, first) = (version.get(), first.clone());
                     async move {
@@ -211,7 +211,7 @@ fn wakers_from_other_threads() {
             let (count, out, threads) = (count.clone(), out.clone(), threads.clone());
             move || {
                 out.set(Some(task::start(
-                    || true,
+                    || task::Is::Here,
                     move || {
                         let (count, threads, mut begun) = (count.clone(), threads.clone(), false);
                         poll_fn(move |cx| {
@@ -257,7 +257,7 @@ fn context_is_the_same_after_a_wait() {
         move || {
             provide(Signal::new(Lang(7)));
             task::start(
-                || true,
+                || task::Is::Here,
                 move || {
                     let (seen, gate) = (seen.clone(), gate.clone());
                     let before = ctx::<Lang>().peek().0;
@@ -281,7 +281,7 @@ fn after_works_after_a_wait() {
         let gate = gate.clone();
         move || {
             task::start(
-                || true,
+                || task::Is::Here,
                 move || {
                     let gate = gate.clone();
                     async move {
@@ -306,7 +306,7 @@ fn an_effect_made_after_a_wait_ends_with_the_component() {
         move || {
             scope.run(|| {
                 task::start(
-                    || true,
+                    || task::Is::Here,
                     move || {
                         let (gate, r) = (gate.clone(), r.clone());
                         async move {
@@ -411,7 +411,7 @@ fn writes_after_a_wait_go_together() {
         move || {
             effect(move || seen.borrow_mut().push((a.get(), b.get())));
             task::start(
-                || true,
+                || task::Is::Here,
                 move || {
                     let gate = gate.clone();
                     async move {

@@ -14,10 +14,10 @@ impl Drop for Bitmap {
     }
 }
 
-pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn run(fonts: &[Font], app: impl Fn(Signal<Window>) + 'static) {
     open(fonts, Box::new(app))
 }
-pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
+pub fn open(fonts: &[Font], app: Box<dyn Fn(Signal<Window>)>) {
     unreachable!()
 }
 pub fn load(key: &str) -> Option<Str> {

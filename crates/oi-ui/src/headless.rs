@@ -104,14 +104,27 @@ fn read(g: &Gpu, target: &wgpu::Texture) -> (u32, u32, Vec<u8>) {
 
 impl Harness {
     pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
-        let mut h = Self::slow(window, font::ENGLISH, app);
-        h.arrive();
+        Self::slow(window, font::ENGLISH, app).ready()
+    }
+    /// For an app that's made more than once, as it is by hosts when all of it broke and is tried again.
+    pub fn again(window: Window, app: impl Fn(Signal<Window>) + 'static) -> Self {
+        Self::of(window, font::ENGLISH, app).ready()
+    }
+    fn ready(mut self) -> Self {
+        self.arrive();
         // What came has grown into its place by then.
-        h.wait(600.0);
-        h
+        self.wait(600.0);
+        self
     }
     /// With fonts of its own, and nothing fetched until `arrive`.
     pub fn slow(window: Window, fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) -> Self {
+        let app = std::cell::Cell::new(Some(app));
+        Self::of(window, fonts, move |w| {
+            let app = app.take().expect("made once: for more there's `Harness::again`");
+            app(w)
+        })
+    }
+    fn of(window: Window, fonts: &[Font], app: impl Fn(Signal<Window>) + 'static) -> Self {
         font::install(fonts);
         font::hold(true);
         crate::slow::count();
@@ -741,7 +754,7 @@ Only rows of a list near the view exist, so scroll to find others. `tree` says h
 ";
 
 /// Command-line entry: each argument is a command, run in order. `98x211@12` first sets the window: how many units, and how many pixels go in one.
-pub fn cli(app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn cli(app: impl Fn(Signal<Window>) + 'static) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let (mut window, mut real, mut warned) = (Window::default(), 4.0, 0);
     if let Some((size, scale)) = args

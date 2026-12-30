@@ -5,6 +5,7 @@ use crate::{
     Signal, Str,
     animate::{self, Clocks, Grabbed, clocks},
     element::*,
+    fail::{Fault, guard},
     input,
     layout::{Axis, val},
     paint::{self, Rect},
@@ -284,8 +285,17 @@ impl Drawn {
     }
 }
 
+#[cfg(all(feature = "headless", debug_assertions))]
+crate::local!(static CHECKING: Cell<bool> = const { Cell::new(false) });
+/// For tests that count what's asked of an app: whether this is only `is_up_to_date`, which no host does.
+#[cfg(all(feature = "headless", debug_assertions))]
+#[doc(hidden)]
+pub fn is_checking() -> bool {
+    CHECKING.get()
+}
+
 impl Stage {
-    pub fn new(window: Window, app: impl FnOnce(Signal<Window>) + 'static) -> Self {
+    pub fn new(window: Window, app: impl Fn(Signal<Window>) + 'static) -> Self {
         let scope = Scope::new();
         scope.run(|| {
             let window = Signal::new(window);
@@ -336,9 +346,9 @@ impl Stage {
                 make(
                     Kind::V,
                     false,
-                    Props::default(),
+                    Props::default().failed(Failed::new(|_, retry| crate::fail::APP.place(retry))),
                     Weak::new(),
-                    Box::new(move || app(window)),
+                    Box::new(move || surround(true, move || app(window))),
                 )
             });
             Stage {
@@ -407,7 +417,7 @@ impl Stage {
                 r: h.el.radius(),
             })
         };
-        self.layout.laid().hits().iter().filter_map(of).collect()
+        self.ask(|| self.layout.laid().hits().iter().filter_map(of).collect())
     }
     pub fn root(&self) -> &Rc<El> {
         &self.root
@@ -418,6 +428,18 @@ impl Stage {
 
     /// Whether anything on screen could differ from the last frame.
     pub fn is_dirty(&self) -> bool {
+        self.ask(|| self.is_due())
+    }
+    /// Answers something a host asks between frames. If what it's about turns out to be broken, it's about what shows instead.
+    pub(crate) fn ask<R>(&self, f: impl Fn() -> R) -> R {
+        loop {
+            match guard(&f) {
+                Ok(answer) => return answer,
+                Err(e) => e.settle(false, Some(self.root.scope)),
+            }
+        }
+    }
+    fn is_due(&self) -> bool {
         self.fling.as_ref().is_some_and(|f| !f.held)
             || self.has_more()
             || self.last_size.is_none_or(|s| s.2 != self.scale)
@@ -449,7 +471,7 @@ impl Stage {
     }
     /// Whether there's something to make ready for later frames: see `make_ready`.
     pub(crate) fn has_more_ahead(&self) -> bool {
-        !clocks().ahead.borrow().is_empty() || self.has_margin_to_make()
+        !clocks().ahead.borrow().is_empty() || self.ask(|| self.has_margin_to_make())
     }
     /// Does some of the work of later frames, for a few milliseconds. No frame does that itself. All it changes is how long later frames take,
     /// and never what's in them, as a row that would change that isn't made ready.
@@ -459,9 +481,15 @@ impl Stage {
             return;
         }
         crate::slow::after();
-        self.scope.run(crate::rows::make_ready);
-        if clocks().ahead.borrow().is_empty() {
-            self.make_margin()
+        let made = guard(|| {
+            self.scope.run(crate::rows::make_ready);
+            if clocks().ahead.borrow().is_empty() {
+                self.make_margin()
+            }
+        });
+        // The frame that needs it finds out by itself.
+        if made.is_err() {
+            clocks().ahead.borrow_mut().clear()
         }
     }
     /// Whether something came of the last frame that's for the next.
@@ -589,7 +617,7 @@ impl Stage {
         due.sort_by(|a, b| a.at.unwrap_or(now).total_cmp(&b.at.unwrap_or(now)));
         for a in due {
             if a.scope.is_live() {
-                batch(|| a.scope.run(a.run))
+                crate::fail::call(|| batch(|| a.scope.run(a.run)))
             }
         }
         crate::animate::begin(now);
@@ -770,7 +798,7 @@ impl Stage {
             && self
                 .focus
                 .as_ref()
-                .is_some_and(|f| f.edit.is_some() && self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f)))
+                .is_some_and(|f| f.edit.is_some() && self.ask(|| self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f))))
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -788,6 +816,13 @@ impl Stage {
         }
         collect_garbage();
         self.compare()
+    }
+    /// Something broke in the middle of this. What it was part of is thrown away, and the rest is looked at again.
+    fn give_up(&mut self, e: Fault) {
+        clocks().ticking.set(false);
+        self.changed = true;
+        self.redraw();
+        e.settle(false, Some(self.root.scope))
     }
     fn screen(&self) -> Rect {
         let w = self.window.peek();
@@ -841,9 +876,13 @@ impl Stage {
         if self.has_more() {
             return Ok(());
         }
-        let laid = self
-            .scope
-            .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)));
+        CHECKING.set(true);
+        let laid = guard(|| {
+            self.scope
+                .run(|| paint::walk(&self.root, paint::Draft::of_all(&self.shown.laid)))
+        });
+        CHECKING.set(false);
+        let laid = laid.map_err(|e| alloc::format!("going through it again breaks: {}", e.why()))?;
         let (again, shown) = (laid.first(), &self.shown);
         let (_, damage) = shown.clone().go_on(&again, self.screen());
         if !damage.is_empty() {
@@ -1053,13 +1092,19 @@ impl Stage {
 
     /// The selected text, for the clipboard.
     pub fn selected(&self) -> Option<Str> {
-        self.focus.as_ref()?.selected()
+        let f = self.focus.as_ref()?;
+        self.ask(|| f.scope.is_live().then(|| f.selected()).flatten())
     }
     /// Where the caret is, while a text field has focus.
     pub fn caret(&self) -> Option<Rect> {
         let f = self.focus.as_ref().filter(|f| f.edit.is_some())?;
-        let r = self.locate(f);
-        Some(f.caret_rect().at(r.x, r.y))
+        self.ask(|| {
+            // It may have been in what broke.
+            f.scope.is_live().then(|| {
+                let r = self.locate(f);
+                f.caret_rect().at(r.x, r.y)
+            })
+        })
     }
 
     /// Whether what has focus takes text.
@@ -1202,9 +1247,19 @@ impl Stage {
     pub fn event(&mut self, e: Event, now: f64) {
         self.drew = false;
         crate::slow::between(self.now.max(now));
-        self.pass(now);
-        self.settle_rows();
-        self.leave_as_it_looks();
+        // It's for what's there by now. When some of that turns out to be broken, it's still for the rest.
+        while let Err(e) = guard(|| {
+            self.pass(now);
+            self.settle_rows();
+            self.leave_as_it_looks()
+        }) {
+            self.give_up(e)
+        }
+        if let Err(e) = guard(|| self.take(e)) {
+            self.give_up(e)
+        }
+    }
+    fn take(&mut self, e: Event) {
         let scope = self.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
         self.keying = matches!(e, Event::Key { .. });
@@ -1750,7 +1805,7 @@ impl Stage {
     }
     /// Whether anything at a point has a menu of its own, instead of the one a host might show.
     pub fn has_menu(&self, x: f32, y: f32) -> bool {
-        self.path_at(x, y).iter().any(|e| e.style.on_menu().is_some())
+        self.ask(|| self.path_at(x, y).iter().any(|e| e.style.on_menu().is_some()))
     }
 
     fn dragged(&self, d: &Dragging, done: bool) {
@@ -1955,14 +2010,13 @@ impl Stage {
         self.hovered = path;
     }
     pub fn cursor(&self) -> Cursor {
-        self.hovered
-            .iter()
-            .find_map(|e| match e.style.cursor() {
-                Some(c) => Some(c.get()),
-                None if e.edit.is_some() => Some(Cursor::Text),
-                None => e.style.on_click().map(|_| Cursor::Pointer),
-            })
-            .unwrap_or(Cursor::Default)
+        let of = |e: &Rc<El>| match e.style.cursor() {
+            Some(c) => Some(c.get()),
+            None if e.edit.is_some() => Some(Cursor::Text),
+            None => e.style.on_click().map(|_| Cursor::Pointer),
+        };
+        let there = self.hovered.iter().filter(|e| e.scope.is_live());
+        self.ask(|| there.clone().find_map(of)).unwrap_or(Cursor::Default)
     }
 
     /// Every element there is, parents first. Rows of a long list that are far away aren't there.

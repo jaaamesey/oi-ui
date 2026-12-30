@@ -182,7 +182,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         path.to_token_stream()
     };
     let mut props = TokenStream::new();
-    let (mut scrolls, mut near_end) = (false, None);
+    let (mut scrolls, mut near_end, mut contains) = (false, None, false);
     while !t.punct(">") && !t.punct("/>") {
         if t.done() {
             return Err(fail(name.span(), "this tag is never closed"));
@@ -191,6 +191,7 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let raw = t.ident().map_err(|_| fail(t.span(), "expected a prop, `>` or `/>`"))?;
         let mut prop = snake(&raw);
         scrolls |= prop == "scroll";
+        contains |= prop == "failed";
         if prop == "on_near_end" {
             near_end = Some(prop.span())
         }
@@ -317,7 +318,13 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
                 });
                 quote!(#(#kids)*)
             } else {
-                close(t, scope, &name)?
+                let kids = close(t, scope, &name)?;
+                // All of it is made again when it's tried again.
+                if contains {
+                    quote!(::oi_ui::element::boundary(move || { #kids });)
+                } else {
+                    kids
+                }
             }
         };
         return Ok(

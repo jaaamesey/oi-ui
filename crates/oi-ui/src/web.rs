@@ -324,11 +324,11 @@ pub fn save(key: &str, value: &str) {
 pub use web_sys::ImageBitmap as Bitmap;
 
 /// Runs an app over the whole page. `launch!` calls this.
-pub fn run(fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) {
+pub fn run(fonts: &[Font], app: impl Fn(Signal<Window>) + 'static) {
     open(fonts, Box::new(app))
 }
 /// Not generic, so that an app doesn't compile all this again.
-pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
+pub fn open(fonts: &[Font], app: Box<dyn Fn(Signal<Window>)>) {
     font::install(fonts);
     text::use_system(text::System { advance, draw });
     // Whatever is needed from the start travels alongside the graphics device.
@@ -350,7 +350,7 @@ pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
     });
 }
 
-async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
+async fn start(app: Box<dyn Fn(Signal<Window>)>) -> Result<(), String> {
     let make = |tag: &str, style: &str| {
         let e = make(tag);
         attribute(&e, "style", style);
@@ -2006,9 +2006,38 @@ pub fn oi(command: &str) -> String {
     .unwrap_or_default()
 }
 
+// Why wasm is about to stop, and whether the console knows.
+crate::local!(static WHY: RefCell<Option<(Str, bool)>> = RefCell::new(None));
+/// Stops with a trap, which `caught` catches.
+pub(crate) fn trap(why: Str, is_known: bool) -> ! {
+    WHY.with(|w| *w.borrow_mut() = Some((why, is_known)));
+    core::arch::wasm32::unreachable()
+}
+#[wasm_bindgen]
+extern "C" {
+    /// Has the page call it, as only that can catch a trap. It's the plainest thing there is that calls something right away.
+    #[wasm_bindgen(js_namespace = Reflect, js_name = apply, catch)]
+    fn apply(f: &mut dyn FnMut(), this: &JsValue, with: &js_sys::Array) -> Result<(), JsValue>;
+}
+crate::local!(static NOTHING: js_sys::Array = js_sys::Array::new());
+/// Runs `f`, and says why if it stopped halfway. Nothing it had going has been cleaned up then: see `fail.rs`.
+pub(crate) fn caught(f: &mut dyn FnMut()) -> Result<(), (Str, bool)> {
+    let mut f = || f();
+    NOTHING.with(|n| apply(&mut f, &JsValue::UNDEFINED, n)).map_err(|e| {
+        // It may also be the browser that stopped it, when it was in too deep.
+        let theirs = || {
+            (
+                e.as_string().unwrap_or_else(|| "The browser stopped it".into()).into(),
+                false,
+            )
+        };
+        WHY.with(|w| w.borrow_mut().take()).unwrap_or_else(theirs)
+    })
+}
+
 #[cfg(target_os = "none")]
 mod runtime {
-    use alloc::string::String;
+    use alloc::string::{String, ToString};
     use core::fmt::Write;
     #[global_allocator]
     static ALLOCATOR: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
@@ -2018,6 +2047,6 @@ mod runtime {
         let mut s = String::new();
         let _ = write!(s, "{info}");
         web_sys::console::error_1(&s.into());
-        core::arch::wasm32::unreachable()
+        super::trap(info.message().to_string().into(), true)
     }
 }

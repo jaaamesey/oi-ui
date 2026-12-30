@@ -126,6 +126,9 @@ fn near(stage: &Stage, fields: bool) -> Vec<Node> {
 }
 
 fn collect(stage: &Stage, view: View) -> Vec<Node> {
+    stage.ask(|| all(stage, view))
+}
+fn all(stage: &Stage, view: View) -> Vec<Node> {
     let mut out = Vec::new();
     // It can be the first to need what's in something, and effects in there wait until it's been through.
     crate::reactive::batch(|| {
@@ -136,7 +139,8 @@ fn collect(stage: &Stage, view: View) -> Vec<Node> {
             if from.is_none() {
                 visit(stage, stage.root(), (0.0, 0.0), view, &mut out)
             }
-            for l in &layers[from.unwrap_or(0)..] {
+            // One may have been in what broke since.
+            for l in layers[from.unwrap_or(0)..].iter().filter(|l| l.scope.is_live()) {
                 let (r, by) = (stage.locate(l), l.moved());
                 visit(stage, l, (r.x as f64 - by.0, r.y as f64 - by.1), view, &mut out)
             }

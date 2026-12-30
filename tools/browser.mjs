@@ -208,10 +208,23 @@ try {
 
   // Everything there is to draw with is on one page, from glass to masks. None of it may have to be compiled on the way down.
   if (!process.argv[3]) {
-    const { page } = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 }, `${server.url}components/`, "Components");
+    const { page, centre, see } = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 }, `${server.url}components/`, "Components");
     await page.mouse.move(195, 400);
     for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 500); await page.waitForTimeout(60) }
     await shot(page, "web-components");
+    // What a panic takes with it on the web, where it stops WebAssembly for real: only what's in the nearest `failed`.
+    await page.mouse.wheel(0, 9999);
+    await page.evaluate(() => window.oi("mirror on"));
+    const next = page.getByRole("button", { name: "Next stop" }), again = page.getByRole("button", { name: "Start over" });
+    for (let i = 0; i < 3; i++) {
+      for (let stop = 2; stop < 5; stop++) { await click_(page, await centre(next)); await until(async () => (await see()).includes(`Stop ${stop}`), "the next stop shows") }
+      await click_(page, await centre(next));
+      await until(async () => (await see()).includes("index out of bounds"), "it says why it broke");
+      await until(async () => (await next.count()) === 0, "what broke is gone");
+      assert((await see()).includes("Breaking"), "what's around it isn't");
+      await click_(page, await centre(again));
+      await until(async () => (await see()).includes("Stop 1"), "it starts over");
+    }
     await page.close();
   }
 

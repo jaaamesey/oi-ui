@@ -6,6 +6,7 @@ mod behind;
 mod blank;
 mod changes;
 mod edges;
+mod fail;
 mod field;
 mod found;
 mod frames;

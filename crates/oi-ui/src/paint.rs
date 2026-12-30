@@ -1280,6 +1280,10 @@ impl Hits<'_> {
                 Press::Set(s) => &s.ride,
             };
             let ride = ride.as_deref();
+            // That can have gone since, with all that's in it.
+            if ride.is_some_and(|r| !r.el.scope.is_live()) {
+                return None;
+            }
             if last.map(core::ptr::from_ref) != ride.map(core::ptr::from_ref) {
                 let by = ride.map_or((0.0, 0.0), |r| untrack(|| r.by()));
                 (last, there) = (ride, (x - by.0 as f32, y - by.1 as f32))
@@ -1320,7 +1324,7 @@ impl Hit {
         self.rect.at(x as f32, y as f32)
     }
     fn is_on(&self, (x, y): (f32, f32)) -> bool {
-        self.own().contains(x, y) && self.clip.contains(x, y) && self.el.is_here()
+        self.el.is_here() && self.own().contains(x, y) && self.clip.contains(x, y)
     }
     pub fn rect(&self) -> Rect {
         let mut at = self.own();
@@ -1524,11 +1528,18 @@ impl Laid {
     /// Lets go of what was where, and makes room for the next one, which will have much the same. The two are still to be compared,
     /// but only by what they look like. Otherwise rows that go would be there for as long as it takes to lay out the ones that come.
     fn outdated(&self) -> Draft {
+        /// If an app's code failed on the web while one of these was gone through, that's borrowed for good. Then there's nothing to go by,
+        /// and all of it is drawn again.
+        fn take<T: Default>(from: &RefCell<T>) -> T {
+            from.try_borrow_mut()
+                .map(|mut v| core::mem::take(&mut *v))
+                .unwrap_or_default()
+        }
         // Room for a few more than last time, as one too many would take twice the room.
-        self.hits.take();
-        let late = self.late.take().len();
-        self.rides.take();
-        let last = (self.cmds.take(), self.sets.take());
+        take(&self.hits);
+        let late = take(&self.late).len();
+        take(&self.rides);
+        let last = (take(&self.cmds), take(&self.sets));
         Draft {
             cmds: Vec::with_capacity(last.0.len() + 8),
             sets: Vec::with_capacity(last.1.len() + 1),
@@ -2007,7 +2018,7 @@ impl Walk<'_> {
 
 #[cfg(all(feature = "headless", debug_assertions))]
 crate::local!(static WALKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) });
-/// How many times everything was gone through since this was last asked, but for checks.
+/// How many times everything was gone through to the end since this was last asked, but for checks.
 #[cfg(all(feature = "headless", debug_assertions))]
 pub(crate) fn walks() -> u32 {
     WALKS.with(|w| w.take())
@@ -2015,10 +2026,6 @@ pub(crate) fn walks() -> u32 {
 
 /// Everything visible, in paint order: parents before children, earlier siblings first.
 pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
-    #[cfg(all(feature = "headless", debug_assertions))]
-    if !out.all {
-        WALKS.with(|w| w.set(w.get() + 1))
-    }
     // Scales aren't tracked one by one, so any change to the window redraws.
     Window::signal().it();
     crate::animate::clocks().turns.it();
@@ -2115,6 +2122,10 @@ pub(crate) fn walk(root: &Rc<El>, mut out: Draft) -> Rc<Laid> {
         }
         there
     });
+    #[cfg(all(feature = "headless", debug_assertions))]
+    if !out.all {
+        WALKS.with(|w| w.set(w.get() + 1))
+    }
     Laid::of(out)
 }
 

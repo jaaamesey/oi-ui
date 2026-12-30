@@ -227,7 +227,7 @@ To keep the old ones on screen meanwhile, put the component right inside somethi
 
 **What comes late.** A picture, text that waits for its font, or anything with a `fallback` grows to its new height once what it waited for is here, and what's around it goes along rather than jumping. `<provide {Motions { arriving: at_once(), ..Motions::default() }}>` turns that off, or has it move some other way. Without anything to wait for it's as tall as it is from the start, and changes for any other reason are never animated by themselves.
 
-**Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it fails, the nearest `failed` around it shows instead of everything inside:
+**Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it isn't one, the nearest `failed` around it shows instead of everything inside. The same goes for a panic, such as an `unwrap()` or an index that's too far:
 
 ```rust
 use oi_ui::prelude::*;
@@ -243,7 +243,12 @@ ui! {
 }
 ```
 
-`retry` sends only what failed. Panics aren't caught.
+- `retry` starts what's inside anew, but of requests it only sends what failed. It also happens by itself when what the failure went by changes, like `id` here.
+- When `onClick` or another callback fails, everything is there again after `retry`, as it was.
+- Nothing has to have a `failed`. What didn't load says so in its own place, and any other failure takes the place of the whole app. Both come with a button to try again.
+- A `?` in an `async` block or in a closure within an expression is Rust's own.
+- On the web, nothing that was going on is cleaned up, as [WebAssembly stops where it is](https://doc.rust-lang.org/stable/rustc/platform-support/wasm32-unknown-unknown.html). Signals and all else in oi-ui are put right, but a `RefCell` of yours stays borrowed if it was.
+- Native apps need `panic = "unwind"`, which is what Cargo does unless told otherwise. On the Game Boy Advance a panic stops the app.
 
 **Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something inside waits for a value, like another page, or a newer value. It doesn't for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if`, a `match` or a component directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
@@ -371,7 +376,6 @@ tools/wayland.py check
 - No app-wide shortcuts. Nothing can be drawn over a `foreign` element.
 - No [reactive SVG](sloproadmap/inline-svg.md).
 - Pinch zoom doesn't re-render at a higher resolution. When zoomed in, one finger still scrolls the app, so panning takes two.
-- A panic stops the app, and the message only appears in the console.
 - In scripts without a bundled font, such as Tamil, the caret moves by whole words on the web. Thai may break lines inside words.
 - No `await` in hooks or `Map`.
 - Hooks must declare their return type.

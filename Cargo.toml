@@ -39,7 +39,6 @@ stats_alloc = "0.1.10"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
 strip = true
 
 # Dependencies stay fast in debug, so tests and screenshots are quick.

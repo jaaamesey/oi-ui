@@ -6,7 +6,8 @@
 use crate::{
     Str,
     blocks::Blocks,
-    element::{El, Num},
+    element::{Building, El, Num},
+    fail::Boundary,
 };
 use alloc::{
     boxed::Box,
@@ -176,6 +177,7 @@ struct Rare {
     write: Option<Rc<dyn Fn(Shared)>>,
     cleanups: Vec<Box<dyn FnOnce()>>,
     context: Vec<(TypeId, Shared)>,
+    boundary: Option<Rc<Boundary>>,
     paths: Vec<(&'static str, Id)>,
     /// For an arm of an `if` or `match`, or a row: whether it'll still be there once layout has caught up.
     stays: Option<Rc<dyn Fn() -> bool>>,
@@ -243,6 +245,22 @@ impl Node {
     }
 }
 
+/// Something that's being worked out.
+#[derive(Clone, Copy)]
+struct Turn {
+    id: Id,
+    /// Where what it reads begins in `reads`.
+    from: usize,
+    /// What `at` was in what asked for it.
+    outer: Option<At>,
+}
+/// Where something was written, and where what it reads begins in `reads`.
+#[derive(Clone, Copy)]
+struct At {
+    home: Scope,
+    from: usize,
+}
+
 /// Puts back what was there before.
 type Borrowed = Box<dyn FnOnce()>;
 #[derive(Default)]
@@ -257,7 +275,9 @@ struct Runtime {
     /// Room for `stale`, which runs for every value that changes.
     todo: Vec<(Id, State)>,
     /// Nodes being evaluated right now, outermost first.
-    stack: Vec<Id>,
+    stack: Vec<Turn>,
+    /// What's being asked for right now, if it's something an app wrote.
+    at: Option<At>,
     /// Those of them that had already looked at something that has changed since. Hardly ever any.
     late: Vec<Id>,
     /// In the order they were made, so it's always the same, and what an effect made comes after it.
@@ -302,6 +322,9 @@ struct Runtime {
     changing: Vec<(Id, u32)>,
     /// How many of those there were when what's running now was called, which would be wrong about them.
     calling: usize,
+    /// Whether a callback is running, and whether something is being given up on, which may be in the middle of anything.
+    called: bool,
+    is_ailing: bool,
     /// The last node that was made.
     newest: Id,
     computed: u64,
@@ -505,7 +528,7 @@ impl Runtime {
         if self.unnoticed == 0 || self.borrower.replace(row).is_some() {
             return;
         }
-        for id in self.stack.clone() {
+        for Turn { id, .. } in self.stack.clone() {
             if self.is_within(id, row) || self.node(id).is_effect() {
                 continue;
             }
@@ -700,10 +723,9 @@ fn read(id: Id) -> Value {
         {
             return Some(v.clone());
         }
-        let n = r.node(id);
-        if n.state != State::Clean || n.has(Flag::Running) {
-            return None;
-        }
+        let n = r
+            .try_node(id)
+            .filter(|n| n.state == State::Clean && !n.has(Flag::Running))?;
         let v = n.value.clone();
         r.track(id);
         v
@@ -711,11 +733,19 @@ fn read(id: Id) -> Value {
     if let Some(v) = ready {
         return v;
     }
+    has_to_be(id);
     refresh(id);
-    rt(|r| {
+    let v = rt(|r| {
         r.track(id);
-        r.node(id).value.clone().expect("oi-ui: signal depends on itself")
-    })
+        r.node(id).value.clone()
+    });
+    v.expect("oi-ui: signal depends on itself")
+}
+/// What an app can get wrong is found out while nothing is locked: see `fail.rs`.
+#[track_caller]
+fn has_to_be(id: Id) {
+    let is = rt(|r| r.try_node(id).is_some());
+    assert!(is, "oi-ui: used a signal after the component that owns it was removed")
 }
 
 fn refresh(id: Id) {
@@ -731,12 +761,13 @@ fn refresh(id: Id) {
         let n = r.node(id);
         if was == (State::Check, false) {
             n.set(Flag::Running, true);
-            r.stack.push(id)
+            r.start(id)
         }
         was
     });
     if running {
-        rt(|r| r.goes_round(id))
+        let on = rt(|r| r.goes_round(id));
+        panic!("oi-ui: a value depends on itself: {on}")
     }
     if state == State::Clean {
         return;
@@ -764,7 +795,7 @@ fn refresh(id: Id) {
             }
         }
         let dirty = rt(|r| {
-            r.stack.pop();
+            r.stop();
             let late = r.was_late(id);
             let Some(n) = r.try_node(id) else { return false };
             n.set(Flag::Running, false);
@@ -879,7 +910,7 @@ fn begin(id: Id) -> (Compute, Option<Value>, Before) {
             steady: core::mem::replace(&mut r.steady, steady.then_some(r.reads.len())),
             first: false,
         };
-        r.stack.push(id);
+        r.start(id);
         r.computed += 1;
         #[cfg(feature = "headless")]
         {
@@ -924,7 +955,7 @@ fn end(id: Id, new: Option<Value>, before: Before) {
             }
         }
         r.starting -= before.first as u32;
-        r.stack.pop();
+        r.stop();
         r.was_late(id);
         let is_lent = r.is_lent(id);
         let n = r.try_node(id)?;
@@ -938,13 +969,40 @@ fn end(id: Id, new: Option<Value>, before: Before) {
     });
 }
 
+/// Runs something an app wrote in `home`, for whatever needs it.
+#[inline]
+pub(crate) fn written_in<R>(home: Option<Scope>, f: impl FnOnce() -> R) -> R {
+    let was = rt(|r| {
+        let from = r.reads.len();
+        core::mem::replace(&mut r.at, home.map(|home| At { home, from }))
+    });
+    let v = f();
+    rt(|r| r.at = was);
+    v
+}
+
+/// For a function that an app gives for something else to run later on: runs those as written here.
+pub(crate) fn as_written_here<R>() -> impl Fn(&dyn Fn() -> R) -> R {
+    let home = rt(|r| r.at.map(|a| a.home).or(r.owner.map(Scope)));
+    move |f| written_in(home, f)
+}
+
 impl Runtime {
+    fn start(&mut self, id: Id) {
+        let (from, outer) = (self.reads.len(), self.at.take());
+        self.stack.push(Turn { id, from, outer })
+    }
+    fn stop(&mut self) {
+        if let Some(t) = self.stack.pop() {
+            self.at = t.outer
+        }
+    }
     #[cold]
     #[inline(never)]
-    fn goes_round(&mut self, id: Id) -> ! {
-        let from = self.stack.iter().position(|s| *s == id).unwrap_or(0);
-        let on = self.stack[from..].to_vec();
-        panic!("oi-ui: a value depends on itself: {}", self.describe(&on))
+    fn goes_round(&mut self, id: Id) -> String {
+        let from = self.stack.iter().position(|s| s.id == id).unwrap_or(0);
+        let on: Vec<_> = self.stack[from..].iter().map(|s| s.id).collect();
+        self.describe(&on)
     }
     /// The node at `ix`, if there's one.
     fn at(&mut self, ix: Half) -> Option<Id> {
@@ -1061,6 +1119,9 @@ impl Runtime {
     }
 }
 
+pub(crate) fn log_once(message: &str) {
+    warn(message.into())
+}
 pub(crate) fn warn(message: String) {
     if rt(|r| r.warnings.contains(&message)) {
         return;
@@ -1322,7 +1383,7 @@ fn may_run(e: Id) -> bool {
         around
     });
     around.into_iter().rev().all(|(id, stays)| match stays {
-        Some(stays) => untrack(|| stays()),
+        Some(stays) => written_in(Some(Scope(id)), || untrack(|| stays())),
         None => {
             if rt(|r| r.try_node(id).is_some()) {
                 refresh(id)
@@ -1343,7 +1404,7 @@ pub(crate) fn release() {
 /// Whether what's being worked out is in a row that was only made ready. It is again once that's used.
 pub(crate) fn is_early() -> bool {
     rt(|r| {
-        let Some(id) = r.stack.last().copied() else {
+        let Some(Turn { id, .. }) = r.stack.last().copied() else {
             return false;
         };
         let Some(row) = r.ahead_in(id) else { return false };
@@ -1392,15 +1453,142 @@ fn flush() {
         if rt(|r| r.try_node(e).is_none_or(|n| n.state == State::Clean)) {
             continue;
         }
-        if !may_run(e) {
-            rt(|r| r.held.push(e));
-            continue;
-        }
-        if rt(|r| r.try_node(e).is_some()) {
-            refresh(e)
-        }
+        crate::fail::run(|| {
+            if !may_run(e) {
+                rt(|r| r.held.push(e))
+            } else if rt(|r| r.try_node(e).is_some()) {
+                refresh(e)
+            }
+        })
     }
     rt(|r| r.flushing = false);
+}
+
+/// How things were before something that may fail. See `fail.rs`.
+pub(crate) struct Mark {
+    observer: Option<Id>,
+    owner: Option<Id>,
+    steady: Option<usize>,
+    reads: usize,
+    stack: usize,
+    at: Option<At>,
+    changing: usize,
+    borrowed: usize,
+    batch: u32,
+    unnoticed: u32,
+    starting: u32,
+    calling: usize,
+    borrower: Option<Id>,
+    making: Option<Id>,
+    is_inside: bool,
+    readying: bool,
+    flushing: bool,
+    noting: bool,
+    called: bool,
+    recalled: Known,
+    building: Building,
+}
+#[cfg_attr(bare, expect(dead_code, reason = "nothing can be caught there"))]
+pub(crate) fn mark() -> Mark {
+    rt(|r| Mark {
+        observer: r.observer,
+        owner: r.owner,
+        steady: r.steady,
+        reads: r.reads.len(),
+        stack: r.stack.len(),
+        at: r.at,
+        changing: r.changing.len(),
+        borrowed: r.borrowed.len(),
+        batch: r.batch,
+        unnoticed: r.unnoticed,
+        starting: r.starting,
+        calling: r.calling,
+        borrower: r.borrower,
+        making: r.making,
+        is_inside: r.is_inside,
+        readying: r.readying,
+        flushing: r.flushing,
+        noting: r.noting,
+        called: r.called,
+        recalled: r.recalled.clone(),
+        building: crate::element::building(),
+    })
+}
+/// Has everything as it was, but for what has been written. Says what was running, and what that went by.
+#[cfg_attr(bare, expect(dead_code, reason = "nothing can be caught there"))]
+pub(crate) fn reset(m: Mark) -> (Option<Scope>, Vec<Id>) {
+    crate::element::go_back(m.building);
+    let said = rt(|r| {
+        let (home, mut from) = (r.at.map(|a| a.home).or(r.owner.map(Scope)), Vec::new());
+        // What it went by: that of the innermost, and of those that asked for it, up to and with the first that isn't just a value. Layout
+        // and paint go by a lot more, so of those it's only what was read for that one thing.
+        let (ran, mut at) = (r.stack.split_off(m.stack), core::mem::replace(&mut r.at, m.at));
+        let (mut is_own, mut end) = (true, r.reads.len());
+        for Turn { id, from: start, outer } in ran.iter().copied().rev() {
+            r.was_late(id);
+            let read = at.and_then(|a| r.reads.get(a.from.max(start)..end)).unwrap_or_default();
+            let read = if is_own { read.to_vec() } else { Vec::new() };
+            (at, end) = (outer, start);
+            let Some(n) = r.try_node(id) else { continue };
+            if is_own && !n.has(Flag::Steady) {
+                from.extend(&n.sources)
+            }
+            from.extend(read);
+            is_own &= n.what == What::Derived;
+            n.set(Flag::Running, false);
+            if n.state == State::Clean {
+                n.state = State::Dirty
+            }
+            if n.is_effect() {
+                r.queue(id)
+            }
+        }
+        // Where things are and how large isn't what broke it, and that changes as soon as something else shows instead.
+        from.retain(|id| !ran.iter().any(|n| n.id == *id));
+        from.retain(|id| r.try_node(*id).is_some_and(|n| !matches!(n.compute, Compute::Of(..))));
+        r.reads.truncate(m.reads);
+        r.changing.truncate(m.changing);
+        (r.observer, r.owner, r.steady) = (m.observer, m.owner, m.steady);
+        (r.batch, r.unnoticed, r.starting, r.calling) = (m.batch, m.unnoticed, m.starting, m.calling);
+        (r.making, r.is_inside, r.readying, r.flushing) = (m.making, m.is_inside, m.readying, m.flushing);
+        (r.noting, r.called, r.recalled) = (m.noting, m.called, m.recalled);
+        (home, from)
+    });
+    while let Some(back) = rt(|r| (r.borrowed.len() > m.borrowed).then(|| r.borrowed.pop()).flatten()) {
+        back()
+    }
+    rt(|r| r.borrower = m.borrower);
+    said
+}
+/// Whether this is part of a callback.
+pub(crate) fn is_called() -> bool {
+    rt(|r| r.called)
+}
+pub(crate) fn calling(f: impl FnOnce()) {
+    rt(|r| r.called = true);
+    f();
+    rt(|r| r.called = false)
+}
+/// Says that something is broken, whatever is going on. A row that was only made ready is made again when it's needed, and found out then.
+pub(crate) fn ailing(home: Scope, f: impl FnOnce()) {
+    let was = rt(|r| {
+        if let Some(row) = r.ahead_in(home.0) {
+            r.fresh(row).spoilt = true
+        }
+        core::mem::replace(&mut r.is_ailing, true)
+    });
+    f();
+    rt(|r| r.is_ailing = was)
+}
+/// Goes by all of these that are still there, other than what time it is.
+pub(crate) fn watch(all: &[Id]) {
+    let now = crate::animate::clocks().now.id;
+    for id in all {
+        if *id != now && rt(|r| r.try_node(*id).is_some()) {
+            // One that fails by now is something else to go by as well.
+            let _ = crate::fail::guard(|| read(*id));
+        }
+    }
 }
 
 /// Groups writes, so effects run once, after all of them.
@@ -1544,6 +1732,7 @@ pub fn effect(f: impl Fn() + 'static) {
 pub fn on_cleanup(f: impl FnOnce() + 'static) {
     rt(|r| {
         let Some(o) = r.owner else { return };
+        let f = move || crate::fail::clean_up(f);
         let f: Box<dyn FnOnce()> = if r.ahead_in(o).is_none() {
             Box::new(f)
         } else {
@@ -1658,6 +1847,10 @@ impl Scope {
             rare.and_then(|r| r.new.as_ref()).is_some_and(|n| n.spoilt)
         })
     }
+    /// It isn't any use after what it did.
+    pub(crate) fn spoil(self) {
+        rt(|r| r.fresh(self.0).spoilt = true)
+    }
     /// It's in its list from here on.
     pub(crate) fn used(self) {
         rt(|r| {
@@ -1702,6 +1895,29 @@ impl Scope {
     }
     pub(crate) fn current() -> Option<Self> {
         rt(|r| r.owner).map(Scope)
+    }
+    pub(crate) fn id(self) -> Id {
+        self.0
+    }
+    /// What's made in here goes to `b` when it fails.
+    pub(crate) fn goes_to(self, b: Rc<Boundary>) {
+        rt(|r| r.node(self.0).rare().boundary = Some(b))
+    }
+    /// The nearest that takes what fails in here, if that's further in than `end`.
+    pub(crate) fn boundary(self, end: Option<Self>) -> Option<Rc<Boundary>> {
+        rt(|r| {
+            let mut at = Some(self.0);
+            while let Some(n) = at
+                .filter(|id| end.is_none_or(|e| e.0 != *id))
+                .and_then(|id| r.try_node(id))
+            {
+                if let Some(b) = n.rare.as_ref().and_then(|r| r.boundary.clone()) {
+                    return Some(b);
+                }
+                at = n.owner()
+            }
+            None
+        })
     }
 }
 
@@ -2590,6 +2806,7 @@ impl<T: 'static> Signal<T> {
         })
     }
     fn put_here(self, value: Shared, ours: bool) {
+        has_to_be(self.id);
         if rt(|r| r.node(self.id).state != State::Clean) {
             refresh(self.id)
         }
@@ -2599,7 +2816,7 @@ impl<T: 'static> Signal<T> {
         rt(|r| {
             r.writes += 1;
             debug_assert!(
-                !r.reads.contains(&self.id),
+                r.is_ailing || !r.reads.contains(&self.id),
                 "written to by layout or paint that read it: {}",
                 r.node(self.id).name()
             );
@@ -2623,6 +2840,7 @@ impl<T: 'static> Signal<T> {
         T: Clone,
     {
         // What's to be put back stays where it is, and `f` gets a copy.
+        has_to_be(self.id);
         let is_lent = self.is_off_limits();
         let Some(Value::Shared(value)) = rt(|r| {
             let value = &mut r.node(self.id).value;
@@ -2631,8 +2849,12 @@ impl<T: 'static> Signal<T> {
             return;
         };
         let mut value: Rc<T> = value.downcast().expect("a signal keeps the type it was made with");
-        f(Rc::make_mut(&mut value));
-        self.put(value, true)
+        // It's back in any case, however far `f` got.
+        let done = crate::fail::guard(|| f(Rc::make_mut(&mut value)));
+        self.put(value, true);
+        if let Err(e) = done {
+            e.throw()
+        }
     }
     pub fn update(self, f: impl FnOnce(&mut T))
     where

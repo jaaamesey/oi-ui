@@ -177,7 +177,13 @@ impl Scope {
     }
 }
 
+/// What only runs the closure it's given.
+const RUN: [&str; 5] = ["effect", "after", "batch", "untrack", "on_cleanup"];
+
 struct Rewriter {
+    /// Whether a `?` in here goes to the nearest `failed`, and whether the closure that comes next has nowhere else for it to go.
+    tries: bool,
+    is_only_run: bool,
     scope: Scope,
     /** Whether this only runs when something happens, so that it may go by what's untracked. */
     once: bool,
@@ -434,6 +440,8 @@ impl Spot {
 impl Rewriter {
     fn new(scope: &Scope) -> Self {
         Rewriter {
+            tries: true,
+            is_only_run: false,
             scope: scope.clone(),
             once: false,
             waits: false,
@@ -968,8 +976,10 @@ impl VisitMut for Rewriter {
                     && matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| TAKES_OUT.contains(&s.ident.to_string().as_str())));
                 // What takes something out is over by itself.
                 let after = if takes_out { self.after.take() } else { None };
+                let runs = name(&c.func).is_some_and(|n| RUN.contains(&n.to_string().as_str()));
                 c.args.iter_mut().for_each(|a| {
                     filled(a);
+                    self.is_only_run = runs && matches!(a, Expr::Closure(_));
                     self.visit_expr_mut(a)
                 });
                 self.after = self.after.take().or(after);
@@ -991,21 +1001,33 @@ impl VisitMut for Rewriter {
                     None => self.visit_expr_mut(&mut c.func),
                 }
             }
+            // A `?` goes to the nearest `failed`. But a closure inside of something may have one to return from.
+            Expr::Try(t) => {
+                self.visit_expr_mut(&mut t.expr);
+                if self.tries {
+                    let of = &t.expr;
+                    *e = parse_quote_spanned!(t.question_token.span()=> ::oi_ui::fail::or_fail(#of))
+                }
+            }
             Expr::Closure(_) => self.later(e, |s, e| {
                 let Expr::Closure(c) = e else { return };
+                let tries = s.tries;
+                s.tries &= core::mem::take(&mut s.is_only_run);
                 // Handles are Copy, so capturing by value is always right.
                 c.capture = Some(Default::default());
                 let names = c.inputs.iter().flat_map(bindings).collect();
                 let calls = s.calls;
                 s.shadowed(names, |s| s.visit_expr_mut(&mut c.body));
                 s.calls = calls;
+                s.tries = tries;
             }),
             Expr::Async(_) => self.later(e, |s, e| {
                 let Expr::Async(a) = e else { return };
                 a.capture = Some(Default::default());
                 let outer = core::mem::replace(&mut s.waits, true);
+                let tries = core::mem::take(&mut s.tries);
                 s.visit_block_mut(&mut a.block);
-                s.waits = outer;
+                (s.waits, s.tries) = (outer, tries);
             }),
             Expr::If(i) => {
                 let names = lets(&i.cond);
@@ -1511,6 +1533,7 @@ fn rewrite(mut e: Expr, scope: &Scope, once: bool) -> (Expr, Uses) {
     h.visit_expr_mut(&mut e);
     let mut r = Rewriter::new(&h.scope);
     r.once = once;
+    r.is_only_run = matches!(e, Expr::Closure(_));
     r.visit_expr_mut(&mut e);
     if let Some(err) = h.error.or(r.error) {
         e = Expr::Verbatim(err.to_compile_error())

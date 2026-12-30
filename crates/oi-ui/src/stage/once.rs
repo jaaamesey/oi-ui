@@ -7,6 +7,7 @@
 use super::{Drawn, Stage};
 use crate::{
     element::El,
+    fail::guard,
     paint,
     reactive::{Signal, batch, settle},
 };
@@ -16,9 +17,17 @@ use alloc::rc::Rc;
 pub(super) struct Once(());
 impl Stage {
     /// Solves whatever changed and returns what to draw, or `None` if the picture is the same.
+    ///
+    /// If something in it breaks, there's nothing laid out yet that could be drawn. That's gone by then, so it starts over with what shows
+    /// instead. Each time there's one less that can break.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
         self.drew = true;
-        self.frame(now, Once(()))
+        loop {
+            match guard(|| self.frame(now, Once(()))) {
+                Ok(drawn) => return drawn,
+                Err(e) => self.give_up(e),
+            }
+        }
     }
 }
 

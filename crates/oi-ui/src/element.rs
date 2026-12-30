@@ -2,6 +2,7 @@
 use crate::{
     Str,
     animate::Motion,
+    fail::Boundary,
     grid::{Layout, Tracks},
     image::{Fit, Src},
     layout::{Axis, Grows, Kids, Skip, Slots},
@@ -11,6 +12,7 @@ use crate::{
     rows::Rows,
     scroll::Scroller,
     slow::Slow,
+    task,
     text::Wrap,
     theme::{Color, Paint, TextStyle},
 };
@@ -25,17 +27,23 @@ use core::cell::{Cell, OnceCell, RefCell};
 #[derive(Clone)]
 pub enum Val<T: 'static> {
     Is(T),
-    Of(Rc<dyn Fn() -> T>),
+    Of(Rc<Written<dyn Fn() -> T>>),
+}
+/// Something an app wrote, and what it wrote it in. Whatever needs it runs it, and that's hardly ever in the same place.
+pub struct Written<F: ?Sized> {
+    home: Option<Scope>,
+    f: F,
 }
 
 impl<T: Clone> Val<T> {
     pub fn of(f: impl Fn() -> T + 'static) -> Self {
-        Val::Of(Rc::new(f))
+        let home = Scope::current();
+        Val::Of(Rc::new(Written { home, f }))
     }
     pub fn get(&self) -> T {
         match self {
             Val::Is(v) => v.clone(),
-            Val::Of(f) => f(),
+            Val::Of(of) => written_in(of.home, &of.f),
         }
     }
 }
@@ -395,7 +403,7 @@ impl<T> On<T> {
     }
     pub fn call_with(self, v: impl Into<T>) {
         let (f, v) = (self.0.get(), v.into());
-        self.0.at_home(|| batch(|| untrack(|| f(v))))
+        crate::fail::call(|| self.0.at_home(|| batch(|| untrack(|| f(v)))))
     }
 }
 impl On {
@@ -689,9 +697,32 @@ struct Cursor_ {
 #[derive(Default, Clone)]
 pub(crate) struct Place {
     pub parent: Weak<El>,
-    pub set: Option<(Axis, Rc<dyn Fn() -> Len>)>,
+    pub set: Option<(Axis, Val<Len>)>,
 }
 local!(static CURSOR: RefCell<Cursor_> = RefCell::new(Cursor_::default()));
+
+/// Where things are being built, to go back to if that fails.
+pub(crate) struct Building {
+    at: Place,
+    many: usize,
+}
+pub(crate) fn building() -> Building {
+    CURSOR.with(|k| {
+        let k = k.borrow();
+        Building {
+            at: k.at.clone(),
+            many: k.out.len(),
+        }
+    })
+}
+pub(crate) fn go_back(to: Building) {
+    let _gone = CURSOR.with(|k| {
+        let mut k = k.borrow_mut();
+        k.at = to.at;
+        let many = k.out.len().min(to.many);
+        k.out.split_off(many)
+    });
+}
 
 pub(crate) fn place() -> Place {
     CURSOR.with(|k| k.borrow().at.clone())
@@ -896,6 +927,70 @@ impl El {
     }
 }
 
+/// What's inside something with a `failed`: it's thrown away when anything in it fails, and made anew.
+pub fn boundary(build: impl Fn() + 'static) {
+    surround(false, build)
+}
+pub(crate) fn surround(is_outermost: bool, build: impl Fn() + 'static) {
+    let (home, at) = (
+        Scope::current().expect("elements are only made inside a component"),
+        place(),
+    );
+    let b = Rc::new(Boundary::new(home, is_outermost));
+    push(Child::Fails(b.why, {
+        let b = b.clone();
+        On::new(move || b.again())
+    }));
+    let shown: Cell<Option<Scope>> = Cell::new(None);
+    if is_outermost {
+        // For what isn't from anywhere in particular as well, like a curve that's only known to whatever draws.
+        home.goes_to(b.clone())
+    }
+    push(Child::Slot(Signal::memo("boundary", move |_| {
+        let is_gone = b.is_gone.get();
+        release();
+        if let Some(was) = shown.take() {
+            was.dispose()
+        }
+        if is_gone {
+            return Some(Rc::default());
+        }
+        let (scope, stays) = (home.run(Scope::new), b.is_gone);
+        shown.set(Some(scope));
+        scope.stays(Rc::new(move || !*stays.peek()));
+        scope.goes_to(b.clone());
+        Some(Rc::new(collect(at.clone(), || scope.run(&build))))
+    })))
+}
+
+/// Says that something went wrong, and offers to try again. For where nothing else was asked for.
+#[derive(Clone, Copy)]
+pub(crate) struct Notice {
+    pub what: &'static str,
+}
+impl Notice {
+    pub fn place(self, retry: On) {
+        let props = Props::default()
+            .gap(Val::Is(Len::U(2.0)))
+            .pad(Val::Is(Len::U(3.0)))
+            .align(Val::Is(Align::Center))
+            .role(Val::Is(Role::Status));
+        el(Kind::V, props, move || {
+            let palette = crate::reactive::ctx::<crate::theme::Palette>();
+            text(Val::Is(self.what.into()));
+            let props = Props::default()
+                .role(Val::Is(Role::Button))
+                .px(Val::Is(Len::U(3.0)))
+                .py(Val::Is(Len::U(1.5)))
+                .r(Val::Is(Len::U(2.0)))
+                .bg(Val::of(move || palette.it().surface_high.into()))
+                .ink(Val::of(move || palette.it().on_surface))
+                .on_click(retry);
+            el(Kind::H, props, || text(Val::Is("Try again".into())))
+        })
+    }
+}
+
 /// Adds an element where the current component is building.
 pub fn el(kind: Kind, props: Props, kids: impl FnOnce() + 'static) {
     add(kind, props, Box::new(kids))
@@ -905,7 +1000,6 @@ fn add(kind: Kind, mut props: Props, kids: Box<dyn FnOnce()>) {
     let Place { parent, set } = place();
     // Said last, so it goes ahead of what the element says itself.
     if let Some((a, len)) = set {
-        let len = Val::Of(len);
         props = if a == Axis::X {
             props.w(len.clone()).min_w(len.clone()).max_w(len)
         } else {
@@ -1124,10 +1218,10 @@ fn put(kids: &[Child], away: bool) {
     }
 }
 
-/// The rest of a component, for as long as what it awaits `is` there. While a newer value is on its way nothing of it shows, or everything
+/// The rest of a component, for as long as what it awaits is `Here`. While a newer value is on its way nothing of it shows, or everything
 /// around it would say one thing and this another. What's in it is kept until then, and its effects wait. With `keepOld` right around it
-/// all of it just goes on.
-pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
+/// all of it just goes on. If what it awaits failed, and nothing around it deals with that, it says so itself.
+pub fn ready(is: impl Fn() -> task::Is + 'static, build: impl FnOnce() + 'static) {
     let (home, at, build) = (
         Scope::current().expect("elements are only made inside a component"),
         place(),
@@ -1138,32 +1232,37 @@ pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
     let shows = Cell::new(false);
     let hold = holder(&at);
     push(Child::Slot(
-        Signal::memo("await", move |was| {
-            let is_here = is();
+        Signal::memo("await", move |_| {
+            let now = is();
             release();
+            let is_here = matches!(now, task::Is::Here);
             if let Some(build) = is_here.then(|| build.take()).flatten() {
                 let scope = home.run(Scope::new);
                 let (is, of) = (is.clone(), at.parent.clone());
-                scope.stays(Rc::new(move || is() || keeps_old(&of)));
+                scope.stays(Rc::new(move || matches!(is(), task::Is::Here) || keeps_old(&of)));
                 shows.set(true);
                 return Some(
                     made.get_or_init(|| Rc::new(collect(at.clone(), || scope.run(build))))
                         .clone(),
                 );
             }
-            let Some(kids) = made.get() else {
-                return was.is_none().then(|| Rc::new(alloc::vec![Child::Late]));
-            };
-            let stays = !is_here && shows.get() && keeps_old(&at.parent);
+            let stays = matches!(now, task::Is::Coming) && shows.get() && keeps_old(&at.parent);
             hold(stays);
-            if stays || shows.replace(is_here) == is_here {
+            if stays || is_here && shows.get() {
                 return None;
             }
-            put(kids, !is_here);
-            Some(if is_here {
-                kids.clone()
-            } else {
-                Rc::new(alloc::vec![Child::Late])
+            if let Some(kids) = made.get()
+                && shows.replace(is_here) != is_here
+            {
+                put(kids, !is_here)
+            }
+            Some(match (now, made.get()) {
+                (task::Is::Here, Some(kids)) => kids.clone(),
+                (task::Is::Failed(f), _) if !f.is_dealt_with => {
+                    Rc::new(collect(at.clone(), || crate::fail::PART.place(f.retry)))
+                }
+                (task::Is::Failed(_), _) => Rc::default(),
+                _ => Rc::new(alloc::vec![Child::Late]),
             })
         })
         .picks(),

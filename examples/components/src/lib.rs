@@ -83,6 +83,7 @@ ui! {
                     <Masks />
                     <Effects />
                     <Lettering />
+                    <Breaking />
                 </>
             </>
             <dialog open={mut deleting} title="Delete this trip?">
@@ -230,6 +231,30 @@ ui! {
                 <badge text="Late" look=danger />
                 <badge text="Draft" look=plain />
             </>
+        </>
+
+    /// Someone forgot where the list ends. That only takes what's inside, and the rest of the page goes on.
+    Breaking() =
+        <Group title="Breaking">
+            <v
+                failed={|why, retry|
+                    {
+                        <v gap=2 align=start>
+                            <text color=danger>"{why}"</>
+                            <btn look=soft onClick={retry}>"Start over"</>
+                        </>
+                    }
+                }
+            >
+                <Stops />
+            </>
+        </>
+    Stops() =
+        mut at := 0
+        <h gap=2>
+            <text>"Stop {at + 1}: {VIEWS[at].name}"</>
+            <v w=fill />
+            <btn look=soft onClick={|| at += 1}>"Next stop"</>
         </>
 
     Rows() =

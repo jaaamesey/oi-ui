@@ -727,6 +727,16 @@ impl El {
         v.min(max).max(min)
     }
     fn natural(self: &Rc<Self>, a: Axis, narrow: bool, content: impl FnOnce() -> f32) -> f32 {
+        // What failed may be gone altogether, so there has to be room for what says so.
+        let content = || {
+            let v = content();
+            let fails = self.style.failed().is_some() && self.suspended() > 1.0;
+            match fails.then(|| self.cover()).flatten() {
+                Some(c) if a == Y => v.max(c.nat_h()),
+                Some(c) => v.max(if narrow { c.min_w() } else { c.max_w() }),
+                None => v,
+            }
+        };
         let Some(s) = &self.slow else {
             return self.limit(a, content());
         };

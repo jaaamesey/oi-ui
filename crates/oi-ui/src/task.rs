@@ -31,6 +31,8 @@ impl Wake for Bell {
 
 struct Task {
     work: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    /// Told why, if it panics.
+    fails: Rc<dyn Fn(Str)>,
     bell: Arc<Bell>,
     home: Scope,
 }
@@ -51,10 +53,17 @@ fn step(id: u32) {
         return;
     };
     bell.0.store(false, Relaxed);
-    let done = work
-        .as_mut()
-        .poll(&mut Context::from_waker(&Waker::from(bell)))
-        .is_ready();
+    let waker = Waker::from(bell);
+    let mut cx = Context::from_waker(&waker);
+    let done = match crate::fail::guard(|| work.as_mut().poll(&mut cx).is_ready()) {
+        Ok(done) => done,
+        Err(e) => {
+            if let Some(t) = tasks(|t| t.all.remove(&id)) {
+                (t.fails)(e.why())
+            }
+            return;
+        }
+    };
     let rest = tasks(|t| {
         if done {
             t.all.remove(&id);
@@ -107,70 +116,75 @@ impl<T> Outcome for Option<T> {
 }
 
 /// Starts work once `when` allows, and again when anything it read before its first wait changes. Until that's done there's only the old
-/// value, which nothing may go by: see `is_here`.
+/// value, which nothing may go by: see `is`.
 pub fn start<T: PartialEq + 'static, F: Future<Output = T> + 'static>(
-    when: impl Fn() -> bool + 'static,
+    when: impl Fn() -> Is + 'static,
     work: impl Fn() -> F + 'static,
 ) -> Signal<Option<T>> {
-    begin(when, work, Ok, None)
+    begin(when, work, Ok)
 }
 /// The same for work that can fail.
 pub fn attempt<T: PartialEq + 'static, R: Outcome<Good = T> + 'static, F: Future<Output = R> + 'static>(
-    when: impl Fn() -> bool + 'static,
+    when: impl Fn() -> Is + 'static,
     work: impl Fn() -> F + 'static,
 ) -> Signal<Option<T>> {
-    let (why, tries) = (Signal::new(None), Signal::new(0u32));
-    push(Child::Fails(why, On::new(move || tries.update(|t| *t += 1))));
-    begin(
-        move || {
-            tries.it();
-            when()
-        },
-        work,
-        R::good,
-        Some(why),
-    )
+    begin(when, work, R::good)
 }
 fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
-    when: impl Fn() -> bool + 'static,
+    when: impl Fn() -> Is + 'static,
     work: impl Fn() -> F + 'static,
     good: fn(R) -> Result<T, Str>,
-    why: Option<Signal<Option<Str>>>,
 ) -> Signal<Option<T>> {
-    let (out, busy, at) = (Signal::new(None), Signal::new(true), place().parent);
-    know(out.id, busy);
-    let done = move |v| {
+    let (out, busy, why, tries) = (
+        Signal::new(None),
+        Signal::new(true),
+        Signal::new(None),
+        Signal::new(0u32),
+    );
+    let failure = Failure {
+        why,
+        retry: On::new(move || tries.update(|t| *t += 1)),
+        // The one around the whole app is for what's broken. This only leaves a gap.
+        is_dealt_with: core::iter::successors(place().parent.upgrade(), |e| e.parent.upgrade())
+            .any(|e| e.style.failed().is_some() && e.parent.upgrade().is_some()),
+    };
+    if failure.is_dealt_with {
+        push(Child::Fails(why, failure.retry))
+    }
+    know(out.id, Work { busy, failure });
+    let fails: Rc<dyn Fn(Str)> = Rc::new(move |e: Str| {
+        if !failure.is_dealt_with {
+            warn(alloc::format!(
+                "this didn't load, and nothing says what shows then: {e}. Put `failed={{|why, retry| ..}}` on something around it"
+            ))
+        }
         batch(|| {
             busy.sync(false);
-            match good(v) {
-                Ok(v) => out.sync(Some(v)),
-                Err(e) => {
-                    // What was there before isn't an answer to this.
-                    out.sync(None);
-                    if !core::iter::successors(at.upgrade(), |e| e.parent.upgrade()).any(|e| e.style.failed().is_some())
-                    {
-                        warn(alloc::format!(
-                            "nothing deals with this, so what needs it never shows: {e}. Put `failed={{|why, retry| ..}}` on something around it"
-                        ))
-                    }
-                    if let Some(why) = why {
-                        why.sync(Some(e))
-                    }
-                }
-            }
+            // What was there before isn't an answer to this.
+            out.sync(None);
+            why.sync(Some(e))
+        })
+    });
+    let done = {
+        let fails = fails.clone();
+        Rc::new(move |v| match good(v) {
+            Ok(v) => batch(|| {
+                busy.sync(false);
+                out.sync(Some(v))
+            }),
+            Err(e) => fails(e),
         })
     };
-    let done = Rc::new(done);
     effect(move || {
-        // Also while it can't begin yet, as something it goes by is itself on its way.
-        busy.sync(true);
-        if !when() {
+        tries.it();
+        let when = when();
+        // Also while it can't begin yet, as something it goes by is itself on its way. If that failed there's nothing to wait for.
+        busy.sync(!matches!(when, Is::Failed(_)));
+        why.sync(None);
+        if !matches!(when, Is::Here) {
             return;
         }
         let (work, done) = (work(), done.clone());
-        if let Some(why) = why {
-            why.sync(None)
-        }
         let id = tasks(|t| {
             t.made += 1;
             let me = t.made;
@@ -183,6 +197,7 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
                             done(v)
                         }
                     })),
+                    fails: fails.clone(),
                     bell: Arc::new(Bell(AtomicBool::new(false))),
                     home: Scope::current().expect("tasks are only started inside a component"),
                 },
@@ -195,34 +210,72 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
     out
 }
 
-// Which values come from work, and whether that's going on.
-local!(static BUSY: RefCell<BTreeMap<Id, Signal<bool>>> = RefCell::default());
-fn know(id: Id, busy: Signal<bool>) {
-    BUSY.with(|b| b.borrow_mut().insert(id, busy));
+/// How far along something awaited is.
+#[derive(Clone, Copy)]
+pub enum Is {
+    Here,
+    /// It may still be what it was before.
+    Coming,
+    Failed(Failure),
+}
+impl Is {
+    /// How far along two are together. One that failed is known to, whatever else is still to come.
+    #[must_use]
+    pub fn and(self, other: Is) -> Is {
+        match (self, other) {
+            (Is::Failed(f), _) | (_, Is::Failed(f)) => Is::Failed(f),
+            (Is::Here, Is::Here) => Is::Here,
+            _ => Is::Coming,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Failure {
+    why: Signal<Option<Str>>,
+    pub(crate) retry: On,
+    /// Whether there's a `failed` around it.
+    pub(crate) is_dealt_with: bool,
+}
+
+// What's known of the work that values come from.
+#[derive(Clone, Copy)]
+struct Work {
+    busy: Signal<bool>,
+    failure: Failure,
+}
+local!(static WORK: RefCell<BTreeMap<Id, Work>> = RefCell::default());
+fn know(id: Id, work: Work) {
+    WORK.with(|b| b.borrow_mut().insert(id, work));
     on_end(move || {
-        BUSY.with(|b| {
+        WORK.with(|b| {
             b.borrow_mut().remove(&id);
         })
     })
 }
-fn busy(id: Id) -> Option<Signal<bool>> {
-    BUSY.with(|b| b.borrow().get(&id).copied())
+fn work(id: Id) -> Option<Work> {
+    WORK.with(|b| b.borrow().get(&id).copied())
 }
-/// Whether an `await` has come to something, and nothing newer is on its way.
-pub fn is_here<T>(of: Signal<Option<T>>) -> bool {
-    of.it().is_some() && !loading(of)
+/// How far along an `await` is.
+pub fn is<T>(of: Signal<Option<T>>) -> Is {
+    match work(of.id) {
+        Some(w) if w.failure.why.it().is_some() => Is::Failed(w.failure),
+        Some(w) if w.busy.get() => Is::Coming,
+        // Something it goes by failed, which is known by itself.
+        _ if of.it().is_none() => Is::Coming,
+        _ => Is::Here,
+    }
 }
 /// What an `await` came to, once it's there.
 pub fn value<T: PartialEq + Clone + 'static>(of: Signal<Option<T>>) -> Signal<T> {
     let v = bind(move || of.get());
-    if let Some(b) = busy(of.id) {
-        know(v.id, b)
+    if let Some(w) = work(of.id) {
+        know(v.id, w)
     }
     v
 }
 /// Whether a newer one is on its way: `loading(user)`, for the name an `await` was given.
 pub fn loading<T>(of: Signal<T>) -> bool {
-    busy(of.id).is_some_and(|b| b.get())
+    work(of.id).is_some_and(|w| w.busy.get())
 }
 
 type Slot = Rc<RefCell<(Option<Option<Vec<u8>>>, Option<Waker>)>>;

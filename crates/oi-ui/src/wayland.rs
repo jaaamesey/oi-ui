@@ -85,7 +85,7 @@ enum Desktop {
     Text(f32),
 }
 
-pub fn run(name: &'static str, fonts: &[Font], app: impl FnOnce(Signal<Window>) + 'static) -> Result<(), String> {
+pub fn run(name: &'static str, fonts: &[Font], app: impl Fn(Signal<Window>) + 'static) -> Result<(), String> {
     font::install(fonts);
     font::seek_system(true);
     text::use_system(native::EMOJI);

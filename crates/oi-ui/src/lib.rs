@@ -83,6 +83,8 @@ pub mod animate;
 pub mod blocks;
 pub mod debug;
 pub mod element;
+#[doc(hidden)]
+pub mod fail;
 pub mod font;
 #[cfg(not(any(oi_outline, bare)))]
 pub mod gpu;
