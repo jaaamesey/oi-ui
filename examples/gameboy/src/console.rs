@@ -39,8 +39,11 @@ impl Console {
         Console { stage, soft }
     }
 
-    /// The buttons by their letters: `<` `>` `^` `v`, A, B, L, R, and S for start.
+    /// The buttons by their letters: `<` `>` `^` `v`, A, B, L, R, S for start, and s for select, which shows what each frame draws.
     pub fn press(&mut self, button: char, now: f64) {
+        if button == 's' {
+            return self.stage.window.update(|w| w.show_changes = !w.show_changes);
+        }
         let typing = self.stage.typing();
         let (key, shift) = match button {
             // Away from a field, there's nothing to go sideways in but the order Tab has.
@@ -138,7 +141,7 @@ mod tests {
     fn what_changed_is_all_that_changed() {
         let (mut c, mut on, mut now) = (Console::new(Soft::default()), Shot::default(), 0.0);
         let (mut frames, mut moved) = (0, 0);
-        for b in " A>AvASA>SRA^RARRAvvvLLA<<ABvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
+        for b in " A>AvASA>SRA^RARRAvvvLLA<<ABsvvvvv^^sRAvvvvvvvvvvvvvv^^^^^^^^^^^^^".chars() {
             c.press(b, now);
             for _ in 0..60 {
                 now += 16.0;

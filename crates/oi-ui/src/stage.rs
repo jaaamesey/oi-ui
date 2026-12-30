@@ -233,6 +233,8 @@ pub struct Stage {
     /** If so, whether the host scrolls it for fingers too. */
     can_take_apart: Option<bool>,
     apart: Option<apart::Last>,
+    /// What's drawn over the last frame, to show what it changed.
+    marked: Vec<Rect>,
 }
 
 /// What's next for whoever runs the loop, as `Stage::idle` says.
@@ -378,6 +380,7 @@ impl Stage {
                 asked: (false, false),
                 can_take_apart: None,
                 apart: None,
+                marked: Vec::new(),
                 strayed: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -455,6 +458,7 @@ impl Stage {
             || clocks().now.is_followed()
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
+            || self.is_marked_for_nothing()
             || crate::slow::waits(&self.root)
     }
     /// For whoever runs the loop: call this once there's no input left to pass on and any frame that was drawn is on its way to the screen. It
@@ -853,7 +857,11 @@ impl Stage {
     fn compare(&mut self) -> Option<Drawn> {
         let (looks, screen) = (self.layout.look().clone(), self.screen());
         let size = (screen.w, screen.h, self.scale);
-        if Some(size) == self.last_size && self.next.is_none() && self.styled.is(&looks) {
+        if Some(size) == self.last_size
+            && self.next.is_none()
+            && self.styled.is(&looks)
+            && !self.is_marked_for_nothing()
+        {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
@@ -877,7 +885,22 @@ impl Stage {
         if self.put_together() || anew {
             (moved, damage) = (None, alloc::vec![screen])
         }
-        (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved))
+        let shows = self.window.peek().show_changes;
+        if (!shows || damage.is_empty()) && !self.is_marked_for_nothing() {
+            return (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved));
+        }
+        let new = (moved, damage);
+        let (frame, damage) = self.shown.with_changes(&new, shows, &self.marked, screen);
+        self.marked = if shows {
+            new.0.iter().map(|m| m.area).chain(new.1).collect()
+        } else {
+            Vec::new()
+        };
+        Some(self.drawn(Rc::new(frame), damage, None))
+    }
+    /// Whether the last frame shows what it changed though nobody wants to know any more.
+    fn is_marked_for_nothing(&self) -> bool {
+        !self.marked.is_empty() && !self.window.peek().show_changes
     }
 
     #[cfg(all(feature = "headless", debug_assertions))]
@@ -1448,7 +1471,8 @@ impl Stage {
             Event::Move { id, x, y, touch } => {
                 if !touch {
                     let path = self.path_at(x, y);
-                    self.hover(path)
+                    self.hover(path);
+                    self.point(x, y)
                 }
                 let now = self.now;
                 if let Some(mut d) = self
@@ -2014,12 +2038,22 @@ impl Stage {
     fn hover(&mut self, path: Vec<Rc<El>>) {
         let now: BTreeSet<u32> = path.iter().map(|e| e.id).collect();
         for e in self.hovered.iter().filter(|e| !now.contains(&e.id)) {
-            write(e.style.hover(), false)
+            write(e.style.hover(), false);
+            pointed(e, |_| None)
         }
         for e in &path {
             write(e.style.hover(), true)
         }
         self.hovered = path;
+    }
+    /// Tells the field under a mouse which of its words that's on.
+    fn point(&self, x: f32, y: f32) {
+        for e in self.hovered.iter().filter(|e| e.edit.is_some()) {
+            pointed(e, |e| {
+                let r = self.locate(e);
+                e.word_under(x - r.x, y - r.y)
+            })
+        }
     }
     pub fn cursor(&self) -> Cursor {
         let of = |e: &Rc<El>| match e.style.cursor() {
@@ -2150,6 +2184,12 @@ impl Stage {
 fn write(s: Option<Signal<bool>>, v: bool) {
     if let Some(s) = s.filter(|s| s.is_live()) {
         s.sync(v)
+    }
+}
+/// Finding the word takes a while, so only where someone wants to know.
+fn pointed(e: &Rc<El>, word: impl Fn(&Rc<El>) -> Option<Word>) {
+    if let Some(s) = e.style.pointed().filter(|s| s.is_live()) {
+        s.sync(word(e))
     }
 }
 /// Apps ask for focus by the same signal, so that is.

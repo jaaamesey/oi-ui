@@ -14,6 +14,14 @@ fn numbers(text: &str) -> Str {
         .into()
 }
 
+/// What there is to say about something: how it's written, what it's for, and where it's from.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct About {
+    pub title: Str,
+    pub text: Str,
+    pub from: Str,
+}
+
 /// The nearest value there's a step for.
 fn stepped(v: f32, min: f32, max: f32, step: f32) -> f32 {
     let v = if step > 0.0 {
@@ -209,7 +217,7 @@ ui! {
         </>
 
     /// Code to edit, its lines numbered and scrolling sideways rather than wrapping. `inks` colours it and
-    /// `marks` underlines it.
+    /// `marks` underlines it. When a mouse stays on a word, what `about` has to say of the byte that starts at shows next to it.
     CodeEditor(
         mut value: Str,
         label: Str = "Code",
@@ -217,24 +225,70 @@ ui! {
         mut focused = false,
         inks: Inks = Inks::default(),
         marks: Marks = Marks::default(),
+        about: Fn(usize) -> Option<About> = |_| None,
         on_enter: On = || {},
     ) =
+        mut pointed: Option<Word> := None
+        // The same once it has been there for a while.
+        mut word: Option<Word> := None
+        effect(|| {
+            // It's about something else by now.
+            if !value.is_empty() {
+                pointed = None
+            }
+        })
+        effect(|| {
+            word = None;
+            if let Some(w) = pointed {
+                after(350, || word = Some(w))
+            }
+        })
         <v scroll h=fill style=code>
             <h h=fill align=start py=3 gap=3>
                 <text role=decoration pl=3 color=on_surface_faint nowrap>{numbers(&value)}</>
-                <textarea
-                    mut value
-                    mut selection
-                    label={label}
-                    w=fill
-                    h=fill
-                    nowrap
-                    indent="    "
-                    inks={inks}
-                    marks={marks}
-                    focus={mut focused}
-                    onEnter={on_enter}
-                />
+                <v w=fill h=fill>
+                    <textarea
+                        mut value
+                        mut selection
+                        mut pointed
+                        label={label}
+                        w=fill
+                        h=fill
+                        nowrap
+                        indent="    "
+                        inks={inks}
+                        marks={marks}
+                        focus={mut focused}
+                        onEnter={on_enter}
+                    />
+                    if let Some(w) = word {
+                        if let Some(a) = about(w.from) {
+                            <v pin=start dx={w.x} dy={w.y} w={w.w} h={w.h} inert>
+                                <Says a />
+                            </>
+                        }
+                    }
+                </>
             </>
+        </>
+
+    Says(a: About) =
+        <layer
+            at=above
+            inert
+            max_w=110
+            px=3
+            py=2
+            gap=1
+            r=sm
+            bg=surface_high
+            ink=on_surface
+            shadow=2
+            border=hairline
+            border_color=edge
+        >
+            if !a.title.is_empty() { <text role=tooltip style=code>{a.title}</> }
+            if !a.text.is_empty() { <text style=label>{a.text}</> }
+            if !a.from.is_empty() { <text style=caption color=on_surface_dim lines=1>{a.from}</> }
         </>
 }

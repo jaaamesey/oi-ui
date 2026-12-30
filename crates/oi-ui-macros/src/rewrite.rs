@@ -1083,11 +1083,9 @@ impl VisitMut for Rewriter {
                 housed(e, &homes)
             }
             Expr::Struct(s) => {
-                for f in &mut s.fields {
-                    f.colon_token = Some(Default::default());
-                    strings(&mut f.expr)
-                }
-                visit_mut::visit_expr_struct_mut(self, s)
+                s.fields.iter_mut().for_each(|f| strings(&mut f.expr));
+                visit_mut::visit_expr_struct_mut(self, s);
+                colons(s)
             }
             Expr::Await(a) if !self.waits => {
                 self.error = Some(fail(a.span(), "give it a name first: `value := await ..`"))
@@ -1149,6 +1147,15 @@ fn is_assign(op: &syn::BinOp) -> bool {
             | ShlAssign(_)
             | ShrAssign(_)
     )
+}
+/// `Item { name }` says `name: ..` once that's no longer the name itself.
+fn colons(s: &mut syn::ExprStruct) {
+    for f in &mut s.fields {
+        let same = matches!((&f.expr, &f.member), (Expr::Path(p), syn::Member::Named(n)) if p.path.is_ident(n));
+        if !same {
+            f.colon_token.get_or_insert_default();
+        }
+    }
 }
 
 /// String literals in value position become `Str`, with `{}` filled in.
@@ -1493,13 +1500,13 @@ impl VisitMut for Hoist {
                 match e {
                     Expr::Call(c) => c.args.iter_mut().for_each(filled),
                     Expr::MethodCall(m) => m.args.iter_mut().for_each(filled),
-                    Expr::Struct(s) => s.fields.iter_mut().for_each(|f| {
-                        f.colon_token = Some(Default::default());
-                        strings(&mut f.expr)
-                    }),
+                    Expr::Struct(s) => s.fields.iter_mut().for_each(|f| strings(&mut f.expr)),
                     _ => {}
                 }
-                visit_mut::visit_expr_mut(self, e)
+                visit_mut::visit_expr_mut(self, e);
+                if let Expr::Struct(s) = e {
+                    colons(s)
+                }
             }
         }
     }

@@ -335,7 +335,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Native input and accessibility** use the desktop's input methods, clipboards and screen readers (through [AccessKit](https://accesskit.dev)). Dark mode, text size and reduced motion follow the system settings. `storage` is saved in `~/.local/share`.
 
-**Multi-line text** uses `<textarea>`, which wraps by default and scrolls sideways with `nowrap`. For code, `indent="    "` handles indentation for Tab, Enter and Backspace, `inks` sets syntax colours, `marks` adds underlines, and `selection` can be read and set. `<code_editor>` combines these with line numbers.
+**Multi-line text** uses `<textarea>`, which wraps by default and scrolls sideways with `nowrap`. For code, `indent="    "` handles indentation for Tab, Enter and Backspace, `inks` sets syntax colours, `marks` adds underlines, and `selection` can be read and set. `pointed` is the word a mouse is on. `<code_editor>` combines these with line numbers, and shows what `about={|at| ..}` says of a word next to it.
 
 **Embedding page elements.** `<v foreign="preview" h=fill />` positions the page element with that id, such as an `<iframe>` or a map, over the `<v>`. Natively, the `<v>`'s children are shown instead.
 
@@ -379,6 +379,8 @@ cargo run -p todomvc --features headless --bin agent -- 98x175@8 dark 'type Buy 
 ```
 
 The same commands work in the browser console, such as `oi("see")`.
+
+**What's redrawn.** With `window.show_changes = true`, or `oi("changes")` in the console, every frame shows what it drew again in pink, and what it only moved in blue. That stays until the next frame. The [REPL](https://jaaamesey.github.io/oi-ui/repl/) has a button for it, and the Game Boy demo has it on Select. While it's off it costs next to nothing, and while it's on nothing is really moved.
 
 `tools/wayland.py` does the same in a real window, on a virtual Wayland desktop. It tests the keyboard, trackpad, clipboard and screen reader support.
 

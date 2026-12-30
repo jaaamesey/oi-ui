@@ -1,7 +1,7 @@
 //! The way to the compiler. The real one is in the browser; a window only has a stand-in, for working on the rest.
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
-use oi_ui::prelude::*;
+use oi_ui_kit::prelude::*;
 
 /// Something the compiler had to say about a stretch of the source.
 #[derive(Clone, PartialEq, Debug)]
@@ -10,6 +10,29 @@ pub struct Problem {
     pub line: usize,
     pub message: Str,
     pub error: bool,
+}
+
+/// What there is to know about a program without running it.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Found {
+    /// The program itself, as none of it goes for another.
+    pub of: Str,
+    pub problems: Vec<Problem>,
+    /// What each name in it is.
+    pub names: Vec<(Range<usize>, About)>,
+}
+impl Found {
+    /// What to say about whatever is there. What's wrong with it goes first.
+    pub fn about(&self, at: usize) -> Option<About> {
+        let name = self.names.iter().find(|n| n.0.contains(&at)).map(|n| n.1.clone());
+        let Some(p) = self.problems.iter().find(|p| p.at.contains(&at)) else {
+            return name;
+        };
+        Some(About {
+            text: p.message.clone(),
+            ..name.unwrap_or_default()
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -62,15 +85,64 @@ fn problem(source: &str, message: &str, at: [usize; 4], error: bool) -> Problem 
     }
 }
 
-/// Builds and runs `source`, and says how it's going until something else is built.
 #[cfg(target_family = "wasm")]
-pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
+mod bridge {
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen(raw_module = "./bridge.js")]
     extern "C" {
-        fn build(source: &str, tell: &JsValue) -> js_sys::Promise;
+        pub fn build(source: &str, tell: &JsValue) -> js_sys::Promise;
+        pub fn check(source: &str, tell: &JsValue) -> js_sys::Promise;
+        pub fn show(changes: bool);
     }
+}
+#[cfg(target_family = "wasm")]
+use wasm_bindgen::prelude::Closure;
 
+/// Has the program that's running show what each of its frames draws, or not any more.
+pub fn show_changes(on: bool) {
+    #[cfg(target_family = "wasm")]
+    bridge::show(on);
+    #[cfg(not(target_family = "wasm"))]
+    let _ = on;
+}
+
+/// Finds out what there is to know about `source`. It's told once, unless something else is looked at by then.
+#[cfg(target_family = "wasm")]
+pub fn check(source: Str, on_found: impl Fn(Found) + 'static) {
+    let found = core::cell::RefCell::new(Found {
+        of: source.clone(),
+        ..Found::default()
+    });
+    let of = source.clone();
+    let tell = Closure::<dyn Fn(String, String, Vec<f64>)>::new(move |news: String, text: String, n: Vec<f64>| {
+        let at = |i: usize| n[i] as usize;
+        match &*news {
+            "problem" => {
+                let p = problem(&of, &text, [at(0), at(1), at(2), at(3)], n[4] == 1.0);
+                found.borrow_mut().problems.push(p)
+            }
+            "name" => {
+                let mut parts = text.split('\0').map(Str::from);
+                let mut next = || parts.next().unwrap_or_default();
+                let about = About {
+                    title: next(),
+                    text: next(),
+                    from: next(),
+                };
+                found
+                    .borrow_mut()
+                    .names
+                    .push((offset(&of, at(0), at(1))..offset(&of, at(2), at(3)), about))
+            }
+            _ => batch(|| on_found(found.take())),
+        }
+    });
+    let _ = bridge::check(&source, &tell.into_js_value());
+}
+
+/// Builds and runs `source`, and says how it's going until something else is built.
+#[cfg(target_family = "wasm")]
+pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
     let problems = core::cell::RefCell::new(Vec::new());
     let of = source.clone();
     let tell = Closure::<dyn Fn(String, String, Vec<f64>)>::new(move |news: String, text: String, n: Vec<f64>| {
@@ -89,21 +161,52 @@ pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
         };
         batch(|| on_status(status))
     });
-    let _ = build(&source, &tell.into_js_value());
+    let _ = bridge::build(&source, &tell.into_js_value());
 }
 
-/// Finds brackets that don't match, which is all the stand-in can do.
+/// The stand-in knows of brackets, and of what's named with `:=`.
+#[cfg(not(target_family = "wasm"))]
+pub fn check(source: Str, on_found: impl Fn(Found) + 'static) {
+    let names = source.match_indices(" :=").map(|(end, _)| {
+        let from = source[..end]
+            .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+            .map_or(0, |i| i + 1);
+        let line = source[..end].matches('\n').count() + 1;
+        let about = About {
+            title: source[from..].lines().next().unwrap_or_default().into(),
+            from: alloc::format!("line {line}").into(),
+            ..About::default()
+        };
+        (from..end, about)
+    });
+    let (names, problems) = (names.collect(), unmatched(&source));
+    on_found(Found {
+        of: source.clone(),
+        problems,
+        names,
+    })
+}
 #[cfg(not(target_family = "wasm"))]
 pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
+    let problems = unmatched(&source);
+    on_status(if problems.is_empty() {
+        Status::Running
+    } else {
+        Status::Failed(problems)
+    })
+}
+/// Brackets that don't match.
+#[cfg(not(target_family = "wasm"))]
+fn unmatched(source: &str) -> Vec<Problem> {
     let (mut open, mut problems) = (Vec::new(), Vec::new());
     let mut wrong = |at: usize, message: String| {
         let (line, col) = (
             source[..at].matches('\n').count() + 1,
             source[..at].rsplit('\n').next().unwrap_or_default().chars().count() + 1,
         );
-        problems.push(problem(&source, &message, [line, col, line, col + 1], true))
+        problems.push(problem(source, &message, [line, col, line, col + 1], true))
     };
-    let brackets = crate::rust::tokens(&source)
+    let brackets = crate::rust::tokens(source)
         .into_iter()
         .filter(|t| t.1 == crate::rust::Kind::Other)
         .flat_map(|t| source[t.0.clone()].char_indices().map(move |(i, c)| (t.0.start + i, c)));
@@ -124,9 +227,5 @@ pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
     if let Some((at, _)) = open.pop() {
         wrong(at, "this file contains an unclosed delimiter".into())
     }
-    on_status(if problems.is_empty() {
-        Status::Running
-    } else {
-        Status::Failed(problems)
-    })
+    problems
 }

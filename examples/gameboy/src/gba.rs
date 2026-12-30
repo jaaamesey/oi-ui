@@ -562,9 +562,10 @@ impl Screen for Lcd {
     }
 }
 
-const BUTTONS: [(u16, char); 9] = [
+const BUTTONS: [(u16, char); 10] = [
     (0, 'A'),
     (1, 'B'),
+    (2, 's'),
     (3, 'S'),
     (4, '>'),
     (5, '<'),

@@ -116,7 +116,8 @@ impl Stage {
     }
     /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
     pub(super) fn find_apart(&self) -> Option<paint::Loose> {
-        if self.can_take_apart.is_none() || !self.window.peek().async_scroll {
+        let w = self.window.peek();
+        if self.can_take_apart.is_none() || !w.async_scroll || w.show_changes {
             return None;
         }
         let last = self.apart.as_ref().map(|a| &a.el);

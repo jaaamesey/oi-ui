@@ -1,6 +1,6 @@
 #![cfg(feature = "headless")]
 #![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
-use oi_ui::{headless::Harness, prelude::*};
+use oi_ui::{headless::Harness, prelude::*, stage::Event};
 
 fn open(w: f32, h: f32, route: &str) -> Harness {
     Harness::new(
@@ -263,4 +263,40 @@ fn the_middle_can_be_moved() {
     assert!(h.get("Code editor").rect.right() < now.x + 0.125);
     let h = open(300.0, 200.0, "");
     assert!((h.get("Resize the code").rect.x - now.x).abs() < 0.25, "it's kept");
+}
+
+/// Without running anything: what's wrong, as soon as nobody types any more, and what a name is, once a mouse stays on it.
+#[test]
+fn it_says_whats_what_while_typing() {
+    let mut h = open(300.0, 200.0, "");
+    h.click("Code editor");
+    h.key("Ctrl+a");
+    h.text("many := 3\n(");
+    h.wait(200.0);
+    assert!(h.find("Line 2").is_none(), "someone may still be typing");
+    h.wait(400.0);
+    assert!(h.find("Line 2").is_some(), "{}", h.command("see"));
+    h.text(")");
+    assert!(h.find("Line 2").is_none(), "it's about what isn't there any more");
+    h.wait(600.0);
+    assert!(h.find("Line 2").is_none());
+
+    let r = h.get("Code editor").rect;
+    let on = Event::Move {
+        id: 0,
+        x: r.x + 3.0,
+        y: r.y + 2.0,
+        touch: false,
+    };
+    h.send(on.clone());
+    h.wait(200.0);
+    assert!(h.find("Tooltip:many := 3").is_none(), "it's only on the way");
+    h.wait(300.0);
+    assert!(h.find("Tooltip:many := 3").is_some(), "{}", h.command("see"));
+    h.text(" ");
+    h.wait(600.0);
+    assert!(
+        h.find("Tooltip:many").is_none(),
+        "what's under the mouse may be something else"
+    );
 }

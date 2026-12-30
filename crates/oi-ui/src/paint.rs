@@ -1,6 +1,7 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
 mod apart;
+mod changes;
 use crate::{
     Str,
     blocks::Blocks,

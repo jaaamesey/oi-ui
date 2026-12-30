@@ -246,8 +246,12 @@ try {
       "/repl/compiler.js": `export async function compile(source, tell) {
         tell({ stage: "Fetching", done: 1, total: 2 });
         await new Promise((ok) => setTimeout(ok, 100));
-        if (source.includes("oops")) return { errors: [{ line: 2, col: 1, endLine: 2, endCol: 5, level: "error", message: "no such thing" }] };
+        if (source.includes("oops")) return { errors: [{ line: 2, col: 5, endLine: 2, endCol: 9, level: "error", message: "no such thing" }] };
         return { wasm: new TextEncoder().encode(source.slice(0, 40)) };
+      }
+      export async function check(source) {
+        if (source.includes("oops")) return { errors: [{ line: 2, col: 5, endLine: 2, endCol: 9, level: "error", message: "no such thing" }], names: [] };
+        return { errors: [], names: [{ line: 1, col: 1, endLine: 1, endCol: 3, title: "fn a()", docs: "", from: "line 1" }] };
       }`,
       "/repl/preview.js": `
         let runs = 0;
@@ -278,12 +282,13 @@ try {
     await until(async () => (await code.inputValue()) === "fn a() {\n    oops", "Enter indents");
     if (small) { await press(page.getByRole("button", { name: "&", exact: true })); await until(async () => (await code.inputValue()).endsWith("oops&"), "keys on the screen type"); assert(await code.evaluate((e) => e === document.activeElement), "and leave the keyboard up") }
     await shot(page, small ? "repl-phone-typing" : "repl-typing");
-    await press(page.getByRole("button", { name: "Run" }));
     const issue = page.getByRole("button", { name: "Line 2: no such thing" });
+    await count(issue, 1);
+    await press(page.getByRole("button", { name: "Run" }));
     await count(issue, 1);
     await shot(page, small ? "repl-phone-problem" : "repl-problem");
     await press(issue);
-    await until(() => code.evaluate((e) => e.selectionStart === 9), "a problem leads to its place");
+    await until(() => code.evaluate((e) => e.selectionStart === 13), "a problem leads to its place");
     await page.keyboard.press("ControlOrMeta+z");
     await until(async () => !(await code.inputValue()).endsWith(small ? "&" : "oops"), "undo");
     await press(page.getByRole("button", { name: "Copy link" }));
@@ -322,7 +327,7 @@ try {
   if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
     const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
     const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`);
-    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Deferred", "Line 0"]]) {
+    for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Functions", "Split the bill"], ["Orders", "Order"], ["Deferred", "Line 0"]]) {
       await page.getByRole("radio", { name, exact: true }).click({ force: true });
       await says(what);
     }
@@ -340,6 +345,47 @@ try {
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = mut on := true\n <page><switch value={mut on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("Mine");
+    // Before anything runs: what's wrong, and then what a name is, by the real compiler.
+    const code = page.getByRole("textbox", { name: "Code editor" }), see = () => page.evaluate(() => window.oi("see"));
+    const type = async (text) => { await code.focus(); await page.keyboard.press("ControlOrMeta+a"); await page.keyboard.insertText(text) };
+    const program = "use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! {\n    App() =\n        mut count := 0\n        <btn onClick={|| count += 1}>\"Pressed {count}\"</>\n}\n";
+    await type(program.replace("{count}", "{cuont}"));
+    await until(async () => /Line 6: .*cuont/.test(await see()), "it says what's wrong");
+    await shot(page, "repl-live-problem");
+    // Going back while it's looking at something else doesn't leave it with nothing to say.
+    await type(program);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("ControlOrMeta+z");
+    await until(async () => (await code.inputValue()).includes("cuont") && (await see()).includes("Line 6"), "it says it again");
+    await type(program);
+    await until(async () => !(await see()).includes("Line 6"), "and not any more");
+    const field = await code.boundingBox();
+    /** On a letter: each is 8.4 wide, and a line 22 high. */
+    const point = async (line, col, says) => {
+      await until(async () => { await page.mouse.move(field.x + (col - 0.5) * 8.4 + Math.random(), field.y + (line - 0.5) * 22); await page.waitForTimeout(600); return (await see()).includes(says) }, `it says ${says}`);
+    };
+    await point(6, 26, "mut count: i32");
+    await shot(page, "repl-hover");
+    await point(6, 10, "A button.");
+    // What each frame of the program draws, and then not any more.
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await says("Pressed 0");
+    const program_ = page.locator("#preview"), pink = async () => page.evaluate(async (src) => {
+      const i = new Image(); i.src = "data:image/png;base64," + src; await i.decode();
+      const x = new OffscreenCanvas(i.width, i.height).getContext("2d"); x.drawImage(i, 0, 0);
+      const d = x.getImageData(0, 0, i.width, i.height).data; let n = 0;
+      for (let p = 0; p < d.length; p += 4) if (d[p] > 230 && d[p + 1] < 90 && d[p + 2] > 80 && d[p + 2] < 160) n++;
+      return n;
+    }, (await program_.screenshot()).toString("base64"));
+    assert.equal(await pink(), 0);
+    await page.getByRole("button", { name: "Show what's redrawn" }).click({ force: true });
+    const frame = await program_.boundingBox();
+    await page.mouse.click(frame.x + frame.width / 2, frame.y + 20);
+    await says("Pressed 1");
+    await until(async () => (await pink()) > 20, "it shows what it drew");
+    await shot(page, "repl-changes");
+    await page.getByRole("button", { name: "Hide what's redrawn" }).click({ force: true });
+    await until(async () => (await pink()) === 0, "and not any more");
     // A field takes what's typed even while something else is being measured again.
     await page.getByRole("textbox", { name: "Code editor" }).focus();
     await page.keyboard.press("ControlOrMeta+a");

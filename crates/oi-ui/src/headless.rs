@@ -528,6 +528,18 @@ impl Harness {
         g.draw_on(&mut on, &all);
         read(g, on.target.as_ref().unwrap())
     }
+    /// The same for exactly what was handed over last, with whatever `Window::show_changes` drew over it.
+    pub fn pixels_of_last(&mut self) -> (u32, u32, Vec<u8>) {
+        let last = self.last.as_ref().expect("nothing drawn yet");
+        let all = Drawn {
+            damage: alloc::vec![Rect::new(0.0, 0.0, last.window.w, last.window.h)],
+            moved: None,
+            ..last.clone()
+        };
+        let (g, mut on) = (self.gpu.get_or_insert_with(gpu), Canvas::default());
+        g.draw_on(&mut on, &all);
+        read(g, on.target.as_ref().unwrap())
+    }
     /// What there is to see once the host has scrolled what's apart by this many units more than the app has heard of.
     pub fn pixels_scrolled(&mut self, by: (f64, f64)) -> (u32, u32, Vec<u8>) {
         self.pixels();
@@ -631,6 +643,7 @@ impl Harness {
                 self.shot(rest);
                 return format!("wrote {rest}\n");
             }
+            "changes" => self.stage.window.update(|w| w.show_changes = rest != "off"),
             "tree" => return debug::tree(&self.stage),
             "see" => return debug::semantics(&self.stage),
             "why" => {
@@ -746,7 +759,7 @@ pub fn same_at_any_rate(app: impl Fn() -> Harness, events: impl Fn(&Harness) -> 
 
 const HELP: &str = "\
 click|double|tap|hover|menu|hold NAME · type TEXT · key KEY · wheel|pad|swipe X Y DY [DX] · padup · down|move|up X Y · wait MS
-size WxH · dark|touch [off] · safe L T R B · text-scale N · route R
+size WxH · dark|touch|changes [off] · safe L T R B · text-scale N · route R
 network off|on, for whether fonts and pictures arrive
 shot FILE.png, or still FILE.png while things move · tree · see · why #ID.PROP · damage · stats
 NAME is a label, part of one, #id, or Role:label. It's scrolled into view first.

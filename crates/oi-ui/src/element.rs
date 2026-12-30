@@ -308,6 +308,18 @@ pub struct Spot {
     pub touch: bool,
 }
 
+/// A word of a field's: from which byte to which it goes, and where in the field it is, in units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct Word {
+    pub from: usize,
+    pub to: usize,
+    pub x: Num,
+    pub y: Num,
+    pub w: Num,
+    pub h: Num,
+}
+
 /// A key someone pressed, by its DOM name. It goes to what has focus and then to what's around that, until one takes it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -466,16 +478,25 @@ impl Failed {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
+    /** A column: what's in it goes from top to bottom. */
     V,
+    /** A row: what's in it goes from start to end. */
     H,
+    /** Rows and columns, as `cols` and `rows` say. */
     Grid,
     /** A column drawn over everything else, in the window or next to its container. */
     Layer,
+    /** Words. */
     Text,
+    /** A field to type in. */
     Input,
+    /** A picture drawn from a `path`, in the colour of the text around it. */
     Icon,
+    /** A picture from a file or an address. */
     Img,
+    /** Fills its container's shape, behind what's in there. */
     Fill,
+    /** Draws a line around its container's shape. */
     Stroke,
     /** Covers its container, which then only shows where this does. */
     Mask,
@@ -490,17 +511,19 @@ macro_rules! props {
         pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h),)* $($bound(Signal<$b>)),* }
         /// One bit for each prop.
         #[expect(non_camel_case_types, reason = "named after the props")]
-        enum Bit { $($name,)* $($large,)* $($handler,)* $($bound,)* End }
-        const _: () = assert!(Bit::End as u32 <= u128::BITS, "more props than bits");
-        impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32,)* $(Prop::$bound(_) => Bit::$bound as u32),* } } }
+        #[derive(Clone, Copy)]
+        enum Bit { $($name,)* $($large,)* $($handler,)* $($bound,)* }
+        // There are more props than bits. The last ones share theirs with the first, which only means that some look for one that isn't there.
+        impl Bit { const fn mask(self) -> u128 { 1 << (self as u32 % u128::BITS) } }
+        impl Prop { fn bit(&self) -> u128 { match self { $(Prop::$name(_) => Bit::$name.mask(),)* $(Prop::$large(_) => Bit::$large.mask(),)* $(Prop::$handler(_) => Bit::$handler.mask(),)* $(Prop::$bound(_) => Bit::$bound.mask()),* } } }
         $(impl Takes<{ hash(stringify!($handler)) }, $h> for Props { type Prop = $h; })*
         /// Collects props while an element is written.
         impl Props { $(pub fn $name(mut self, v: Val<$t>) -> Self { self.0.push(Prop::$name(v)); self })* $(pub fn $large(mut self, v: Val<$l>) -> Self { self.0.push(Prop::$large(Box::new(v))); self })* $(pub fn $handler(mut self, v: $h) -> Self { self.0.push(Prop::$handler(v)); self })* $(pub fn $bound(mut self, v: impl IntoMut<$b>) -> Self { self.0.push(Prop::$bound(v.signal())); self })* }
         impl Style {
-            $(pub fn $name(&self) -> Option<&Val<$t>> { if self.1 & 1 << Bit::$name as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
-            $(pub fn $large(&self) -> Option<&Val<$l>> { if self.1 & 1 << Bit::$large as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$large(v) => Some(&**v), _ => None }) })*
-            $(pub fn $handler(&self) -> Option<$h> { if self.1 & 1 << Bit::$handler as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
-            $(pub fn $bound(&self) -> Option<Signal<$b>> { if self.1 & 1 << Bit::$bound as u32 == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$bound(v) => Some(*v), _ => None }) })*
+            $(pub fn $name(&self) -> Option<&Val<$t>> { if self.1 & Bit::$name.mask() == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$name(v) => Some(v), _ => None }) })*
+            $(pub fn $large(&self) -> Option<&Val<$l>> { if self.1 & Bit::$large.mask() == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$large(v) => Some(&**v), _ => None }) })*
+            $(pub fn $handler(&self) -> Option<$h> { if self.1 & Bit::$handler.mask() == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$handler(v) => Some(*v), _ => None }) })*
+            $(pub fn $bound(&self) -> Option<Signal<$b>> { if self.1 & Bit::$bound.mask() == 0 { return None } self.0.iter().rev().find_map(|p| match p { Prop::$bound(v) => Some(*v), _ => None }) })*
         }
     };
 }
@@ -602,6 +625,8 @@ props! { {
     snapped: usize,
     // Whether what's in `fallback` or `failed` shows, or something that's out of date.
     busy: bool,
+    // The word in a field that a mouse is on.
+    pointed: Option<Word>,
 } }
 
 pub enum Child {

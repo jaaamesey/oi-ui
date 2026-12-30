@@ -146,7 +146,7 @@ pub mod prelude {
     };
     pub use crate::{
         animate::{Between, Motion, after, at_once, ease, ease_from, every, over, spring, thrown, turning},
-        element::{Align, Drag, Key, Len, Num, On, Pull, Role, Spot, Ui},
+        element::{Align, Drag, Key, Len, Num, On, Pull, Role, Spot, Ui, Word},
         grid::{at_least, each, fr},
         image::{Src, tiled},
         morph::{Area, Pose, arc},
@@ -159,6 +159,8 @@ pub mod prelude {
         theme::{Motions, Paint, Palette, Radii, TextStyle, Type, linear, radial, radial_at},
         window::Window,
     };
+    /// Which only programs with all of `std` have by themselves.
+    pub use alloc::vec::Vec;
 }
 
 #[doc(hidden)]

@@ -28,6 +28,9 @@ pub struct Window {
     /// Whether the largest list goes on scrolling while the app is busy, where the platform can do that. There's nothing to see where it
     /// isn't drawn yet, rather than that everything waits for it. It takes the memory of a few more screens.
     pub async_scroll: bool,
+    /// Whether every frame shows what it drew again, in pink, and what it only moved, in blue. That stays until the next one. While it's on
+    /// nothing is really moved, and `async_scroll` is off.
+    pub show_changes: bool,
     /// The app's location. On the web this is the URL hash, and writing it navigates.
     pub route: Str,
     /// Where the app is, for making links to it: this, `#` and a route. Empty in a window.
@@ -45,6 +48,7 @@ impl Default for Window {
             touch: false,
             ahead: 1.0,
             async_scroll: false,
+            show_changes: false,
             route: "".into(),
             address: "".into(),
         }

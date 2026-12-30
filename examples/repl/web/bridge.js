@@ -11,15 +11,38 @@ function open() {
 }
 open();
 
+/** Says what's wrong with a program and what the names in it are, without running it. */
+export async function check(source, to) {
+  try {
+    const found = await (await import("./compiler.js")).check(source);
+    if (!found) return; // Something else is looked at by now.
+    const { errors, names } = found;
+    for (const e of errors) problem(e, to);
+    for (const n of names) to("name", [n.title, n.docs, n.from].join("\0"), [n.line, n.col, n.endLine, n.endCol]);
+    to("checked", "", []);
+  } catch (e) { console.warn(`couldn't check: ${e?.message ?? e}`) }
+}
+const problem = (e, to) => to("problem", e.message, [e.line, e.col, e.endLine, e.endCol, e.level === "error" ? 1 : 0]);
+
+let changes = false;
+/** Whether the program shows what each of its frames draws. Each new one has to be told. */
+export function show(on) {
+  if (on === changes) return;
+  changes = on;
+  tellPage();
+}
+const tellPage = () => page.frame.contentWindow.postMessage({ changes }, "*");
+
 export async function build(source, to) {
   const mine = ++latest;
   const say = (...news) => { if (mine === latest) to(...news) };
   tell = say;
   try {
     const { compile } = await import("./compiler.js");
-    const { wasm, errors } = await compile(source, ({ stage, done, total }) => say("building", stage, [done, total]));
-    if (mine !== latest) return;
-    for (const e of errors ?? []) say("problem", e.message, [e.line, e.col, e.endLine, e.endCol, e.level === "error" ? 1 : 0]);
+    const made = await compile(source, ({ stage, done, total }) => say("building", stage, [done, total]));
+    if (mine !== latest || !made) return;
+    const { wasm, errors } = made;
+    for (const e of errors ?? []) problem(e, say);
     if (!wasm) return say("failed", "", []);
     say("starting", "", []);
     if (used) open();
@@ -33,6 +56,6 @@ export async function build(source, to) {
 addEventListener("message", ({ source, data }) => {
   if (source !== page.frame.contentWindow) return;
   if (data.ready) page.frame.onready();
-  if (data.running) tell("running", "", []);
+  if (data.running) { if (changes) tellPage(); tell("running", "", []) }
   if (data.panicked) tell("stopped", data.panicked, []);
 });

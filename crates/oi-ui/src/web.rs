@@ -1976,6 +1976,11 @@ pub fn oi(command: &str) -> String {
                 let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w"));
                 crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop)
             }
+            "changes" => {
+                h.stage.window.update(|w| w.show_changes = rest != "off");
+                schedule();
+                rest.into()
+            }
             "mirror" => {
                 if rest == "off" {
                     forget(TOLD)
@@ -2001,7 +2006,7 @@ pub fn oi(command: &str) -> String {
                 h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
                 core::arch::wasm32::memory_size(0) * 64
             ),
-            _ => "tree · see · why #ID.PROP · stats · times · fonts · mirror off|on · lose".into(),
+            _ => "tree · see · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose".into(),
         }
     })
     .unwrap_or_default()

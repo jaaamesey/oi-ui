@@ -28,6 +28,11 @@ ui! {
         </>
 }
 
+ui! {
+    Pointed(mut value: Str, mut on: Option<Word>) =
+        <v pad=5><textarea mut value pointed={mut on} label="Code" style=code nowrap w=60 h=20 /></>
+}
+
 type Opened = (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>);
 fn code(text: &str) -> Opened {
     let (value, sel, ran) = (Signal::new(Str::from(text)), Signal::new((0, 0)), Signal::new(0));
@@ -502,4 +507,45 @@ fn a_pull_has_the_finger_to_itself() {
     });
     h.wait(16.0);
     assert_eq!((*gone.peek() > 10.0, h.get("Row 1").rect.y), (true, y));
+}
+
+/// A field says which word a mouse is on, and where that is in it, but not the nearest one when it's on none.
+#[test]
+fn a_field_knows_the_word_under_a_mouse() {
+    let (value, on) = (Signal::new(Str::from("let größe = a_b;\nx")), Signal::new(None::<Word>));
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(Pointed::props().value(Mut(value)).on(Mut(on)))
+    });
+    let at = |h: &mut Harness, x: f32, y: f32| {
+        h.send(Event::Move {
+            id: 0,
+            x: 5.0 + x,
+            y: 5.0 + y,
+            touch: false,
+        });
+        on.get().map(|w| value.get()[w.from..w.to].to_string())
+    };
+    // Each letter of this style is as wide as any other.
+    at(&mut h, 0.5, 1.0);
+    let word = on.get().expect("it's on the first letter");
+    let (letter, line) = (word.w.0 / 3.0, word.h.0);
+    assert_eq!((word.from, word.to, word.x.0, word.y.0), (0, 3, 0.0, 0.0));
+    for (nth, row, want) in [
+        (2.9, 0.5, Some("let")),
+        (3.5, 0.5, None),
+        (4.1, 0.5, Some("größe")),
+        (8.9, 0.5, Some("größe")),
+        (10.5, 0.5, None),
+        (13.5, 0.5, Some("a_b")),
+        (15.5, 0.5, None),
+        (20.0, 0.5, None),
+        (0.5, 1.5, Some("x")),
+        (1.5, 1.5, None),
+        (0.5, 3.0, None),
+    ] {
+        assert_eq!(at(&mut h, nth * letter, row * line).as_deref(), want, "{nth}, {row}")
+    }
+    at(&mut h, 0.5, 1.0);
+    h.send(Event::Leave);
+    assert_eq!(on.get(), None, "it's gone");
 }

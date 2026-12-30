@@ -374,6 +374,35 @@ impl El {
         word_around(&self.text_value(), self.offset_at(x, y))
     }
 
+    /// The word that's really there, rather than the nearest.
+    pub(crate) fn word_under(self: &Rc<Self>, x: f32, y: f32) -> Option<Word> {
+        let (s, p, text) = (self.lines(), self.pad(), self.text_value());
+        let (left, tall) = (p[0] + self.text_start(&s) - self.shift(), s.line_height());
+        let row = s.row_at(y - p[1]);
+        let near = s.at_x(row, x - left);
+        // That's the nearest place for a caret, which can be on either side of the letter.
+        let before = text[..near].char_indices().next_back().map(|c| c.0);
+        [Some(near), before].into_iter().flatten().find_map(|at| {
+            let word = word_around(&text, at);
+            text[word.clone()]
+                .chars()
+                .next()
+                .filter(|c| c.is_alphanumeric() || *c == '_')?;
+            let (a, b) = (left + s.x_of(word.start), left + s.x_of(word.end));
+            let (from, to) = (a.min(b), a.max(b));
+            let top = p[1] + row as f32 * tall;
+            let on = s.row_of(word.start) == row && (from..to).contains(&x) && (top..top + tall).contains(&y);
+            on.then_some(Word {
+                from: word.start,
+                to: word.end,
+                x: Num(from),
+                y: Num(top),
+                w: Num(to - from),
+                h: Num(tall),
+            })
+        })
+    }
+
     pub(crate) fn paint_input(self: &Rc<Self>, out: &mut crate::paint::Items, left: f32, top: f32, color: Color) {
         let edit = self.edit.as_ref().expect("only fields are painted by this");
         let s = self.lines();

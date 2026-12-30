@@ -8,7 +8,7 @@ mod compiler;
 mod rust;
 pub mod share;
 pub mod tidy;
-use compiler::{Problem, Status, build};
+use compiler::{Found, Problem, Status, build, check, show_changes};
 
 /// Each is a program of its own, ready to run.
 pub const EXAMPLES: [(&str, &str); 8] = [
@@ -32,6 +32,8 @@ const KEYS: [&str; 13] = ["{", "}", "(", ")", "<", ">", "/", "=", ":", "\"", "|"
 
 const PLAY: &str = "M7 4.5 L19 12 L7 19.5 Z";
 const LINK: &str = "M10 14 a4 4 0 0 0 6 0.4 l3 -3 a4 4 0 0 0 -5.6 -5.6 l-1.5 1.5 M14 10 a4 4 0 0 0 -6 -0.4 l-3 3 a4 4 0 0 0 5.6 5.6 l1.5 -1.5";
+/// Two frames that overlap.
+const REDRAWN: &str = "M4 4 H15 V13 H4 Z M9 13 V20 H20 V9 H15";
 const TICK: &str = "M5 12.5 L10 17.5 L19 7.5";
 const BACK: &str = "M4 9 H14 a5.5 5.5 0 0 1 0 11 H8 M8 5 L4 9 L8 13";
 const INDENT: &str = "M4 5 V19 M8 12 H20 M15 7 L20 12 L15 17";
@@ -79,6 +81,9 @@ ui! {
         mut followed := storage("link", "")
         mut built := ""
         mut status := Status::Idle
+        mut found := Found::default()
+        mut changes := false
+        effect(|| show_changes(changes))
         mut view := "Code"
         mut selection := (0, 0)
         mut typing := false
@@ -129,6 +134,24 @@ ui! {
                 }
             }
         })
+        // Once nobody has typed for a moment. The examples come checked.
+        effect(|| {
+            if found.of != source {
+                after(if source == example(tab) { 1 } else { 400 }, || {
+                    check(source, |f| found = f)
+                })
+            }
+        })
+        // Nothing that was found out about what was there before.
+        problems := if found.of == source {
+            found.problems
+        } else if source == built {
+            status.problems()
+        } else {
+            Vec::new()
+        }
+        about := |at: usize| if found.of == source { found.about(at) } else { None }
+
         // The examples come ready built, so they can start by themselves.
         effect(|| {
             if source == example(tab) {
@@ -148,6 +171,7 @@ ui! {
                 doing={status.doing()}
                 fresh={source == built}
                 onRun={run}
+                mut changes
             />
             <v h=fill px=2 pb=2>
                 if wide {
@@ -157,21 +181,13 @@ ui! {
                             mut source
                             mut selection
                             mut typing
-                            problems={status.problems()}
-                            fresh={source == built}
+                            problems={problems}
+                            about={about}
                             onRun={run}
                         />
                     </>
                 } else if view == "Code" {
-                    <Code
-                        window
-                        mut source
-                        mut selection
-                        mut typing
-                        problems={status.problems()}
-                        fresh={source == built}
-                        onRun={run}
-                    />
+                    <Code window mut source mut selection mut typing problems={problems} about={about} onRun={run} />
                 } else {
                     <Preview status />
                 }
@@ -188,8 +204,10 @@ ui! {
         doing: Str,
         fresh: bool,
         on_run: On,
+        mut changes: bool,
     ) =
         edited := tab != SHARED && source != example(tab)
+        pal := ctx(Palette)
 
         <h px=3 py=2 gap=2 wrap>
             if wide { <text style=title color=primary role=heading>"oi"</> }
@@ -200,12 +218,24 @@ ui! {
                     <v w=42><segments names={["Code", "Preview"]} value={mut view} label="Show" /></>
                     <v w=fill />
                 }
-                <IconBtn
-                    path={if shared { TICK } else { LINK }}
-                    label={if shared { "Link copied" } else { "Copy link" }}
-                    size=8
-                    onClick={on_share}
-                />
+                // A phone has room for one of them: whichever is for what it shows.
+                if wide || view == "Code" {
+                    <IconBtn
+                        path={if shared { TICK } else { LINK }}
+                        label={if shared { "Link copied" } else { "Copy link" }}
+                        size=8
+                        onClick={on_share}
+                    />
+                }
+                if wide || view == "Preview" {
+                    <IconBtn
+                        path={REDRAWN}
+                        label={if changes { "Hide what's redrawn" } else { "Show what's redrawn" }}
+                        ink={if changes { pal.primary } else { pal.on_surface_dim }}
+                        size=8
+                        onClick={|| changes = !changes}
+                    />
+                }
                 <btn look={if fresh { soft } else { filled }} disabled={!doing.is_empty()} onClick={on_run}>
                     <icon path={PLAY} size=4 stroke=2 />
                     {if doing.is_empty() { "Run" } else { doing }}
@@ -219,7 +249,7 @@ ui! {
         mut selection: (usize, usize),
         mut typing: bool,
         problems: Vec<Problem>,
-        fresh: bool,
+        about: Fn(usize) -> Option<About>,
         on_run: On,
     ) =
         pal := ctx(Palette)
@@ -232,10 +262,19 @@ ui! {
                 label="Code editor"
                 onEnter={on_run}
                 inks={rust::colours(source, window.dark)}
-                marks={if fresh { underline(problems, pal.danger) } else { Marks::default() }}
+                marks={underline(problems, pal.danger, pal.on_surface_dim)}
+                about={about}
             />
             if !problems.is_empty() {
-                <v scroll max_h=40 bg=danger_soft>
+                <v
+                    scroll
+                    max_h=40
+                    bg={if problems.iter().any(|p| p.error) {
+                        pal.danger_soft
+                    } else {
+                        pal.surface_high
+                    }}
+                >
                     for p in problems {
                         <Issue
                             p
@@ -252,7 +291,7 @@ ui! {
 
     Issue(p: Problem, on_click: On) =
         <h px=3 py=2 gap=3 align=start role=button label="Line {p.line}: {p.message}" onClick={on_click}>
-            <text style=caption color=danger>{p.line}</>
+            <text style=caption color={if p.error { danger } else { on_surface_dim }}>{p.line}</>
             <text style=label w=fill>{p.message}</>
         </>
 
@@ -285,6 +324,7 @@ ui! {
     Note() = <v h=fill pad=6 gap=3 align=center justify=center ink=on_surface_dim>{children}</>
 }
 
-fn underline(problems: Vec<Problem>, color: Color) -> Marks {
-    problems.into_iter().map(|p| (p.at, color)).collect()
+fn underline(problems: Vec<Problem>, error: Color, warning: Color) -> Marks {
+    let color = |p: &Problem| if p.error { error } else { warning };
+    problems.into_iter().map(|p| (p.at.clone(), color(&p))).collect()
 }

@@ -1,5 +1,6 @@
 // Runs rustc, which is itself a wasm program, on what ../build.py put in kit/.
 import { Kernel, importedMemory } from "./kit/kernel/kernel.js";
+import { about } from "./about.js";
 
 /** Unpacks a file of the kit's a piece at a time, as `unpack.wasm` hands them out. */
 export function* unpacked(unpacker, bytes) {
@@ -29,6 +30,7 @@ export async function loadRustc({ packs, read, limits, ...kernelOptions }) {
     return WebAssembly.compileStreaming(new Response(body, { headers: { "content-type": "application/wasm" } }))
       .then((module) => ({ module, limits: limitsIn, maxPages: limits }));
   });
+  const library = read("about.json").then((bytes) => JSON.parse(new TextDecoder().decode(bytes)));
   const externs = [];
   const filling = libraries.map(async ({ url, files }) => {
     const pieces = unpacked(unpacker, await read(url));
@@ -51,30 +53,41 @@ export async function loadRustc({ packs, read, limits, ...kernelOptions }) {
   fs.mkdirp("/tmp");
   fs.mkdirp("/work");
 
-  /** Compiles a program to an object file, which kit/host/ can run. `running` gets the process, to stop it with `kernel.kill`. */
-  async function compile(source, running) {
+  /** Runs rustc on a program, and gives what it had to say about it and what it wrote. `running` gets the process, to stop it with `kernel.kill`. */
+  async function run(source, running, ...how) {
     fs.writeFile("/work/main.rs", source);
-    if (fs.readFile("/work/main.o")) fs.remove("/work/main.o");
-    let said = "";
-    const text = new TextDecoder();
+    let said = "", wrote = "";
+    const text = new TextDecoder(), output = new TextDecoder();
     const rustcProcess = kernel.spawn(rustc, {
-      args: ["rustc", "/work/main.rs", "-o", "/work/main.o", "--emit=obj", "--crate-type=lib", "--crate-name=repl", "--edition=2024",
+      args: ["rustc", "/work/main.rs", ...how, "--crate-type=lib", "--crate-name=repl", "--edition=2024",
         "--target=wasm32v1-none", "--sysroot=/sysroot", "-Cpanic=abort", "-Copt-level=1", "-Ccodegen-units=1", "-Zshare-generics=no",
         // What a real program would say at the top, without moving any lines.
         "-Zcrate-attr=no_std", "--extern=alloc",
         "-Zwasm-proc-macros", "-Zthreads=1", "-Ldependency=/crates", ...externs, "--error-format=json"],
       env: { HOME: "/tmp", TMPDIR: "/tmp" },
-      stdout() {}, stderr(bytes) { said += text.decode(bytes, { stream: true }) },
+      stdout(bytes) { wrote += output.decode(bytes, { stream: true }) }, stderr(bytes) { said += text.decode(bytes, { stream: true }) },
     });
     running?.(rustcProcess);
     const code = await rustcProcess.exited;
     const errors = said.split("\n").filter((l) => l.startsWith("{")).map((l) => problem(JSON.parse(l))).filter(Boolean);
-    const wasm = code === 0 ? fs.readFile("/work/main.o")?.slice() : undefined;
     // It ran out of memory, or has a bug of its own.
-    if (!wasm && !errors.some((e) => e.level === "error")) throw new Error(said.trim().split("\n").pop() || `rustc stopped with code ${code}`);
-    return { wasm, errors };
+    if (code !== 0 && !errors.some((e) => e.level === "error")) throw new Error(said.trim().split("\n").pop() || `rustc stopped with code ${code}`);
+    return { done: code === 0, errors, wrote };
   }
-  return { compile, kernel, rustc };
+  /** Compiles a program to an object file, which kit/host/ can run. */
+  async function compile(source, running) {
+    if (fs.readFile("/work/main.o")) fs.remove("/work/main.o");
+    const { done, errors } = await run(source, running, "-o", "/work/main.o", "--emit=obj");
+    return { wasm: done ? fs.readFile("/work/main.o")?.slice() : undefined, errors };
+  }
+  /** What's wrong with a program, in a fraction of the time, and if that's nothing much, what each name in it is. */
+  async function check(source, running) {
+    const { done, errors } = await run(source, running, "-o", "/work/main.rmeta", "--emit=metadata");
+    if (!done) return { errors, names: [] };
+    const { wrote } = await run(source, running, "-Zunpretty=thir-flat");
+    return { errors, names: about(wrote, source, await library) };
+  }
+  return { compile, check, kernel, rustc };
 }
 
 /** One of rustc's messages, in the terms of what was typed. */

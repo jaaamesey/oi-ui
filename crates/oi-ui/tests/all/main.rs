@@ -26,6 +26,7 @@ mod moved;
 mod moves;
 mod numbers;
 mod offset;
+mod overlay;
 mod paint;
 mod pin;
 mod races;

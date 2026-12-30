@@ -10,6 +10,7 @@ Needs rustup, node, xz, objcopy, nm and wasm-bindgen (same version as Cargo.lock
 """
 import functools, glob, gzip, hashlib, json, os, re, shutil, subprocess, sys, urllib.request
 from pathlib import Path
+from index import index
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "repl-kit"
@@ -154,6 +155,12 @@ def outlining(command):
         elif not a.startswith(("--json", "--error-format", "--diagnostic-width")): out.append(a)
     done = subprocess.run([*out, "--cfg=oi_outline", "-Zembed-metadata=yes", "-Awarnings"], env={k: v for k, v in os.environ.items() if "MAKEFLAGS" not in k}).returncode
     if done: sys.exit(done)
+    # What the editor says about its names goes by the same outline.
+    crate = command[command.index("--crate-name") + 1]
+    tree = subprocess.Popen([*(a for a in out if not a.startswith("--emit=")), "--cfg=oi_outline", "-Awarnings", "-Zunpretty=hir-tree"], stdout=subprocess.PIPE, text=True,
+        env={k: v for k, v in os.environ.items() if "MAKEFLAGS" not in k})
+    (Path(out[out.index("--out-dir") + 1]) / f"{crate}.json").write_text(json.dumps(index(crate, tree.stdout)))
+    if tree.wait(): sys.exit(tree.returncode)
     real()
 
 def host():
@@ -220,6 +227,8 @@ def main(examples):
     shutil.copy(WORK / "unpack/wasm32v1-none/release/repl_unpack.wasm", KIT / "unpack.wasm")
     for f in ("kernel.js", "fs.js", "thread-worker.js", "browser-host.js", "LICENSE"): shutil.copy(fetch(KERNEL + f), KIT / "kernel" / f)
     shutil.copy(fetch(SITE + "dist/licenses.html"), KIT / "licenses.html")
+    said = [json.loads((metadata(c).parent / "outline" / f"{c}.json").read_text()) for c in ("oi_ui", "oi_ui_kit")]
+    (KIT / "about.json").write_text(json.dumps(said[0] | said[1], ensure_ascii=False, separators=(",", ":")))
     (KIT / "kit.json").write_text(json.dumps({"packs": packs, "ready": [], "host": hashlib.sha256((KIT / "host/oi_bg.wasm").read_bytes()).hexdigest()[:12]}))
     shutil.copytree(Path(__file__).with_name("web"), OUT, dirs_exist_ok=True)
     run("node", Path(__file__).with_name("ready.mjs"), OUT, *examples)

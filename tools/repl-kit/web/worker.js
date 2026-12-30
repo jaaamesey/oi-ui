@@ -18,7 +18,7 @@ const tell = (stage) => postMessage({ progress: { stage, done, total } });
 async function read(name) {
   const url = new URL(name, base), kept = name.endsWith(".lzma") && (await caches.open("oi-repl").catch(() => null));
   const had = kept && (await kept.match(url));
-  const response = had || (await fetch(url));
+  const response = had || (await fetch(url, kept ? {} : { cache: "no-cache" }));
   if (!response.ok) throw new Error(`${name}: ${response.status}`);
   if (!kept) return response.arrayBuffer();
   const bytes = new Uint8Array((await kit).packs.find((p) => p.url === name).size);
@@ -47,24 +47,25 @@ async function load() {
   return ready;
 }
 
-let ready, wanted, running, busy = false;
+// What's wanted: one to compile and one to check, the last of each that was asked for.
+let ready, running, busy;
+const wanted = {};
 onmessage = async ({ data }) => {
-  wanted = data;
-  // What it's working on is out of date. Safari has to let it finish.
-  if (running && !safari) (await ready).kernel.kill(running);
+  wanted[data.what] = data;
+  // What it's working on is out of date, or can wait until this is compiled. Safari has to let it finish.
+  const old = running;
+  if (old && !safari && (busy.what === data.what || data.what === "compile")) (await ready).kernel.kill(old);
   if (busy) return;
-  busy = true;
-  while (wanted) {
-    const { id, source } = wanted;
+  while ((busy = wanted.compile ?? wanted.check)) {
+    const { id, what, source } = busy, now = () => wanted[what]?.id === id && !(what === "check" && wanted.compile);
     try {
-      const { compile } = await (ready ??= load());
-      if (wanted.id !== id) continue;
-      tell("Compiling");
-      const result = await compile(source, (p) => { running = p });
-      if (wanted.id === id) { wanted = null; postMessage({ id, result }) }
-    } catch (e) { if (wanted?.id === id) { wanted = null; postMessage({ id, error: String(e?.message ?? e) }) } }
+      const rustc = await (ready ??= load());
+      if (!now()) continue;
+      if (what === "compile") tell("Compiling");
+      const result = await rustc[what](source, (p) => { running = p });
+      if (now()) { wanted[what] = null; postMessage({ id, what, result }) }
+    } catch (e) { if (now()) { wanted[what] = null; postMessage({ id, what, error: String(e?.message ?? e) }) } }
     if (!running) ready = undefined; // It didn't load; next time may go better.
     running = undefined;
   }
-  busy = false;
 };

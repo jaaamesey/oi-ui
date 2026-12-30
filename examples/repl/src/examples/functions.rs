@@ -5,7 +5,7 @@ oi_ui::launch!(App);
 ui! {
     /// Functions sit next to what they use. Whatever asks one keeps up with all it reads.
     App() =
-        mut bill := 84.0
+        bill := 84.0
         mut people := 3
         mut percent := 10
         tip := |percent: i32| bill * percent as f32 / 100.0
