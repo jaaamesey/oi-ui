@@ -94,7 +94,7 @@ fn measure(n: usize, counts: &mut Counts) {
     );
     let mut h = None;
     time("start", 1, &mut || h = Some(Harness::new(window(), app)));
-    let mut h = h.unwrap();
+    let mut h = h.expect("it was just made");
     let bytes = (memory().0 - base) as u64;
     let r = h.get("Checkbox:Todo number 1").rect;
     let (x, y) = (r.x + 1.25, r.y + 1.25);
@@ -185,12 +185,12 @@ fn main() {
             BASELINE,
             counts.iter().map(|(k, v)| format!("{k} = {v}\n")).collect::<String>(),
         )
-        .unwrap(),
+        .expect("the baseline can be written to"),
         "check" => {
             let saved = std::fs::read_to_string(BASELINE).expect("no baseline; run `save` first");
             let mut worse = 0;
             for (name, was) in saved.lines().filter_map(|l| l.split_once(" = ")) {
-                let was: u64 = was.parse().unwrap();
+                let was: u64 = was.parse().expect("the baseline has whole numbers");
                 let Some(&now) = counts.get(name) else { continue };
                 // A little slack, so tiny counts don't trip over one more step.
                 if now as f64 > was as f64 * 1.05 + 4.0 {

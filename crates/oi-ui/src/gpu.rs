@@ -1323,7 +1323,7 @@ impl Gpu {
                                 ]);
                                 all = Some(all.map_or(q, |a| a.union(q)));
                             }
-                            let q = all.unwrap();
+                            let q = all.expect("there are letters in it");
                             let rect = [q.x, q.y, q.w, q.h];
                             out.push(Quad {
                                 rect,
@@ -1357,7 +1357,7 @@ impl Gpu {
                                 ..base
                             },
                         );
-                        let glassy = out.last_mut().unwrap();
+                        let glassy = out.last_mut().expect("it was just put there");
                         (glassy.uv, glassy.color, glassy.shape[1]) =
                             (part(&b, glassy.rect), [scale, 1.0, 1.0, c.opacity], glass * scale);
                     }
@@ -1660,7 +1660,10 @@ impl Gpu {
             height: h,
             depth_or_array_layers: 1,
         };
-        let (screen, by) = (self.target.as_ref().unwrap(), &self.sheets[sheet].texture);
+        let (screen, by) = (
+            self.target.as_ref().expect("there is a frame by now"),
+            &self.sheets[sheet].texture,
+        );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(at(screen, left, top), at(by, 0, 0), size);
         encoder.copy_texture_to_texture(at(by, 0, 0), at(screen, x, y), size);
@@ -1935,12 +1938,11 @@ impl Gpu {
                         let sheets: Vec<(usize, usize)> = open.iter().flatten().map(|o| (o.sheet, o.at)).collect();
                         let sheet = open
                             .last()
-                            .unwrap()
-                            .as_ref()
-                            .unwrap()
-                            .behind
+                            .and_then(|o| o.as_ref()?.behind)
                             .unwrap_or_else(|| self.sheet(width, height));
-                        open.last_mut().unwrap().as_mut().unwrap().behind = Some(sheet);
+                        if let Some(Some(o)) = open.last_mut() {
+                            o.behind = Some(sheet)
+                        }
                         // Everything as it would be before it's posed, from the closest to the frame itself.
                         let (all, mut to, mut found) =
                             ([0.0, 0.0, width as f32, height as f32], Some(STILL), Vec::new());
@@ -1979,7 +1981,7 @@ impl Gpu {
                         from: on,
                         steps: Vec::new(),
                     }));
-                } else if let Some(i) = last.as_ref().unwrap().0.checked_sub(1)
+                } else if let Some(i) = last.as_ref().expect("there was one to join").0.checked_sub(1)
                     && let Op::Behind(.., a) = &mut ops[i]
                 {
                     let (x, y) = (a[0].min(area[0]), a[1].min(area[1]));
@@ -1990,7 +1992,8 @@ impl Gpu {
                         (a[1] + a[3]).max(area[1] + area[3]) - y,
                     ];
                 }
-                let Op::Blur(all) = &mut ops[last.as_ref().unwrap().0] else {
+                let Op::Blur(all) = &mut ops[last.as_ref().expect("there was one to join, or it was just made").0]
+                else {
                     unreachable!()
                 };
                 let r = rect.at(c.x, c.y);
@@ -2010,7 +2013,7 @@ impl Gpu {
 
     /// `all` of the quads are of the frame itself, and the rest of the blurs in it.
     fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) {
-        let target = self.target.as_ref().unwrap();
+        let target = self.target.as_ref().expect("there is a frame by now");
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
         let whole = ops
@@ -2072,7 +2075,7 @@ impl Gpu {
                     drop(pass.take());
                     let mut of = match b.from.or(open.last().copied()) {
                         Some(s) => &self.sheets[s].bind,
-                        None => whole.as_ref().unwrap(),
+                        None => whole.as_ref().expect("the whole frame is bound if anything blurs it"),
                     };
                     for s in &b.steps {
                         let mut p = begin(&mut encoder, &self.sheets[s.sheet].view, true, &self.pipelines.step);
@@ -2093,7 +2096,7 @@ impl Gpu {
                             if id >= SHEETS {
                                 &self.sheets[(id - SHEETS) as usize].bind
                             } else {
-                                whole.as_ref().unwrap()
+                                whole.as_ref().expect("the whole frame is bound if anything shows it")
                             },
                             &[],
                         );

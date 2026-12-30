@@ -813,7 +813,10 @@ fn lend(id: Id) {
         });
     }
     rt(|r| {
-        let row = r.borrower.map(Scope).unwrap();
+        let row = r
+            .borrower
+            .map(Scope)
+            .expect("only a row being made ahead is lent anything");
         let sources = r.node(id).sources.clone();
         r.unsubscribe(id);
         let n = r.node(id);
@@ -1735,7 +1738,8 @@ impl<T> Kept<T> {
     pub fn get(self) -> Rc<T> {
         let v = rt(|r| r.kept.get(&(self.home.0, self.nth)).cloned());
         let v = v.expect("oi-ui: used a callback after the component that owns it was removed");
-        v.downcast().unwrap()
+        v.downcast()
+            .expect("a callback is called with the type it was made for")
     }
     /// Runs `f` as part of whatever this was made in. When a row that's only made ready asks for it, that's as part of the row, so that what
     /// it does is held to the same and what it makes goes along with it. The row is no good after that.
@@ -1864,7 +1868,9 @@ fn find<T: Default + 'static>() -> (Signal<T>, bool) {
         None
     });
     match found {
-        Some(v) => *v.downcast::<(Signal<T>, bool)>().unwrap(),
+        Some(v) => *v
+            .downcast::<(Signal<T>, bool)>()
+            .expect("contexts are found by their type"),
         // Held by the outermost there is, so that it lasts as long as any of them.
         None => last.map_or_else(
             || (Signal::new(T::default()), true),
@@ -2254,7 +2260,7 @@ pub trait Lends: Sized {
 impl<T> Lends for Held<T> {
     type To<'a> = &'a mut Self;
     fn lend(of: &mut Option<Self>) -> &mut Self {
-        of.as_mut().unwrap()
+        of.as_mut().expect("it is there until it is used up")
     }
 }
 macro_rules! used_up {
@@ -2262,7 +2268,7 @@ macro_rules! used_up {
         impl<$($t: 'static),*> Lends for $of<$($t),*> {
             type To<'a> = Self;
             fn lend(of: &mut Option<Self>) -> Self {
-                of.take().unwrap()
+                of.take().expect("it is used up only once")
             }
         }
     )* };
@@ -2483,7 +2489,10 @@ impl<T: 'static> Signal<T> {
     /// The value by shared pointer: no copy, and nothing stays locked.
     #[track_caller]
     pub fn it(self) -> Rc<T> {
-        read(self.id).shared().downcast().unwrap()
+        read(self.id)
+            .shared()
+            .downcast()
+            .expect("a signal keeps the type it was made with")
     }
     #[track_caller]
     pub fn get(self) -> T
@@ -2621,7 +2630,7 @@ impl<T: 'static> Signal<T> {
         }) else {
             return;
         };
-        let mut value: Rc<T> = value.downcast().unwrap();
+        let mut value: Rc<T> = value.downcast().expect("a signal keeps the type it was made with");
         f(Rc::make_mut(&mut value));
         self.put(value, true)
     }
@@ -2670,7 +2679,10 @@ impl<T: 'static> Signal<T> {
             let fixed = r.node(self.id).has(Flag::ReadOnly);
             r.node(s.id).set(Flag::ReadOnly, fixed);
             r.node(s.id).rare().write = Some(Rc::new(move |v: Shared| {
-                let v = v.downcast_ref::<U>().unwrap().clone();
+                let v = v
+                    .downcast_ref::<U>()
+                    .expect("a signal keeps the type it was made with")
+                    .clone();
                 part(|| self.update(|t| *get_mut(t) = v))
             }));
             r.node(keeper).rare().paths.push((path, s.id));
@@ -2701,7 +2713,11 @@ impl<T: 'static> Signal<T> {
 
     /// Has what's written to this go to `f` instead.
     pub(crate) fn written(self, f: impl Fn(&T) + 'static) -> Self {
-        rt(|r| r.node(self.id).rare().write = Some(Rc::new(move |v: Shared| f(v.downcast_ref().unwrap()))));
+        rt(|r| {
+            r.node(self.id).rare().write = Some(Rc::new(move |v: Shared| {
+                f(v.downcast_ref().expect("a signal keeps the type it was made with"))
+            }))
+        });
         self
     }
     pub(crate) fn is_stale(self) -> bool {

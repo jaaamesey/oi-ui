@@ -5,16 +5,13 @@ use oi_ui::{element::component, headless::Harness, prelude::Role, semantics::sem
 #[test]
 fn everything_can_be_pressed() {
     std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).unwrap();
-    let new = || {
-        let window = Window {
-            w: 320.0,
-            h: 1500.0,
-            ..Window::default()
-        };
-        let mut h = Harness::new(window, |w| component(components::App::props().window(w)));
-        h.wait(500.0);
-        h
+    let window = Window {
+        w: 320.0,
+        h: 1500.0,
+        ..Window::default()
     };
+    let mut h = Harness::new(window, |w| component(components::App::props().window(w)));
+    h.wait(500.0);
     // What can be pressed, and where among what has the same name.
     let there = |h: &Harness| {
         let mut all = Vec::<(String, usize)>::new();
@@ -51,23 +48,23 @@ fn everything_can_be_pressed() {
         }
         h.wait(500.0)
     };
-    let mut h = new();
     let first = there(&h);
     assert!(first.len() > 40, "{first:?}");
+    let new_in = |h: &Harness| there(h).into_iter().filter(|m| !first.contains(m)).collect::<Vec<_>>();
     let mut inside = 0;
     for one in &first {
+        let had = new_in(&h);
         press(&mut h, one);
-        // Then whatever that brought up, each from the start.
-        let more: Vec<_> = there(&h).into_iter().filter(|m| !first.contains(m)).collect();
-        if !more.is_empty() {
-            h = new()
+        // Then whatever that brought up, which each may well close.
+        for m in new_in(&h).into_iter().filter(|m| !had.contains(m)) {
+            if !new_in(&h).contains(&m) {
+                press(&mut h, one)
+            }
+            press(&mut h, &m);
+            inside += 1
         }
-        for m in &more {
-            press(&mut h, one);
-            press(&mut h, m);
-            inside += 1;
-            h = new()
-        }
+        // What's still open would be in the way.
+        h.key("Escape")
     }
     assert!(inside > 5, "only {inside} things were brought up")
 }

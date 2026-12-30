@@ -206,7 +206,7 @@ impl From<Vec<Len>> for Tracks {
         if v.is_empty() { 1.into() } else { Tracks::Each(v.into()) }
     }
 }
-macro_rules! tuples { ($($($t:ident)*;)*) => { $(#[allow(non_snake_case)] impl<$($t: Into<Len>),*> From<($($t,)*)> for Tracks { fn from(($($t,)*): ($($t,)*)) -> Self { Tracks::Each([$($t.into()),*].into()) } })* } }
+macro_rules! tuples { ($($($t:ident)*;)*) => { $(#[expect(non_snake_case, reason = "each is named after its type")] impl<$($t: Into<Len>),*> From<($($t,)*)> for Tracks { fn from(($($t,)*): ($($t,)*)) -> Self { Tracks::Each([$($t.into()),*].into()) } })* } }
 tuples! { A; A B; A B C; A B C D; A B C D E; A B C D E F; A B C D E F G; A B C D E F G H; }
 /// As many columns as fit with none narrower than `min`, sharing what's left.
 pub fn at_least(min: impl Into<Len>) -> Tracks {

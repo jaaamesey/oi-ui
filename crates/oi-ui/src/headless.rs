@@ -1,4 +1,5 @@
 //! Runs an app with no window, for tests and for agents: act on things by name, read text, take pictures.
+#![expect(clippy::unwrap_used, reason = "it's for tests, and one that stops is one that fails")]
 use crate::{
     Font, Signal, Str, debug, font,
     gpu::{Backend, Gpu},

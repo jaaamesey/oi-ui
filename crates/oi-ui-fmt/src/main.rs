@@ -96,14 +96,14 @@ fn format_all(files: Vec<PathBuf>, check: bool) -> bool {
     let (files, well) = (Mutex::new(files.into_iter()), Mutex::new(true));
     let work = || {
         loop {
-            let Some(file) = files.lock().unwrap().next() else {
+            let Some(file) = files.lock().expect("no thread stops while it has this").next() else {
                 return;
             };
             let fine = format_file(&file, check).unwrap_or_else(|e| {
                 eprintln!("{}: {e}", file.display());
                 false
             });
-            *well.lock().unwrap() &= fine
+            *well.lock().expect("no thread stops while it has this") &= fine
         }
     };
     thread::scope(|s| {
@@ -111,7 +111,7 @@ fn format_all(files: Vec<PathBuf>, check: bool) -> bool {
             s.spawn(work);
         }
     });
-    well.into_inner().unwrap()
+    well.into_inner().expect("no thread stops while it has this")
 }
 fn format_file(file: &Path, check: bool) -> io::Result<bool> {
     let folder = file

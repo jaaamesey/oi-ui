@@ -68,7 +68,9 @@ pub fn run(name: &'static str, fonts: &[Font], app: impl FnOnce(Signal<Window>) 
     let proxy = events.create_proxy();
     let ring = std::sync::Mutex::new(proxy.clone());
     native::on_wake(move || {
-        let _ = ring.lock().unwrap().send_event(Note::Wake);
+        if let Ok(ring) = ring.lock() {
+            let _ = ring.send_event(Note::Wake);
+        }
     });
     // Fonts for what's shown first travel while the window opens.
     let workers = Workers::new();
@@ -553,8 +555,9 @@ impl Host {
             return;
         };
         s.trail.pop();
-        let to = s.trail.last().unwrap().clone();
-        self.stage.window.update(|w| w.route = to)
+        if let Some(to) = s.trail.last().cloned() {
+            self.stage.window.update(|w| w.route = to)
+        }
     }
 
     /// Does what a screen reader asks.

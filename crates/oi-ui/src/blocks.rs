@@ -28,7 +28,7 @@ impl<T> Blocks<T> {
         if self.len % Self::BLOCK == 0 {
             self.blocks.push(Vec::with_capacity(Self::BLOCK))
         }
-        self.blocks.last_mut().unwrap().push(t);
+        self.blocks.last_mut().expect("the first of a block makes it").push(t);
         self.len += 1
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {

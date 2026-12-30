@@ -150,7 +150,7 @@ fn jumps(h: &mut Harness, both: bool) -> Vec<f64> {
 }
 
 fn main() {
-    std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).unwrap();
+    std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).expect("run where it was built");
     let only = std::env::args().nth(1).unwrap_or_default();
     let mut ok = true;
     // Fonts and other one-off costs come out of a first run.

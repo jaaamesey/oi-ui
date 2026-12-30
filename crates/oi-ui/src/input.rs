@@ -375,7 +375,7 @@ impl El {
     }
 
     pub(crate) fn paint_input(self: &Rc<Self>, out: &mut crate::paint::Items, left: f32, top: f32, color: Color) {
-        let edit = self.edit.as_ref().unwrap();
+        let edit = self.edit.as_ref().expect("only fields are painted by this");
         let s = self.lines();
         let focused = focused().it().is_some_and(|f| f == self.id);
         let empty = self.style.value().is_none_or(|v| v.it().is_empty());

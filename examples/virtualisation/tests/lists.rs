@@ -1,5 +1,6 @@
 //! The stress tests, smaller and beside the same with every row built: nothing on screen may differ.
 #![cfg(feature = "headless")]
+#![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
 use oi_ui::{
     Font, List,
     element::{Role, component},

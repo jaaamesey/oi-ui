@@ -399,8 +399,12 @@ impl Ready {
         self.0.first_chunk().map_or(0, |n| u32::from_le_bytes(*n) as usize)
     }
     fn get(self, name: u64) -> Option<Stamp> {
-        let entry = |i: usize| self.0[4 + i * 12..].first_chunk::<12>().unwrap();
-        let of = |i: usize| u64::from_le_bytes(*entry(i).first_chunk().unwrap());
+        let entry = |i: usize| {
+            self.0[4 + i * 12..]
+                .first_chunk::<12>()
+                .expect("the pack is as long as it says")
+        };
+        let of = |i: usize| u64::from_le_bytes(*entry(i).first_chunk().expect("12 bytes hold 8"));
         let (mut from, mut to) = (0, self.many());
         while from < to {
             let mid = (from + to) / 2;
@@ -409,7 +413,7 @@ impl Ready {
         if from >= self.many() || of(from) != name {
             return None;
         }
-        let it = &self.0[u32::from_le_bytes(*entry(from).last_chunk().unwrap()) as usize..];
+        let it = &self.0[u32::from_le_bytes(*entry(from).last_chunk().expect("12 bytes hold 4")) as usize..];
         let n = |i: usize| i16::from_le_bytes([it[i * 2], it[i * 2 + 1]]);
         let (w, h) = (n(2) as u16, n(3) as u16);
         Some(Stamp {
@@ -649,7 +653,7 @@ impl Soft {
                     plain,
                     whole,
                 });
-                if plain && whole && o.much >= 32 && self.there.last().unwrap().area == screen {
+                if plain && whole && o.much >= 32 && self.there.last().is_some_and(|t| t.area == screen) {
                     return;
                 }
             }
@@ -791,7 +795,10 @@ impl Soft {
                     self.scrolls.push(Scrolls::new(s, screen, scale));
                     on = Some(self.place((part(s.start.0, scale).1, part(s.start.1, scale).1, 1.0, everywhere)))
                 }
-                let on = (on.as_ref().unwrap(), self.scrolls.len() as u8 - 1);
+                let on = (
+                    on.as_ref().expect("a scroller starts with its first"),
+                    self.scrolls.len() as u8 - 1,
+                );
                 self.put(&mut past, c, on, FAR, scale, &mut along);
                 continue;
             }

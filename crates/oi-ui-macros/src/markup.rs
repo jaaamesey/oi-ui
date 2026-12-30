@@ -134,7 +134,12 @@ pub fn element(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
     t.expect("<")?;
     let path = t.path();
     let path: syn::Path = syn::parse2(path).map_err(|_| fail(open, "expected a tag name after `<`"))?;
-    let name = path.segments.last().unwrap().ident.clone();
+    let name = path
+        .segments
+        .last()
+        .expect("a path has at least one name")
+        .ident
+        .clone();
     let tag = path.get_ident().map(Ident::to_string).unwrap_or_default();
 
     if tag == "provide" {
@@ -460,7 +465,9 @@ fn component_value(t: &mut Tokens, scope: &Scope, of: &TokenStream, prop: &Ident
             return handle(&mut g, scope);
         }
         let mut e = syn::parse2(g.rest())?;
-        rewrite::words(&mut e, scope, &|i| syn::parse2(word(i, of, prop)).unwrap());
+        rewrite::words(&mut e, scope, &|i| {
+            syn::parse2(word(i, of, prop)).expect("what it writes itself is Rust")
+        });
         return Ok(rewrite::prop(e, scope, of, hash(&prop.to_string())));
     }
     if let Some(s) = string(t) {
@@ -578,7 +585,9 @@ fn builtin_value(t: &mut Tokens, scope: &Scope, prop: &Ident) -> syn::Result<Tok
             return Ok(value(e, scope));
         }
         let Some(tokens) = tokens else {
-            rewrite::words(&mut e, scope, &|i| syn::parse2(own_word(i, &p)).unwrap());
+            rewrite::words(&mut e, scope, &|i| {
+                syn::parse2(own_word(i, &p)).expect("what it writes itself is Rust")
+            });
             return Ok(value(e, scope));
         };
         if colour {
@@ -711,7 +720,7 @@ fn branch_match(t: &mut Tokens, scope: &Scope) -> syn::Result<TokenStream> {
         let mut inner = scope.clone();
         let bound = bind(&pat, &of, guard, &mut inner, &mutable);
         let body = if g.at_brace() {
-            children(&mut g.group('{').unwrap(), &inner)?
+            children(&mut g.group('{').expect("it is at one"), &inner)?
         } else {
             child(&mut g, &inner)?
         };

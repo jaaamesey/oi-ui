@@ -567,7 +567,7 @@ impl Stage {
             .borrow_mut()
             .extract_if(.., |a| a.at.is_some_and(|at| at <= now) || !a.scope.is_live())
             .collect();
-        due.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+        due.sort_by(|a, b| a.at.unwrap_or(now).total_cmp(&b.at.unwrap_or(now)));
         for a in due {
             if a.scope.is_live() {
                 batch(|| a.scope.run(a.run))
@@ -1054,7 +1054,7 @@ impl Stage {
         // A keyboard may have opened over what has focus.
         let covered = core::mem::replace(&mut self.fits, size) != size;
         let field = self.focus.clone().filter(|f| f.edit.is_some());
-        let to = field.as_ref().map(|f| (f.id, f.edit.as_ref().unwrap().at.peek().1));
+        let to = field.as_ref().and_then(|f| Some((f.id, f.edit.as_ref()?.at.peek().1)));
         let was = core::mem::replace(&mut self.followed, to);
         if let Some(f) = field.filter(|_| was != to || always) {
             self.show(&f, was.is_none_or(|w| w.0 != f.id))
@@ -1298,9 +1298,10 @@ impl Stage {
                 let mut selecting = false;
                 if !touch {
                     self.focus_target(&path);
-                    if let Some(t) = target.as_ref().filter(|t| t.edit.is_some() && !self.native_fields) {
+                    if let Some(t) = target.as_ref().filter(|_| !self.native_fields)
+                        && let Some(edit) = &t.edit
+                    {
                         let at = self.caret_at(t, x, y);
-                        let edit = t.edit.as_ref().unwrap();
                         let twice = self.clicked.is_some_and(|c| self.again(c, t, x, y));
                         if twice {
                             let w = {
@@ -1363,7 +1364,7 @@ impl Stage {
                     .filter(|p| p.id == id && !p.scrolling)
                     .and_then(|p| p.drag.take())
                 {
-                    let p = self.press.as_mut().unwrap();
+                    let p = self.press.as_mut().expect("the drag was just taken out of it");
                     let (dx, dy) = ((x - p.x).abs(), (y - p.y).abs());
                     if !d.moved && dx.max(dy) > if touch { STRAY } else { 0.75 } {
                         // A finger going the other way means something else.
@@ -1376,7 +1377,7 @@ impl Stage {
                     if d.moved || !touch {
                         self.dragged(&d, false)
                     }
-                    let p = self.press.as_mut().unwrap();
+                    let p = self.press.as_mut().expect("the drag was just taken out of it");
                     (p.last, p.drag) = ((x, y), Some(d));
                     return;
                 }
@@ -1400,7 +1401,9 @@ impl Stage {
                             self.hover(path)
                         }
                     }
-                    self.press.as_mut().unwrap().last = (x, y);
+                    if let Some(p) = &mut self.press {
+                        p.last = (x, y)
+                    }
                     return;
                 }
                 let across = (x - p.x).abs();
@@ -1456,8 +1459,9 @@ impl Stage {
                 p.last = (x, y);
                 if p.selecting
                     && let Some(t) = p.target.clone()
+                    && let Some(edit) = &t.edit
                 {
-                    let (at, edit) = (self.caret_at(&t, x, y), t.edit.as_ref().unwrap());
+                    let at = self.caret_at(&t, x, y);
                     edit.select(edit.at.peek().0, at)
                 }
             }
@@ -1514,9 +1518,11 @@ impl Stage {
                 }
                 if touch {
                     self.focus_target(&path);
-                    if let Some(t) = path.iter().find(|e| is_target(e)).filter(|t| t.edit.is_some()) {
+                    if let Some(t) = path.iter().find(|e| is_target(e))
+                        && let Some(edit) = &t.edit
+                    {
                         let at = self.caret_at(t, x, y);
-                        t.edit.as_ref().unwrap().select(at, at)
+                        edit.select(at, at)
                     }
                 }
                 let Some(target) = p.target.filter(|t| path.iter().any(|e| Rc::ptr_eq(e, t))) else {
@@ -1872,9 +1878,15 @@ impl Stage {
             return;
         }
         let on = &f.style;
+        let own = match key {
+            "Enter" => on.on_enter(),
+            "Escape" => on.on_escape(),
+            _ => None,
+        };
+        if let Some(own) = own {
+            return own.call();
+        }
         match key {
-            "Enter" if on.on_enter().is_some() => on.on_enter().unwrap().call(),
-            "Escape" if on.on_escape().is_some() => on.on_escape().unwrap().call(),
             "Escape" => self.set_focus(None, false),
             "Enter" | " " if f.edit.is_none() => {
                 if let Some(c) = on.on_click() {

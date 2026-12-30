@@ -127,7 +127,7 @@ pub(crate) fn around(el: &Weak<El>, a: Axis) -> Option<Rc<El>> {
     core::iter::successors(el.upgrade(), El::around).find(|e| e.scrolls(a))
 }
 pub(crate) fn enlist(el: &Rc<El>, list: &Rc<Rows>) {
-    let mut all = el.scroll.as_ref().unwrap().lists.borrow_mut();
+    let mut all = el.scroll.as_ref().expect("only scrollers are asked").lists.borrow_mut();
     if all.iter().any(|l| core::ptr::eq(l.as_ptr(), Rc::as_ptr(list))) {
         return;
     }
@@ -189,7 +189,7 @@ fn wide(view: f32) -> f64 {
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
-    for h in &el.scroll.as_ref().unwrap().holds {
+    for h in &el.scroll.as_ref().expect("only scrollers are asked").holds {
         for p in h
             .peek()
             .pins
@@ -362,7 +362,7 @@ pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
         return (0.0, 0.0);
     };
     *kept(&s.stretches[a as usize], el, "stretch", move |el| {
-        let s = el.scroll.as_ref().unwrap();
+        let s = el.scroll.as_ref().expect("only scrollers are asked");
         let hold = s.holds[a as usize].it();
         let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el.size(a))));
         let at = held(el, s, a).unwrap_or(hold.at);
@@ -663,8 +663,8 @@ fn rests(el: &Rc<El>, a: Axis, to: Align) -> Vec<(usize, f64)> {
         .iter()
         .enumerate()
         .filter_map(|(i, k)| {
-            while skips.peek().is_some_and(|s| s.before <= i) {
-                n += skips.next().unwrap().rows.len()
+            while let Some(s) = skips.next_if(|s| s.before <= i) {
+                n += s.rows.len()
             }
             if !k.in_flow() {
                 return None;

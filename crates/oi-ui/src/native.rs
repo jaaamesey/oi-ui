@@ -163,7 +163,9 @@ impl Workers {
             let (todo, tell) = (todo.clone(), tell.clone());
             std::thread::spawn(move || {
                 loop {
-                    let Ok(job) = todo.lock().unwrap().recv() else { return };
+                    let Some(job) = todo.lock().ok().and_then(|t| t.recv().ok()) else {
+                        return;
+                    };
                     if tell.send(perform(job)).is_err() {
                         return;
                     }
@@ -287,7 +289,9 @@ fn folder(name: &str, usual: &str) -> Option<PathBuf> {
 /// Written beside the old one first, so a crash can't leave half of it.
 fn write(file: &Path, data: &[u8]) -> std::io::Result<()> {
     let new = file.with_extension("new");
-    std::fs::create_dir_all(file.parent().unwrap())?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?
+    }
     std::fs::write(&new, data)?;
     std::fs::rename(&new, file)
 }

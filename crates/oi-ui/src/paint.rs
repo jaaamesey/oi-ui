@@ -231,8 +231,7 @@ impl Item {
                     all.union(
                         shadows(s.0, false)
                             .map(|(dy, blur, _, by)| all.grow(by + blur * 1.5 + 0.25).at(0.0, dy))
-                            .reduce(Rect::union)
-                            .unwrap(),
+                            .fold(all, Rect::union),
                     )
                 })
             }
@@ -3003,7 +3002,7 @@ impl Dirty {
             let pairs = (1..all.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
             let (i, j) = pairs
                 .min_by(|a, b| more(all[a.0], all[a.1]).total_cmp(&more(all[b.0], all[b.1])))
-                .unwrap();
+                .expect("there are more than two");
             d = all.swap_remove(j).union(all.swap_remove(i))
         }
     }

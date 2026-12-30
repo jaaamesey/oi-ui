@@ -41,7 +41,8 @@ struct Param {
 fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     let mut attrs = TokenStream::new();
     while t.punct("#") {
-        attrs.extend([t.next().unwrap(), t.next().unwrap()])
+        attrs.extend(t.next());
+        attrs.extend(t.next())
     }
     if !t.at_definition() {
         return Err(fail(
@@ -70,7 +71,8 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
     t.expect("=")?;
     let mut body = Tokens::empty(name.span());
     while !t.done() && !t.at_definition() && !(t.first_on_line() && t.punct("#")) {
-        body.push(t.next().unwrap())
+        let Some(token) = t.next() else { break };
+        body.push(token)
     }
 
     let is_component = name.to_string().starts_with(char::is_uppercase);
@@ -179,7 +181,7 @@ fn definition(t: &mut Tokens) -> syn::Result<TokenStream> {
                 quote!(let #n: #ty = self.#n.unwrap_or_else(|| ::oi_ui::reactive::given(#d));)
             }
             Some(d) => quote!(let #n: #ty = self.#n.unwrap_or_else(|| ::core::convert::Into::into(#d));),
-            None => quote!(let #m #n: #ty = self.#n.unwrap();),
+            None => quote!(let #m #n: #ty = self.#n.expect("it compiles only with this given");),
         }
     });
     // The type is said twice, as only then may it be private.

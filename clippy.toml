@@ -1,0 +1,3 @@
+# A test that stops is one that fails, which is what they're for.
+allow-unwrap-in-tests = true
+allow-dbg-in-tests = false

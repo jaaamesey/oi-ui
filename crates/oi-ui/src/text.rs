@@ -566,7 +566,7 @@ impl Setter<'_> {
     }
     /// A character that's drawn on its own. Returns how many bytes it was.
     fn lone(&mut self, at: usize, level: u8, picked: Option<Pick>) -> usize {
-        let c = self.text[at..].chars().next().unwrap();
+        let c = self.text[at..].chars().next().expect("it stops before the end");
         self.style(at);
         let (size, last) = (self.size, self.last.take());
         let emoji = emoji(&self.text[at..]);
@@ -588,7 +588,10 @@ impl Setter<'_> {
         let picked = picked.unwrap_or_else(|| self.cx.pick(shown, make, self.font));
         match picked {
             Pick::Font(f) => {
-                let cut = self.cx.cut(f, make, || font::data(f)).unwrap();
+                let cut = self
+                    .cx
+                    .cut(f, make, || font::data(f))
+                    .expect("only fonts that are there are picked");
                 let (id, advance) = cut.glyph(shown).unwrap_or_default();
                 let em = size / cut.em;
                 // Spaced-out letters don't join.
@@ -738,7 +741,7 @@ impl Setter<'_> {
 
 /// How much of the text's start the system has to draw in one go: a whole word where letters join.
 fn unit(s: &str) -> usize {
-    let first = s.chars().next().unwrap();
+    let first = s.chars().next().expect("there is some text left");
     // Thai and Lao only stack marks, and don't put spaces between words.
     let joins = needs_shaper(first) && !matches!(first, '\u{e00}'..='\u{eff}');
     s.char_indices()
@@ -1746,7 +1749,7 @@ impl Line {
             }
             x += c.advance;
             if !matches!(c.kind, Kind::Space | Kind::Newline) {
-                words.last_mut().unwrap().to = x
+                words.last_mut().expect("a letter is in a word").to = x
             }
         }
         for j in 0..words.len() {

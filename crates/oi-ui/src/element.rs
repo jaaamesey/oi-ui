@@ -329,7 +329,7 @@ impl Key {
 }
 
 /// Bare words in props: `w=fill`, `align=center`.
-#[allow(non_upper_case_globals)]
+#[expect(non_upper_case_globals, reason = "they're written as words in markup")]
 pub mod kw {
     use super::*;
     pub const fit: Len = Len::Fit;
@@ -460,10 +460,10 @@ pub enum Kind {
 macro_rules! props {
     ({ $($name:ident: $t:ty),* $(,)? } { $($large:ident: $l:ty),* $(,)? } { $($handler:ident: $h:ty),* $(,)? } { $($bound:ident: $b:ty),* $(,)? }) => {
         /// One prop that was set.
-        #[allow(non_camel_case_types)]
+        #[expect(non_camel_case_types, reason = "named after the props")]
         pub enum Prop { $($name(Val<$t>),)* $($large(Box<Val<$l>>),)* $($handler($h),)* $($bound(Signal<$b>)),* }
         /// One bit for each prop.
-        #[allow(non_camel_case_types)]
+        #[expect(non_camel_case_types, reason = "named after the props")]
         enum Bit { $($name,)* $($large,)* $($handler,)* $($bound,)* End }
         const _: () = assert!(Bit::End as u32 <= u128::BITS, "more props than bits");
         impl Prop { fn bit(&self) -> u128 { 1 << match self { $(Prop::$name(_) => Bit::$name as u32,)* $(Prop::$large(_) => Bit::$large as u32,)* $(Prop::$handler(_) => Bit::$handler as u32,)* $(Prop::$bound(_) => Bit::$bound as u32),* } } }
@@ -1025,7 +1025,10 @@ pub fn provide_to(values: impl FnOnce(), kids: impl FnOnce()) {
 
 /// `if` and `match`: rebuilt only when `key` picks a different arm.
 pub fn branch(key: impl Fn() -> usize + 'static, build: impl Fn(usize) + 'static) {
-    let (home, at) = (Scope::current().unwrap(), place());
+    let (home, at) = (
+        Scope::current().expect("elements are only made inside a component"),
+        place(),
+    );
     let key: Rc<dyn Fn() -> usize> = Rc::new(key);
     let shown: Cell<Option<(usize, Scope)>> = Cell::new(None);
     // Those that aren't shown, where they're kept.
@@ -1143,7 +1146,11 @@ fn put(kids: &[Child], away: bool) {
 
 /// The rest of a component, once what it awaits is there.
 pub fn ready(is: impl Fn() -> bool + 'static, build: impl FnOnce() + 'static) {
-    let (home, at, build) = (Scope::current().unwrap(), place(), Cell::new(Some(build)));
+    let (home, at, build) = (
+        Scope::current().expect("elements are only made inside a component"),
+        place(),
+        Cell::new(Some(build)),
+    );
     push(Child::Slot(Signal::memo("await", move |was| {
         let b = build.take()?;
         if !is() {

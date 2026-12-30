@@ -1,4 +1,5 @@
 //! Markup is laid out as Prettier would, and nothing but blanks changes.
+#![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
 use oi_ui_fmt::markup;
 use std::path::Path;
 

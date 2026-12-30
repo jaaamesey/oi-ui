@@ -1,4 +1,5 @@
 //! All of these in one program, so that they run side by side and are only linked once.
+#![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
 mod ahead;
 mod behind;
 mod blank;

@@ -180,7 +180,7 @@ fn begin<T: PartialEq + 'static, R: 'static, F: Future<Output = R> + 'static>(
                         }
                     })),
                     bell: Arc::new(Bell(AtomicBool::new(false))),
-                    home: Scope::current().unwrap(),
+                    home: Scope::current().expect("tasks are only started inside a component"),
                 },
             );
             t.made

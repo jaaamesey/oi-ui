@@ -97,7 +97,7 @@ impl Shaper {
                 Direction::LeftToRight
             });
             if shape(
-                &ShaperFont::new(&face.at.as_ref().unwrap().1),
+                &ShaperFont::new(&face.at.as_ref().expect("a face is only picked once it is there").1),
                 &mut buffer,
                 ShapeOptions::new().features(features),
             )

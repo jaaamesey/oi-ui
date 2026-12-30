@@ -346,7 +346,7 @@ fn seen_to(root: &Rc<El>) -> Vec<Rc<El>> {
         .collect();
     list.sort_by(|a, b| {
         let since = |e: &Rc<El>| {
-            let s = e.slow.as_ref().unwrap();
+            let s = e.slow.as_ref().expect("only what loads slowly is listed");
             if s.turn.get() == 0 {
                 f64::INFINITY
             } else {
@@ -384,7 +384,7 @@ pub(crate) fn run(root: &Rc<El>) {
         a.list.retain(|e| e.upgrade().is_some_and(|e| e.scope.is_live()))
     });
     for el in seen_to(root) {
-        let s = el.slow.as_ref().unwrap();
+        let s = el.slow.as_ref().expect("only what loads slowly is listed");
         let (was, (now, frame, between)) = (*s.phase.peek(), all(|a| (a.now, a.frame, a.between)));
         if between && was != Phase::Done {
             continue;
@@ -513,7 +513,7 @@ fn solve(el: &Rc<El>, slot: Slot, s: &Slow) -> bool {
 /// Whether some of them aren't done, and so another frame is needed.
 pub(crate) fn waits(root: &Rc<El>) -> bool {
     seen_to(root).iter().any(|e| {
-        let s = e.slow.as_ref().unwrap();
+        let s = e.slow.as_ref().expect("only what loads slowly is listed");
         *s.phase.peek() != Phase::Done || is_behind(e, s)
     })
 }
@@ -529,7 +529,7 @@ pub(crate) fn keeps_briefly(root: &Rc<El>) -> bool {
     untrack(|| {
         seen_to(root)
             .iter()
-            .any(|e| e.keeps() && now - e.slow.as_ref().unwrap().since.get() < 1000.0)
+            .any(|e| e.keeps() && e.slow.as_ref().is_some_and(|s| now - s.since.get() < 1000.0))
     })
 }
 /// Whether there's one that hasn't had a go yet. It may well be done by the next frame, and then its fallback should never have shown.

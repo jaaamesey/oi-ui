@@ -103,7 +103,7 @@ fn class(l: Layout) -> Option<usize> {
     (l.size() <= 128 && l.align() <= 4).then(|| l.size().div_ceil(4).max(1))
 }
 fn whole(c: usize) -> Layout {
-    Layout::from_size_align(c * 4, 4).unwrap()
+    Layout::from_size_align(c * 4, 4).expect("4 is a power of two, and there is far less memory than would be too much")
 }
 struct Heap;
 // SAFETY: there's one thread, and no interrupts are on.

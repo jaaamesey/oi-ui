@@ -25,7 +25,7 @@ pub fn tokens(source: &str) -> Vec<(Range<usize>, Kind)> {
     while at < source.len() {
         let rest = &source[at..];
         let word = |c: char| c.is_alphanumeric() || c == '_';
-        let first = rest.chars().next().unwrap();
+        let first = rest.chars().next().expect("it stops before the end");
         let (len, kind) = if rest.starts_with("//") {
             (rest.find('\n').unwrap_or(rest.len()), Kind::Comment)
         } else if rest.starts_with("/*") {

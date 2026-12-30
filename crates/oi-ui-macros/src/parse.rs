@@ -43,7 +43,6 @@ impl Tokens {
     pub fn peek(&self, n: usize) -> Option<&TokenTree> {
         self.all.get(self.at + n)
     }
-    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<TokenTree> {
         let t = self.all.get(self.at).cloned();
         self.at += 1;

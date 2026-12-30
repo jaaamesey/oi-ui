@@ -447,7 +447,8 @@ fn follow<T: Lerp>(from: Option<(T, Signal<Option<f64>>)>, target: impl Fn() -> 
         // What came before a way that has ended no longer matters.
         let forget = |from: &mut T, legs: &mut Vec<Leg<T>>| {
             if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {
-                *from = legs.drain(..=i).last().unwrap().to
+                *from = legs[i].to.clone();
+                legs.drain(..=i);
             }
         };
         forget(from, legs);

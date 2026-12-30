@@ -7,8 +7,8 @@
 //! written to anything in it.
 //!
 //! Once a frame has been handed over, `make_ready` makes the rows that may be next. Those aren't in the list: nothing that shows knows of
-//! them, so every frame is what it'd be without, as long as rows are made from signals and the library's own. One that then takes such a row finds the work done. A row that can't be made without anyone
-//! noticing is left for the frame that needs it: see `Scope::is_spoilt`.
+//! them, so every frame is what it'd be without, as long as rows are made from signals and the library's own. One that then takes such a
+//! row finds the work done. A row that can't be made without anyone noticing is left for the frame that needs it: see `Scope::is_spoilt`.
 //!
 //! What makes no sense doesn't compile: a size for each row when a row is two things, a size both ways, forgetting
 //! rows that are all kept, or asking for the end of something that doesn't scroll.
@@ -230,7 +230,10 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         reveal: Option<Signal<Option<K>>>,
         build: impl Fn(Signal<T>) + 'static,
     ) {
-        let (home, place) = (Scope::current().unwrap(), place());
+        let (home, place) = (
+            Scope::current().expect("elements are only made inside a component"),
+            place(),
+        );
         let parent = place
             .parent
             .upgrade()
@@ -321,7 +324,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
         let all = list.clone();
         let built = Signal::memo("rows", move |was| {
             let across = all.tiles.as_ref().and_then(|t| {
-                t.turn.get().unwrap().it();
+                t.turn.get().expect("a list has one from the start").it();
                 all.across()
             });
             own.borrow_mut().solve(was, across)
@@ -666,7 +669,7 @@ impl Rows {
         })
     }
     pub(crate) fn built(&self) -> Rc<Built> {
-        self.built.get().unwrap().it()
+        self.built.get().expect("a list has it from the start").it()
     }
     /// Whether it's still in the scroller `of`. A list in a row goes when the list around it drops the row.
     pub(crate) fn is_in(&self, of: &Rc<El>) -> bool {
@@ -1193,7 +1196,7 @@ impl Own {
             self.drop(i)
         }
         self.make(i, false);
-        let row = self.kept.get_mut(&i).unwrap();
+        let row = self.kept.get_mut(&i).expect("it was just made, if it was not kept");
         if !core::mem::take(&mut row.coming) {
             return;
         }
@@ -1360,7 +1363,7 @@ impl Own {
         true
     }
     fn drop(&mut self, i: usize) {
-        let row = self.kept.remove(&i).unwrap();
+        let Some(row) = self.kept.remove(&i) else { return };
         if let Some(t) = &self.list.tiles {
             for c in &row.kids {
                 if let Child::El(e) = c {
@@ -1459,7 +1462,7 @@ impl Own {
         let top = |d: &Down| match edge {
             Some(Edge::Start(y)) => y,
             Some(Edge::End(y)) => d.end as f64 + y,
-            None => d.cells[at].at as f64 + pin.unwrap().1,
+            None => d.cells[at].at as f64 + pin.expect("without an edge there is a pin").1,
         };
         let also = (*self.list.also.it()).clone();
         let was = self.last.down.take();
@@ -1831,7 +1834,7 @@ impl Own {
                 self.last.spot = (at, past);
                 self.outwards((at, past), view, more, gap, cut)
             } else {
-                let first = self.first_rows(edge.unwrap(), view, more, gap);
+                let first = self.first_rows(edge.expect("without a pin there is an edge"), view, more, gap);
                 self.last.spot = first.1;
                 first
             };

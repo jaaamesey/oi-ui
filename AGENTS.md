@@ -65,6 +65,7 @@ If something seems to need an exception, stop and ask the owner.
 - Performance: `cargo run --release -p todomvc --features headless --bin bench -- check`. Only `save` a worse baseline on purpose.
 - The library is `no_std`. Check with `rustup target add wasm32v1-none && cargo check -p oi-ui --target wasm32v1-none`.
 - Unsafe code is banned: the compiler refuses it. Where nothing safe can do it (exporting a function from wasm, say), an `expect` right there says why.
+- `unwrap` is banned as well: a panic stops the app for good. Deal with it, or say in an `expect` why it can't happen. What the browser refuses is warned about, and the app goes on (`tried` in `web.rs`). Rules are set aside with `#[expect(.., reason = "..")]`, never `#[allow]`. The list is in `Cargo.toml`.
 - Layout must stay single-pass. A property may only read ones earlier in the order at the top of `layout.rs`.
 - Global signals belong to the stage (`Clocks` in `animate.rs`). One made lazily belongs to whichever node asked first, and dies with it.
 - Markup must never look worse than unoptimised React markup. We own the DSL and every layer, so where Rust shows through (clones, wrappers, long paths, ceremony), fix the DSL or the library, not the example.

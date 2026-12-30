@@ -1,6 +1,7 @@
 //! That the components look as they did. If they're meant to look different, `LOOKS=save` keeps how they do now, and what changed is there to
 //! see in the pictures.
 #![cfg(feature = "headless")]
+#![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
 use oi_ui::{headless::Harness, stage::Event};
 use oi_ui_kit::prelude::*;
 use std::{fs::File, io::BufReader, path::Path};

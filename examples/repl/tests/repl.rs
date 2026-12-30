@@ -1,4 +1,5 @@
 #![cfg(feature = "headless")]
+#![expect(clippy::unwrap_used, reason = "a test that stops is one that fails")]
 use oi_ui::{headless::Harness, prelude::*};
 
 fn open(w: f32, h: f32, route: &str) -> Harness {

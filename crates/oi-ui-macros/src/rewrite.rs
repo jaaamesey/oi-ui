@@ -156,7 +156,7 @@ impl Scope {
     }
     /// What has to go ahead of the loop whose rows this is the scope of.
     pub fn leave(&self) -> Vec<TokenStream> {
-        self.ahead.borrow_mut().pop().unwrap()
+        self.ahead.borrow_mut().pop().unwrap_or_default()
     }
     /// Moves a list out of as many loops as don't matter to it, and returns the name it has there. `None` if it's fine where it is.
     pub fn hoist(&self, uses: &Tokens, made: &TokenStream) -> Option<Ident> {
@@ -527,8 +527,9 @@ impl Rewriter {
     fn writes(&self, e: &Expr) {
         if let Some(known) = self.known(e)
             && matches!(known.kind, Kind::Signal | Kind::Untracked)
+            && let Some(root) = root(e)
         {
-            known.writes.at.borrow_mut().push(root(e).unwrap().span())
+            known.writes.at.borrow_mut().push(root.span())
         }
     }
     /// `x` or `x.a.b`, if `x` is a row's item.
@@ -689,7 +690,11 @@ impl Rewriter {
                 let over = from < texts.len() && !u.names.iter().any(|n| used(n, from));
                 if over {
                     let over = finish(&u.homes, u.homes[0].name.span());
-                    out.extend(syn::Block::parse_within.parse2(over).unwrap())
+                    out.extend(
+                        syn::Block::parse_within
+                            .parse2(over)
+                            .expect("what it writes itself is Rust"),
+                    )
                 }
                 !over
             })
@@ -953,7 +958,7 @@ impl VisitMut for Rewriter {
                     && self.place(&c.args[0]).is_some() =>
             {
                 self.reads = true;
-                let of = self.place(&c.args[0]).unwrap();
+                let of = self.place(&c.args[0]).expect("it has one, as was just seen");
                 *e = parse_quote_spanned!(c.span()=> ::oi_ui::task::loading(#of));
             }
             Expr::Call(c) => {
@@ -1615,7 +1620,7 @@ pub fn lent(e: Expr, scope: &Scope) -> TokenStream {
     let mut r = Rewriter::new(scope);
     let Some(spot) = r
         .spot(&e)
-        .filter(|_| scope.get(root(&e).unwrap()) == Some(Kind::Signal))
+        .filter(|_| root(&e).is_some_and(|r| scope.get(r) == Some(Kind::Signal)))
     else {
         let why = "only a signal can be `mut`, or part of one: `{mut x}` or `{mut x.y}`";
         return fail(e.span(), why).to_compile_error();

@@ -844,7 +844,7 @@ pub(crate) fn compare(last: &Frame, next: &Laid, since: Option<f64>) -> bool {
         let swap = run.clone().map(|run| Swap {
             old: picture(was, &apart),
             run,
-            was: was.is.clone().unwrap(),
+            was: was.is.clone().expect("only what was somewhere turns into something"),
         });
         m.el.act(|a| a.swap = swap);
     }
@@ -1390,8 +1390,8 @@ pub(crate) fn play(el: &Rc<El>, mut w: Walk, size: (f32, f32)) {
         };
         clocks().tags.acts.set(true);
         let mut acts = el.acts.borrow_mut();
-        let a = acts.as_mut().unwrap();
-        let fly = a.fly.take().unwrap();
+        let a = acts.as_mut().expect("it flies, so it acts");
+        let fly = a.fly.take().expect("it flies");
         // That's on screen.
         let (sx, sy) = w.ride.map_or((0.0, 0.0), |r| r.by());
         let whence = fly.whence.at().at(-sx as f32, -sy as f32);

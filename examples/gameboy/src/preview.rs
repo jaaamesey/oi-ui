@@ -29,7 +29,7 @@ pub fn main() {
         for _ in 0..24 {
             press(&mut c, "RA")
         }
-        return std::fs::write("target/gameboy.pack", c.pack()).unwrap();
+        return std::fs::write("target/gameboy.pack", c.pack()).expect("target/ can be written to");
     }
     for a in args {
         press(&mut c, &a)
@@ -39,5 +39,5 @@ pub fn main() {
         px.0.iter()
             .flat_map(|p| [p & 31, p >> 5 & 31, p >> 10 & 31].map(|v| (v << 3 | v >> 2) as u8)),
     );
-    std::fs::write("target/gameboy.ppm", out).unwrap()
+    std::fs::write("target/gameboy.ppm", out).expect("target/ can be written to")
 }

@@ -30,6 +30,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys as dom;
 
+type Agreed = (u32, Str, (usize, usize), (u32, u32));
 struct Host {
     /// How many pixels the canvas has, and how large the page was told they are.
     sized: (u32, u32, f32),
@@ -58,7 +59,7 @@ struct Host {
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
     /// The focused field, the text and selection it was last given, and that selection as the browser has it.
-    agreed: Option<(u32, Str, (usize, usize), (u32, u32))>,
+    agreed: Option<Agreed>,
     /// When a wheel last turned.
     wheeled: f64,
     /// The page's own elements that show inside the interface, and where.
@@ -189,10 +190,29 @@ impl Drop for Quiet {
 }
 
 fn window() -> dom::Window {
-    dom::window().unwrap()
+    dom::window().expect("this runs in a page")
 }
 fn document() -> dom::Document {
-    window().document().unwrap()
+    window().document().expect("a page has a document")
+}
+fn body() -> dom::HtmlElement {
+    document().body().expect("the script comes after the page's body")
+}
+fn make(tag: &str) -> dom::HtmlElement {
+    let e = document().create_element(tag).expect("the names of all tags are valid");
+    e.unchecked_into()
+}
+/// What the page refuses is one thing that's wrong, so it's said, and the app goes on.
+fn tried<T>(it: Result<T, JsValue>) {
+    if let Err(why) = it {
+        warn(&format!("the page refused something: {why:?}"))
+    }
+}
+fn attribute(e: &dom::Element, name: &str, value: &str) {
+    tried(e.set_attribute(name, value))
+}
+fn property(e: &dom::HtmlElement, name: &str, value: &str) {
+    tried(e.style().set_property(name, value))
 }
 fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f)))
@@ -246,50 +266,50 @@ pub fn open(fonts: &[Font], app: Box<dyn FnOnce(Signal<Window>)>) {
     }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(why) = start(app).await {
-            let p = document().create_element("p").unwrap();
-            p.set_attribute(
+            let p = make("p");
+            attribute(
+                &p,
                 "style",
                 "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px",
-            )
-            .unwrap();
+            );
             p.set_text_content(Some(&format!("This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later.")));
-            document().body().unwrap().append_child(&p).unwrap();
+            tried(body().append_child(&p));
         }
     });
 }
 
 async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let make = |tag: &str, style: &str| {
-        let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
-        e.set_attribute("style", style).unwrap();
+        let e = make(tag);
+        attribute(&e, "style", style);
         e
     };
     let canvas: dom::HtmlCanvasElement =
         make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
-    canvas.set_attribute("aria-hidden", "true").unwrap();
+    attribute(&canvas, "aria-hidden", "true");
     let screen = Screen::open(&canvas).await?;
     // Only waited for once everything else is there, which takes a while too.
     let ready = screen.ready();
-    let body = document().body().unwrap();
-    body.append_child(&canvas).unwrap();
-    let style = document().create_element("style").unwrap();
+    let body = body();
+    tried(body.append_child(&canvas));
+    let style = self::make("style");
     // What's selected is drawn on the canvas.
     style.set_text_content(Some(".oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
-    body.append_child(&style).unwrap();
+    tried(body.append_child(&style));
     let pad = make(
         "div",
         "position:fixed;inset:0;touch-action:pinch-zoom;outline:none;-webkit-user-select:none;user-select:none",
     );
     for (k, v) in [("id", "oi-pad"), ("aria-hidden", "true"), ("tabindex", "-1")] {
-        pad.set_attribute(k, v).unwrap()
+        attribute(&pad, k, v)
     }
-    body.append_child(&pad).unwrap();
+    tried(body.append_child(&pad));
     let mirror = make(
         "div",
         "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none",
     );
-    mirror.set_attribute("tabindex", "-1").unwrap();
-    mirror.set_attribute("id", "oi-mirror").unwrap();
+    attribute(&mirror, "tabindex", "-1");
+    attribute(&mirror, "id", "oi-mirror");
     // All over the page and ahead of anything else in it, for a screen reader to come across first. Not tried yet: whether a
     // finger that's feeling around on a phone finds it anywhere, rather than only by swiping to it.
     let offer = make(
@@ -301,21 +321,21 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
         ("type", "button"),
         ("aria-label", "Enable accessibility"),
     ] {
-        offer.set_attribute(k, v).unwrap()
+        attribute(&offer, k, v)
     }
-    body.insert_before(&offer, body.first_child().as_ref()).unwrap();
-    body.append_child(&mirror).unwrap();
+    tried(body.insert_before(&offer, body.first_child().as_ref()));
+    tried(body.append_child(&mirror));
     // Where Shift+Tab gets to from whatever comes after the app.
     let end = make(
         "div",
         "position:fixed;left:0;bottom:0;width:1px;height:1px;pointer-events:none;outline:none",
     );
     for (k, v) in [("id", "oi-end"), ("aria-hidden", "true"), ("tabindex", "0")] {
-        end.set_attribute(k, v).unwrap()
+        attribute(&end, k, v)
     }
-    body.append_child(&end).unwrap();
+    tried(body.append_child(&end));
     let moved = make("div", "position:absolute;left:0;top:0");
-    mirror.append_child(&moved).unwrap();
+    tried(mirror.append_child(&moved));
 
     let mut stage = Stage::new(measure(Window::default()), app);
     stage.set_real_pixels(real_pixels());
@@ -598,7 +618,14 @@ pub(crate) fn shape(text: &str, fonts: &[[u16; 2]], makes: &str) -> (bool, Vec<F
                         y: v(6),
                     }
                 };
-                Some((n < 0, out.chunks_exact(size_of::<Full>()).map(glyph).collect()))
+                Some((
+                    n < 0,
+                    out.as_chunks::<{ size_of::<Full>() }>()
+                        .0
+                        .iter()
+                        .map(|g| glyph(g))
+                        .collect(),
+                ))
             })
         })
         .unwrap_or_default()
@@ -722,9 +749,11 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
     let c = Closure::<dyn Fn(JsValue)>::new(move |e: JsValue| f(e.unchecked_into()));
     let options = dom::AddEventListenerOptions::new();
     options.set_passive(false);
-    target
-        .add_event_listener_with_callback_and_add_event_listener_options(name, c.as_ref().unchecked_ref(), &options)
-        .unwrap();
+    tried(target.add_event_listener_with_callback_and_add_event_listener_options(
+        name,
+        c.as_ref().unchecked_ref(),
+        &options,
+    ));
     // The host lives as long as the page.
     c.forget();
 }
@@ -1288,7 +1317,7 @@ pub(crate) fn schedule() {
             })
             .unchecked_ref(),
         )
-        .unwrap();
+        .expect("a page can always ask for a frame");
 }
 
 fn frame(t: f64) {
@@ -1381,9 +1410,8 @@ impl Host {
         let zoom = self.stage.real_pixels_because("the canvas is made of them") / FOREIGN;
         if self.sized != (w, h, zoom) {
             self.sized = (w, h, zoom);
-            let style = self.canvas.style();
-            style.set_property("width", &format!("{}px", w as f32 / zoom)).unwrap();
-            style.set_property("height", &format!("{}px", h as f32 / zoom)).unwrap()
+            property(&self.canvas, "width", &format!("{}px", w as f32 / zoom));
+            property(&self.canvas, "height", &format!("{}px", h as f32 / zoom))
         }
         use wgpu::CurrentSurfaceTexture::*;
         let texture = match surface.get_current_texture() {
@@ -1412,7 +1440,7 @@ impl Host {
         };
         for f in self.foreign.iter().filter(|f| !now.iter().any(|n| n.name == f.name)) {
             if let Some(e) = find(f) {
-                e.style().set_property("visibility", "hidden").unwrap()
+                property(&e, "visibility", "hidden")
             }
         }
         for f in &now {
@@ -1420,8 +1448,22 @@ impl Host {
             let (r, c) = (f.rect.times(FOREIGN), f.clip.times(FOREIGN));
             let _ = e.remove_attribute("hidden");
             let _ = e.set_attribute("data-oi-foreign", "");
-            e.set_attribute("style", &format!("position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
-                r.x, r.y, r.w, r.h, c.y - r.y, r.right() - c.right(), r.bottom() - c.bottom(), c.x - r.x, f.r * FOREIGN)).unwrap()
+            attribute(
+                &e,
+                "style",
+                &format!(
+                    "position:fixed;z-index:1;border:0;box-sizing:border-box;left:{}px;top:{}px;width:{}px;height:{}px;clip-path:inset({}px {}px {}px {}px round {}px)",
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    c.y - r.y,
+                    r.right() - c.right(),
+                    r.bottom() - c.bottom(),
+                    c.x - r.x,
+                    f.r * FOREIGN
+                ),
+            )
         }
         self.foreign = now
     }
@@ -1450,7 +1492,7 @@ impl Host {
                 Cursor::Text => "text",
                 Cursor::Columns => "col-resize",
             };
-            self.pad.style().set_property("cursor", name).unwrap();
+            property(&self.pad, "cursor", name);
         }
         let (route, location) = (self.stage.window.peek().route.clone(), window().location());
         if location.hash().unwrap_or_default().trim_start_matches('#') != &*route {
@@ -1466,11 +1508,7 @@ impl Host {
         if whole {
             self.offer.remove()
         } else {
-            document()
-                .body()
-                .unwrap()
-                .insert_before(&self.offer, document().body().unwrap().first_child().as_ref())
-                .unwrap();
+            tried(body().insert_before(&self.offer, body().first_child().as_ref()));
         }
         self.sync(now())
     }
@@ -1528,7 +1566,7 @@ impl Host {
             if at.as_ref() == Some(e.as_ref()) {
                 at = e.next_sibling()
             } else {
-                self.moved.insert_before(e, at.as_ref()).unwrap();
+                tried(self.moved.insert_before(e, at.as_ref()));
             }
             if old.as_ref() != Some(&n) {
                 describe(e, &n, old.as_ref());
@@ -1554,10 +1592,7 @@ impl Host {
         };
         self.shift = to;
         for (k, v) in [("left", to.0), ("top", to.1)] {
-            self.moved
-                .style()
-                .set_property(k, &format!("{}px", v * FOREIGN))
-                .unwrap()
+            property(&self.moved, k, &format!("{}px", v * FOREIGN))
         }
     }
 
@@ -1627,15 +1662,15 @@ fn create(n: &Node) -> dom::HtmlElement {
         Role::Image => ("span", "img"),
         Role::Text | Role::None => ("span", ""),
     };
-    let e: dom::HtmlElement = document().create_element(tag).unwrap().unchecked_into();
-    e.set_attribute("data-oi", &n.id.to_string()).unwrap();
+    let e = make(tag);
+    attribute(&e, "data-oi", &n.id.to_string());
     if !role.is_empty() {
-        e.set_attribute("role", role).unwrap()
+        attribute(&e, "role", role)
     }
     if n.role == Role::TextField {
         if media("(pointer: coarse)").is_some_and(|m| m.matches()) {
             for (k, v) in [("pointer-events", "auto"), ("touch-action", "pinch-zoom")] {
-                e.style().set_property(k, v).unwrap()
+                property(&e, k, v)
             }
         }
         let (multiline, code) = n.field.as_ref().map_or((false, false), |f| (f.multiline, f.code));
@@ -1645,7 +1680,7 @@ fn create(n: &Node) -> dom::HtmlElement {
             if multiline { ("wrap", "soft") } else { ("type", "text") },
             ("enterkeyhint", if multiline { "enter" } else { "done" }),
         ] {
-            e.set_attribute(k, v).unwrap()
+            attribute(&e, k, v)
         }
         if code {
             for (k, v) in [
@@ -1653,7 +1688,7 @@ fn create(n: &Node) -> dom::HtmlElement {
                 ("autocapitalize", "off"),
                 ("autocorrect", "off"),
             ] {
-                e.set_attribute(k, v).unwrap()
+                attribute(&e, k, v)
             }
         }
     }
@@ -1677,7 +1712,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
         Some(b) => {
             for ((k, v), (_, was)) in sides(n).into_iter().zip(b) {
                 if v != was {
-                    e.style().set_property(k, &format!("{v}px")).unwrap()
+                    property(e, k, &format!("{v}px"))
                 }
             }
         }
@@ -1692,7 +1727,7 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
     if old.is_none_or(|o| o.label != n.label) {
         match n.role {
             Role::Text | Role::Heading | Role::Tooltip | Role::Status => e.set_text_content(Some(&n.label)),
-            _ if !n.label.is_empty() => e.set_attribute("aria-label", &n.label).unwrap(),
+            _ if !n.label.is_empty() => attribute(e, "aria-label", &n.label),
             _ => {}
         }
     }
@@ -1725,13 +1760,13 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
             ("white-space", if f.wraps { "pre-wrap" } else { "pre" }.into()),
         ];
         for (k, v) in all {
-            e.style().set_property(k, &v).unwrap()
+            property(e, k, &v)
         }
         e.set_scroll_left(libm::roundf(px(f.shift)) as i32);
     }
     let said = |on: Option<bool>, was: fn(&Node) -> Option<bool>, name: &str| {
         if let Some(v) = on.filter(|_| old.is_none_or(|o| was(o) != on)) {
-            e.set_attribute(name, if v { "true" } else { "false" }).unwrap()
+            attribute(e, name, if v { "true" } else { "false" })
         }
     };
     said(
@@ -1750,19 +1785,19 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
             ("aria-valuemax", r.to),
             ("aria-valuenow", r.at),
         ] {
-            e.set_attribute(k, &format!("{v}")).unwrap()
+            attribute(e, k, &format!("{v}"))
         }
     }
     if n.stop != old.is_none_or(|o| o.stop) {
         if n.stop {
             let _ = e.remove_attribute("tabindex");
         } else if e.tag_name() == "BUTTON" || input_of(e).is_some() {
-            e.set_attribute("tabindex", "-1").unwrap()
+            attribute(e, "tabindex", "-1")
         }
     }
     if n.disabled != old.is_some_and(|o| o.disabled) {
         if n.disabled {
-            e.set_attribute("disabled", "").unwrap()
+            attribute(e, "disabled", "")
         } else {
             let _ = e.remove_attribute("disabled");
         }

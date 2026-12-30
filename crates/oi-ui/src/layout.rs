@@ -62,7 +62,7 @@ impl Slots {
     }
 }
 #[derive(Clone, Copy)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "named after the properties")]
 pub(crate) enum Slot {
     min_w,
     max_w,
@@ -180,7 +180,7 @@ macro_rules! property {
                 let new = el.$compute();
                 (!matches!(&old, Some(Value::Shared(o)) if o.downcast_ref::<$t>() == Some(&new))).then(|| Value::Shared(Rc::new(new)))
             });
-            match v { Value::Shared(v) => v.downcast().unwrap(), _ => unreachable!() }
+            match v { Value::Shared(v) => v.downcast().expect("it was solved as one of these"), _ => unreachable!() }
         }
     };
 }
@@ -255,7 +255,7 @@ impl El {
                 .map(|new| Value::Shared(Rc::new(new)))
         });
         match v {
-            Value::Shared(v) => v.downcast().unwrap(),
+            Value::Shared(v) => v.downcast().expect("it was solved as one of these"),
             _ => unreachable!(),
         }
     }
@@ -1089,7 +1089,10 @@ impl El {
     }
 
     fn compute_w(self: &Rc<Self>) -> f32 {
-        let p = self.parent.upgrade().unwrap();
+        let p = self
+            .parent
+            .upgrade()
+            .expect("only the stage asks about what nothing is around");
         let cell = (p.kind == Kind::Grid).then(|| {
             if let Some((list, across)) = p.tiled() {
                 list.row(self).map_or(0.0, |i| across.xs[i].size)
@@ -1231,7 +1234,10 @@ impl El {
     }
 
     fn compute_h(self: &Rc<Self>) -> f32 {
-        let p = self.parent.upgrade().unwrap();
+        let p = self
+            .parent
+            .upgrade()
+            .expect("only the stage asks about what nothing is around");
         if p.kind == Kind::V {
             if let Len::Pct(f) = self.len(Y) {
                 return self.limit(Y, f * p.inner_h());
