@@ -54,6 +54,36 @@ assert.ok(Math.abs((await place()) - from - 300) < 2, "the app and the browser s
 const middle = await place();
 await swipe();
 assert.ok((await place()) > middle + 100, "a finger didn't scroll it");
+// The spreadsheet's bar at the bottom goes along with it. That of a list this long hardly moves.
+await page.mouse.click(124, 24);
+// Its bars show as soon as it's there, as it was a mouse that opened it.
+await nap(1500);
+/** Where the bar at the bottom starts and ends. */
+const bar = (png) => page.evaluate(async (png) => {
+  const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+  const on = new OffscreenCanvas(b.width, b.height).getContext("2d");
+  on.drawImage(b, 0, 0);
+  const row = on.getImageData(0, b.height - 5, b.width, 1).data;
+  // It's the longest stretch that isn't light, as letters and lines are thin.
+  let best = [0, 0];
+  for (let x = 0, from = 0; x <= b.width; x++) {
+    if (x < b.width && row[x * 4] < 185) continue;
+    if (x - from > best[1] - best[0]) best = [from, x];
+    from = x + 1;
+  }
+  return best;
+}, png);
+const start = last;
+let there;
+assert.equal(await moves(async () => {
+  const done = cdp.send("Input.synthesizeScrollGesture", { x: 450, y: 400, xDistance: -6000, gestureSourceType: "mouse", speed: 8000 });
+  await nap(1500);
+  there = last;
+  return done;
+}), true, "a wheel didn't scroll the frozen spreadsheet");
+const [before, during, after] = [await bar(start), await bar(there), await bar(last)];
+assert.ok(during[0] > before[0] + 30, `the bar didn't go along: from ${before} to ${during}`);
+assert.ok(Math.abs(during[0] - after[0]) <= 1 && Math.abs(during[1] - after[1]) <= 1, `the app has the bar at ${after}, and the browser at ${during}`);
 assert.ok(frames > 5);
 assert.deepEqual(wrong, []);
 await turn();

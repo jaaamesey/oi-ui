@@ -1639,31 +1639,34 @@ impl Backend for Gpu {
 }
 
 /// The most parts that are put over a picture at once.
-#[cfg(any(target_family = "wasm", target_os = "linux"))]
+#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
 const LAYERS: usize = 4;
-/// Puts what has been drawn over something else.
-#[cfg(any(target_family = "wasm", target_os = "linux"))]
-pub(crate) struct Layers {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    screen: wgpu::Buffer,
-    sampler: wgpu::Sampler,
-    quads: wgpu::Buffer,
-    /** In place of the letters and gradients, of which there are none. */
-    none: wgpu::Texture,
+/// What can go over something else.
+#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+pub(crate) enum Over<'a> {
+    /// Part of a picture. That's where it is in there, and then where it's to go: its corner, how wide it is and how high.
+    Part(&'a wgpu::Texture, [u32; 2], [u32; 4]),
+    /// A scroll bar, cut off at what it's in. The page moves its own.
+    #[cfg(native)]
+    Bar {
+        rect: Rect,
+        color: Color,
+        inside: Rect,
+        scale: f32,
+    },
 }
-#[cfg(any(target_family = "wasm", target_os = "linux"))]
-impl Layers {
-    /// Each part is given as what it's of, where it is there, and where it's to go: its corner, how wide it is and how high. There can be
-    /// `LAYERS` of them.
-    pub fn put(&self, to: &wgpu::Texture, parts: &[(&wgpu::Texture, [u32; 2], [u32; 4])]) {
-        let size = [to.width() as f32, to.height() as f32, 0.0, 0.0];
-        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
-        let quads: Vec<Quad> = parts
-            .iter()
-            .map(|(from, [x, y], at)| {
+#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+impl Over<'_> {
+    fn picture(&self) -> Option<&wgpu::Texture> {
+        match self {
+            Over::Part(from, ..) => Some(from),
+            #[cfg(native)]
+            Over::Bar { .. } => None,
+        }
+    }
+    fn quad(&self) -> Quad {
+        match self {
+            Over::Part(from, [x, y], at) => {
                 let ([w, h], at) = ([from.width() as f32, from.height() as f32], at.map(|v| v as f32));
                 Quad {
                     rect: at,
@@ -1675,14 +1678,59 @@ impl Layers {
                     extra: [0.0, 0.0, SHEETS as f32, 0.0],
                     more: [0.0; 4],
                 }
-            })
-            .collect();
+            }
+            #[cfg(native)]
+            Over::Bar {
+                rect,
+                color,
+                inside,
+                scale,
+            } => {
+                let edges = |r: &Rect| [r.x, r.y, r.right(), r.bottom()].map(|v| snap(v, *scale));
+                let ([x, y, right, bottom], bounds) = (edges(rect), edges(inside));
+                let (w, h) = (right - x, bottom - y);
+                let (r, n) = corner(rect.w.min(rect.h) / 2.0 * scale, 0.0, w, h);
+                Quad {
+                    rect: [x, y, w, h],
+                    uv: [0.0; 4],
+                    color: [color.r, color.g, color.b, color.a],
+                    clip: [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]],
+                    shape: [r, 0.0, 0.0, n],
+                    bounds,
+                    extra: [0.0; 4],
+                    more: [0.0; 4],
+                }
+            }
+        }
+    }
+}
+/// Puts what has been drawn over something else.
+#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+pub(crate) struct Layers {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    screen: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    quads: wgpu::Buffer,
+    /** In place of the letters and gradients, of which there are none. */
+    none: wgpu::Texture,
+}
+#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+impl Layers {
+    /// From the bottom up. There can be `LAYERS` of them.
+    pub fn put(&self, to: &wgpu::Texture, layers: &[Over]) {
+        let size = [to.width() as f32, to.height() as f32, 0.0, 0.0];
+        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
+        let quads: Vec<Quad> = layers.iter().map(Over::quad).collect();
         self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = Gpu::pass(&mut encoder, &to.create_view(&Default::default()), false);
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.quads.slice(..));
-        for (i, (from, ..)) in parts.iter().enumerate() {
+        for (i, layer) in layers.iter().enumerate() {
+            let from = layer.picture().unwrap_or(&self.none);
             let bind = Gpu::bind(
                 &self.device,
                 &self.layout,
@@ -1715,7 +1763,7 @@ impl Gpu {
         swap(self, canvas)
     }
     /// What puts these over each other, which any thread can do.
-    #[cfg(any(target_family = "wasm", target_os = "linux"))]
+    #[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
     pub(crate) fn layers(&self) -> Layers {
         Layers {
             device: self.device.clone(),

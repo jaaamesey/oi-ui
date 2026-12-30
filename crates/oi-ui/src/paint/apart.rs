@@ -7,6 +7,8 @@ pub(crate) struct Cut {
     pub behind: Frame,
     pub inside: Frame,
     pub front: Frame,
+    /** The place its scroll bars have, which are in none of them. */
+    pub bars: Rc<Cmd>,
 }
 /// Something that scrolls and could be drawn apart from the rest.
 #[derive(Clone)]
@@ -108,9 +110,12 @@ impl Frame {
             travel: at,
             apart: it.apart,
         };
+        // Whoever scrolls it moves its bars too, so they're not in front.
+        let on = of.end + 1;
         Cut {
+            bars: self.found[of.end].clone(),
             behind: part(0..of.start, self.rides[..nth].to_vec()),
-            front: part(of.end..self.found.len(), after(of.end).collect()),
+            front: part(on..self.found.len(), after(on).collect()),
             inside: part(of, alloc::vec![inside]),
         }
     }

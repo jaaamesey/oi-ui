@@ -1,6 +1,10 @@
 //! What a native app needs besides a window: files, the network, pictures, storage, and the system's fonts.
 //! The web has all of it built in.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "headless"))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the window's thread uses all of it")
+)]
 pub(crate) mod apart;
 
 use crate::{

@@ -317,7 +317,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Scrolling can go on while the app is busy.** Set `window.async_scroll = true`, and the largest list scrolls in a thread of its own: the browser's on the web, without a worker or `SharedArrayBuffer`, and the window's on Linux. It's drawn up to a screen further on either side, and past that there's nothing to see until the app gets to it. It's off unless you ask for it, and can be switched at any time. `examples/virtualisation` has a button for it, and one that freezes the app.
 - It takes the memory of a few more screens.
-- Only the list moves. Its scroll bar, and whatever depends on how far it has scrolled, catch up afterwards.
+- Only the list and its scroll bar move. Whatever else depends on how far it has scrolled catches up afterwards. In browsers without [scroll-driven animations](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_scroll-driven_animations) the bar does too.
 - A list scrolls the usual way if its corners are rounded, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, or while there's anything on screen that oi-ui doesn't draw.
 - On Linux, a finger on a touch screen still waits for the app. A wheel and a trackpad don't.
 

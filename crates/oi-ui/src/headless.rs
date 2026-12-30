@@ -3,7 +3,7 @@
 use crate::{
     Font, Signal, Str, debug, font,
     gpu::{Backend, Canvas, Gpu},
-    native,
+    native::{self, apart::Placed},
     paint::{Item, Rect},
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
@@ -513,34 +513,29 @@ impl Harness {
     }
     /// What there is to see once the host has scrolled what's apart by this many units more than the app has heard of.
     pub fn pixels_scrolled(&mut self, by: (f64, f64)) -> (u32, u32, Vec<u8>) {
-        let (w, h, mut all) = self.pixels();
+        self.pixels();
         let last = self.last.as_ref().unwrap();
-        let (Some(a), Some(on), g) = (&last.apart, &self.apart, self.gpu.as_ref().unwrap()) else {
-            return (w, h, all);
-        };
-        let scale = last.real_pixels_because("it goes through a picture's");
-        let whole = |v: f64| (v * scale as f64).round() as i32;
-        let (left, top) = (
-            whole(a.corner.0) - whole(a.travel.0 + by.0),
-            whole(a.corner.1) - whole(a.travel.1 + by.1),
+        let g = self.gpu.as_mut().expect("`pixels` has started it");
+        let mut all = Canvas::default();
+        // What's behind it, on something that can be drawn over.
+        g.draw_on(
+            &mut all,
+            &Drawn {
+                damage: alloc::vec![Rect::new(0.0, 0.0, last.window.w, last.window.h)],
+                moved: None,
+                ..last.clone()
+            },
         );
-        let edge = |v: f32| (v * scale).round() as i32;
-        let view = [a.view.x, a.view.y, a.view.right(), a.view.bottom()].map(edge);
-        let mut over = |from: &wgpu::Texture, (left, top): (i32, i32), [x0, y0, x1, y1]: [i32; 4]| {
-            let (fw, fh, data) = read(g, from);
-            for y in y0.max(top)..y1.min(top + fh as i32) {
-                for x in x0.max(left)..x1.min(left + fw as i32) {
-                    let of = &data[((y - top) as usize * fw as usize + (x - left) as usize) * 4..][..4];
-                    let to = &mut all[(y as usize * w as usize + x as usize) * 4..][..4];
-                    for i in 0..4 {
-                        to[i] = (of[i] as u32 + (to[i] as u32 * (255 - of[3] as u32) + 127) / 255).min(255) as u8
-                    }
-                }
-            }
-        };
-        over(on[0].target.as_ref().unwrap(), (left, top), view);
-        over(on[1].target.as_ref().unwrap(), (0, 0), [0, 0, w as i32, h as i32]);
-        (w, h, all)
+        let on = all.target.as_ref().unwrap();
+        if let (Some(a), Some(from)) = (&last.apart, &self.apart) {
+            let at = Placed::new(a, 0);
+            let to = [at.travel[0] + by.0, at.travel[1] + by.1];
+            let from = [0, 1].map(|i: usize| from[i].target.as_ref().unwrap());
+            let scale = last.real_pixels_because("it's as the window's thread has it") as f64;
+            let layers: Vec<_> = at.layers(to, from, scale).collect();
+            g.layers().put(on, &layers)
+        }
+        read(g, on)
     }
     pub fn shot(&mut self, path: impl AsRef<Path>) {
         let (w, h, data) = self.pixels();

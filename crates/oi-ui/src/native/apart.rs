@@ -1,9 +1,10 @@
 //! Scrolls what's drawn apart in the window's own thread, however busy the app is in the other.
 use crate::{
+    gpu::Over,
     layout::Axis,
     paint::Rect,
     scroll::{Course, Trail},
-    stage::Apart,
+    stage::{Apart, ScrollBar},
 };
 use alloc::{sync::Arc, vec::Vec};
 
@@ -14,10 +15,11 @@ const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 pub(crate) struct Placed {
     pub id: u32,
     pub view: Rect,
-    travel: [f64; 2],
+    pub travel: [f64; 2],
     ends: [[f64; 2]; 2],
     corner: [f64; 2],
     taken: Arc<[(Rect, bool)]>,
+    bars: Arc<[ScrollBar]>,
     /** The last scroll from here that the app knew of when it drew this. */
     heard: u64,
 }
@@ -31,8 +33,31 @@ impl Placed {
             ends: a.ends.map(both),
             corner: both(a.corner),
             taken: Arc::from(&**a.taken),
+            bars: Arc::from(&*a.bars),
             heard,
         }
+    }
+    /// What goes over what's behind it once it has travelled this far, from the bottom up. `scale` is how many real pixels are in a unit.
+    pub fn layers<'a>(
+        &self,
+        travel: [f64; 2],
+        [inside, front]: [&'a wgpu::Texture; 2],
+        scale: f64,
+    ) -> impl Iterator<Item = Over<'a>> {
+        let at = part(self.view, self.corner, travel, (inside.width(), inside.height()), scale);
+        let ends = self.ends.map(|e| (e[0], e[1]));
+        let bar = |b: &ScrollBar| Over::Bar {
+            rect: b.at(b.along(ends, (travel[0], travel[1]))),
+            color: b.color,
+            inside: self.view,
+            scale: scale as f32,
+        };
+        let bars: Vec<_> = self.bars.iter().map(bar).collect();
+        let front = Over::Part(front, [0, 0], [0, 0, front.width(), front.height()]);
+        at.map(|(from, to)| Over::Part(inside, from, to))
+            .into_iter()
+            .chain(bars)
+            .chain([front])
     }
 }
 
@@ -71,10 +96,10 @@ impl Roll {
         let ahead: f64 = self.sent.iter().map(|s| s.1[i]).sum();
         (p.travel[i] + ahead).clamp(least, most)
     }
-    /// Where the picture's corner is on screen now.
-    pub fn corner(&self) -> Option<(Rect, [f64; 2])> {
+    /// How far it has travelled by now.
+    pub fn travelled(&self) -> Option<[f64; 2]> {
         let p = self.at.as_ref()?;
-        Some((p.view, [0, 1].map(|i| p.corner[i] - self.travel(p, i))))
+        Some([0, 1].map(|i| self.travel(p, i)))
     }
     /// Whether something at this point scrolls it by so much, rather than something else or nothing.
     pub fn takes(&self, x: f32, y: f32, by: [f64; 2]) -> bool {
@@ -161,18 +186,19 @@ impl Roll {
 
 /// Which part of a picture of the inside shows where, in real pixels: where that's in it, then the corner on screen, how wide it is and how high.
 /// There's nothing to show where the app hasn't drawn yet.
-pub(crate) fn part(view: Rect, corner: [f64; 2], size: (u32, u32), scale: f64) -> Option<([u32; 2], [u32; 4])> {
+fn part(view: Rect, corner: [f64; 2], travel: [f64; 2], size: (u32, u32), scale: f64) -> Option<([u32; 2], [u32; 4])> {
     let whole = |v: f64| libm::round(v * scale) as i64;
-    let along = |from: f32, to: f32, corner: f64, size: u32| {
-        let start = whole(corner);
+    let along = |from: f32, to: f32, i: usize, size: u32| {
+        // As what's drawn in one goes.
+        let start = whole(corner[i]) - whole(travel[i]);
         let (from, to) = (
             whole(from as f64).max(start).max(0),
             whole(to as f64).min(start + size as i64),
         );
         (to > from).then(|| [(from - start) as u32, from as u32, (to - from) as u32])
     };
-    let x = along(view.x, view.right(), corner[0], size.0)?;
-    let y = along(view.y, view.bottom(), corner[1], size.1)?;
+    let x = along(view.x, view.right(), 0, size.0)?;
+    let y = along(view.y, view.bottom(), 1, size.1)?;
     Some(([x[0], y[0]], [x[1], y[1], x[2], y[2]]))
 }
 
@@ -191,6 +217,7 @@ mod tests {
             ends: [[0.0, 0.0], [0.0, 1000.0]],
             corner: [0.0, 0.0],
             taken: taken.into(),
+            bars: Arc::from([]),
             heard,
         })
     }
@@ -200,16 +227,16 @@ mod tests {
         r.place(placed(1, 0.0, 0));
         assert_eq!(r.go([0.0, 30.0]), Some((1, 1, [0.0, 30.0])));
         assert_eq!(r.go([0.0, 20.0]), Some((1, 2, [0.0, 20.0])));
-        assert_eq!(r.corner().map(|c| c.1[1]), Some(-50.0));
+        assert_eq!(r.travelled().map(|t| t[1]), Some(50.0));
         // It has only heard of the first.
         r.place(placed(1, 30.0, 1));
-        assert_eq!(r.corner().map(|c| c.1[1]), Some(-50.0));
+        assert_eq!(r.travelled().map(|t| t[1]), Some(50.0));
         r.place(placed(1, 50.0, 2));
-        assert_eq!(r.corner().map(|c| c.1[1]), Some(-50.0));
+        assert_eq!(r.travelled().map(|t| t[1]), Some(50.0));
         // Another list isn't scrolled by what was meant for this one.
         r.go([0.0, 5.0]);
         r.place(placed(2, 7.0, 2));
-        assert_eq!(r.corner().map(|c| c.1[1]), Some(-7.0));
+        assert_eq!(r.travelled().map(|t| t[1]), Some(7.0));
     }
     #[test]
     fn it_ends_where_the_list_does() {
@@ -239,7 +266,7 @@ mod tests {
             r.pull([0.0, 4.0], i as f64 * 10.0);
         }
         r.let_go(75.0);
-        let far = |r: &Roll| r.corner().map_or(0.0, |c| -c.1[1]);
+        let far = |r: &Roll| r.travelled().map_or(0.0, |t| t[1]);
         let before = far(&r);
         let mut now = 75.0;
         while r.is_gliding() {
@@ -253,17 +280,17 @@ mod tests {
     fn nothing_shows_past_what_was_drawn() {
         let view = Rect::new(10.0, 10.0, 100.0, 50.0);
         assert_eq!(
-            part(view, [10.0, -30.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], [0.0, 30.0], (200, 400), 2.0),
             Some(([0, 80], [20, 20, 200, 100]))
         );
         // It has been scrolled almost all the way out.
         assert_eq!(
-            part(view, [10.0, -180.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], [0.0, 180.0], (200, 400), 2.0),
             Some(([0, 380], [20, 20, 200, 20]))
         );
-        assert_eq!(part(view, [10.0, -200.0], (200, 400), 2.0), None);
+        assert_eq!(part(view, [10.0, 0.0], [0.0, 200.0], (200, 400), 2.0), None);
         assert_eq!(
-            part(view, [10.0, 40.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], [0.0, -40.0], (200, 400), 2.0),
             Some(([0, 0], [20, 80, 200, 40]))
         )
     }

@@ -117,9 +117,8 @@ fn it_goes_on_while_the_app_is_busy() {
         let ahead = h.pixels_scrolled((0.0, by));
         scrolled(&mut h, by);
         let real = h.pixels_scrolled((0.0, 0.0));
-        // Only its bar, which is a unit wide, isn't there yet.
-        let n = odd(&ahead, &real);
-        assert!(n < 4 * 72 * 4, "{n} pixels differ after {by}");
+        // Its bar goes along.
+        assert_eq!(odd(&ahead, &real), 0, "after {by}");
         scrolled(&mut h, -by);
         h.wait(1000.0)
     }

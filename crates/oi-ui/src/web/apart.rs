@@ -5,7 +5,8 @@
 //! either. So those are only on elements around its edges, and on ones that cover what in it isn't for scrolling.
 use super::*;
 use crate::{
-    gpu::{Canvas, Layers},
+    gpu::{Canvas, Layers, Over as Lay},
+    layout::Axis,
     stage::{Apart, Taken},
 };
 use alloc::rc::Rc;
@@ -13,6 +14,13 @@ use alloc::rc::Rc;
 /// The page counts from the start of what scrolls, but only this far, in units. Its numbers aren't exact enough for more, so a longer list
 /// has a part of it at a time.
 const LONGEST: f64 = 500_000.0;
+
+/// Its scroll bars go along with it, page busy or not. Browsers that can't do that have them moved with each frame.
+pub(super) const BARS: &str =
+    "@keyframes oi-bar{from{transform:translate(var(--oi-from))}to{transform:translate(var(--oi-to))}}
+.oi-bar{position:absolute;transform:translate(var(--oi-to))}
+@supports(animation-timeline:scroll()){.oi-bar{animation:oi-bar linear both;animation-timeline:scroll(nearest y)}
+.oi-bar.oi-x{animation-timeline:scroll(nearest x)}}";
 
 /// A canvas over the main one.
 struct Over {
@@ -72,6 +80,9 @@ pub(super) struct Loose {
     range: dom::HtmlElement,
     inside: Over,
     front: Over,
+    /// The scroll bars, sideways and up and down, how they look now, and whether the browser moves them.
+    bars: [(dom::HtmlElement, String); 2],
+    moves: bool,
     /// What a wheel turns on everywhere else: above it, below it, left and right.
     around: [dom::HtmlElement; 4],
     /// What lies over it, and what goes along in it, for the places that aren't for scrolling it. Those that aren't needed any more are kept.
@@ -126,6 +137,19 @@ impl Loose {
         // In there too, where it stays put. Anywhere else over it, Chromium asks the page about every wheel.
         let front = Over::new("position:sticky;left:0;top:0;display:block;pointer-events:none");
         tried(range.append_child(&inside.canvas));
+        // They're under what's in front, and stay put as well.
+        let holder = make(
+            "div",
+            "oi-bars",
+            "position:sticky;left:0;top:0;width:0;height:0;pointer-events:none",
+        );
+        let bars = ["oi-bar oi-x", "oi-bar"].map(|class| {
+            let e = super::make("div");
+            attribute(&e, "class", class);
+            tried(holder.append_child(&e));
+            (e, String::new())
+        });
+        tried(range.append_child(&holder));
         tried(range.append_child(&front.canvas));
         tried(scroller.append_child(&range));
         tried(all.append_child(&scroller));
@@ -135,6 +159,8 @@ impl Loose {
             range,
             inside,
             front,
+            bars,
+            moves: dom::css::supports("(animation-timeline:scroll())").unwrap_or(false),
             around,
             covers: Default::default(),
             taken: Default::default(),
@@ -264,7 +290,7 @@ impl Loose {
         ];
         if let Some(front) = &self.front.on.target {
             let layers = self.layers.get_or_insert_with(|| gpu.layers());
-            layers.put(on, &parts.map(|at| (front, [at[0], at[1]], at)))
+            layers.put(on, &parts.map(|at| Lay::Part(front, [at[0], at[1]], at)))
         }
     }
     /// It has come to rest, so nobody notices if the page starts to count from somewhere else.
@@ -319,6 +345,32 @@ impl Loose {
         let off = (to.0 - self.known.0).abs().max((to.1 - self.known.1).abs());
         if is_new || base != was || off > 1.01 * unit / scale {
             self.scroll(to)
+        }
+        let ends = if self.moves {
+            [base, (base.0 + far.0, base.1 + far.1)]
+        } else {
+            [a.travel; 2]
+        };
+        for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+            let style = a.bars.iter().find(|b| b.axis == axis).map_or("display:none".into(), |b| {
+                let edges = [b.rect.x, b.rect.y, b.rect.right(), b.rect.bottom()].map(|v| whole(v as f64));
+                let [x, y, w, h] = [edges[0] - left, edges[1] - top, edges[2] - edges[0], edges[3] - edges[1]];
+                let [from, to] = ends.map(|e| {
+                    let by = px(b.along(a.ends, e) as f64);
+                    if axis == Axis::X { by } else { format!("0,{by}") }
+                });
+                let c = b.color;
+                let [red, green, blue] = [c.r, c.g, c.b].map(|v| v * 255.0);
+                format!(
+                    "left:{};top:{};width:{};height:{};border-radius:{};background:rgba({red},{green},{blue},{});--oi-from:{from};--oi-to:{to}",
+                    px(x), px(y), px(w), px(h), px(w.min(h) / 2.0), c.a
+                )
+            });
+            let (e, was) = &mut self.bars[i];
+            if *was != style {
+                attribute(e, "style", &style);
+                *was = style
+            }
         }
         self.cover(a, (left, top))
     }

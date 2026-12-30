@@ -4,6 +4,7 @@
 //! behind it and one of what's in front: see [`Apart`]. It scrolls that by itself, tells the app how far with [`Event::Scrolled`], and is
 //! handed more of the list in time. When it isn't, there's nothing to see where the list would go on, and the scrolling doesn't stop.
 use super::*;
+use crate::theme::Color;
 
 /// Something that scrolls as a picture of its own, for the host to move by itself. The frame it comes with is of what's behind it.
 #[derive(Clone)]
@@ -24,6 +25,35 @@ pub struct Apart {
     pub front: Box<Drawn>,
     /// Places that want what a finger or a wheel does there for themselves. Those with a `true` scroll along, and are said as `corner` is.
     pub taken: Taken,
+    /// What says how far it has scrolled. That's right over it, and under what's in front.
+    pub bars: Vec<ScrollBar>,
+}
+/// A scroll bar, with round ends.
+#[derive(Clone, Debug)]
+pub struct ScrollBar {
+    pub axis: Axis,
+    pub color: Color,
+    /// Where it is on screen when what it's for is at the very start.
+    pub rect: Rect,
+    /// How much further along it is at the very end.
+    pub run: f32,
+}
+impl ScrollBar {
+    /// Where it is once that has scrolled this far.
+    pub fn along(&self, ends: [(f64, f64); 2], travel: (f64, f64)) -> f32 {
+        let [start, end, at] = [ends[0], ends[1], travel].map(|v| if self.axis == Axis::X { v.0 } else { v.1 });
+        if end > start {
+            self.run * ((at - start) / (end - start)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+    pub fn at(&self, along: f32) -> Rect {
+        match self.axis {
+            Axis::X => self.rect.at(along, 0.0),
+            Axis::Y => self.rect.at(0.0, along),
+        }
+    }
 }
 
 pub type Taken = Rc<Vec<(Rect, bool)>>;
@@ -178,6 +208,16 @@ impl Stage {
             Box::new(d)
         };
         let mut drawn = self.drawn(behind.clone(), b.1, b.0);
+        let of = &cut.bars;
+        let bars = untrack(|| {
+            let bar = |(axis, rect, run, color): (Axis, Rect, f32, Color)| ScrollBar {
+                axis,
+                color: color.alpha(of.opacity),
+                rect: rect.at(of.x, of.y),
+                run,
+            };
+            scroll::runs(el).map(bar).collect()
+        });
         let start = (l.travel.0 - offset.0, l.travel.1 - offset.1);
         drawn.apart = Some(Apart {
             id: el.id,
@@ -188,6 +228,7 @@ impl Stage {
             inside: see_through(&inside, i, area),
             front: see_through(&front, f, screen),
             taken: taken.clone(),
+            bars,
         });
         self.apart = Some(Last {
             el: l.el,

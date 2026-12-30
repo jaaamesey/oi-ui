@@ -123,7 +123,7 @@ def run(Desktop, shots):
             assert busy(), "it's frozen for long enough"
             d.until(lambda: not busy(), "it's no longer frozen", 60); d.still()
             return before, during, d.image()
-        away = (0, 210, 1180, 1050)  # From the toolbars, and the bar.
+        away = (0, 210, 1200, 1050)  # From the toolbars.
         same = lambda a, b: ImageChops.difference(a.crop(away), b.crop(away)).convert("L").point(lambda v: 255 if v > 3 else 0).getbbox() is None
         before, during, after = frozen(lambda: d.wheel(2))
         assert same(before, during) and not same(before, after), "without async scrolling, it waits for the app"
@@ -137,7 +137,7 @@ def run(Desktop, shots):
         # Far past what there is: nothing shows there yet, and then it does.
         before, during, after = frozen(lambda: [d.wheel(15) for _ in range(6)])
         during.save(shots / "native-past.png")
-        plain = lambda i: len(set(i.crop(away).resize((60, 60)).getdata())) == 1
+        plain = lambda i: len(set(i.crop((0, 210, 1180, 1050)).resize((60, 60)).getdata())) == 1
         assert plain(during) and not plain(after), "there's nothing where the app hasn't drawn yet"
         d.click("button:Async scrolling on"); d.get("button:Async scrolling off"); d.move(400, 400); time.sleep(0.5); d.still()
         assert same(after, d.image()), "it looks the same in one piece"

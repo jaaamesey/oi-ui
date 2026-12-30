@@ -22,7 +22,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
-pub use apart::{Apart, Taken};
+pub use apart::{Apart, ScrollBar, Taken};
 use core::{
     cell::{Cell, RefCell},
     ops::Range,

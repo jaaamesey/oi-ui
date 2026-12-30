@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     gpu::{Canvas, Layers},
-    native::apart::{Placed, Roll, part},
+    native::apart::{Placed, Roll},
 };
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc::Sender};
 
@@ -170,12 +170,9 @@ impl Screen {
         let mut e = self.device.create_command_encoder(&Default::default());
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
         self.queue.submit([e.finish()]);
-        if let (Some(p), Some((view, corner))) = (&self.apart, roll.corner()) {
-            let inside = part(view, corner, (p.inside.width(), p.inside.height()), p.scale);
-            let inside = inside.map(|(from, at)| (&p.inside, from, at));
-            let front = (&p.front, [0, 0], [0, 0, size.0, size.1]);
-            let parts: Vec<_> = inside.into_iter().chain([front]).collect();
-            self.layers.put(&texture.texture, &parts)
+        if let (Some(p), Some(travel)) = (&self.apart, roll.travelled()) {
+            let layers: Vec<_> = p.at.layers(travel, [&p.inside, &p.front], p.scale).collect();
+            self.layers.put(&texture.texture, &layers)
         }
         window.pre_present_notify();
         self.queue.present(texture);

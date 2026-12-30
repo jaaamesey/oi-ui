@@ -366,7 +366,8 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     tried(body.append_child(&canvas));
     let style = self::make("style");
     // What's selected is drawn on the canvas.
-    style.set_text_content(Some("#oi-scroll::-webkit-scrollbar{display:none}.oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}"));
+    let rules = "#oi-scroll::-webkit-scrollbar{display:none}.oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}";
+    style.set_text_content(Some(&format!("{rules}\n{}", apart::BARS)));
     tried(body.append_child(&style));
     let pad = make(
         "div",
@@ -411,7 +412,12 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     let moved = make("div", "position:absolute;left:0;top:0");
     tried(mirror.append_child(&moved));
 
-    let mut stage = Stage::new(measure(Window::default()), app);
+    // From here on it goes by what was last pointed with.
+    let first = Window {
+        touch: media("(pointer: coarse)").is_some_and(|m| m.matches()),
+        ..Window::default()
+    };
+    let mut stage = Stage::new(measure(first), app);
     stage.set_real_pixels(real_pixels());
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
@@ -786,10 +792,10 @@ fn measure(old: Window) -> Window {
     let (vw, vh) = document()
         .document_element()
         .map_or((0.0, 0.0), |e| (e.client_width() as f32, e.client_height() as f32));
-    let touch = matches("(pointer: coarse)");
+    let coarse = matches("(pointer: coarse)");
     let vh = match w.visual_viewport() {
-        Some(_) if touch && zoomed() => old.h * FOREIGN,
-        Some(v) if touch && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32,
+        Some(_) if coarse && zoomed() => old.h * FOREIGN,
+        Some(v) if coarse && (v.height() as f32 - vh).abs() > 2.0 => v.height() as f32,
         _ => vh,
     };
     let css = document()
@@ -808,7 +814,6 @@ fn measure(old: Window) -> Window {
         safe: ["--oi-left", "--oi-top", "--oi-right", "--oi-bottom"].map(|n| pixels(n).unwrap_or(0.0) / FOREIGN),
         dark: matches("(prefers-color-scheme: dark)"),
         reduced_motion: matches("(prefers-reduced-motion: reduce)"),
-        touch,
         address: format!(
             "{}{}",
             w.location().origin().unwrap_or_default(),

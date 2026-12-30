@@ -790,9 +790,25 @@ pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Items {
     BOTH.into_iter()
         .filter(|a| el.scrolls(*a))
         .filter_map(|a| bar(el, a, a.of(at)))
+        .map(|(rect, color)| Item::Box {
+            rect,
+            r: rect.w.min(rect.h) / 2.0,
+            color,
+            stroke: 0.0,
+            blur: 0.0,
+            smooth: 0.0,
+        })
         .collect()
 }
-fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
+/// Each bar as it is at the very start, and how much further along it is at the very end. One that's held stays with the pointer.
+pub(crate) fn runs(el: &Rc<El>) -> impl Iterator<Item = (Axis, Rect, f32, Color)> {
+    let has = el.style.snapped().is_none();
+    BOTH.into_iter().filter(move |a| has && el.scrolls(*a)).filter_map(|a| {
+        let ((from, color), (to, _)) = (bar(el, a, 0.0)?, bar(el, a, max(el, a))?);
+        Some((a, from, to.x - from.x + to.y - from.y, color))
+    })
+}
+fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<(Rect, Color)> {
     let (id, since) = *clocks().scrolled.it();
     let grabbed = *clocks().grabbed.it();
     let now = || *clocks().now.peek();
@@ -837,14 +853,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
     } else {
         Rect::new(from + 0.75, el.h() - 0.75 - w, size - 1.5, w)
     };
-    Some(Item::Box {
-        rect,
-        r: w / 2.0,
-        color,
-        stroke: 0.0,
-        blur: 0.0,
-        smooth: 0.0,
-    })
+    Some((rect, color))
 }
 /// Which scroll bar a point in the element's own coordinates is on, if any. A finger only finds one while that's showing.
 pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
