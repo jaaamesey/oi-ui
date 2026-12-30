@@ -223,7 +223,7 @@ mod examples {
             )*
         }
     } }
-    all!(counter "Counter" "Double", todos "Todos" "Buy milk", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest", deferred "Deferred" "Expensive layout");
+    all!(counter "Counter" "Double", todos "Todos" "Buy milk", functions "Functions" "10% makes $30.80", orders "Orders" "3 s left", layout "Layout" "Mon", motion "Motion" "Animate", words "Words" "Longest", deferred "Deferred" "Expensive layout");
 }
 
 #[test]

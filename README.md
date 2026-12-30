@@ -57,15 +57,14 @@ cargo test --workspace --features oi-ui/headless,todomvc/headless,gallery/headle
 
 ## How it works
 
-**State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field, and nothing keeps track of what can't change, such as a prop that's given as `w=50`. Any `Clone + PartialEq` type works without a derive.
+**State.** `x := 0` declares a signal, and `y := x * 2` is derived from it. Dependencies are tracked per struct field, and nothing keeps track of what can't change, such as a prop that's given as `w=50`. Any type that's `Clone` and `PartialEq` will do: reading one gives you a copy, and writing the same again changes nothing. A `struct` or an `enum` that's declared in `ui!` is both by itself.
 
 **What's written to is `mut`**, as in Rust, which is what checks it: `mut x := 0`. That covers everything in it, however deep, such as `board.columns[1].cards`, and Rust warns about most that aren't needed. `mut y := x * 2` stays as it was written until `x` changes. Whatever writes to something of yours has to be lent it, with `{mut x}`, or `mut x` if it has the same name:
 
 ```rust
 use oi_ui::prelude::*;
-#[derive(Clone, PartialEq)]
-struct Todo { title: Str, done: bool }
 ui! {
+    struct Todo { title: Str, done: bool }
     Check(mut on: bool) = <v role=checkbox checked={on} onClick={|| on = !on} />
     Todos(mut todos: List<Todo>) =
         mut title := ""
@@ -82,7 +81,30 @@ Hooks are lent things as Rust functions are, `use_hook(&mut x)`, and `<provide {
 
 In callbacks and effects, a method or a `&mut` works on a copy. That's put back at the end of the statement. After `let r = &mut xs`, or in `if let Some(x) = xs.last_mut()`, it's once what was borrowed isn't used any more, or right before the next statement that writes to the same thing. If it's still used after that it doesn't compile, as in Rust. So changing something twice in one statement needs a name for the first: `let x = it.next();`. So does reading `it` in `if let Some(x) = it.next() { .. }` while `x` is still needed, which debug builds warn about. Changing something isn't reading it: an effect with `queue.pop()` in it goes by `queue` only if it also looks at it, as `queue.is_empty()` does.
 
-**Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures. `ease_from`, like `enter`, sets off once it's in view, so what appears further down a page doesn't animate before anyone gets there.
+**Functions** are declared like anything else, next to what they use. What asks one keeps up with all it reads, and one that only does something is a callback:
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Split(bill: f32) =
+        mut people := 2
+        money := |amount: f32| "${amount:.2}"
+        each := |percent: i32| bill * (100 + percent) as f32 / 100.0 / people as f32
+        invite := |more: i32| people = (people + more).max(1)
+        <v>
+            <text>"Without a tip {money(each(0))}"</>
+            <v role=button label="One more" onClick={|| invite(1)} />
+            <Tips says={|percent| "{percent}% makes {money(each(percent))}"} />
+        </>
+    Tips(says: Fn(i32) -> Str) = <v>for p in [10, 15, 20] { <text>{says(p)}</> }</>
+}
+```
+
+They're handed values of their own, not references. One that breaks does so in the nearest `failed` around whatever asked. What gives markup is a component. [Try it](https://jaaamesey.github.io/oi-ui/repl/) under Functions.
+
+**Time.** `seconds := every(1000)` is how many times 1000 ms have gone by since it was made: 0, then 1. It goes by the time and not by frames, so it never drifts. While nothing on screen or in an effect goes by it, nothing happens.
+
+**Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `every`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures. `ease_from`, like `enter`, sets off once it's in view, so what appears further down a page doesn't animate before anyone gets there.
 
 **Layout** is single-pass. Each size is its own node in the graph, computed on demand: widths first, then heights, then positions. [A test](examples/todomvc/tests/app.rs) checks that nothing is computed twice in a frame.
 
@@ -284,9 +306,8 @@ Add `scroll` to a container to scroll it the way it's laid out, `scroll=x` or `s
 
 ```rust
 use oi_ui::prelude::*;
-#[derive(Clone, PartialEq)]
-struct Message { id: u32, text: Str }
 ui! {
+    struct Message { id: u32, text: Str }
     Messages(messages: Vec<Message>, more: On) =
         <v scroll h=fill onNearEnd={more}>
             for m in messages key=m.id {

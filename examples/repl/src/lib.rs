@@ -11,9 +11,11 @@ pub mod tidy;
 use compiler::{Problem, Status, build};
 
 /// Each is a program of its own, ready to run.
-pub const EXAMPLES: [(&str, &str); 6] = [
+pub const EXAMPLES: [(&str, &str); 8] = [
     ("Counter", include_str!("examples/counter.rs")),
     ("Todos", include_str!("examples/todos.rs")),
+    ("Functions", include_str!("examples/functions.rs")),
+    ("Orders", include_str!("examples/orders.rs")),
     ("Layout", include_str!("examples/layout.rs")),
     ("Motion", include_str!("examples/motion.rs")),
     ("Words", include_str!("examples/words.rs")),
