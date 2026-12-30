@@ -62,6 +62,8 @@ fn step(id: u32) {
             #[cfg(target_family = "wasm")]
             core::mem::forget(work);
             if let Some(t) = tasks(|t| t.all.remove(&id)) {
+                // If that was before it first waited, it's also done again when this changes.
+                crate::reactive::watch(e.by());
                 (t.fails)(e.why())
             }
             return;
@@ -94,6 +96,7 @@ pub(crate) fn run() {
             .collect()
     });
     for id in ready {
+        crate::reactive::is_news();
         if let Some(home) = tasks(|t| t.all.get(&id).map(|t| t.home)) {
             batch(|| home.run(|| step(id)))
         }

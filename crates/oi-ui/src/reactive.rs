@@ -329,6 +329,8 @@ struct Runtime {
     newest: Id,
     computed: u64,
     writes: u64,
+    /// See `news`.
+    news: u64,
     /// Above zero while an effect runs for the first time. What it writes then, it would write again.
     starting: u32,
     #[cfg(feature = "headless")]
@@ -1586,6 +1588,14 @@ pub(crate) fn reset(m: Mark) -> (Option<Scope>, Vec<Id>) {
     rt(|r| r.borrower = m.borrower);
     said
 }
+/// How often anything has come from elsewhere, like input, a reply, or time going by for something that moves. As long as this stays the
+/// same, whatever happens only comes of what has happened already.
+pub(crate) fn news() -> u64 {
+    rt(|r| r.news)
+}
+pub(crate) fn is_news() {
+    rt(|r| r.news += 1)
+}
 /// Whether this is part of a callback.
 pub(crate) fn is_called() -> bool {
     rt(|r| r.called)
@@ -1738,6 +1748,15 @@ pub(crate) fn recalling<R>(known: &Known, f: impl FnOnce() -> R) -> R {
 ///
 /// Running doesn't mean that anyone has seen it: rows of a `for` are in the interface a little before they can be seen.
 pub fn effect(f: impl Fn() + 'static) {
+    let id = make_effect(f);
+    rt(|r| r.queue(id));
+    flush()
+}
+/// The same, but ahead of all others that wait to run.
+pub(crate) fn effect_now(f: impl Fn() + 'static) {
+    refresh(make_effect(f))
+}
+fn make_effect(f: impl Fn() + 'static) -> Id {
     rt(|r| {
         let id = r.create(
             "effect",
@@ -1748,9 +1767,8 @@ pub fn effect(f: impl Fn() + 'static) {
             })),
         );
         r.node(id).what = What::Effect;
-        r.queue(id)
-    });
-    flush();
+        id
+    })
 }
 
 /// Runs when the surrounding component, branch or effect goes away. As with effects, that's only in what has been in the interface: a row
@@ -1936,14 +1954,6 @@ impl Scope {
         let is_in = |end: Self| of != end.0 && rt(|r| r.is_within(of, end.0));
         end.is_none_or(is_in).then_some(b)
     }
-    /// Whether anything made in here waits to run again.
-    pub(crate) fn has_due(self) -> bool {
-        rt(|r| {
-            let newest = r.try_node(self.0).map(|n| n.newest);
-            let newest = newest.and_then(|ix| r.at(ix));
-            newest.is_some_and(|id| r.node(id).state != State::Clean)
-        })
-    }
 }
 
 /// Lasts as long as what it's made in and can be copied around, like a signal. But it never changes, so nothing has to wait for
@@ -1984,6 +1994,9 @@ impl<T> Kept<T> {
     }
     /// Runs `f` as part of whatever this was made in. When a row that's only made ready asks for it, that's as part of the row, so that what
     /// it does is held to the same and what it makes goes along with it. The row is no good after that.
+    pub fn home(self) -> Scope {
+        self.home
+    }
     pub fn at_home<R>(self, f: impl FnOnce() -> R) -> R {
         let row = rt(|r| r.is_off_limits(self.home.0).then(|| r.row_made_ready()).flatten());
         row.map_or(self.home, Scope).run(f)
@@ -2798,6 +2811,10 @@ impl<T: 'static> Signal<T> {
                 "something that isn't `mut` was written to, which does nothing. Lend it with `&mut x`, where `x` is declared as `mut x := ..`"
                     .into(),
             );
+        }
+        // From outside of everything, as by what a platform calls back.
+        if ours && rt(|r| r.owner.is_none()) {
+            is_news()
         }
         if let Some(w) = rt(|r| r.node(self.id).rare.as_ref().and_then(|r| r.write.clone())) {
             return w(value);

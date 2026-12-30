@@ -403,7 +403,7 @@ impl<T> On<T> {
     }
     pub fn call_with(self, v: impl Into<T>) {
         let (f, v) = (self.0.get(), v.into());
-        crate::fail::call(|| self.0.at_home(|| batch(|| untrack(|| f(v)))))
+        crate::fail::call(self.0.home(), || self.0.at_home(|| batch(|| untrack(|| f(v)))))
     }
 }
 impl On {
@@ -950,7 +950,7 @@ pub(crate) fn surround(is_outermost: bool, build: impl Fn() + 'static) {
         let is_gone = b.is_gone.get();
         release();
         if let Some(was) = shown.take() {
-            b.let_go(was)
+            was.dispose()
         }
         if is_gone {
             return Some(Rc::default());

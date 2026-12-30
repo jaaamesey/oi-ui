@@ -531,6 +531,132 @@ fn it_does_not_try_again_because_of_what_it_threw_away() {
     assert_eq!(has(&h, ["fine", "Again"]), [true, false]);
 }
 
+ui! {
+    /// What's thrown away changes what it breaks by, though not directly.
+    Follows(tries: Rc<Cell<u32>>) =
+        mut left := 0
+        mut twice := 0
+        mut up := false
+        effect(|| twice = left * 2)
+        <v>
+            <v role=button label="break" w=10 h=10 onClick={|| up = !up} />
+            <v failed={|why, retry| <Oops why retry />}><Follower left={mut left} twice up tries /></>
+        </>
+    Follower(mut left: usize, twice: usize, up: bool, tries: Rc<Cell<u32>>) =
+        on_cleanup(|| left += 1)
+        <text>{count(&tries, ["fine", "no"], if up { twice + 2 } else { 0 })}</>
+    /// Each writes what the other breaks by.
+    Rivals(tries: Rc<Cell<u32>>) =
+        mut a := 0
+        mut b := 0
+        mut up := false
+        <v>
+            <v role=button label="break" w=10 h=10 onClick={|| up = !up} />
+            <v failed={|why, retry| <Oops why retry />}><Rival mine={mut a} other={b} up tries={tries.clone()} /></>
+            <v failed={|why, retry| <Oops why retry />}><Rival mine={mut b} other={a} up tries /></>
+        </>
+    Rival(mut mine: usize, other: usize, up: bool, tries: Rc<Cell<u32>>) =
+        effect(|| mine += 1)
+        <text>{count(&tries, ["fine", "no"], if up { other + 2 } else { 0 })}</>
+    /// It's in a list for as long as it's there, and goes by how many are.
+    Lists(tries: Rc<Cell<u32>>) =
+        mut all := Vec::<u32>::new()
+        mut many := 0
+        mut up := false
+        effect(|| many = all.len())
+        <v>
+            <v role=button label="break" w=10 h=10 onClick={|| up = !up} />
+            <v failed={|why, retry| <Oops why retry />}><Listed all={mut all} many up tries /></>
+        </>
+    Listed(mut all: Vec<u32>, many: usize, up: bool, tries: Rc<Cell<u32>>) =
+        effect(|| {
+            all.push(1);
+            on_cleanup(|| {
+                all.pop();
+            })
+        })
+        <text>{count(&tries, ["fine", "no"], if up { many + 2 } else { 0 })}</>
+}
+/// Nor does it for good when that takes a detour.
+#[test]
+fn it_comes_to_rest_whatever_trying_again_changes() {
+    type App = fn(Rc<Cell<u32>>) -> Harness;
+    let apps: [App; 3] = [
+        |t| show(move || oi_ui::element::component(Follows::props().tries(t.clone()))),
+        |t| show(move || oi_ui::element::component(Rivals::props().tries(t.clone()))),
+        |t| show(move || oi_ui::element::component(Lists::props().tries(t.clone()))),
+    ];
+    for (i, app) in apps.into_iter().enumerate() {
+        let tries = Rc::new(Cell::new(0));
+        let mut h = app(tries.clone());
+        h.wait(100.0);
+        tries.set(0);
+        h.click("break");
+        h.wait(1000.0);
+        let tried = tries.get();
+        assert!(tried < 50, "{i}: {tried}");
+        h.wait(1000.0);
+        assert_eq!(
+            (tries.get(), h.stage.is_dirty(), has(&h, ["Again"])),
+            (tried, false, [true]),
+            "{i}"
+        );
+        // It still does once something else happens.
+        h.click("break");
+        h.wait(100.0);
+        assert_eq!(has(&h, ["fine", "Again"]), [true, false], "{i}");
+    }
+}
+
+/// A callback goes to what it's written in, even if it breaks by something from outside of the app.
+#[test]
+fn a_callback_goes_to_what_is_around_it() {
+    ui! {
+        Calls(n: i32) =
+            <v>
+                <Count label="count" />
+                <v failed={|why, retry| <Oops why retry />}>
+                    <v role=button label="now" w=20 h=10 onClick={|| assert!(n > 0)} />
+                    <v role=button label="later" w=20 h=10 onClick={|| after(50, || assert!(n > 0))} />
+                </>
+            </>
+    }
+    for name in ["now", "later"] {
+        let n = root(|| {
+            let zero = Signal::new(0);
+            Signal::derive(move || 10 / *zero.it())
+        });
+        let mut h = show(move || oi_ui::element::component(Calls::props().n(n)));
+        h.click("count 0");
+        h.click(name);
+        h.wait(200.0);
+        assert_eq!(has(&h, ["count 1", "Again", name]), [true, true, false]);
+        h.click("Again");
+        h.wait(20.0);
+        assert_eq!(has(&h, ["count 1", "Again", name]), [true, false, true]);
+    }
+}
+
+/// Work that breaks before it first waits is done again once what it broke by changes.
+#[test]
+fn work_that_broke_is_done_again_by_itself() {
+    ui! {
+        Works(n: i32) =
+            tenth := 10 / n
+            <v failed={|why, retry| <Oops why retry />}><Worked tenth /></>
+        Worked(tenth: i32) =
+            got := await async { tenth + 1 }
+            <text>"got {got}"</>
+    }
+    let n = root(|| Signal::new(0));
+    let mut h = show(move || oi_ui::element::component(Works::props().n(n)));
+    h.wait(50.0);
+    assert_eq!(has(&h, ["Again"]), [true]);
+    n.set(5);
+    h.wait(50.0);
+    assert_eq!(has(&h, ["Again", "got 3"]), [false, true]);
+}
+
 #[test]
 fn an_app_without_any_says_so_itself() {
     ui! {

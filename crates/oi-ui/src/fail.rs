@@ -14,7 +14,7 @@
 use crate::{
     Signal, Str,
     element::Notice,
-    reactive::{Id, Mark, Scope, ailing, effect, log_once, mark, reset, watch},
+    reactive::{Id, Mark, Scope, ailing, batch, effect_now, log_once, mark, news, reset, watch},
 };
 #[cfg(native)]
 use alloc::boxed::Box;
@@ -98,6 +98,10 @@ impl Fault {
     pub fn why(self) -> Str {
         self.why
     }
+    /// What it went by.
+    pub fn by(&self) -> &[Id] {
+        &self.said.1
+    }
     pub fn throw(self) -> ! {
         PASSED.with(|p| *p.borrow_mut() = Some(self.said));
         throw(self.why, self.is_known)
@@ -139,14 +143,15 @@ impl Fault {
     }
 }
 
-/// Runs a callback. One that's called by another is part of that. If it wasn't written in an app, as in what's kept outside of its UI, it's
-/// for the app that it's called in.
-pub(crate) fn call(f: impl FnOnce()) {
+/// Runs a callback that was written in `home`. One that's called by another is part of that. If that isn't in an app, as with what's kept
+/// outside of its UI, it's for the app that it's called in.
+pub(crate) fn call(home: Scope, f: impl FnOnce()) {
     if crate::reactive::is_called() {
         return f();
     }
     if let Err(e) = guard(|| crate::reactive::calling(f)) {
-        e.settle(true, Scope::current())
+        let is_outside = home.is_live() && home.boundary(None).is_none();
+        e.settle(true, if is_outside { Scope::current() } else { Some(home) })
     }
 }
 /// Runs an effect.
@@ -162,6 +167,9 @@ pub(crate) fn clean_up(f: impl FnOnce()) {
     }
 }
 
+/// How often something may try again by itself before there are any news. More than one thing it goes by may change, one after the other.
+const TRIES: u32 = 10;
+
 /// What's inside something with a `failed`.
 pub(crate) struct Boundary {
     /// What it's in itself.
@@ -173,8 +181,8 @@ pub(crate) struct Boundary {
     is_outermost: bool,
     /// Looks out for what it failed by.
     watch: Cell<Option<Scope>>,
-    /// What that was.
-    by: RefCell<Vec<Id>>,
+    /// How often it has tried again by itself, and what `news` there was then.
+    tried: Cell<(u64, u32)>,
 }
 impl Boundary {
     pub fn new(home: Scope, is_outermost: bool) -> Self {
@@ -184,7 +192,7 @@ impl Boundary {
             is_gone: Signal::new(false),
             is_outermost,
             watch: Cell::new(None),
-            by: RefCell::default(),
+            tried: Cell::default(),
         }
     }
     /// Shows why it failed. Not if it does so already: then that's what failed.
@@ -195,49 +203,51 @@ impl Boundary {
         if self.is_outermost {
             e.log()
         }
-        ailing(self.home, || {
-            self.why.sync(Some(e.why.clone()));
-            self.is_gone.sync(!is_whole)
-        });
+        // Before anything else happens, as that may already be what makes it right.
         if !is_whole {
             self.look_out(e.said.1.clone())
         }
+        // At once, or something that runs in between could find it half done.
+        ailing(self.home, || {
+            batch(|| {
+                self.why.sync(Some(e.why.clone()));
+                self.is_gone.sync(!is_whole)
+            })
+        });
         true
     }
-    /// Throws away what was there. That may change what it failed by, as something counts what's there say. It would never stop if that had
-    /// it try again.
-    pub fn let_go(self: &Rc<Self>, was: Scope) {
-        let is_due = || self.watch.get().is_some_and(Scope::has_due);
-        let changed = is_due();
-        was.dispose();
-        if !changed && is_due() {
-            let by = self.by.take();
-            self.look_out(by)
-        }
-    }
     /// What it failed by may well be right once that's something else, such as another page. So it tries again by itself then.
+    ///
+    /// But trying may be what changes it, like when something counts what's there. There'd be no end to that, so without any news it's soon
+    /// left to whoever presses "Try again".
     fn look_out(self: &Rc<Self>, by: Vec<Id>) {
         let Some(scope) = self.home.is_live().then(|| self.home.run(Scope::new)) else {
             return;
         };
-        *self.by.borrow_mut() = by.clone();
         let (me, first) = (Rc::downgrade(self), Cell::new(true));
         if let Some(was) = self.watch.replace(Some(scope)) {
             was.dispose()
         }
         scope.run(|| {
-            effect(move || {
+            effect_now(move || {
                 watch(&by);
                 if !first.replace(false)
                     && let Some(b) = me.upgrade()
+                    && b.may_try()
                 {
                     b.again()
                 }
             })
         })
     }
+    fn may_try(&self) -> bool {
+        let (now, (then, many)) = (news(), self.tried.get());
+        let many = if now == then { many } else { 0 };
+        self.tried.set((now, many + 1));
+        many < TRIES
+    }
     pub fn again(&self) {
-        crate::reactive::batch(|| {
+        batch(|| {
             self.is_gone.sync(false);
             self.why.sync(None)
         });

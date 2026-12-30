@@ -603,6 +603,7 @@ impl Stage {
     fn happen(&mut self) {
         let (now, clock) = (self.now, clocks());
         if clock.now.has_subscribers() {
+            crate::reactive::is_news();
             clock.now.set(now)
         } else {
             // By itself this changes nothing.
@@ -625,7 +626,8 @@ impl Stage {
         due.sort_by(|a, b| a.at.unwrap_or(now).total_cmp(&b.at.unwrap_or(now)));
         for a in due {
             if a.scope.is_live() {
-                crate::fail::call(|| batch(|| a.scope.run(a.run)))
+                crate::reactive::is_news();
+                crate::fail::call(a.scope, || batch(|| a.scope.run(a.run)))
             }
         }
         crate::animate::begin(now);
@@ -1253,6 +1255,7 @@ impl Stage {
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
+        crate::reactive::is_news();
         self.drew = false;
         crate::slow::between(self.now.max(now));
         // It's for what's there by now. When some of that turns out to be broken, it's still for the rest.
