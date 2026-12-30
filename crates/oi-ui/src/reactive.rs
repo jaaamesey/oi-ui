@@ -450,10 +450,10 @@ impl Runtime {
                 if n.is_effect() {
                     self.queue(id)
                 } else if matches!(n.what, What::Branch | What::Ease) {
-                    let picks = n.what == What::Branch;
-                    match self.ahead_in(id).filter(|_| picks) {
+                    match self.ahead_in(id) {
                         // What's in the arm that was there never began, so there'd be nothing to take down, or to keep. The row is made
-                        // again. Nor may the other arm be made now, as nothing would take back what that does.
+                        // again. Nor may the other arm be made now, as nothing would take back what that does. What eases would set off from what
+                        // nobody has seen.
                         Some(row) => self.node(row).state = State::Dirty,
                         None => self.late_to_know.push(id),
                     }

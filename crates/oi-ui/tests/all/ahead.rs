@@ -523,6 +523,26 @@ ui! {
                 }
             </>
         </>
+    /// What one of them eases to writes as it's worked out, but only once `on` is set. So does which arm it has.
+    EasesTo(on: bool) =
+        mut count := 0
+        <v h=fill>
+            <v h=0><text>"count {count}"</></>
+            <v scroll h=fill>
+                for i in 0..100 key=i { <v h=10><EasedTo i on onWrite={|| count += 1} /></> }
+            </>
+        </>
+    EasedTo(i: usize, on: bool, on_write: On) =
+        to := {
+            if on && i == 39 {
+                untrack(|| on_write.call());
+                40.0
+            } else {
+                20.0
+            }
+        }
+        <v h=5 w={ease(to, 200)} />
+        if on { <text>"on"</> } else { <text>"off"</> }
     Numbered(i: usize, on_made: On) =
         n := untrack(|| {
             on_made.call();
@@ -944,6 +964,22 @@ fn a_row_that_would_write_later_writes_once() {
         h.wait(300.0);
         h.get("count 1");
         h.get("38, 0");
+    }
+}
+/// Nor is what such a row eases to worked out before then.
+#[test]
+fn what_a_row_eases_to_writes_once() {
+    for by in [60.0, 0.0] {
+        let on = root(|| Signal::new(false));
+        let mut h = small(move || component(EasesTo::props().on(on)));
+        (0..30).for_each(|_| down(&mut h, 10.0));
+        h.wait(300.0);
+        on.set(true);
+        down(&mut h, by);
+        h.wait(300.0);
+        down(&mut h, 60.0 - by);
+        h.wait(300.0);
+        h.get("count 1");
     }
 }
 /// What's worked out for a row that isn't there yet hasn't been worked out for anyone else.
