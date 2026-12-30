@@ -32,4 +32,4 @@
 1000 toggle one: computations = 162
 1000 type a letter: allocations = 31
 1000 type a letter: computations = 6
-wasm: bytes = 1561553
+wasm: bytes = 1657853
