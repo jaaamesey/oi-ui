@@ -1,4 +1,5 @@
 //! What breaks in all kinds of ways, to see that everything else goes on. It logs what `check.sh` looks for.
+#![expect(unused_mut, reason = "the console lends its window to whatever app it has")]
 use crate::gba::log;
 use alloc::vec;
 use oi_ui_kit::prelude::*;
@@ -13,7 +14,7 @@ fn room(much: usize) -> usize {
 }
 
 ui! {
-    App(window: Window) =
+    App(mut window: Window) =
         mut outside := 0
         effect(|| say("outside {outside}"))
         <v bg=background>
