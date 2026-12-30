@@ -153,10 +153,10 @@ try {
   await page.setViewportSize({ width: 1000, height: 300 });
   await page.waitForTimeout(300);
   const path = await page.evaluate(async () => {
-    const pad = document.querySelector("#oi-pad"), top = () => Number(window.oi("see").match(/"todos" at -?[\d.]+,(-?[\d.]+)/)[1]);
+    const under = document.elementFromPoint(500, 200), top = () => Number(window.oi("see").match(/"todos" at -?[\d.]+,(-?[\d.]+)/)[1]);
     const push = (deltaY) => {
       const e = new WheelEvent("wheel", { deltaY, clientX: 500, clientY: 200, bubbles: true, cancelable: true });
-      pad.dispatchEvent(e);
+      under.dispatchEvent(e);
       return [top(), e.defaultPrevented];
     };
     push(-5000);

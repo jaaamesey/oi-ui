@@ -315,6 +315,12 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Scrolling moves what's on screen already,** and draws only what comes into view and whatever is over it, such as a bar or a dialog. That goes by whole pixels of the screen. `oi_ui::move_pixels(false)` has all of it drawn instead.
 
+**Scrolling can go on while the app is busy.** Set `window.async_scroll = true`, and the largest list scrolls in a thread of its own: the browser's on the web, without a worker or `SharedArrayBuffer`, and the window's on Linux. It's drawn up to a screen further on either side, and past that there's nothing to see until the app gets to it. It's off unless you ask for it, and can be switched at any time. `examples/virtualisation` has a button for it, and one that freezes the app.
+- It takes the memory of a few more screens.
+- Only the list moves. Its scroll bar, and whatever depends on how far it has scrolled, catch up afterwards.
+- A list scrolls the usual way if its corners are rounded, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, or while there's anything on screen that oi-ui doesn't draw.
+- On Linux, a finger on a touch screen still waits for the app. A wheel and a trackpad don't.
+
 **Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
 ## Formatting

@@ -76,8 +76,14 @@ fn formula(r: usize, c: usize) -> Str {
 
 /// Has the app do nothing else for a few seconds, as something that takes long would.
 fn freeze() {
-    for i in 0..4_000_000_000u64 {
-        core::hint::black_box(i);
+    // Unoptimised, each turn takes far longer.
+    let turns = if cfg!(debug_assertions) {
+        400_000_000
+    } else {
+        4_000_000_000
+    };
+    for i in 0..turns {
+        core::hint::black_box::<u64>(i);
     }
 }
 

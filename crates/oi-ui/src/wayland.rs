@@ -1,5 +1,8 @@
 //! The Wayland host: a window with everything drawn by us, and what the desktop needs to know about it for
 //! cursors, input methods, the clipboard, screen readers and its light or dark mood.
+//!
+//! The app stays in the thread it was started in, and [`front`] has the window in another.
+mod front;
 use crate::{
     Font, Signal, Str,
     element::{Cursor, Role},
@@ -16,6 +19,7 @@ use accesskit::{
     Action, ActionData, ActionRequest, NodeId, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use alloc::{
+    boxed::Box,
     format,
     string::{String, ToString},
     sync::Arc,
@@ -25,29 +29,53 @@ use core::{
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::Duration,
 };
+use front::{Ask, Pen, Shared};
 use smithay_clipboard::Clipboard;
-use std::time::Instant;
+use std::{
+    sync::mpsc::{Receiver, Sender, channel},
+    time::Instant,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey, PhysicalKey},
     platform::wayland::{EventLoopBuilderExtWayland, WindowAttributesExtWayland},
     raw_window_handle::{HasDisplayHandle, RawDisplayHandle},
     window::{CursorIcon, Theme, WindowId},
 };
 
-/// What reaches the window from other threads.
+/// What reaches the app from other threads.
 enum Note {
     Wake,
     Desktop(Desktop),
     Reader(accesskit_winit::Event),
-}
-impl From<accesskit_winit::Event> for Note {
-    fn from(e: accesskit_winit::Event) -> Self {
-        Note::Reader(e)
-    }
+    /// The window is there.
+    Open(Arc<winit::window::Window>, Box<accesskit_winit::Adapter>),
+    Window(WindowEvent),
+    /// It's time to draw, as was asked for.
+    Frame,
+    Wheel {
+        x: f32,
+        y: f32,
+        by: [f64; 2],
+    },
+    Pad {
+        x: f32,
+        y: f32,
+        by: [f64; 2],
+    },
+    PadUp,
+    /// What was drawn apart has been scrolled by so much already.
+    Scrolled {
+        of: u32,
+        nth: u64,
+        by: [f64; 2],
+    },
+    Failed(String),
+    /// The window's thread is over.
+    Gone,
 }
 /// A setting of the desktop's.
 #[derive(Debug)]
@@ -61,49 +89,65 @@ pub fn run(name: &'static str, fonts: &[Font], app: impl FnOnce(Signal<Window>) 
     font::install(fonts);
     font::seek_system(true);
     text::use_system(native::EMOJI);
-    let events = EventLoop::<Note>::with_user_event()
-        .with_wayland()
-        .build()
-        .map_err(|e| format!("this needs a Wayland desktop ({e})"))?;
-    let proxy = events.create_proxy();
-    let ring = std::sync::Mutex::new(proxy.clone());
+    let (tell, notes) = channel();
+    let ring = tell.clone();
     native::on_wake(move || {
-        if let Ok(ring) = ring.lock() {
-            let _ = ring.send_event(Note::Wake);
-        }
+        // It may be over already.
+        let _ = ring.send(Note::Wake);
     });
     // Fonts for what's shown first travel while the window opens.
     let workers = Workers::new();
     workers.turn();
-    let mut host = Host {
-        name,
-        proxy,
+    let (shared, started) = (Arc::new(Shared::default()), Instant::now());
+    let (ready, opened) = channel();
+    let window = std::thread::spawn({
+        let (tell, shared) = (tell.clone(), shared.clone());
+        move || front::run(name, tell, shared, started, ready)
+    });
+    let front = opened
+        .recv()
+        .map_err(|_| "the window's thread stopped".to_string())
+        .flatten()?;
+    let mut stage = Stage::new(Window::default(), app);
+    stage.takes_apart();
+    let host = Host {
+        front: front.clone(),
+        shared,
         workers,
-        started: Instant::now(),
-        stage: Stage::new(Window::default(), app),
+        started,
+        stage,
         shown: None,
         failed: None,
+        heard: 0,
     };
-    ask_desktop(host.proxy.clone());
-    events.run_app(&mut host).map_err(|e| e.to_string())?;
-    host.failed.map_or(Ok(()), Err)
+    ask_desktop(tell);
+    let failed = host.work(&notes);
+    // The clipboard is gone by now, which has to be before the connection it uses.
+    let _ = front.send_event(Ask::Over);
+    if let Err(panic) = window.join() {
+        std::panic::resume_unwind(panic)
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 struct Host {
-    name: &'static str,
-    proxy: EventLoopProxy<Note>,
+    front: EventLoopProxy<Ask>,
+    shared: Arc<Shared>,
     workers: Workers,
     started: Instant,
     stage: Stage,
     shown: Option<Shown>,
     failed: Option<String>,
+    /// How many scrolls by the window's thread have come in.
+    heard: u64,
 }
-/// Everything that comes with having a window. The surface goes before the window it's on.
+/// Everything that comes with having a window.
 struct Shown {
-    screen: Option<Screen>,
-    reader: accesskit_winit::Adapter,
+    pen: Pen,
+    reader: Box<accesskit_winit::Adapter>,
     clipboard: Clipboard,
     window: Arc<winit::window::Window>,
+    front: EventLoopProxy<Ask>,
     mouse: (f32, f32),
     keys: ModifiersState,
     cursor: Cursor,
@@ -115,109 +159,72 @@ struct Shown {
     trail: Vec<Str>,
 }
 
-/// The graphics device, and its connection to the window.
-struct Screen {
-    gpu: Gpu,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    lost: Arc<AtomicBool>,
-}
-
-impl Screen {
-    fn open(window: Arc<winit::window::Window>) -> Result<Self, String> {
-        pollster::block_on(async {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|_| "no graphics driver with Vulkan".to_string())?;
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    required_features: adapter.features() & Compiled::NEEDS,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-            let lost = Arc::new(AtomicBool::new(false));
-            let tell = lost.clone();
-            device.set_device_lost_callback(move |_, _| {
-                tell.store(true, Relaxed);
-                native::wake()
-            });
-            let mut config = surface
-                .get_default_config(&adapter, 1, 1)
-                .ok_or("no compatible window format")?;
-            config.format = config.format.remove_srgb_suffix();
-            config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
-            config.present_mode = wgpu::PresentMode::AutoVsync;
-            config.desired_maximum_frame_latency = 1;
-            let compiled = Compiled::open(&adapter, &device);
-            let gpu = Gpu::new(device, queue, config.format, compiled.as_ref().map(|c| &c.cache));
-            if let Some(c) = compiled {
-                c.save()
+impl Host {
+    /// Deals with whatever comes in until it's over. If it failed, says why.
+    fn work(mut self, notes: &Receiver<Note>) -> Option<String> {
+        loop {
+            let first = match self.settle() {
+                Next::Draw => {
+                    if let Some(s) = &self.shown {
+                        self.shared.waits.store(true, Relaxed);
+                        s.window.request_redraw()
+                    }
+                    notes.recv().ok()
+                }
+                Next::Wait => notes.recv().ok(),
+                Next::Idle => notes.try_recv().ok(),
+                Next::At(at) => {
+                    let wait = at.max(self.now() + 5.0) - self.now();
+                    notes.recv_timeout(Duration::from_secs_f64(wait / 1000.0)).ok()
+                }
+            };
+            for note in first.into_iter().chain(notes.try_iter()) {
+                if !self.hear(note) {
+                    return self.failed;
+                }
             }
-            Ok(Screen {
-                gpu,
-                surface,
-                config,
-                lost,
-            })
-        })
-    }
-
-    /// Draws what changed, and puts the whole picture on screen. False if that has to be tried again.
-    fn show(&mut self, drawn: Option<&Drawn>, window: &winit::window::Window) -> bool {
-        if let Some(d) = drawn {
-            self.gpu.draw(d)
-        }
-        let Some(target) = &self.gpu.target else { return true };
-        let size = (target.width(), target.height());
-        if (self.config.width, self.config.height) != size {
-            (self.config.width, self.config.height) = size;
-            self.surface.configure(self.gpu.device(), &self.config);
-        }
-        use wgpu::CurrentSurfaceTexture::*;
-        let texture = match self.surface.get_current_texture() {
-            Success(t) | Suboptimal(t) => t,
-            _ => {
-                self.surface.configure(self.gpu.device(), &self.config);
-                return false;
-            }
-        };
-        let mut e = self.gpu.device().create_command_encoder(&Default::default());
-        e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
-        self.gpu.queue().submit([e.finish()]);
-        window.pre_present_notify();
-        self.gpu.queue().present(texture);
-        true
-    }
-}
-
-impl ApplicationHandler<Note> for Host {
-    fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.shown.is_some() {
-            return;
-        }
-        match self.open(events) {
-            Ok(s) => self.shown = Some(s),
-            Err(why) => {
-                self.failed = Some(why);
-                events.exit()
+            if self.failed.is_some() {
+                return self.failed;
             }
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, note: Note) {
+    /// False if that was the last.
+    fn hear(&mut self, note: Note) -> bool {
         match note {
-            // `about_to_wait` does the rest.
+            // `settle` does the rest.
             Note::Wake => {}
+            Note::Open(window, reader) => match self.open(window, reader) {
+                Ok(s) => self.shown = Some(s),
+                Err(why) => self.failed = Some(why),
+            },
+            Note::Failed(why) => self.failed = Some(why),
+            Note::Gone | Note::Window(WindowEvent::CloseRequested) => return false,
+            Note::Window(e) => self.window_event(e),
+            Note::Frame => self.draw(),
+            Note::Wheel { x, y, by: [dx, dy] } => self.send(Event::Wheel {
+                x,
+                y,
+                dx: dx as f32,
+                dy: dy as f32,
+            }),
+            Note::Pad { x, y, by: [dx, dy] } => self.send(Event::Pad {
+                x,
+                y,
+                dx: dx as f32,
+                dy: dy as f32,
+            }),
+            Note::PadUp => self.send(Event::PadUp),
+            Note::Scrolled { of, nth, by: [dx, dy] } => {
+                self.heard = nth;
+                if self.stage.apart() == Some(of) {
+                    self.send(Event::Scrolled { dx, dy })
+                }
+            }
             Note::Desktop(d) => {
                 if let (Desktop::Dark(dark), Some(s)) = (&d, &self.shown) {
-                    s.window.set_theme(Some(if *dark { Theme::Dark } else { Theme::Light }))
+                    let theme = if *dark { Theme::Dark } else { Theme::Light };
+                    s.ask(move |w| w.set_theme(Some(theme)))
                 }
                 self.stage.window.update(|w| match d {
                     Desktop::Dark(on) => w.dark = on,
@@ -236,16 +243,15 @@ impl ApplicationHandler<Note> for Host {
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => self.stage.read_out(false),
             },
         }
+        true
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+    fn window_event(&mut self, e: WindowEvent) {
         let Some(s) = &mut self.shown else { return };
         s.reader.process_event(&s.window, &e);
         let scale = self.stage.real_pixels_because("winit says where things are in them");
         let (x, y) = s.mouse;
         match e {
-            WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let window = s.window.clone();
                 // Screen readers point in real pixels, which can change without anything else doing so.
@@ -324,30 +330,6 @@ impl ApplicationHandler<Note> for Host {
                     touch: false,
                 })
             }
-            WindowEvent::MouseWheel { delta, phase, .. } => match delta {
-                MouseScrollDelta::LineDelta(0.0, dy) if s.keys.shift_key() => self.send(Event::Wheel {
-                    x,
-                    y,
-                    dx: dy * -25.0,
-                    dy: 0.0,
-                }),
-                MouseScrollDelta::LineDelta(dx, dy) => self.send(Event::Wheel {
-                    x,
-                    y,
-                    dx: dx * -25.0,
-                    dy: dy * -25.0,
-                }),
-                MouseScrollDelta::PixelDelta(d) => {
-                    let d = d.to_logical::<f32>(scale as f64);
-                    let (dx, dy) = (-d.x, -d.y);
-                    if (dx, dy) != (0.0, 0.0) {
-                        self.send(Event::Pad { x, y, dx, dy })
-                    }
-                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                        self.send(Event::PadUp)
-                    }
-                }
-            },
             WindowEvent::Touch(t) => {
                 let p = t.location.to_logical::<f32>(scale as f64);
                 // The mouse is 0.
@@ -375,20 +357,22 @@ impl ApplicationHandler<Note> for Host {
     }
 
     /// Everything that came in is dealt with, so now's the time to show it and say so.
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+    fn settle(&mut self) -> Next {
         self.workers.turn();
         let now = self.now();
-        let Some(s) = &mut self.shown else { return };
-        if s.screen.as_ref().is_none_or(|g| g.lost.load(Relaxed)) {
-            s.screen = None;
-            match Screen::open(s.window.clone()) {
-                Ok(g) => {
-                    s.screen = Some(g);
+        let Some(s) = &mut self.shown else { return Next::Wait };
+        if s.pen.is_lost() {
+            // Its connection to the window has to go before there can be another.
+            *self.shared.screen() = None;
+            match Pen::open(s.window.clone()) {
+                Ok((pen, screen)) => {
+                    s.pen = pen;
+                    *self.shared.screen() = Some(screen);
                     self.stage.redraw()
                 }
                 Err(why) => {
                     self.failed = Some(why);
-                    return events.exit();
+                    return Next::Idle;
                 }
             }
         }
@@ -397,19 +381,9 @@ impl ApplicationHandler<Note> for Host {
         if !self.stage.is_dirty() {
             s.tell(&self.stage)
         }
-        events.set_control_flow(match next {
-            Next::Draw => {
-                s.window.request_redraw();
-                ControlFlow::Wait
-            }
-            Next::Idle => ControlFlow::Poll,
-            Next::At(at) => ControlFlow::WaitUntil(self.started + Duration::from_secs_f64(at.max(now + 5.0) / 1000.0)),
-            Next::Wait => ControlFlow::Wait,
-        });
+        next
     }
-}
 
-impl Host {
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64() * 1000.0
     }
@@ -423,31 +397,28 @@ impl Host {
         }
     }
 
-    fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, String> {
-        let look = winit::window::Window::default_attributes()
-            .with_title(self.name)
-            .with_name(self.name, "")
-            .with_visible(false)
-            .with_inner_size(LogicalSize::new(200.0 * FOREIGN, 175.0 * FOREIGN))
-            .with_min_inner_size(LogicalSize::new(50.0 * FOREIGN, 37.5 * FOREIGN));
-        let window = Arc::new(events.create_window(look).map_err(|e| e.to_string())?);
+    fn open(
+        &mut self,
+        window: Arc<winit::window::Window>,
+        reader: Box<accesskit_winit::Adapter>,
+    ) -> Result<Shown, String> {
         let RawDisplayHandle::Wayland(display) = window.display_handle().map_err(|e| e.to_string())?.as_raw() else {
             return Err("this needs a Wayland desktop".into());
         };
-        // SAFETY: the display stays open until the event loop is gone, which outlives the host's window and clipboard.
+        // SAFETY: the display stays open until the window's thread is over, which is only told to be once the host and its clipboard are gone.
         #[expect(unsafe_code, reason = "the clipboard library takes the display as a pointer")]
         let clipboard = unsafe { Clipboard::new(display.display.as_ptr()) };
-        let reader = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
-        let screen = Some(Screen::open(window.clone())?);
+        let (pen, screen) = Pen::open(window.clone())?;
+        *self.shared.screen() = Some(screen);
         window.set_visible(true);
         measure(&window, &mut self.stage);
-        window.request_redraw();
         let trail = alloc::vec![self.stage.window.peek().route.clone()];
         Ok(Shown {
-            screen,
+            pen,
             reader,
             clipboard,
             window,
+            front: self.front.clone(),
             mouse: (0.0, 0.0),
             keys: ModifiersState::empty(),
             cursor: Cursor::Default,
@@ -459,14 +430,12 @@ impl Host {
 
     fn draw(&mut self) {
         let now = self.now();
-        let drawn = self.stage.draw(now);
-        let Some(s) = &mut self.shown else { return };
-        if let Some(g) = &mut s.screen
-            && drawn.is_some()
-            && !g.show(drawn.as_ref(), &s.window)
+        if let Some(d) = self.stage.draw(now)
+            && let Some(s) = &mut self.shown
         {
-            self.stage.redraw();
-            s.window.request_redraw()
+            s.pen.draw(&d, self.heard, &self.shared);
+            // Without a window there's nobody to tell, and that comes in by itself.
+            let _ = self.front.send_event(Ask::Drawn);
         }
     }
 
@@ -610,6 +579,10 @@ impl Host {
 }
 
 impl Shown {
+    fn ask(&self, what: impl FnOnce(&winit::window::Window) + Send + 'static) {
+        // If the window is gone, there's nothing to do it to.
+        let _ = self.front.send_event(Ask::Do(Box::new(what)));
+    }
     /// Brings the desktop in line with the interface.
     fn tell(&mut self, stage: &Stage) {
         let written = writes();
@@ -622,24 +595,25 @@ impl Shown {
         let cursor = stage.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
-            self.window.set_cursor(match cursor {
+            let icon = match cursor {
                 Cursor::Default => CursorIcon::Default,
                 Cursor::Pointer => CursorIcon::Pointer,
                 Cursor::Text => CursorIcon::Text,
                 Cursor::Columns => CursorIcon::ColResize,
-            });
+            };
+            self.ask(move |w| w.set_cursor(icon))
         }
         let caret = stage.caret().map(|r| [r.x, r.y, r.w, r.h]);
         if caret != self.writing {
-            if caret.is_some() != self.writing.is_some() {
-                self.window.set_ime_allowed(caret.is_some())
-            }
-            if let Some([x, y, w, h]) = caret {
-                self.window.set_ime_cursor_area(
-                    LogicalPosition::new(x * FOREIGN, y * FOREIGN),
-                    LogicalSize::new(w * FOREIGN, h * FOREIGN),
-                )
-            }
+            self.ask(move |window| {
+                window.set_ime_allowed(caret.is_some());
+                if let Some([x, y, w, h]) = caret {
+                    window.set_ime_cursor_area(
+                        LogicalPosition::new(x * FOREIGN, y * FOREIGN),
+                        LogicalSize::new(w * FOREIGN, h * FOREIGN),
+                    )
+                }
+            });
             self.writing = caret;
         }
         let route = stage.window.peek().route.clone();
@@ -804,7 +778,7 @@ fn node(n: &Node, scale: f32) -> accesskit::Node {
 }
 
 /// Follows the desktop's settings, on a thread of its own as it may take a while to answer, or never do.
-fn ask_desktop(to: EventLoopProxy<Note>) {
+fn ask_desktop(to: Sender<Note>) {
     use zbus::{
         blocking::{Connection, Proxy},
         zvariant::{OwnedValue, Value},
@@ -845,7 +819,7 @@ fn ask_desktop(to: EventLoopProxy<Note>) {
             if let Ok(v) = portal.call::<_, _, OwnedValue>("Read", &(space, key))
                 && let Some(d) = meaning(space, key, v)
             {
-                let _ = to.send_event(Note::Desktop(d));
+                let _ = to.send(Note::Desktop(d));
             }
         }
         for m in changes {
@@ -854,7 +828,7 @@ fn ask_desktop(to: EventLoopProxy<Note>) {
                 continue;
             };
             if let Some(d) = meaning(&space, &key, value)
-                && to.send_event(Note::Desktop(d)).is_err()
+                && to.send(Note::Desktop(d)).is_err()
             {
                 return Ok(());
             }

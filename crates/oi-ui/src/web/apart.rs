@@ -5,7 +5,7 @@
 //! either. So those are only on elements around its edges, and on ones that cover what in it isn't for scrolling.
 use super::*;
 use crate::{
-    gpu::Canvas,
+    gpu::{Canvas, Layers},
     stage::{Apart, Taken},
 };
 use alloc::rc::Rc;
@@ -82,6 +82,7 @@ pub(super) struct Loose {
     id: Option<u32>,
     /// Where that was, for what's around it.
     hole: Option<[f64; 4]>,
+    layers: Option<Layers>,
     /// Where that was last put, with nothing to draw.
     last: Option<Apart>,
     /// How far that had travelled at the page's own start.
@@ -139,6 +140,7 @@ impl Loose {
             taken: Default::default(),
             id: None,
             hole: None,
+            layers: None,
             last: None,
             base: (0.0, 0.0),
             known: (0.0, 0.0),
@@ -174,6 +176,7 @@ impl Loose {
         for o in [&mut self.inside, &mut self.front] {
             (o.board, o.on) = (None, Canvas::default())
         }
+        self.layers = None
     }
     fn style(&mut self, of: &'static str, value: String) {
         if self.styles.get(of) == Some(&value) {
@@ -250,7 +253,7 @@ impl Loose {
         a.front.damage.iter().any(|d| !a.view.grow(0.01).holds(*d)) || a.front.moved.is_some()
     }
     /// Puts all of that there.
-    pub(super) fn go_around(&self, a: &Apart, gpu: &mut Gpu, on: &wgpu::Texture) {
+    pub(super) fn go_around(&mut self, a: &Apart, gpu: &Gpu, on: &wgpu::Texture) {
         let ([x, y, w, h], all) = (view(a), (on.width(), on.height()));
         let (right, bottom) = (x + w, y + h);
         let parts = [
@@ -259,7 +262,10 @@ impl Loose {
             [0, y, x, h],
             [right, y, all.0.saturating_sub(right), h],
         ];
-        gpu.lay_over(on, &self.front.on, &parts)
+        if let Some(front) = &self.front.on.target {
+            let layers = self.layers.get_or_insert_with(|| gpu.layers());
+            layers.put(on, &parts.map(|at| (front, [at[0], at[1]], at)))
+        }
     }
     /// It has come to rest, so nobody notices if the page starts to count from somewhere else.
     pub(super) fn settle(&mut self) {

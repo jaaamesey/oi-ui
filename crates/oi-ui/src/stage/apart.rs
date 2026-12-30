@@ -104,6 +104,10 @@ impl Stage {
             self.changed = true
         }
     }
+    /// Which element is drawn apart, if any.
+    pub fn apart(&self) -> Option<u32> {
+        self.apart.as_ref().map(|a| a.el.id)
+    }
     /// The host has scrolled it by so much.
     pub(super) fn scrolled_apart(&mut self, by: [f64; 2]) {
         if let Some(a) = self.apart.as_ref().filter(|a| a.el.scope.is_live()) {

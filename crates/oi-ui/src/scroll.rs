@@ -880,17 +880,17 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
 /// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
 /// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
 #[derive(Clone, Copy)]
-struct Course {
+pub(crate) struct Course {
     since: f64,
     from: f64,
     speed: f64,
     /** Where a spring takes it, and how stiff that is. Without one it slows down until it stops. */
     spring: Option<(f64, f64)>,
     /** When it's as good as there. */
-    until: f64,
+    pub until: f64,
 }
 impl Course {
-    fn glide(since: f64, from: f64, speed: f64) -> Self {
+    pub fn glide(since: f64, from: f64, speed: f64) -> Self {
         let until = since + (libm::log(speed.abs() / STOPS) / SLOWING).max(0.0);
         Course {
             since,
@@ -1122,8 +1122,7 @@ pub(crate) struct Fling {
     pub next: f64,
     /// How far the content goes for each unit the finger does, which is more than one by the scroll bar.
     ratio: f64,
-    /// Where the finger has been lately: when, and how far it had pulled.
-    trail: Vec<(f64, [f64; 2])>,
+    trail: Trail,
     to: Goal,
     /// The child it was at when it was grabbed.
     from: Option<usize>,
@@ -1157,6 +1156,50 @@ fn unband(shown: f64, view: f64) -> f64 {
     (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55
 }
 
+/// Where a finger has been lately: when, and how far it had pulled.
+#[derive(Default)]
+pub(crate) struct Trail(Vec<(f64, [f64; 2])>);
+impl Trail {
+    pub fn clear(&mut self) {
+        self.0.clear()
+    }
+    pub fn note(&mut self, by: [f64; 2], now: f64) {
+        let pulled = self.0.last().map_or([0.0; 2], |t| t.1);
+        self.0.retain(|t| now - t.0 <= TRAIL_MS);
+        self.0.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
+    }
+    /// It has lifted. When what it was doing goes on from: it went on moving until then, unseen, and starting only now would show as a stumble.
+    pub fn end(&mut self, now: f64) -> f64 {
+        let from = self.0.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
+        self.0.retain(|t| now - t.0 <= TRAIL_MS);
+        from
+    }
+    /// How fast it was going one way as it lifted, if that's how far it goes for each `ratio` it pulls. What it did before it last turned round
+    /// doesn't count.
+    pub fn speed(&self, a: Axis, ratio: f64, now: f64) -> f64 {
+        let Some(last) = self.0.last() else { return 0.0 };
+        let (mut from, turn, i) = (last, TURN * ratio, a as usize);
+        for t in self.0.iter().rev() {
+            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
+            // Until it's clear which way it went, whatever is furthest off.
+            if gone.abs() < turn {
+                if (last.1[i] - t.1[i]).abs() >= gone.abs() {
+                    from = t
+                }
+            } else if gone * more >= 0.0 {
+                from = t
+            } else if more.abs() > turn {
+                break;
+            }
+        }
+        if last.0 - from.0 >= 8.0 {
+            ((last.1[i] - from.1[i]) / (now - from.0) / ratio).clamp(-FASTEST, FASTEST)
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Fling {
     pub fn grab(el: Rc<El>) -> Self {
         Fling::over(BOTH.map(|a| (el.clone(), a)).into(), el)
@@ -1184,7 +1227,7 @@ impl Fling {
             held: true,
             next: 0.0,
             ratio: 1.0,
-            trail: Vec::new(),
+            trail: Trail::default(),
             to: Goal::Anywhere,
             from: None,
         };
@@ -1311,36 +1354,8 @@ impl Fling {
             self.pull(by, now)
         })
     }
-    fn note(&mut self, by: [f64; 2], now: f64) {
-        let pulled = self.trail.last().map_or([0.0; 2], |t| t.1);
-        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
-        self.trail.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
-    }
-    /// How fast the finger was going one way as it lifted. What it did before it last turned round doesn't count.
-    fn speed(&self, i: usize, now: f64) -> f64 {
-        let Some(last) = self.trail.last() else { return 0.0 };
-        let (mut from, turn) = (last, TURN * self.ratio);
-        for t in self.trail.iter().rev() {
-            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
-            // Until it's clear which way it went, whatever is furthest off.
-            if gone.abs() < turn {
-                if (last.1[i] - t.1[i]).abs() >= gone.abs() {
-                    from = t
-                }
-            } else if gone * more >= 0.0 {
-                from = t
-            } else if more.abs() > turn {
-                break;
-            }
-        }
-        if last.0 - from.0 >= 8.0 {
-            (last.1[i] - from.1[i]) / (now - from.0)
-        } else {
-            0.0
-        }
-    }
     fn pull(&mut self, by: [f64; 2], now: f64) {
-        self.note(by, now);
+        self.trail.note(by, now);
         for w in self.ways() {
             w.pulled += by[w.a as usize];
             let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
@@ -1370,7 +1385,7 @@ impl Fling {
             self.ratio = ratio;
             let mut moved = [0.0; 2];
             moved[axis as usize] = by as f64 * ratio;
-            self.note(moved, now);
+            self.trail.note(moved, now);
             // The end is wherever the list turns out to end.
             let mut to = [None; 2];
             to[axis as usize] = Some(if at == room { f64::INFINITY } else { at * ratio });
@@ -1386,13 +1401,12 @@ impl Fling {
     }
     pub fn release(&mut self, now: f64) {
         // The finger went on moving until it lifted, unseen. Starting the glide only now would show as a stumble.
-        let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
-        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        let from = self.trail.end(now);
         untrack(|| {
             self.ways().for_each(Way::keep_up);
             // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
             let bar = self.ratio != 1.0;
-            let speeds = BOTH.map(|a| (self.speed(a as usize, now) / self.ratio).clamp(-FASTEST, FASTEST));
+            let speeds = BOTH.map(|a| self.trail.speed(a, self.ratio, now));
             let speeds: Vec<f64> = self
                 .ways
                 .iter()

@@ -1,5 +1,8 @@
 //! What a native app needs besides a window: files, the network, pictures, storage, and the system's fonts.
 //! The web has all of it built in.
+#[cfg(target_os = "linux")]
+pub(crate) mod apart;
+
 use crate::{
     Font, Signal, Str,
     font::{self, Want},

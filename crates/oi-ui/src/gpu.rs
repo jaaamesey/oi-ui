@@ -404,12 +404,7 @@ impl Gpu {
             )],
         });
         let given = Self::given(&device, &given_as, 1);
-        let screen = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let screen = Self::uniform(&device);
         let atlas = Self::texture(&device, (ATLAS, ATLAS), wgpu::TextureFormat::R8Unorm);
         // Only grows once there's an emoji to put in it.
         let colors = Self::texture(&device, (1, 1), wgpu::TextureFormat::Rgba8Unorm);
@@ -595,6 +590,14 @@ impl Gpu {
                 },
             view_formats: &[],
             texture_binding_view_dimension: None,
+        })
+    }
+    fn uniform(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         })
     }
     fn bind(
@@ -1635,6 +1638,68 @@ impl Backend for Gpu {
     }
 }
 
+/// The most parts that are put over a picture at once.
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
+const LAYERS: usize = 4;
+/// Puts what has been drawn over something else.
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
+pub(crate) struct Layers {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    screen: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    quads: wgpu::Buffer,
+    /** In place of the letters and gradients, of which there are none. */
+    none: wgpu::Texture,
+}
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
+impl Layers {
+    /// Each part is given as what it's of, where it is there, and where it's to go: its corner, how wide it is and how high. There can be
+    /// `LAYERS` of them.
+    pub fn put(&self, to: &wgpu::Texture, parts: &[(&wgpu::Texture, [u32; 2], [u32; 4])]) {
+        let size = [to.width() as f32, to.height() as f32, 0.0, 0.0];
+        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
+        let quads: Vec<Quad> = parts
+            .iter()
+            .map(|(from, [x, y], at)| {
+                let ([w, h], at) = ([from.width() as f32, from.height() as f32], at.map(|v| v as f32));
+                Quad {
+                    rect: at,
+                    uv: [*x as f32 / w, *y as f32 / h, at[2] / w, at[3] / h],
+                    color: [1.0; 4],
+                    clip: at,
+                    shape: [0.0, 0.0, 0.0, 2.0],
+                    bounds: [at[0], at[1], at[0] + at[2], at[1] + at[3]],
+                    extra: [0.0, 0.0, SHEETS as f32, 0.0],
+                    more: [0.0; 4],
+                }
+            })
+            .collect();
+        self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut pass = Gpu::pass(&mut encoder, &to.create_view(&Default::default()), false);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.quads.slice(..));
+        for (i, (from, ..)) in parts.iter().enumerate() {
+            let bind = Gpu::bind(
+                &self.device,
+                &self.layout,
+                &self.screen,
+                &self.none,
+                &from.create_view(&Default::default()),
+                &self.sampler,
+                &self.none,
+            );
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..4, i as u32..i as u32 + 1)
+        }
+        drop(pass);
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
 impl Gpu {
     /// Draws on something else than what's on screen.
     pub fn draw_on(&mut self, canvas: &mut Canvas, frame: &Drawn) {
@@ -1649,33 +1714,19 @@ impl Gpu {
         self.draw(frame);
         swap(self, canvas)
     }
-    /// Puts parts of what's drawn on something else over a picture as large as that. Each is given as where it starts, how wide it is and how high.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn lay_over(&mut self, to: &wgpu::Texture, from: &Canvas, parts: &[[u32; 4]]) {
-        let Some(target) = &from.target else { return };
-        let (w, h) = (target.width(), target.height());
-        self.measure((w, h));
-        let quad = |at: [f32; 4]| Quad {
-            rect: at,
-            uv: [at[0] / w as f32, at[1] / h as f32, at[2] / w as f32, at[3] / h as f32],
-            color: [1.0; 4],
-            clip: at,
-            shape: [0.0, 0.0, 0.0, 2.0],
-            bounds: [at[0], at[1], at[0] + at[2], at[1] + at[3]],
-            extra: [0.0, 0.0, SHEETS as f32, 0.0],
-            more: [0.0; 4],
-        };
-        let quads: Vec<Quad> = parts.iter().map(|p| quad(p.map(|v| v as f32))).collect();
-        self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
-        let bind = self.binding(&target.create_view(&Default::default()));
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut pass = Self::pass(&mut encoder, &to.create_view(&Default::default()), false);
-        pass.set_pipeline(&self.pipelines.plain);
-        pass.set_vertex_buffer(0, self.quads.slice(..));
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..4, 0..quads.len() as u32);
-        drop(pass);
-        self.queue.submit([encoder.finish()]);
+    /// What puts these over each other, which any thread can do.
+    #[cfg(any(target_family = "wasm", target_os = "linux"))]
+    pub(crate) fn layers(&self) -> Layers {
+        Layers {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            pipeline: self.pipelines.plain.clone(),
+            layout: self.layout.clone(),
+            screen: Self::uniform(&self.device),
+            sampler: self.sampler.clone(),
+            quads: Self::buffer(&self.device, LAYERS),
+            none: Self::texture(&self.device, (1, 1), wgpu::TextureFormat::Rgba8Unorm),
+        }
     }
     /// How large what's drawn on is from now on.
     fn measure(&mut self, size: (u32, u32)) {

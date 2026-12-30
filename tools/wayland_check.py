@@ -109,6 +109,39 @@ def run(Desktop, shots):
         sun = d.get("image:Dawn"); p = d.image().getpixel((round((sun[2] + sun[4] * 0.694) * 1.5), round((sun[3] + sun[5] * 0.467) * 1.5)))
         assert all(abs(a - b) < 24 for a, b in zip(p, (255, 250, 235))), f"the sun is {p}"
         step("pictures")
+        d.sway("[app_id=gallery] kill"); assert d.app.wait(5) == 0
+
+        d.size, d.scale = (800, 700), 1.5; d.output(); d.open("virtualisation")
+        d.get("button:Async scrolling off"); d.still()
+        # The app has the first thread to itself, so that says whether it's busy.
+        busy = lambda: open(f"/proc/{d.app.pid}/task/{d.app.pid}/stat").read().rsplit(")")[1].split()[0] == "R"
+        def frozen(scroll):
+            """What's on screen after scrolling while the app is busy, and once it has caught up."""
+            d.click("button:Freeze the app"); d.move(400, 400); time.sleep(0.2)
+            assert busy(), "it's frozen"
+            before = d.image(); scroll(); time.sleep(0.3); during = d.image()
+            assert busy(), "it's frozen for long enough"
+            d.until(lambda: not busy(), "it's no longer frozen", 60); d.still()
+            return before, during, d.image()
+        away = (0, 210, 1180, 1050)  # From the toolbars, and the bar.
+        same = lambda a, b: ImageChops.difference(a.crop(away), b.crop(away)).convert("L").point(lambda v: 255 if v > 3 else 0).getbbox() is None
+        before, during, after = frozen(lambda: d.wheel(2))
+        assert same(before, during) and not same(before, after), "without async scrolling, it waits for the app"
+        d.click("button:Async scrolling off"); d.get("button:Async scrolling on"); d.move(400, 400); time.sleep(1); d.still()
+        before, during, after = frozen(lambda: d.wheel(3))
+        d.shot(shots / "native-apart.png"); during.save(shots / "native-frozen.png")
+        assert not same(before, during), "with it, it doesn't"
+        assert same(during, after), "and the app puts it in the same place"
+        before, during, after = frozen(lambda: (d.pad(12, 8), d.padup()))
+        assert not same(before, during), "fingers on a trackpad scroll it too"
+        # Far past what there is: nothing shows there yet, and then it does.
+        before, during, after = frozen(lambda: [d.wheel(15) for _ in range(6)])
+        during.save(shots / "native-past.png")
+        plain = lambda i: len(set(i.crop(away).resize((60, 60)).getdata())) == 1
+        assert plain(during) and not plain(after), "there's nothing where the app hasn't drawn yet"
+        d.click("button:Async scrolling on"); d.get("button:Async scrolling off"); d.move(400, 400); time.sleep(0.5); d.still()
+        assert same(after, d.image()), "it looks the same in one piece"
+        step("scrolls on while the app is frozen")
     except BaseException:
         try: d.shot(shots / "native-failed.png"); print(*d.see(), sep="\n")
         except Exception: pass
