@@ -316,11 +316,11 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 **Scrolling moves what's on screen already,** and draws only what comes into view and whatever is over it, such as a bar or a dialog. That goes by whole pixels of the screen. `oi_ui::move_pixels(false)` has all of it drawn instead.
 
 **Scrolling can go on while the app is busy.** Set `window.async_scroll = true`, and the largest list that has something to scroll does so in a thread of its own: the browser's on the web, without a worker or `SharedArrayBuffer`, and the window's on Linux. It's drawn up to a screen further on either side, and past that there's nothing to see until the app gets to it. It's off unless you ask for it, and can be switched at any time. `examples/virtualisation` has a button for it, and one that freezes the app.
-- It takes the memory of several more screens, and on the web of up to about ten.
+- It takes the memory of several more screens, and on the web of about fifteen or more. A list that scrolls both ways takes more than one that doesn't.
 - Only the list and its scroll bar move. Whatever else depends on how far it has scrolled catches up afterwards. In browsers without [scroll-driven animations](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_scroll-driven_animations) the bar does too.
 - A list scrolls the usual way if its corners are rounded, if it's see-through or on its way somewhere, if it's in another one that scrolls, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, if it's over about 6,500 real pixels long on screen, or while there's anything on screen that oi-ui doesn't draw.
 - What starts on a text field, on a list in it, on something that can be dragged or on something in front of it still waits for the app.
-- On Linux, so does any finger on a touch screen. A wheel and a trackpad don't.
+- On Linux, so does any finger on a touch screen. A wheel and a trackpad don't, but a trackpad stops dead at either end instead of stretching past it.
 
 **Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 

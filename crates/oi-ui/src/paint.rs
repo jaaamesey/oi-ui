@@ -1377,7 +1377,10 @@ pub(crate) struct Looks {
 impl Looks {
     /// Whether it's the very same, so that nothing can look different.
     pub(crate) fn is(&self, o: &Self) -> bool {
-        Rc::ptr_eq(&self.late, &o.late) && Rc::ptr_eq(&self.steps, &o.steps)
+        self.same_but_scrolled(o) && Rc::ptr_eq(&self.steps, &o.steps)
+    }
+    pub(crate) fn same_but_scrolled(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.late, &o.late)
     }
 }
 impl Look {

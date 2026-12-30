@@ -27,6 +27,15 @@ struct Over {
     canvas: dom::HtmlCanvasElement,
     board: Option<Board>,
     on: Canvas,
+    /// Which part of that it showed last.
+    shows: Option<[u32; 4]>,
+}
+/// Why nothing shows, or not all of it.
+pub(super) enum Not {
+    /// It has to be tried again, all of it.
+    Yet,
+    /// The browser has no more room for canvases, say.
+    Ever,
 }
 impl Over {
     fn new(style: &str) -> Self {
@@ -36,9 +45,10 @@ impl Over {
             canvas: canvas.unchecked_into(),
             board: None,
             on: Canvas::default(),
+            shows: None,
         }
     }
-    /// Draws what's new, and shows all of it or only `part`. False if it has to be tried again, all of it.
+    /// Draws what's new, and shows all of it or only `part`.
     fn show(
         &mut self,
         gpu: &mut Gpu,
@@ -46,15 +56,25 @@ impl Over {
         like: &wgpu::SurfaceConfiguration,
         d: &Drawn,
         part: Option<[u32; 4]>,
-    ) -> bool {
-        if d.damage.is_empty() && d.moved.is_none() {
-            return true;
+    ) -> Result<(), Not> {
+        let is_new = !d.damage.is_empty() || d.moved.is_some();
+        if is_new {
+            gpu.draw_on(&mut self.on, d)
         }
-        gpu.draw_on(&mut self.on, d);
-        let Some(target) = &self.on.target else { return true };
+        let Some(target) = &self.on.target else { return Ok(()) };
+        let all = [0, 0, target.width(), target.height()];
+        let part = part.unwrap_or(all);
+        // What it's in front of can be somewhere else with nothing in front of it any different.
+        if self.shows.replace(part) == Some(part) && !is_new {
+            return Ok(());
+        }
         if self.board.is_none() {
-            let Ok(surface) = instance.create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone())) else {
-                return false;
+            let surface = match instance.create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone())) {
+                Ok(s) => s,
+                Err(why) => {
+                    crate::reactive::warn(format!("no canvas for `async_scroll`, so it's off: {why}"));
+                    return Err(Not::Ever);
+                }
             };
             let config = wgpu::SurfaceConfiguration {
                 width: 0,
@@ -66,8 +86,11 @@ impl Over {
         }
         let board = self.board.as_mut().expect("it was just made if there was none");
         let zoom = d.real_pixels_because("the canvas is made of them") / FOREIGN;
-        let all = [0, 0, target.width(), target.height()];
-        board.show(gpu, target, part.unwrap_or(all), zoom, |_, _| ())
+        if board.show(gpu, target, part, zoom, |_, _| ()) {
+            Ok(())
+        } else {
+            Err(Not::Yet)
+        }
     }
 }
 
@@ -93,6 +116,8 @@ pub(super) struct Loose {
     id: Option<u32>,
     /// Where that was, for what's around it.
     hole: Option<[f64; 4]>,
+    /// The same on the main canvas, as what's in front is drawn there around it.
+    over: Option<[u32; 4]>,
     layers: Option<Layers>,
     /// Where that was last put, with nothing to draw.
     last: Option<Apart>,
@@ -166,6 +191,7 @@ impl Loose {
             taken: Default::default(),
             id: None,
             hole: None,
+            over: None,
             layers: None,
             last: None,
             base: (0.0, 0.0),
@@ -200,7 +226,7 @@ impl Loose {
     /// The graphics device has gone, and all that was on it.
     pub(super) fn lose(&mut self) {
         for o in [&mut self.inside, &mut self.front] {
-            (o.board, o.on) = (None, Canvas::default())
+            (o.board, o.on, o.shows) = (None, Canvas::default(), None)
         }
         self.layers = None
     }
@@ -252,31 +278,33 @@ impl Loose {
         self.last = None;
         if self.id.take().is_some() {
             self.style("all display", "none".into());
-            self.hole = None;
+            (self.hole, self.over) = (None, None);
             self.surround(None)
         }
     }
-    /// Puts it on the page as it is now. False if that has to be tried again, with all of it drawn anew.
+    /// Puts it on the page as it is now.
     pub(super) fn show(
         &mut self,
         a: &Apart,
         gpu: &mut Gpu,
         instance: &wgpu::Instance,
         like: &wgpu::SurfaceConfiguration,
-    ) -> bool {
+    ) -> Result<(), Not> {
         self.place(a, false);
         let mut last = a.clone();
         for d in [&mut last.inside, &mut last.front] {
             (d.frame, d.damage, d.moved) = (Rc::default(), Vec::new(), None)
         }
         self.last = Some(last);
-        let view = view(a);
-        self.inside.show(gpu, instance, like, &a.inside, None)
-            && self.front.show(gpu, instance, like, &a.front, Some(view))
+        self.inside.show(gpu, instance, like, &a.inside, None)?;
+        self.front.show(gpu, instance, like, &a.front, Some(view(a)))
     }
-    /// Whether something in front of it has changed that isn't over it. That goes on the main canvas.
-    pub(super) fn is_around(&self, a: &Apart) -> bool {
-        a.front.damage.iter().any(|d| !a.view.grow(0.01).holds(*d)) || a.front.moved.is_some()
+    /// Whether what's in front of it, but not over it, is any different from when that was last asked. That goes on the main canvas.
+    pub(super) fn is_around(&mut self, a: &Apart) -> bool {
+        let view = Some(view(a));
+        core::mem::replace(&mut self.over, view) != view
+            || a.front.damage.iter().any(|d| !a.view.grow(0.01).holds(*d))
+            || a.front.moved.is_some()
     }
     /// Puts all of that there.
     pub(super) fn go_around(&mut self, a: &Apart, gpu: &Gpu, on: &wgpu::Texture) {

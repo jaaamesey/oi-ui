@@ -1,7 +1,9 @@
 //! oi-ui: Own Interface. Reactivity, layout and rendering as one graph.
 #![no_std]
-// Some of it is only for graphics cards and clipboards.
-#![cfg_attr(bare, allow(dead_code))]
+#![cfg_attr(
+    bare,
+    expect(dead_code, reason = "some of it is only for graphics cards and clipboards")
+)]
 extern crate alloc;
 #[cfg(native)]
 #[doc(hidden)]

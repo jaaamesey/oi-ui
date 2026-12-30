@@ -1517,7 +1517,12 @@ impl Host {
         let mut done = true;
         match &d.apart {
             Some(a) => {
-                done = self.apart.show(a, gpu, &screen.instance, &screen.page.config);
+                if let Err(not) = self.apart.show(a, gpu, &screen.instance, &screen.page.config) {
+                    done = false;
+                    if matches!(not, apart::Not::Ever) {
+                        self.stage.stays_together()
+                    }
+                }
                 changed |= self.apart.is_around(a)
             }
             None => self.apart.hide(),

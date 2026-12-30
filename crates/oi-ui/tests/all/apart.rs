@@ -295,3 +295,81 @@ fn what_the_host_leaves_to_the_app_still_scrolls_it() {
     swipe(&mut h, 60.0, y);
     assert_eq!(travel(&h), before, "from the list itself, which is for the host")
 }
+
+/// Graphics cards only take pictures so long. Whatever was ready past the view when that was smaller, or the scale was.
+#[test]
+fn it_is_never_longer_than_a_picture_can_be() {
+    let long = |h: &Harness| {
+        let a = &h.last.as_ref().unwrap().apart.as_ref().unwrap().inside;
+        let scale = a.real_pixels_because("that's what graphics cards count in");
+        a.window.w.max(a.window.h) * scale
+    };
+    let (mut h, _) = open(true);
+    h.resize(110.0, 160.0);
+    h.wait(2000.0);
+    let before = long(&h);
+    for per_unit in [12.0, 16.0, 20.0] {
+        h = h.real_pixels(per_unit);
+        assert!(is_apart(&h) && long(&h) <= 8192.0, "{} at {per_unit}", long(&h));
+        looks_the_same(&mut h, "with another scale");
+        h.wait(2000.0);
+        assert!(h.is_idle() && long(&h) <= 8192.0);
+    }
+    h.resize(110.0, 320.0);
+    assert!(is_apart(&h) && long(&h) <= 8192.0, "{} in a larger window", long(&h));
+    looks_the_same(&mut h, "in a larger window");
+    h = h.real_pixels(4.0);
+    h.resize(110.0, 160.0);
+    h.wait(2000.0);
+    assert_eq!(long(&h), before)
+}
+
+ui! {
+    /// Something in front that's moved without anything being laid out, over a list that may take no input.
+    Slid(by: f32, still: bool) =
+        <v h=fill inert={still}>
+            <v h=fill scroll>
+                for i in 0..400 key=i { <text>"Row {i}"</> }
+            </>
+            <v pin=end dx={by} w=12 h=12 bg={BLUE} onClick={|| ()} />
+        </>
+}
+fn slid() -> (Harness, Signal<f32>, Signal<bool>) {
+    let got = std::rc::Rc::new(std::cell::Cell::new(None));
+    let give = got.clone();
+    let window = Window {
+        w: 60.0,
+        h: 60.0,
+        async_scroll: true,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, move |_| {
+        let (by, still) = (Signal::new(0.0f32), Signal::new(false));
+        give.set(Some((by, still)));
+        oi_ui::__component(Slid::props().by(by).still(still))
+    })
+    .apart();
+    h.wait(1000.0);
+    let (by, still) = got.get().unwrap();
+    (h, by, still)
+}
+#[test]
+fn what_is_for_others_moves_along() {
+    let (mut h, by, _) = slid();
+    let at = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().taken.places[0].0.x;
+    assert_eq!(at(&h), 48.0);
+    by.set(-20.0);
+    h.wait(40.0);
+    assert_eq!(at(&h), 28.0)
+}
+#[test]
+fn what_takes_no_input_is_not_for_the_host() {
+    let (mut h, _, still) = slid();
+    assert!(is_apart(&h));
+    still.set(true);
+    h.wait(40.0);
+    assert!(!is_apart(&h));
+    still.set(false);
+    h.wait(40.0);
+    assert!(is_apart(&h))
+}

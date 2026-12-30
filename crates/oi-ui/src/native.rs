@@ -156,12 +156,18 @@ pub fn serve() -> bool {
 }
 
 /// Does the same on other threads, several at a time, and wakes the host as things arrive.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the Linux window uses it so far")
+)]
 pub(crate) struct Workers {
     out: Sender<Job>,
     back: Receiver<Done>,
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the Linux window uses it so far")
+)]
 impl Workers {
     pub fn new() -> Self {
         let ((out, todo), (tell, back)) = (channel::<Job>(), channel());
@@ -304,13 +310,19 @@ fn write(file: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Shaders as the graphics driver compiled them, kept for the next time the app starts.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the Linux window uses it so far")
+)]
 pub(crate) struct Compiled {
     pub(crate) cache: wgpu::PipelineCache,
     file: PathBuf,
     had: Vec<u8>,
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the Linux window uses it so far")
+)]
 impl Compiled {
     /// What the adapter has to be asked for, if it can do this.
     pub(crate) const NEEDS: wgpu::Features = wgpu::Features::PIPELINE_CACHE;

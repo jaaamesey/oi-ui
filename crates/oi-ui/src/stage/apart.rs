@@ -74,6 +74,7 @@ pub(super) struct Last {
     of: Rc<paint::Laid>,
     taken: Taken,
     travel: (f64, f64),
+    looks: paint::Looks,
 }
 impl Last {
     fn is_of(&self, el: &Rc<El>) -> bool {
@@ -93,11 +94,10 @@ const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
 const MOST: f64 = 8192.0;
 
-/// Whether something around it wants to know of a finger before it scrolls.
-fn is_pulled(el: &Rc<El>) -> bool {
-    let up = core::iter::successors(Some(el.clone()), |e| e.parent.upgrade());
-    up.filter(|e| e.style.on_pull().is_some())
-        .any(|e| el.scrolls(val(e.style.axis(), Axis::Y)))
+/// Whether something around it wants to know of a finger before it scrolls, or nothing in there takes any input.
+fn is_kept(el: &Rc<El>) -> bool {
+    let pulls = |e: &Rc<El>| e.style.on_pull().is_some() && el.scrolls(val(e.style.axis(), Axis::Y));
+    core::iter::successors(Some(el.clone()), |e| e.parent.upgrade()).any(|e| pulls(&e) || val(e.style.inert(), false))
 }
 
 impl Stage {
@@ -105,6 +105,14 @@ impl Stage {
     /// `fingers` says whether it also does that for a finger that's on the list itself. The stage does wherever the host doesn't.
     pub fn takes_apart(&mut self, fingers: bool) {
         self.can_take_apart = Some(fingers)
+    }
+    /// It can't after all.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "a window has only one surface to make")
+    )]
+    pub(crate) fn stays_together(&mut self) {
+        self.can_take_apart = None
     }
     /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
     pub(super) fn find_apart(&self) -> Option<paint::Loose> {
@@ -121,26 +129,31 @@ impl Stage {
                 // What comes to rest at a row does so by itself. And there has to be room for the view and a stretch at the least.
                 el.style.snap().is_none()
                     && AXES.iter().any(|a| scroll::max(el, *a) > 0.0)
-                    && !is_pulled(el)
-                    && view.w.max(view.h) as f64 * 1.25 * (self.scale as f64) < MOST
+                    && !is_kept(el)
+                    && view.w.max(view.h) as f64 * 1.25 < self.longest()
             })
         })
+    }
+    /// How long a picture can be, in units.
+    fn longest(&self) -> f64 {
+        MOST / self.real_pixels_because("graphics cards take no more of them") as f64
     }
     /// What there's to be in the end past the view along `a`.
     fn wants(&self, el: &Rc<El>, a: Axis) -> f64 {
         let view = el.view(a) as f64;
         let both = el.scrolls(a.other());
         let ahead = self.window.peek().ahead.min(1.0) as f64 * if both { 0.5 } else { 1.0 };
-        let room = (MOST / self.scale as f64 - view * 1.25) / 2.0;
+        let room = (self.longest() - view * 1.25) / 2.0;
         (view * ahead).min(room).min(scroll::max(el, a)).max(0.0)
     }
     /// The next step to having that. It's taken a bit at a time, once there's nothing else to do, so that no frame has to wait for all of it.
+    /// With another scale or a larger view there may be room for less than there was.
     fn next_margin(&self) -> Option<(Rc<El>, Axis, f64)> {
         let el = self.apart.as_ref().map(|a| &a.el).filter(|e| e.scope.is_live())?;
         untrack(|| {
             AXES.into_iter().filter(|a| el.scrolls(*a)).find_map(|a| {
                 let (is, most) = (scroll::margin(el, a), self.wants(el, a));
-                (is < most - 0.25).then(|| (el.clone(), a, most.min(is + el.view(a) as f64 / 4.0)))
+                (is < most - 0.25 || is > most + 0.25).then(|| (el.clone(), a, most.min(is + el.view(a) as f64 / 4.0)))
             })
         })
     }
@@ -185,7 +198,13 @@ impl Stage {
         let offset = both(&|a| scroll::offset(el, a));
         let stretch = untrack(|| AXES.map(|a| scroll::stretch(el, a)));
         let max = both(&|a| scroll::max(el, a));
-        let margin = both(&|a| libm::floor(scroll::margin(el, a) * scale) / scale);
+        // Of all that's ready past the view, as much as there's room for right now.
+        let longest = self.longest();
+        let past = |a: Axis, view: f32, s: (f64, f64)| {
+            let room = (longest - (view as f64 + s.1 - s.0 + 1.0)) / 2.0;
+            libm::floor(untrack(|| scroll::margin(el, a)).min(room).max(0.0) * scale) / scale
+        };
+        let margin = (past(Axis::X, l.view.w, stretch[0]), past(Axis::Y, l.view.h, stretch[1]));
         // It has all there is from where this stretch begins to where it ends.
         let at = (
             l.travel.0 - offset.0 + stretch[0].0,
@@ -214,10 +233,12 @@ impl Stage {
             go(1, &inside, area, same_size),
             go(2, &front, screen, true),
         ];
-        let laid = self.shown.laid.clone();
+        let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
         let taken = match old {
-            // They only move with it.
-            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view => o.taken.clone(),
+            // With nothing moved by itself, they only move with it.
+            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view && o.looks.same_but_scrolled(&looks) => {
+                o.taken.clone()
+            }
             _ => Taken {
                 places: Rc::new(laid.taken(el, l.view)),
                 from: l.travel,
@@ -260,6 +281,7 @@ impl Stage {
             of: laid,
             taken,
             travel: l.travel,
+            looks,
         });
         drawn
     }
