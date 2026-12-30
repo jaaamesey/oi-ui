@@ -229,7 +229,8 @@ pub struct Stage {
     since: Option<f64>,
     asked: (bool, bool),
     /// Whether the host can scroll something by itself, and what it was handed for that last.
-    can_take_apart: bool,
+    /** If so, whether the host scrolls it for fingers too. */
+    can_take_apart: Option<bool>,
     apart: Option<apart::Last>,
 }
 
@@ -365,7 +366,7 @@ impl Stage {
                 drew: false,
                 since: None,
                 asked: (false, false),
-                can_take_apart: false,
+                can_take_apart: None,
                 apart: None,
                 strayed: false,
                 lets_out: false,
@@ -1457,9 +1458,10 @@ impl Stage {
                     && let el = el(pull.is_some()).cloned()
                     && (el.is_some() || pull.is_some())
                 {
-                    // The finger is scrolling, so it's no longer pressing anything. What the host scrolls isn't for us to.
-                    let is_apart = |e: &Rc<El>| self.apart.as_ref().is_some_and(|a| a.is_of(e));
-                    if self.fling.is_none() && !el.as_ref().is_some_and(is_apart) {
+                    // The finger is scrolling, so it's no longer pressing anything.
+                    let apart = self.apart.as_ref().filter(|_| self.can_take_apart == Some(true));
+                    let by_host = el.as_ref().zip(apart).is_some_and(|(e, a)| a.is_for_host(e, p.x, p.y));
+                    if self.fling.is_none() && !by_host {
                         self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64]))
                     }
                     p.pull = pull;

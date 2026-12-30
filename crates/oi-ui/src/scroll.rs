@@ -38,7 +38,7 @@ pub struct Scroller {
     max: [OnceCell<Signal<f64>>; 2],
     stretches: [OnceCell<Signal<(f64, f64)>>; 2],
     /** How far past the view all is drawn too, for a host that scrolls by itself. */
-    margins: [Signal<f64>; 2],
+    margins: [OnceCell<Signal<f64>>; 2],
 }
 impl Default for Scroller {
     fn default() -> Self {
@@ -52,7 +52,7 @@ impl Default for Scroller {
             held: [const { OnceCell::new() }; 2],
             max: [const { OnceCell::new() }; 2],
             stretches: [const { OnceCell::new() }; 2],
-            margins: [Signal::new(0.0), Signal::new(0.0)],
+            margins: [const { OnceCell::new() }; 2],
         }
     }
 }
@@ -187,13 +187,23 @@ pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
 }
 /// How far past the view, and past the stretch it's in, there's to be all there is, as a host may show that before the next frame.
 pub(crate) fn margin(el: &Rc<El>, a: Axis) -> f64 {
-    el.scroll.as_ref().map_or(0.0, |s| *s.margins[a as usize].it())
+    match &el.scroll {
+        // Most apps never need any of this.
+        Some(s) if Live::async_scroll() => *margin_of(el, s, a).it(),
+        _ => 0.0,
+    }
+}
+fn margin_of(el: &Rc<El>, s: &Scroller, a: Axis) -> Signal<f64> {
+    *s.margins[a as usize].get_or_init(|| el.scope.run(|| Signal::new(0.0)))
 }
 pub(crate) fn set_margin(el: &Rc<El>, a: Axis, to: f64) {
     if let Some(s) = &el.scroll
-        && *s.margins[a as usize].peek() != to
+        && (to != 0.0 || s.margins[a as usize].get().is_some())
     {
-        s.margins[a as usize].set(to)
+        let m = margin_of(el, s, a);
+        if *m.peek() != to {
+            m.set(to)
+        }
     }
 }
 /// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often, but there
@@ -432,7 +442,7 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
             let Some((spot, hold)) = new else { continue };
             // None of what's there is of any use where it goes. What's in view comes first, and what's around that once there's time.
             let far = (spot.at - s.spots[i].peek().at).abs();
-            if far > el.view(BOTH[i]) as f64 + *s.margins[i].peek() {
+            if far > el.view(BOTH[i]) as f64 + s.margins[i].get().map_or(0.0, |m| *m.peek()) {
                 set_margin(el, BOTH[i], 0.0)
             }
             s.spots[i].set(spot);

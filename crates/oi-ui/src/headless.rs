@@ -138,7 +138,7 @@ impl Harness {
     }
     /// As a host that scrolls the largest list by itself, if the app lets it.
     pub fn apart(mut self) -> Self {
-        self.stage.takes_apart();
+        self.stage.takes_apart(false);
         (self.gpu, self.apart) = (Some(gpu()), Some(Default::default()));
         self.stage.redraw();
         self.frame();
@@ -265,11 +265,15 @@ impl Harness {
         }
         if let Some(d) = drawn {
             if let Some(g) = &mut self.gpu {
+                // As a window does.
+                g.hold();
                 g.draw(&d);
                 if let (Some(a), Some([inside, front])) = (&d.apart, &mut self.apart) {
                     g.draw_on(inside, &a.inside);
                     g.draw_on(front, &a.front)
                 }
+                g.let_go();
+                g.held = None
             }
             self.last = Some(d)
         }

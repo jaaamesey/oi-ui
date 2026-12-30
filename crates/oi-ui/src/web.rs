@@ -421,7 +421,7 @@ async fn start(app: Box<dyn FnOnce(Signal<Window>)>) -> Result<(), String> {
     stage.set_real_pixels(real_pixels());
     stage.native_fields = media("(pointer: coarse)").is_some_and(|m| m.matches());
     stage.lets_out = true;
-    stage.takes_apart();
+    stage.takes_apart(true);
     ready.await;
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {

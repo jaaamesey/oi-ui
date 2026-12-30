@@ -109,7 +109,8 @@ pub fn run(name: &'static str, fonts: &[Font], app: impl FnOnce(Signal<Window>) 
         .map_err(|_| "the window's thread stopped".to_string())
         .flatten()?;
     let mut stage = Stage::new(Window::default(), app);
-    stage.takes_apart();
+    // Fingers come to the app like any other.
+    stage.takes_apart(false);
     let host = Host {
         front: front.clone(),
         shared,
@@ -364,6 +365,7 @@ impl Host {
         if s.pen.is_lost() {
             // Its connection to the window has to go before there can be another.
             *self.shared.screen() = None;
+            *self.shared.pictures() = Default::default();
             match Pen::open(s.window.clone()) {
                 Ok((pen, screen)) => {
                     s.pen = pen;

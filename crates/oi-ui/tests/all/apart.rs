@@ -166,5 +166,132 @@ fn some_of_it_is_for_others() {
     let (h, _) = open(true);
     let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
     assert_eq!(a.view, oi_ui::paint::Rect::new(20.0, 8.0, 90.0, 72.0));
-    assert_eq!(*a.taken, [(oi_ui::paint::Rect::new(98.0, 68.0, 12.0, 12.0), false)])
+    assert_eq!(
+        *a.taken.places,
+        [(oi_ui::paint::Rect::new(98.0, 68.0, 12.0, 12.0), false)]
+    )
+}
+
+ui! {
+    /// A list next to one that's larger, once that has enough in it. Its rows have a list that goes sideways.
+    Two(rows: usize) =
+        <h h=fill align=stretch>
+            <v w=20 h=fill scroll>
+                for i in 0..30 key=i { <text>"s{i}"</> }
+            </>
+            <v w=fill h=fill scroll>
+                for i in 0..rows key=i {
+                    <text>"Row {i}"</>
+                    <h h=8 w=fill scroll>
+                        for n in 0..30 key=n { <text w=15>"{i}.{n}"</> }
+                    </>
+                }
+            </>
+        </>
+}
+/// These, and which of them is apart by where it is.
+fn two(n: usize, on: bool) -> (Harness, Signal<usize>) {
+    let window = Window {
+        w: 110.0,
+        h: 80.0,
+        async_scroll: true,
+        ..Window::default()
+    };
+    let got = std::rc::Rc::new(std::cell::Cell::new(None));
+    let give = got.clone();
+    let mut h = Harness::new(window, move |_| {
+        let rows = Signal::new(n);
+        give.set(Some(rows));
+        oi_ui::__component(Two::props().rows(rows))
+    });
+    if on {
+        h = h.apart()
+    }
+    h.wait(1000.0);
+    (h, got.get().unwrap())
+}
+fn starts_at(h: &Harness) -> Option<f32> {
+    h.last.as_ref().unwrap().apart.as_ref().map(|a| a.view.x)
+}
+fn travel(h: &Harness) -> f64 {
+    h.last.as_ref().unwrap().apart.as_ref().unwrap().travel.1
+}
+/// Moves a finger up from here.
+fn swipe(h: &mut Harness, x: f32, y: f32) {
+    let (id, touch) = (1, true);
+    h.send(Event::Down {
+        id,
+        x,
+        y,
+        touch,
+        shift: false,
+    });
+    for i in 1..=20 {
+        h.wait(16.0);
+        h.send(Event::Move {
+            id,
+            x,
+            y: y - i as f32,
+            touch,
+        })
+    }
+    h.wait(300.0);
+    h.send(Event::Up {
+        id,
+        x,
+        y: y - 20.0,
+        touch,
+    });
+    h.wait(1000.0)
+}
+#[test]
+fn it_is_the_largest_that_scrolls() {
+    // There's nothing to scroll in the larger one yet.
+    let (mut h, rows) = two(1, true);
+    assert_eq!(starts_at(&h), Some(0.0));
+    rows.set(100);
+    h.wait(1000.0);
+    assert_eq!(starts_at(&h), Some(20.0));
+    looks_the_same(&mut h, "with the other one apart");
+    rows.set(1);
+    h.wait(1000.0);
+    assert_eq!(starts_at(&h), Some(0.0));
+    looks_the_same(&mut h, "with the first one again")
+}
+/// Does the same with a list that isn't apart, which has to look like this one.
+#[track_caller]
+fn scrolls_as_ever(h: &mut Harness, x: f32, y: f32) {
+    let before = travel(h);
+    swipe(h, x, y);
+    assert!(travel(h) > before + 10.0, "{} from {before}", travel(h));
+    let (mut plain, _) = two(100, false);
+    swipe(&mut plain, x, y);
+    assert_eq!(odd(&h.pixels_scrolled((0.0, 0.0)), &plain.pixels()), 0)
+}
+/// A window has no way to do that, so it's the app that has to.
+#[test]
+fn a_finger_scrolls_it_where_the_host_does_not() {
+    let (mut h, _) = two(100, true);
+    scrolls_as_ever(&mut h, 60.0, 60.0)
+}
+/// Browsers do, but not from something that wants to know of the finger first.
+#[test]
+fn what_the_host_leaves_to_the_app_still_scrolls_it() {
+    let places = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().taken.places.clone();
+    let (mut h, _) = two(100, true);
+    h.stage.takes_apart(true);
+    let list = places(&h)
+        .iter()
+        .find(|t| t.1 && t.0.y > 30.0)
+        .expect("the lists in it are for the app")
+        .0;
+    scrolls_as_ever(&mut h, 60.0, list.y + list.h / 2.0);
+    let (before, all) = (travel(&h), places(&h));
+    let free = |y: &f32| !all.iter().any(|t| t.0.contains(60.0, *y));
+    let y = (30..70)
+        .map(|y| y as f32)
+        .find(free)
+        .expect("there's text between them");
+    swipe(&mut h, 60.0, y);
+    assert_eq!(travel(&h), before, "from the list itself, which is for the host")
 }

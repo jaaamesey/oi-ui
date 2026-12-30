@@ -24,16 +24,22 @@ impl From<accesskit_winit::Event> for Ask {
     }
 }
 
-/// What both threads work with. Neither keeps it for longer than it takes to say what the graphics card is to do.
+/// What both threads work with.
 #[derive(Default)]
 pub(super) struct Shared {
+    /// This thread has it while it puts something up, which can take a while. The app only needs it to open a window, or the graphics again.
     screen: Mutex<Option<Screen>>,
+    /// Neither keeps these for longer than it takes to hand over what the graphics card is to do.
+    pictures: Mutex<Pictures>,
     /// Whether the app draws when the next frame starts.
     pub waits: AtomicBool,
 }
 impl Shared {
     pub fn screen(&self) -> MutexGuard<'_, Option<Screen>> {
         self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn pictures(&self) -> MutexGuard<'_, Pictures> {
+        self.pictures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -45,13 +51,17 @@ pub(super) struct Pen {
     front: Canvas,
 }
 
-/// The connection to the window, and the pictures to put there.
+/// The connection to the window.
 pub(super) struct Screen {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     layers: Layers,
+}
+/// The latest that the app has drawn.
+#[derive(Default)]
+pub(super) struct Pictures {
     drawn: Option<wgpu::Texture>,
     apart: Option<Pieces>,
 }
@@ -97,18 +107,17 @@ impl Pen {
             config.present_mode = wgpu::PresentMode::AutoVsync;
             config.desired_maximum_frame_latency = 1;
             let compiled = Compiled::open(&adapter, &device);
-            let gpu = Gpu::new(device, queue, config.format, compiled.as_ref().map(|c| &c.cache));
+            let mut gpu = Gpu::new(device, queue, config.format, compiled.as_ref().map(|c| &c.cache));
             if let Some(c) = compiled {
                 c.save()
             }
+            gpu.hold();
             let screen = Screen {
                 device: gpu.device().clone(),
                 queue: gpu.queue().clone(),
                 surface,
                 config,
                 layers: gpu.layers(),
-                drawn: None,
-                apart: None,
             };
             let pen = Pen {
                 gpu,
@@ -125,8 +134,6 @@ impl Pen {
 
     /// Draws what changed, for the window's thread to put on screen. `heard` is the last scroll of its that this has in it.
     pub fn draw(&mut self, d: &Drawn, heard: u64, shared: &Shared) {
-        // All of it at once, or what's apart would be where it no longer is.
-        let mut screen = shared.screen();
         self.gpu.draw(d);
         match &d.apart {
             Some(a) => {
@@ -135,31 +142,38 @@ impl Pen {
             }
             None => (self.inside, self.front) = (Canvas::default(), Canvas::default()),
         }
-        let Some(s) = screen.as_mut() else { return };
-        s.drawn = self.gpu.target.clone();
-        s.apart = d.apart.as_ref().and_then(|a| {
+        let apart = d.apart.as_ref().and_then(|a| {
             Some(Pieces {
                 at: Placed::new(a, heard),
                 scale: a.front.real_pixels_because("it's which part of a picture to show") as f64,
                 inside: self.inside.target.clone()?,
                 front: self.front.target.clone()?,
             })
-        })
+        });
+        // Until here the window's thread could go on scrolling what there was. Now it's all new at once, or what's apart would be where it
+        // no longer is.
+        let mut pictures = shared.pictures();
+        self.gpu.let_go();
+        *pictures = Pictures {
+            drawn: self.gpu.target.clone(),
+            apart,
+        }
     }
 }
 
 impl Screen {
     /// Puts the whole picture on screen, with what's apart where it has been scrolled to. False if that has to be tried again.
-    fn show(&mut self, roll: &Roll, window: &winit::window::Window) -> bool {
-        let Some(target) = &self.drawn else {
+    fn show(&mut self, roll: &mut Roll, shared: &Shared, window: &winit::window::Window) -> bool {
+        let long = |t: &wgpu::Texture| (t.width(), t.height());
+        let Some(size) = shared.pictures().drawn.as_ref().map(long) else {
             return true;
         };
-        let size = (target.width(), target.height());
         if (self.config.width, self.config.height) != size {
             (self.config.width, self.config.height) = size;
             self.surface.configure(&self.device, &self.config);
         }
         use wgpu::CurrentSurfaceTexture::*;
+        // This can wait for the screen, and the app shouldn't have to as well.
         let texture = match self.surface.get_current_texture() {
             Success(t) | Suboptimal(t) => t,
             _ => {
@@ -167,13 +181,20 @@ impl Screen {
                 return false;
             }
         };
+        let pictures = shared.pictures();
+        let Some(target) = pictures.drawn.as_ref().filter(|t| long(t) == size) else {
+            return false;
+        };
         let mut e = self.device.create_command_encoder(&Default::default());
         e.copy_texture_to_texture(target.as_image_copy(), texture.texture.as_image_copy(), target.size());
         self.queue.submit([e.finish()]);
-        if let (Some(p), Some(travel)) = (&self.apart, roll.travelled()) {
+        // Wherever it was last, this picture is what says how far the app has it.
+        roll.place(pictures.apart.as_ref().map(|p| p.at.clone()));
+        if let (Some(p), Some(travel)) = (&pictures.apart, roll.travelled()) {
             let layers: Vec<_> = p.at.layers(travel, [&p.inside, &p.front], p.scale).collect();
             self.layers.put(&texture.texture, &layers)
         }
+        drop(pictures);
         window.pre_present_notify();
         self.queue.present(texture);
         true
@@ -268,11 +289,7 @@ impl ApplicationHandler<Ask> for Front {
     fn user_event(&mut self, events: &ActiveEventLoop, ask: Ask) {
         match ask {
             Ask::Drawn => {
-                let at = self
-                    .shared
-                    .screen()
-                    .as_ref()
-                    .and_then(|s| Some(s.apart.as_ref()?.at.clone()));
+                let at = self.shared.pictures().apart.as_ref().map(|p| p.at.clone());
                 self.roll.place(at);
                 if self.put_up { self.later() } else { self.show() }
             }
@@ -348,7 +365,7 @@ impl Front {
         let mut screen = self.shared.screen();
         let Some(s) = screen.as_mut() else { return };
         self.due = false;
-        if s.show(&self.roll, w) {
+        if s.show(&mut self.roll, &self.shared, w) {
             self.put_up = true
         } else {
             drop(screen);

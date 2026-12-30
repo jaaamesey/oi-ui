@@ -86,7 +86,7 @@ pub(super) struct Loose {
     /// What a wheel turns on everywhere else: above it, below it, left and right.
     around: [dom::HtmlElement; 4],
     /// What lies over it, and what goes along in it, for the places that aren't for scrolling it. Those that aren't needed any more are kept.
-    covers: [Vec<dom::HtmlElement>; 2],
+    covers: [Vec<(dom::HtmlElement, String)>; 2],
     /// Those places, and `base` as it was when they were said to be there.
     taken: (Taken, (f64, f64)),
     /// Which one it is now, if there's one.
@@ -376,34 +376,41 @@ impl Loose {
     }
     /// Covers what isn't for scrolling it.
     fn cover(&mut self, a: &Apart, (left, top): (f64, f64)) {
-        if Rc::ptr_eq(&self.taken.0, &a.taken) && self.taken.1 == self.base {
+        if Rc::ptr_eq(&self.taken.0.places, &a.taken.places) && self.taken.1 == self.base {
             return;
         }
         self.taken = (a.taken.clone(), self.base);
         for (along, on) in [&self.all, &self.range].into_iter().enumerate() {
             let covers = &mut self.covers[along];
-            let places = a.taken.iter().filter(|t| t.1 == (along == 1)).map(|t| t.0);
+            let places = a.taken.places.iter().filter(|t| t.1 == (along == 1)).map(|t| t.0);
             let mut n = 0;
+            let tell = |(e, was): &mut (dom::HtmlElement, String), style: String| {
+                if *was != style {
+                    attribute(e, "style", &style);
+                    *was = style
+                }
+            };
             for r in places {
                 if n == covers.len() {
                     let e = make("div");
                     super::on(&e, "wheel", wheel);
                     tried(on.append_child(&e));
-                    covers.push(e)
+                    covers.push((e, String::new()))
                 }
                 let (mut x, mut y) = (r.x as f64, r.y as f64);
                 if along == 1 {
-                    (x, y) = (x - left - self.base.0, y - top - self.base.1)
+                    let from = a.taken.from;
+                    (x, y) = (x - left + from.0 - self.base.0, y - top + from.1 - self.base.1)
                 }
-                let [x, y, w, h] = [x, y, r.w as f64, r.h as f64].map(|v| v * FOREIGN as f64);
+                let [x, y, w, h] = [x, y, r.w as f64, r.h as f64].map(|v| libm::round(v * FOREIGN as f64));
                 let style = format!(
                     "position:absolute;pointer-events:auto;touch-action:pinch-zoom;left:{x}px;top:{y}px;width:{w}px;height:{h}px"
                 );
-                attribute(&covers[n], "style", &style);
+                tell(&mut covers[n], style);
                 n += 1
             }
-            for e in &covers[n..] {
-                attribute(e, "style", "display:none")
+            for e in &mut covers[n..] {
+                tell(e, "display:none".into())
             }
         }
     }

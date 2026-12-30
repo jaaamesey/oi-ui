@@ -18,7 +18,9 @@ pub(crate) struct Placed {
     pub travel: [f64; 2],
     ends: [[f64; 2]; 2],
     corner: [f64; 2],
+    /** On screen when it had travelled `from`. */
     taken: Arc<[(Rect, bool)]>,
+    from: [f64; 2],
     bars: Arc<[ScrollBar]>,
     /** The last scroll from here that the app knew of when it drew this. */
     heard: u64,
@@ -32,7 +34,8 @@ impl Placed {
             travel: both(a.travel),
             ends: a.ends.map(both),
             corner: both(a.corner),
-            taken: Arc::from(&**a.taken),
+            taken: Arc::from(&**a.taken.places),
+            from: both(a.taken.from),
             bars: Arc::from(&*a.bars),
             heard,
         }
@@ -113,7 +116,7 @@ impl Roll {
         } else {
             now > p.ends[0][main]
         };
-        let along = [0, 1].map(|i| self.travel(p, i) as f32);
+        let along = [0, 1].map(|i| (self.travel(p, i) - p.from[i]) as f32);
         can && !p.taken.iter().any(|(r, along_with)| {
             let (dx, dy) = if *along_with { (along[0], along[1]) } else { (0.0, 0.0) };
             r.contains(x + dx, y + dy)
@@ -217,6 +220,7 @@ mod tests {
             ends: [[0.0, 0.0], [0.0, 1000.0]],
             corner: [0.0, 0.0],
             taken: taken.into(),
+            from: [0.0; 2],
             bars: Arc::from([]),
             heard,
         })
@@ -237,6 +241,39 @@ mod tests {
         r.go([0.0, 5.0]);
         r.place(placed(2, 7.0, 2));
         assert_eq!(r.travelled().map(|t| t[1]), Some(7.0));
+    }
+    /// What's put up goes by the picture it's put up with, also if that came before anyone said so.
+    #[test]
+    fn a_new_picture_shows_the_same_place() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let at = |r: &Roll| {
+            let p = r.at.as_ref().expect("it was placed");
+            let ([_, from], [_, to, ..]) = part(
+                view,
+                p.corner,
+                r.travelled().expect("so it is somewhere"),
+                (100, 400),
+                1.0,
+            )
+            .expect("it shows");
+            // Which part of the list is at the top.
+            p.corner[1] + from as f64 - to as f64
+        };
+        let mut r = Roll::default();
+        r.place(placed(1, 0.0, 0));
+        r.go([0.0, 30.0]);
+        assert_eq!(at(&r), 30.0);
+        // The next has the stretch from 19 on, and knows of that.
+        let next = placed(1, 30.0, 1).map(|p| Placed {
+            corner: [0.0, 19.0],
+            ..p
+        });
+        r.place(next.clone());
+        assert_eq!(at(&r), 30.0);
+        // Hearing of it twice does nothing.
+        r.go([0.0, 5.0]);
+        r.place(next);
+        assert_eq!(at(&r), 35.0)
     }
     #[test]
     fn it_ends_where_the_list_does() {

@@ -66,7 +66,7 @@ impl Live {
     fn signal() -> Signal<Window> {
         Window::signal()
     }
-    fields!(w: f32, h: f32, reduced_motion: bool, touch: bool, ahead: f32);
+    fields!(w: f32, h: f32, reduced_motion: bool, touch: bool, ahead: f32, async_scroll: bool);
     /// It applies to all text, so rather than have everything subscribe, a change solves the layout again.
     pub fn text_scale() -> f32 {
         TEXT.with(Cell::get)

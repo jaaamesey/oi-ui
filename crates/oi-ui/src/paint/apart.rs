@@ -21,18 +21,22 @@ pub(crate) struct Loose {
 }
 
 impl Frame {
-    /// What can be drawn apart without looking any different: `was` if that still can, or else the largest.
-    pub(crate) fn loose(&self, was: Option<&Rc<El>>) -> Option<Loose> {
+    /// The largest that `may`, and can be drawn apart without looking any different. Of two that are as large, it's the one that `was`.
+    pub(crate) fn loose(&self, was: Option<&Rc<El>>, may: impl Fn(&Rc<El>, Rect) -> bool) -> Option<Loose> {
         let can = |(nth, r): &(usize, &Ridden)| {
             let view = &r.ride.view;
-            view.r == 0.0 && view.rect.w >= 1.0 && view.rect.h >= 1.0 && self.comes_off(*nth)
+            view.r == 0.0
+                && view.rect.w >= 1.0
+                && view.rect.h >= 1.0
+                && may(&r.ride.el, view.rect)
+                && self.comes_off(*nth)
         };
         let is = |r: &Ridden| was.is_some_and(|e| Rc::ptr_eq(e, &r.ride.el));
         // Largest first, so that what comes after it isn't looked at.
         let mut all: SmallVec<[(usize, &Ridden); 4]> = self.rides.iter().enumerate().collect();
         all.sort_by(|a, b| {
             let area = |r: &Ridden| r.ride.view.rect.area();
-            is(b.1).cmp(&is(a.1)).then(area(b.1).total_cmp(&area(a.1)))
+            area(b.1).total_cmp(&area(a.1)).then(is(b.1).cmp(&is(a.1)))
         });
         all.into_iter().find(can).map(|(nth, r)| Loose {
             nth,
@@ -133,9 +137,9 @@ impl Ride {
 crate::local!(static NONE: Rc<Laid> = Laid::none());
 
 impl Laid {
-    /// Where what's done over something that scrolls isn't for that, but for something in it or in front of it. That's on screen, and for what
-    /// goes along, which it's true for, it's where that would be if it hadn't `travel`led.
-    pub(crate) fn taken(&self, of: &Rc<El>, view: Rect, travel: (f64, f64)) -> Vec<(Rect, bool)> {
+    /// Where on screen what's done over something that scrolls isn't for that, but for something in it or in front of it. It's true for what
+    /// goes along.
+    pub(crate) fn taken(&self, of: &Rc<El>, view: Rect) -> Vec<(Rect, bool)> {
         let mut found = Vec::new();
         let mut seen = false;
         for h in self.hits().iter() {
@@ -151,7 +155,7 @@ impl Laid {
                 continue;
             }
             let rect = if inside {
-                h.rect().at(travel.0 as f32, travel.1 as f32)
+                h.rect()
             } else {
                 h.rect().intersect(h.clip()).intersect(view)
             };

@@ -23,7 +23,6 @@ pub struct Apart {
     pub inside: Box<Drawn>,
     /// What's in front of it, as large as the screen, and mostly see-through.
     pub front: Box<Drawn>,
-    /// Places that want what a finger or a wheel does there for themselves. Those with a `true` scroll along, and are said as `corner` is.
     pub taken: Taken,
     /// What says how far it has scrolled. That's right over it, and under what's in front.
     pub bars: Vec<ScrollBar>,
@@ -56,7 +55,14 @@ impl ScrollBar {
     }
 }
 
-pub type Taken = Rc<Vec<(Rect, bool)>>;
+/// Places that want what a finger or a wheel does there for themselves.
+#[derive(Clone, Default)]
+pub struct Taken {
+    /// Where they are on screen. Those with a `true` scroll along.
+    pub places: Rc<Vec<(Rect, bool)>>,
+    /// How far it had scrolled when those were there.
+    pub from: (f64, f64),
+}
 
 /// What was handed over last.
 pub(super) struct Last {
@@ -67,10 +73,20 @@ pub(super) struct Last {
     /** For which of the frames that were laid out this was found. */
     of: Rc<paint::Laid>,
     taken: Taken,
+    travel: (f64, f64),
 }
 impl Last {
-    pub(super) fn is_of(&self, el: &Rc<El>) -> bool {
+    fn is_of(&self, el: &Rc<El>) -> bool {
         Rc::ptr_eq(&self.el, el)
+    }
+    /// Whether a host that scrolls it for fingers does so for one that landed here.
+    pub(super) fn is_for_host(&self, el: &Rc<El>, x: f32, y: f32) -> bool {
+        let by = (self.travel.0 - self.taken.from.0, self.travel.1 - self.taken.from.1);
+        let is_at = |(r, along): &(Rect, bool)| {
+            let (dx, dy) = if *along { (by.0 as f32, by.1 as f32) } else { (0.0, 0.0) };
+            r.contains(x + dx, y + dy)
+        };
+        self.is_of(el) && !self.taken.places.iter().any(is_at)
     }
 }
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
@@ -86,26 +102,29 @@ fn is_pulled(el: &Rc<El>) -> bool {
 
 impl Stage {
     /// For a host that can put up more than one picture, and scroll one of them by itself. Whether it does is up to `Window::async_scroll`.
-    pub fn takes_apart(&mut self) {
-        self.can_take_apart = true
+    /// `fingers` says whether it also does that for a finger that's on the list itself. The stage does wherever the host doesn't.
+    pub fn takes_apart(&mut self, fingers: bool) {
+        self.can_take_apart = Some(fingers)
     }
     /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
     pub(super) fn find_apart(&self) -> Option<paint::Loose> {
-        if !self.can_take_apart || !self.window.peek().async_scroll {
+        if self.can_take_apart.is_none() || !self.window.peek().async_scroll {
             return None;
         }
         let last = self.apart.as_ref().map(|a| &a.el);
-        self.shown.loose(last).filter(|l| {
-            untrack(|| {
-                // What isn't ours lies over everything, and what comes to rest at a row does so by itself.
-                l.el.style.snap().is_none() && AXES.iter().any(|a| scroll::max(&l.el, *a) > 0.0) && !is_pulled(&l.el)
-            }) && self.fits_apart(l)
-                && self.foreign().is_empty()
+        // What isn't ours lies over everything.
+        if !self.foreign().is_empty() {
+            return None;
+        }
+        untrack(|| {
+            self.shown.loose(last, |el, view| {
+                // What comes to rest at a row does so by itself. And there has to be room for the view and a stretch at the least.
+                el.style.snap().is_none()
+                    && AXES.iter().any(|a| scroll::max(el, *a) > 0.0)
+                    && !is_pulled(el)
+                    && view.w.max(view.h) as f64 * 1.25 * (self.scale as f64) < MOST
+            })
         })
-    }
-    fn fits_apart(&self, l: &paint::Loose) -> bool {
-        // What's needed at the least: the view and a stretch.
-        l.view.w.max(l.view.h) as f64 * 1.25 * (self.scale as f64) < MOST
     }
     /// What there's to be in the end past the view along `a`.
     fn wants(&self, el: &Rc<El>, a: Axis) -> f64 {
@@ -199,7 +218,10 @@ impl Stage {
         let taken = match old {
             // They only move with it.
             Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view => o.taken.clone(),
-            _ => Rc::new(laid.taken(el, l.view, l.travel)),
+            _ => Taken {
+                places: Rc::new(laid.taken(el, l.view)),
+                from: l.travel,
+            },
         };
         let [b, i, f] = parts;
         let see_through = |frame: &Rc<paint::Frame>, (moved, damage), size: Rect| {
@@ -237,6 +259,7 @@ impl Stage {
             frames: [behind, inside, front],
             of: laid,
             taken,
+            travel: l.travel,
         });
         drawn
     }

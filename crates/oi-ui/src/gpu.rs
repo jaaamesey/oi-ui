@@ -346,6 +346,8 @@ pub struct Gpu {
     pictures: BTreeMap<u32, (wgpu::TextureView, wgpu::BindGroup)>,
     /// Which frame this is.
     now: u32,
+    /// What's to be sent all at once, for someone who asked for that.
+    pub(crate) held: Option<Vec<wgpu::CommandBuffer>>,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
     /// Whether what scrolls goes by parts of a pixel too, to compare what has scrolled there some other way.
@@ -460,6 +462,7 @@ impl Gpu {
             sampler,
             pictures: BTreeMap::new(),
             now: 0,
+            held: None,
             stats: (0, 0),
             #[cfg(feature = "headless")]
             exact: false,
@@ -470,6 +473,41 @@ impl Gpu {
     }
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+    /// From now on what's drawn doesn't show in any texture until `let_go`, and then all of it does at once. Another thread can go on
+    /// showing them until then.
+    #[cfg(any(target_os = "linux", feature = "headless"))]
+    pub(crate) fn hold(&mut self) {
+        self.held = Some(Vec::new())
+    }
+    #[cfg(any(target_os = "linux", feature = "headless"))]
+    pub(crate) fn let_go(&mut self) {
+        self.queue.submit(self.held.iter_mut().flat_map(|h| h.drain(..)));
+    }
+    fn send(&mut self, what: wgpu::CommandBuffer) {
+        match &mut self.held {
+            Some(held) => held.push(what),
+            None => {
+                self.queue.submit([what]);
+            }
+        }
+    }
+    /// Has what's sent from here on find this in there, and what was before it still what was in there then.
+    fn write(&mut self, to: &wgpu::Buffer, what: &[u8]) {
+        if self.held.is_none() {
+            return self.queue.write_buffer(to, 0, what);
+        }
+        let from = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: what.len() as u64,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Nothing else has this one, so it can be filled at any time.
+        self.queue.write_buffer(&from, 0, what);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&from, 0, to, 0, what.len() as u64);
+        self.send(encoder.finish())
     }
 
     fn pipeline(
@@ -1626,15 +1664,17 @@ impl Backend for Gpu {
             if self.given.0.size() < (self.drops.len() * 16) as u64 {
                 self.given = Self::given(&self.device, &self.given_as, self.drops.len())
             }
-            self.queue
-                .write_buffer(&self.given.0, 0, bytemuck::cast_slice(&self.drops))
+            let drops = core::mem::take(&mut self.drops);
+            self.write(&self.given.0.clone(), bytemuck::cast_slice(&drops));
+            self.drops = drops
         }
         if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 {
             self.quads = Self::buffer(&self.device, quads.len().next_power_of_two())
         }
-        self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
+        self.write(&self.quads.clone(), bytemuck::cast_slice(&quads));
         self.stats = (ops.iter().filter(|o| matches!(o, Op::Region(_))).count(), quads.len());
-        self.run(&quads, all as u32, &ops);
+        let done = self.run(&quads, all as u32, &ops);
+        self.send(done)
     }
 }
 
@@ -1780,7 +1820,7 @@ impl Gpu {
     fn measure(&mut self, size: (u32, u32)) {
         if core::mem::replace(&mut self.size, size) != size {
             let size = [size.0 as f32, size.1 as f32, 0.0, 0.0];
-            self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size))
+            self.write(&self.screen.clone(), bytemuck::cast_slice(&size))
         }
     }
     /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
@@ -1824,7 +1864,7 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(at(screen, left, top), at(by, 0, 0), size);
         encoder.copy_texture_to_texture(at(by, 0, 0), at(screen, x, y), size);
-        self.queue.submit([encoder.finish()]);
+        self.send(encoder.finish())
     }
     /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
     fn region(
@@ -2173,7 +2213,7 @@ impl Gpu {
     }
 
     /// `all` of the quads are of the frame itself, and the rest of the blurs in it.
-    fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) {
+    fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) -> wgpu::CommandBuffer {
         let target = self.target.as_ref().expect("there is a frame by now");
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
@@ -2312,6 +2352,6 @@ impl Gpu {
             }
         }
         drop(pass);
-        self.queue.submit([encoder.finish()]);
+        encoder.finish()
     }
 }
