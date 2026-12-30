@@ -62,7 +62,7 @@ onmessage = async ({ data }) => {
       const rustc = await (ready ??= load());
       if (!now()) continue;
       if (what === "compile") tell("Compiling");
-      const result = await rustc[what](source, (p) => { running = p });
+      const result = await rustc[what](source, (p) => { running = p }, now);
       if (now()) { wanted[what] = null; postMessage({ id, what, result }) }
     } catch (e) { if (now()) { wanted[what] = null; postMessage({ id, what, error: String(e?.message ?? e) }) } }
     if (!running) ready = undefined; // It didn't load; next time may go better.

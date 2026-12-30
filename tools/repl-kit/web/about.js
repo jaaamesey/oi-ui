@@ -46,7 +46,7 @@ export function about(thir, source, library) {
     }
     return { title: text.replace(/\s+/g, " ").trim(), docs: remarks.join(" "), from: `line ${at + 1}` };
   };
-  const component = (name) => own(name, new RegExp(`^\\s+(pub )?${name}\\s*\\(.*`)) ?? entry(`<${name}>`);
+  const component = (name) => own(name, new RegExp(`^\\s+(pub )?${name}\\s*(\\(|=)`)) ?? entry(`<${name}>`);
   const entry = (key) => {
     const e = library[key];
     return e && { title: e[0], docs: e[1], from: e[2].replace(/^crates\/([\w-]+)\/src\//, "$1, ") };

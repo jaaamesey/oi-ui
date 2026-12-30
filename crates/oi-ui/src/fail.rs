@@ -10,7 +10,7 @@
 //! panic unwinds to there. In a browser it stops wasm with a trap, which goes through the page like any other exception, so that's where the
 //! guard catches it. Nothing cleans up after itself on the way then. So a guard remembers how the graph was and puts that back, wherever it
 //! runs, and nothing may be locked while an app's code runs. What a trap leaves behind is never freed, which only matters if it happens
-//! all day. Without an operating system nothing can be caught, and a panic is still the end.
+//! all day. Without an operating system it's the same, and `bare::Host::caught` is what gets back to a guard.
 use crate::{
     Signal, Str,
     element::Notice,
@@ -40,6 +40,7 @@ fn throw(why: Str, is_known: bool) -> ! {
     crate::web::trap(why, is_known);
     #[cfg(bare)]
     {
+        // Whoever hears of a panic there logs it.
         let _ = is_known;
         panic!("{why}")
     }
@@ -58,22 +59,17 @@ pub fn or_fail<O: crate::task::Outcome>(of: O) -> O::Good {
 
 /// Runs `f`, and says what went wrong if it didn't get to the end.
 pub(crate) fn guard<R>(f: impl FnOnce() -> R) -> Result<R, Fault> {
-    #[cfg(bare)]
-    return Ok(f());
-    #[cfg(not(bare))]
-    {
-        let was: Mark = mark();
-        let (mut f, mut out) = (Some(f), None);
-        let ran = caught(&mut || out = f.take().map(|f| f()));
-        match (ran, out) {
-            (Ok(()), Some(v)) => Ok(v),
-            (ran, _) => {
-                let (why, is_known) = ran.err().unwrap_or_default();
-                let said = reset(was);
-                // When it was only passed on, it's still about where it came from.
-                let said = PASSED.with(|p| p.borrow_mut().take()).unwrap_or(said);
-                Err(Fault { why, is_known, said })
-            }
+    let was: Mark = mark();
+    let (mut f, mut out) = (Some(f), None);
+    let ran = caught(&mut || out = f.take().map(|f| f()));
+    match (ran, out) {
+        (Ok(()), Some(v)) => Ok(v),
+        (ran, _) => {
+            let (why, is_known) = ran.err().unwrap_or_default();
+            let said = reset(was);
+            // When it was only passed on, it's still about where it came from.
+            let said = PASSED.with(|p| p.borrow_mut().take()).unwrap_or(said);
+            Err(Fault { why, is_known, said })
         }
     }
 }
@@ -91,6 +87,8 @@ fn caught(f: &mut dyn FnMut()) -> Result<(), (Str, bool)> {
         (why.unwrap_or_default(), true)
     })
 }
+#[cfg(bare)]
+use crate::bare::caught;
 #[cfg(target_family = "wasm")]
 use crate::web::caught;
 

@@ -25,7 +25,8 @@ ui! {
             }
         </>
     /// One of them.
-    Row(name: Str, bold = false) = <v><text weight={if bold { 700 } else { 400 }}>{name}</></>
+    Row(name: Str, bold = false) = <v><Tabs /><text weight={if bold { 700 } else { 400 }}>{name}</></>
+    Tabs = <text>"mine"</>
 }
 `;
 const { errors, names } = await check(program);
@@ -54,6 +55,7 @@ for (const [where, word, ...want] of [
   ["align=center", "center", "const center: Align", "", "oi-ui, element.rs"],
   ["Cooking(n)", "n", "n: i32", "", "line 19"],
   ["Row(name", "v", "<v>", "A column: what's in it goes from top to bottom", "oi-ui, element.rs"],
+  ["Row(name", "Tabs", "Tabs", "", "line 24"],
   ["Row(name", "Str", "struct Str", "", "oi-ui, str.rs"],
 ]) assert.deepEqual(about(where, word), want, `${word} in ${where}`);
 

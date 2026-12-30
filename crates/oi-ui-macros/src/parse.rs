@@ -6,7 +6,7 @@ pub fn fail(span: Span, message: &str) -> syn::Error {
     syn::Error::new(span, message)
 }
 
-/// `|name| <text>..</>`, or with a block around that.
+/// `|name| <text>..</>`, or with a block around that. `<i32 as From<u8>>::from(1)` isn't one.
 pub fn gives_markup(function: TokenStream) -> bool {
     let mut t = Tokens::new(function);
     if !t.eat("|") {
@@ -16,7 +16,8 @@ pub fn gives_markup(function: TokenStream) -> bool {
     t.eat("|");
     let mut inside = t.group('{');
     let t = inside.as_mut().unwrap_or(&mut t);
-    t.punct("<") && matches!(t.peek(1), Some(TokenTree::Ident(_))) || t.punct("</")
+    let is_type = matches!(t.peek(2), Some(TokenTree::Ident(i)) if i == "as");
+    t.punct("<") && matches!(t.peek(1), Some(TokenTree::Ident(_))) && !is_type || t.punct("</")
 }
 
 pub struct Tokens {

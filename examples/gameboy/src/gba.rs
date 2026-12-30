@@ -187,16 +187,56 @@ unsafe impl GlobalAlloc for Heap {
 #[global_allocator]
 static HEAP: Heap = Heap;
 
+/// Where the stack was in the innermost `caught` that's still going, or 0.
+static mut CAUGHT: usize = 0;
+/// Why it panicked, as far as that fits: there may be no memory left to keep it in.
+static mut WHY: ([u8; 160], usize) = ([0; 160], 0);
+struct Why;
+#[expect(static_mut_refs, reason = "there's one thread, and no interrupts are on")]
+impl Write for Why {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        // SAFETY: there's one thread, and no interrupts are on.
+        let (all, at) = unsafe { (&mut WHY.0, &mut WHY.1) };
+        for c in s.chars() {
+            let Some(to) = all.get_mut(*at..*at + c.len_utf8()) else {
+                return Err(core::fmt::Error);
+            };
+            c.encode_utf8(to);
+            *at += c.len_utf8()
+        }
+        Ok(())
+    }
+}
+
 #[panic_handler]
 fn panic(why: &core::panic::PanicInfo) -> ! {
-    // A red screen, and what happened for emulators to log. Nothing here needs memory of its own.
+    // What happened, for emulators to log. Nothing here needs memory of its own.
+    let _ = write!(Log(0), "{why}, with {:?} bytes in use", unsafe { USED });
+    let is_caught = unsafe { CAUGHT } != 0;
+    Log(0).send(if is_caught { 1 } else { 0 });
+    if is_caught {
+        unsafe { WHY.1 = 0 }
+        let _ = write!(Why, "{}", why.message());
+        // SAFETY: that `caught` hasn't returned, or it wouldn't be there. What's between here and there is never gone on with, and isn't
+        // cleaned up either, just as when a page catches a trap. `fail.rs` in the library puts right what matters of it.
+        unsafe { gba_give_up() }
+    }
+    // A red screen.
     for i in 0..W * 160 {
         Reg(VRAM + i * 2).set(0x001f)
     }
-    let _ = write!(Log(0), "{why}, with {:?} bytes in use", unsafe { USED });
-    Log(0).send(0);
     loop {
         halt()
+    }
+}
+/// Runs `f`, and says why if it panicked.
+fn caught(mut f: &mut dyn FnMut()) -> Result<(), Str> {
+    // SAFETY: only `Why` writes to it, and only whole letters.
+    let why = || unsafe { core::str::from_utf8_unchecked(&WHY.0[..WHY.1]).into() };
+    if gba_caught(&mut f, run) == 0 {
+        Ok(())
+    } else {
+        Err(why())
     }
 }
 
@@ -233,12 +273,41 @@ gba_deep:
     mov sp, r4
     pop {{r4, lr}}
     bx lr
+
+@ What the one around it has comes last, so that's what `CAUGHT` points to.
+gba_caught:
+    push {{r4-r11, lr}}
+    ldr r4, ={caught}
+    ldr r5, [r4]
+    push {{r5}}
+    str sp, [r4]
+    mov lr, pc
+    bx r1
+    mov r0, #0
+1:  ldr r4, ={caught}
+    pop {{r5}}
+    str r5, [r4]
+    pop {{r4-r11, lr}}
+    bx lr
+gba_give_up:
+    ldr r4, ={caught}
+    ldr sp, [r4]
+    mov r0, #1
+    b 1b
 .pool
-"#
+"#, caught = sym CAUGHT
 );
 unsafe extern "C" {
     #[expect(improper_ctypes, reason = "it only hands it on, to a function that's Rust too")]
     safe fn gba_deep(f: &mut &mut dyn FnMut(), run: extern "C" fn(&mut &mut dyn FnMut()));
+    /// Gives 1 if `gba_give_up` ended it.
+    #[expect(improper_ctypes, reason = "it only hands it on, to a function that's Rust too")]
+    safe fn gba_caught(f: &mut &mut dyn FnMut(), run: extern "C" fn(&mut &mut dyn FnMut())) -> u32;
+    /// Goes on after the innermost `gba_caught`. There has to be one.
+    fn gba_give_up() -> !;
+}
+extern "C" fn run(f: &mut &mut dyn FnMut()) {
+    f()
 }
 /// The larger and smaller of two numbers, as whole numbers in the same order: a few steps, where the usual ones compare as
 /// floating point, in software, four times over. Neither is ever NaN here.
@@ -270,9 +339,6 @@ extern "C" fn fminimum_num(a: f64, b: f64) -> f64 {
 
 /// Goes on with the other stack once the fast one is nearly full.
 fn deep(mut f: &mut dyn FnMut()) {
-    extern "C" fn run(f: &mut &mut dyn FnMut()) {
-        f()
-    }
     let here = &raw const f as usize;
     if here >> 24 == 3 && here < 0x0300_0000 + (6 << 10) {
         gba_deep(&mut f, run)
@@ -288,7 +354,7 @@ fn deepest() -> usize {
     }
     end - at
 }
-fn log(s: &str) {
+pub fn log(s: &str) {
     let mut l = Log(0);
     let _ = l.write_str(s);
     l.send(3)
@@ -592,6 +658,7 @@ extern "C" fn main() -> ! {
         clock: now,
         has_room: || unsafe { SIZE - USED.0 >= RESERVE },
         deep,
+        caught,
     });
     let mut c = Console::new(Soft::with(
         Loops { fill, mask },

@@ -80,10 +80,11 @@ export async function loadRustc({ packs, read, limits, ...kernelOptions }) {
     const { done, errors } = await run(source, running, "-o", "/work/main.o", "--emit=obj");
     return { wasm: done ? fs.readFile("/work/main.o")?.slice() : undefined, errors };
   }
-  /** What's wrong with a program, in a fraction of the time, and if that's nothing much, what each name in it is. */
-  async function check(source, running) {
+  /** What's wrong with a program, in a fraction of the time, and if that's nothing much, what each name in it is. Between
+   *  the two it asks whether anyone still wants to know, as Safari has to let each finish. */
+  async function check(source, running, wanted) {
     const { done, errors } = await run(source, running, "-o", "/work/main.rmeta", "--emit=metadata");
-    if (!done) return { errors, names: [] };
+    if (!done || wanted && !wanted()) return { errors, names: [] };
     const { wrote } = await run(source, running, "-Zunpretty=thir-flat");
     return { errors, names: about(wrote, source, await library) };
   }

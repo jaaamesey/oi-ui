@@ -1195,7 +1195,15 @@ impl Stage {
             focused(&old, false)
         }
         for e in self.hovered.extract_if(.., |e| !alive(e)) {
-            write(e.style.hover(), false)
+            write(e.style.hover(), false);
+            pointed(&e, |_| None)
+        }
+        // A word that went from under a mouse that hasn't moved. What's there now is only news once it does.
+        for e in self.hovered.iter() {
+            if let Some(was) = e.style.pointed().and_then(|s| *s.peek()) {
+                let (x, y) = self.mouse;
+                pointed(e, |e| self.word_at(e, x, y).filter(|w| *w == was))
+            }
         }
         // What's around it still has the finger, and may be what took it away.
         if let Some(p) = &mut self.press
@@ -2049,11 +2057,12 @@ impl Stage {
     /// Tells the field under a mouse which of its words that's on.
     fn point(&self, x: f32, y: f32) {
         for e in self.hovered.iter().filter(|e| e.edit.is_some()) {
-            pointed(e, |e| {
-                let r = self.locate(e);
-                e.word_under(x - r.x, y - r.y)
-            })
+            pointed(e, |e| self.word_at(e, x, y))
         }
+    }
+    fn word_at(&self, e: &Rc<El>, x: f32, y: f32) -> Option<Word> {
+        let r = self.locate(e);
+        e.word_under(x - r.x, y - r.y)
     }
     pub fn cursor(&self) -> Cursor {
         let of = |e: &Rc<El>| match e.style.cursor() {

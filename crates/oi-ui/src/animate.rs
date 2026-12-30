@@ -110,9 +110,10 @@ fn ask(scope: Scope, ms: f64, f: impl FnOnce(f64) + 'static) {
 pub fn every(ms: impl Into<Num>) -> Signal<i32> {
     let ms = (ms.into().0 as f64).max(1.0);
     let scope = Scope::current().expect("oi-ui: `every` is called while something is built");
-    // The first time that was due. When that began is only known by then.
+    // The first time that was due. When that began is only known by then. Neither is anything an app did, or no row that has one would
+    // ever be let go of.
     let first = Signal::new(None::<f64>);
-    ask(scope, ms, move |at| first.set(Some(at)));
+    ask(scope, ms, move |at| first.sync(Some(at)));
     let due = Signal::new(0_u32);
     Signal::named("every", move || {
         due.it();
@@ -121,7 +122,7 @@ pub fn every(ms: impl Into<Num>) -> Signal<i32> {
         // It may be a hair short of when it was due.
         let more = libm::floor((now - first) / ms + 1e-6).max(0.0);
         let left = first + (more + 1.0) * ms - now;
-        ask(scope, left, move |_| due.update(|n| *n = n.wrapping_add(1)));
+        ask(scope, left, move |_| due.sync(due.peek().wrapping_add(1)));
         1 + more as i32
     })
     .read_only()

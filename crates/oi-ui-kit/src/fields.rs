@@ -233,9 +233,8 @@ ui! {
         mut word: Option<Word> := None
         effect(|| {
             // It's about something else by now.
-            if !value.is_empty() {
-                pointed = None
-            }
+            let _ = value.len();
+            pointed = None
         })
         effect(|| {
             word = None;

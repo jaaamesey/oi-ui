@@ -106,3 +106,23 @@ fn it_counts_from_when_its_there() {
     h.wait(1.0);
     h.get("since 0");
 }
+
+/// Counting is nothing an app did, so a row that has done so is let go of like any other.
+#[test]
+fn rows_that_count_are_let_go_of() {
+    let mut h = Harness::new(Window::default(), |_| oi_ui::element::component(Rows::props()));
+    let mut nodes = Vec::new();
+    for _ in 0..8 {
+        h.wait(250.0);
+        let says = h.stage.describe();
+        let many = says.split(' ').next().and_then(|n| n.parse::<usize>().ok());
+        nodes.push(many.expect("it starts with how many there are"));
+        h.send(Wheel {
+            x: 5.0,
+            y: 5.0,
+            dx: 0.0,
+            dy: 100.0,
+        });
+    }
+    assert!(nodes[7] < nodes[0] * 2, "{nodes:?}");
+}

@@ -21,6 +21,9 @@ pub struct Host {
     pub has_room: fn() -> bool,
     /// Runs something that may go deep, for machines whose stack is short: they can go on with another.
     pub deep: fn(&mut dyn FnMut()),
+    /// Runs something, and says why if it panicked. It's for the panic handler to log that, and to get back to the last of these that's
+    /// still going, without cleaning up on the way. Left out, a panic ends the app.
+    pub caught: fn(&mut dyn FnMut()) -> Result<(), Str>,
 }
 impl Default for Host {
     fn default() -> Self {
@@ -32,6 +35,10 @@ impl Default for Host {
             clock: || 0.0,
             has_room: || true,
             deep: |f| f(),
+            caught: |f| {
+                f();
+                Ok(())
+            },
         }
     }
 }
@@ -68,6 +75,10 @@ pub(crate) fn deep<R>(f: impl FnOnce() -> R) -> R {
     let (mut f, mut out) = (Some(f), None);
     (host().deep)(&mut || out = f.take().map(|f| f()));
     out.expect("deep has to run what it's given")
+}
+
+pub(crate) fn caught(f: &mut dyn FnMut()) -> Result<(), (Str, bool)> {
+    (host().caught)(f).map_err(|why| (why, true))
 }
 
 /// There's no full shaper, which `font::shaper` says.

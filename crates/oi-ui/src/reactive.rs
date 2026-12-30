@@ -1512,7 +1512,6 @@ pub(crate) struct Mark {
     recalled: Known,
     building: Building,
 }
-#[cfg_attr(bare, expect(dead_code, reason = "nothing can be caught there"))]
 pub(crate) fn mark() -> Mark {
     rt(|r| Mark {
         observer: r.observer,
@@ -1539,7 +1538,6 @@ pub(crate) fn mark() -> Mark {
     })
 }
 /// Has everything as it was, but for what has been written. Says what was running, and what that went by.
-#[cfg_attr(bare, expect(dead_code, reason = "nothing can be caught there"))]
 pub(crate) fn reset(m: Mark) -> (Option<Scope>, Vec<Id>) {
     crate::element::go_back(m.building);
     let said = rt(|r| {

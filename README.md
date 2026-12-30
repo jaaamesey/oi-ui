@@ -102,7 +102,7 @@ ui! {
 
 They're handed values of their own, not references. One that breaks does so in the nearest `failed` around whatever asked. What gives markup is a component. [Try it](https://jaaamesey.github.io/oi-ui/repl/) under Functions.
 
-**Time.** `seconds := every(1000)` is how many times 1000 ms have gone by since it was made: 0, then 1. It goes by the time and not by frames, so it never drifts. While nothing on screen or in an effect goes by it, nothing happens.
+**Time.** `seconds := every(1000)` is how many times 1000 ms have gone by since it was made: 0, then 1. It goes by the time and not by frames, so it never drifts. How long one takes is given once, and doesn't follow a signal. While nothing on screen or in an effect goes by it, nothing happens.
 
 **Motion and hooks.** `dx={on.ease(0, 60, 200)}` goes from 0 to 60 over 200 ms when `on` turns true, and back. `bg={on.ease(pal.surface, pal.primary, 200)}` does so with colours. For several things that move as one, `t := ease(on, 200)` goes from 0 to 1, and `t.between(0, 60)` from any value to another. Numbers and colours can be followed directly: `ease(if on { 60 } else { 0 }, 200)`, and `ease(on, spring(400, 0.3))` springs. Any function of time will do: `Motion::new(|ms| (ms < 300.0).then(|| ms / 300.0))` goes from 0 to 1, or past it. How many frames there are never makes a difference to where things are, so it may go by nothing but the time, and debug builds warn if it doesn't. It can be passed around like any value. It can be used in place, as in `opacity={1.0 - ease(done, 200) * 0.5}`, or named with `:=`. `ease_from`, `every`, `storage` and `ctx` work the same way. Your own hooks have to start with `use_`, so `ui!` can tell them from plain functions. Hooks can't be called inside closures. `ease_from`, like `enter`, sets off once it's in view, so what appears further down a page doesn't animate before anyone gets there.
 
@@ -267,10 +267,12 @@ ui! {
 
 - `retry` starts what's inside anew, and sends its requests again. When it's a request that failed, everything else stays and only that is sent again. It also happens by itself when what the failure went by changes, like `id` here.
 - When `onClick` or another callback fails, everything is there again after `retry`, as it was. That doesn't happen by itself.
-- Nothing has to have a `failed`. What didn't load says so in its own place, and any other failure takes the place of the whole app. Both come with a button to try again.
+- Put a `failed` around each part that can do without the others. All outside of it goes on, and keeps its state.
+- An app has one around all of it by itself, for what nothing else catches. That says that something went wrong, and trying again starts the app over. Only what didn't load says so in its own place.
 - A `?` in an `async` block or in a closure within an expression is Rust's own.
 - On the web, nothing that was going on is cleaned up, as [WebAssembly stops where it is](https://doc.rust-lang.org/stable/rustc/platform-support/wasm32-unknown-unknown.html). Signals and all else in oi-ui are put right, but a `RefCell` of yours stays borrowed if it was.
-- Native apps need `panic = "unwind"`, which is what Cargo does unless told otherwise. On the Game Boy Advance a panic stops the app.
+- Native apps need `panic = "unwind"`, which is what Cargo does unless told otherwise.
+- The Game Boy demo catches panics too, and cleans up as little as the web does. Whoever writes a host for another machine without an operating system does so with `Host::caught`. Without that a panic ends the app.
 
 **Loading states.** Add `fallback={<text>"Loading"</>}` to any container to show it until the fonts, images and async values inside are ready. It comes back when something inside waits for a value, like another page, or a newer value. It doesn't for fonts and pictures that come later, or for rows that scroll into view. With `keepOld`, an `if`, a `match` or a component directly inside keeps showing what it did until the next thing is ready. `busy={mut waiting}` binds a signal to whether any of that is going on, to show a spinner anywhere. On an `<img>` it covers just that image. `waiting={..}` keeps the fallback up for your own reasons, and `font::loading()` says whether any fonts are still loading. Without a fallback, text waiting for a font takes up its space but stays invisible.
 
@@ -380,7 +382,7 @@ cargo run -p todomvc --features headless --bin agent -- 98x175@8 dark 'type Buy 
 
 The same commands work in the browser console, such as `oi("see")`.
 
-**What's redrawn.** With `window.show_changes = true`, or `oi("changes")` in the console, every frame shows what it drew again in pink, and what it only moved in blue. That stays until the next frame. The [REPL](https://jaaamesey.github.io/oi-ui/repl/) has a button for it, and the Game Boy demo has it on Select. While it's off it costs next to nothing, and while it's on nothing is really moved.
+**What's redrawn.** With `window.show_changes = true`, or `oi("changes")` in the console, every frame shows what it drew again in pink, and what it only moved in blue. That stays until the next frame. The [REPL](https://jaaamesey.github.io/oi-ui/repl/) has a button for it, and the Game Boy demo has it on Select. While it's off it costs next to nothing. While it's on nothing is really moved.
 
 `tools/wayland.py` does the same in a real window, on a virtual Wayland desktop. It tests the keyboard, trackpad, clipboard and screen reader support.
 

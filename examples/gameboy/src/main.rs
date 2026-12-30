@@ -2,6 +2,7 @@
 #![cfg_attr(all(target_os = "none", not(target_family = "wasm")), no_std, no_main)]
 extern crate alloc;
 #[cfg(any(feature = "headless", target_os = "none"))]
+#[cfg_attr(feature = "breaks", path = "breaks.rs")]
 mod app;
 #[cfg(any(feature = "headless", target_os = "none"))]
 mod console;

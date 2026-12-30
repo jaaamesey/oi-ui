@@ -82,6 +82,7 @@ jobs:
       - run: . ~/emsdk/emsdk_env.sh && examples/gameboy/web/build.sh
         shell: bash
       - run: examples/gameboy/check.sh
+      - run: examples/gameboy/build.sh --features breaks && examples/gameboy/check.sh breaks
       - uses: actions/upload-artifact@v4
         with: { name: gameboy, path: dist/gameboy, if-no-files-found: error }
       - uses: actions/cache/save@v4

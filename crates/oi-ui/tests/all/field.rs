@@ -29,8 +29,8 @@ ui! {
 }
 
 ui! {
-    Pointed(mut value: Str, mut on: Option<Word>) =
-        <v pad=5><textarea mut value pointed={mut on} label="Code" style=code nowrap w=60 h=20 /></>
+    Pointed(shown: bool = true, mut value: Str, mut on: Option<Word>) =
+        <v pad=5>if shown { <textarea mut value pointed={mut on} label="Code" style=code nowrap w=60 h=20 /> }</>
 }
 
 type Opened = (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<u32>);
@@ -513,8 +513,9 @@ fn a_pull_has_the_finger_to_itself() {
 #[test]
 fn a_field_knows_the_word_under_a_mouse() {
     let (value, on) = (Signal::new(Str::from("let größe = a_b;\nx")), Signal::new(None::<Word>));
+    let shown = Signal::new(true);
     let mut h = Harness::new(Window::default(), move |_| {
-        oi_ui::element::component(Pointed::props().value(Mut(value)).on(Mut(on)))
+        oi_ui::element::component(Pointed::props().shown(shown).value(Mut(value)).on(Mut(on)))
     });
     let at = |h: &mut Harness, x: f32, y: f32| {
         h.send(Event::Move {
@@ -548,4 +549,44 @@ fn a_field_knows_the_word_under_a_mouse() {
     at(&mut h, 0.5, 1.0);
     h.send(Event::Leave);
     assert_eq!(on.get(), None, "it's gone");
+    // Nor does it stay once the word isn't there any more, though the mouse still is.
+    at(&mut h, 4.1 * letter, 1.0);
+    value.set("let größer = 1".into());
+    h.wait(20.0);
+    assert_eq!(on.get(), None, "it's another word");
+    at(&mut h, 4.1 * letter, 1.0);
+    value.set("a".into());
+    h.wait(20.0);
+    assert_eq!(on.get(), None, "there's nothing there");
+    at(&mut h, 0.5, 1.0);
+    assert!(on.get().is_some());
+    shown.set(false);
+    h.wait(20.0);
+    assert_eq!(on.get(), None, "the field is gone");
+}
+
+#[test]
+fn a_word_that_scrolls_away_is_not_pointed_at() {
+    ui! {
+        Long(mut value: Str, mut on: Option<Word>) =
+            <v scroll h=20>
+                <textarea mut value pointed={mut on} label="Code" style=code nowrap w=60 />
+            </>
+    }
+    let (value, on) = (Signal::new(Str::from("word\n".repeat(60))), Signal::new(None::<Word>));
+    let mut h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(Long::props().value(Mut(value)).on(Mut(on)))
+    });
+    let (x, y) = (6.0, 7.0);
+    let touch = false;
+    h.send(Event::Move { id: 0, x, y, touch });
+    assert!(on.get().is_some());
+    h.send(Event::Wheel {
+        x,
+        y,
+        dx: 0.0,
+        dy: 30.0,
+    });
+    h.wait(300.0);
+    assert_eq!(on.get(), None);
 }
