@@ -243,7 +243,7 @@ ui! {
 }
 ```
 
-- `retry` starts what's inside anew, but of requests it only sends what failed. It also happens by itself when what the failure went by changes, like `id` here.
+- `retry` starts what's inside anew, and sends its requests again. When it's a request that failed, everything else stays and only that is sent again. It also happens by itself when what the failure went by changes, like `id` here.
 - When `onClick` or another callback fails, everything is there again after `retry`, as it was.
 - Nothing has to have a `failed`. What didn't load says so in its own place, and any other failure takes the place of the whole app. Both come with a button to try again.
 - A `?` in an `async` block or in a closure within an expression is Rust's own.

@@ -105,11 +105,13 @@ impl Fault {
     /// Has the nearest `failed` show it, around where it was written. One that shows something already is what failed, so then it's for the
     /// next. With none left there's no app any more. If `is_whole` nothing that shows has broken, so there it stops.
     ///
-    /// Where it was written may be gone by now. Then it's for `or`, and without that there's nothing left to show it in.
+    /// Where it was written may be gone by now, or never have been in an app. Then it's for `or`. Without that nothing can show it, and
+    /// nothing that shows has to go, so only the console hears of it.
     pub fn settle(self, is_whole: bool, or: Option<Scope>) {
-        let mut at = self.said.0.filter(|s| s.is_live()).or(or);
-        if at.is_none() && self.said.0.is_some() {
-            return;
+        let has = |s: &Scope| s.boundary(None).is_some();
+        let mut at = self.said.0.filter(has).or(or.filter(has));
+        if at.is_none() {
+            return self.log();
         }
         while let Some(b) = at.and_then(|s| s.boundary(None)) {
             if b.takes(&self, is_whole) || is_whole {
@@ -130,15 +132,21 @@ impl Fault {
             _ => self.throw(),
         }
     }
+    fn log(&self) {
+        if !self.is_known {
+            log_once(&self.why)
+        }
+    }
 }
 
-/// Runs a callback. One that's called by another is part of that.
+/// Runs a callback. One that's called by another is part of that. If it wasn't written in an app, as in what's kept outside of its UI, it's
+/// for the app that it's called in.
 pub(crate) fn call(f: impl FnOnce()) {
     if crate::reactive::is_called() {
         return f();
     }
     if let Err(e) = guard(|| crate::reactive::calling(f)) {
-        e.settle(true, None)
+        e.settle(true, Scope::current())
     }
 }
 /// Runs an effect.
@@ -149,10 +157,8 @@ pub(crate) fn run(f: impl FnOnce()) {
 }
 /// Runs what cleans up after something that's going. There's nothing left that could show what went wrong.
 pub(crate) fn clean_up(f: impl FnOnce()) {
-    if let Err(e) = guard(f)
-        && !e.is_known
-    {
-        log_once(&e.why)
+    if let Err(e) = guard(f) {
+        e.log()
     }
 }
 
@@ -167,6 +173,8 @@ pub(crate) struct Boundary {
     is_outermost: bool,
     /// Looks out for what it failed by.
     watch: Cell<Option<Scope>>,
+    /// What that was.
+    by: RefCell<Vec<Id>>,
 }
 impl Boundary {
     pub fn new(home: Scope, is_outermost: bool) -> Self {
@@ -176,6 +184,7 @@ impl Boundary {
             is_gone: Signal::new(false),
             is_outermost,
             watch: Cell::new(None),
+            by: RefCell::default(),
         }
     }
     /// Shows why it failed. Not if it does so already: then that's what failed.
@@ -183,30 +192,42 @@ impl Boundary {
         if *self.is_gone.peek() || is_whole && self.why.peek().is_some() {
             return false;
         }
-        if self.is_outermost && !e.is_known {
-            log_once(&e.why)
+        if self.is_outermost {
+            e.log()
         }
         ailing(self.home, || {
             self.why.sync(Some(e.why.clone()));
             self.is_gone.sync(!is_whole)
         });
         if !is_whole {
-            self.look_out(e)
+            self.look_out(e.said.1.clone())
         }
         true
     }
+    /// Throws away what was there. That may change what it failed by, as something counts what's there say. It would never stop if that had
+    /// it try again.
+    pub fn let_go(self: &Rc<Self>, was: Scope) {
+        let is_due = || self.watch.get().is_some_and(Scope::has_due);
+        let changed = is_due();
+        was.dispose();
+        if !changed && is_due() {
+            let by = self.by.take();
+            self.look_out(by)
+        }
+    }
     /// What it failed by may well be right once that's something else, such as another page. So it tries again by itself then.
-    fn look_out(self: &Rc<Self>, e: &Fault) {
+    fn look_out(self: &Rc<Self>, by: Vec<Id>) {
         let Some(scope) = self.home.is_live().then(|| self.home.run(Scope::new)) else {
             return;
         };
-        let (me, from, first) = (Rc::downgrade(self), e.said.1.clone(), Cell::new(true));
+        *self.by.borrow_mut() = by.clone();
+        let (me, first) = (Rc::downgrade(self), Cell::new(true));
         if let Some(was) = self.watch.replace(Some(scope)) {
             was.dispose()
         }
         scope.run(|| {
             effect(move || {
-                watch(&from);
+                watch(&by);
                 if !first.replace(false)
                     && let Some(b) = me.upgrade()
                 {

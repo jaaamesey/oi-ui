@@ -58,6 +58,9 @@ fn step(id: u32) {
     let done = match crate::fail::guard(|| work.as_mut().poll(&mut cx).is_ready()) {
         Ok(done) => done,
         Err(e) => {
+            // A trap leaves it as it was at its last `await`, so letting go of it would let go of things for a second time.
+            #[cfg(target_family = "wasm")]
+            core::mem::forget(work);
             if let Some(t) = tasks(|t| t.all.remove(&id)) {
                 (t.fails)(e.why())
             }

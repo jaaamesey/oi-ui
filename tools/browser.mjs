@@ -225,6 +225,16 @@ try {
       await click_(page, await centre(again));
       await until(async () => (await see()).includes("Stop 1"), "it starts over");
     }
+    // Work that's awaited may have let go of things before it broke, so nothing may do that again. Starting over only sends that again.
+    let broke = 0;
+    page.on("console", (m) => broke += m.text().includes("index out of bounds"));
+    await click_(page, await centre(page.getByRole("button", { name: "Where does it end?" })));
+    for (let i = 1; i <= 20; i++) {
+      await until(async () => broke === i && (await again.count()) === 1, "it says that it broke");
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      await click_(page, await centre(again));
+    }
+    assert((await see()).includes("Stop 1"), "the rest is still there");
     await page.close();
   }
 

@@ -381,7 +381,11 @@ impl Host {
         let next = self.stage.idle(now);
         // Describing every step of a movement would cost more than drawing it.
         if !self.stage.is_dirty() {
-            s.tell(&self.stage)
+            s.tell(&self.stage);
+            // Something it's asked about may turn out to be broken.
+            if self.stage.is_dirty() {
+                return Next::Draw;
+            }
         }
         next
     }

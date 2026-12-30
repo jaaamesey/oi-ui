@@ -1,6 +1,6 @@
 //! What goes wrong stays within the nearest `failed`, and everything else goes on.
 #![cfg(feature = "headless")]
-use oi_ui::{headless::Harness, prelude::*, reactive::root, stage::Event, task, window::Window};
+use oi_ui::{element::Cursor, headless::Harness, prelude::*, reactive::root, stage::Event, task, window::Window};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -343,6 +343,192 @@ fn what_is_pressed_still_is_when_something_else_broke() {
     press(&mut h, false);
     h.wait(40.0);
     assert_eq!(has(&h, ["count 1", "Again"]), [true; 2]);
+}
+
+/// Hosts ask about things between frames, when there's nothing that lays out or draws.
+#[test]
+fn what_a_host_asks_about_can_break() {
+    ui! {
+        Asked(over: bool, at: usize) =
+            <v>
+                <Count label="count" />
+                <v failed={|why, retry| <Oops why retry />}>
+                    <v
+                        role=button
+                        label="here"
+                        w=20
+                        h=10
+                        cursor={if [true, false][if over { at } else { 0 }] {
+                            Cursor::Text
+                        } else {
+                            Cursor::Columns
+                        }}
+                    />
+                </>
+            </>
+    }
+    let (over, at) = root(|| (Signal::new(false), Signal::new(1)));
+    let mut h = show(move || oi_ui::element::component(Asked::props().over(over).at(at)));
+    h.click("count 0");
+    h.hover("here");
+    h.wait(20.0);
+    assert_eq!(h.stage.cursor(), Cursor::Text);
+    at.set(2);
+    over.set(true);
+    assert_eq!(h.stage.cursor(), Cursor::Default);
+    h.wait(20.0);
+    assert_eq!(has(&h, ["count 1", "Again", "here"]), [true, true, false]);
+    at.set(1);
+    h.click("Again");
+    h.wait(20.0);
+    assert_eq!(has(&h, ["count 1", "Again", "here"]), [true, false, true]);
+}
+
+/// Something broke with the focus in it, a host noticed, and input comes in before the next frame.
+#[test]
+fn input_that_comes_right_after_something_broke_is_for_the_rest() {
+    ui! {
+        Field(at: usize) =
+            mut text := Str::from("some")
+            <v>
+                <Count label="count" />
+                <v failed={|why, retry| <Oops why retry />}>
+                    <input value={mut text} label="field" w=50 h=6 dx={[0.0, 1.0][at]} />
+                </>
+            </>
+    }
+    let inputs: [fn(f32) -> Event; 5] = [
+        |_| Event::Key {
+            key: "ArrowLeft".into(),
+            shift: false,
+            word: false,
+        },
+        |_| Event::Text("x".into()),
+        |y| Event::Down {
+            id: 1,
+            x: 5.0,
+            y,
+            touch: false,
+            shift: false,
+        },
+        |y| Event::Move {
+            id: 1,
+            x: 6.0,
+            y,
+            touch: false,
+        },
+        |y| Event::Up {
+            id: 1,
+            x: 5.0,
+            y,
+            touch: false,
+        },
+    ];
+    for held in [false, true] {
+        for (ask, input) in (0..3).flat_map(|a| inputs.iter().map(move |i| (a, i))) {
+            let at = root(|| Signal::new(0));
+            let mut h = show(move || oi_ui::element::component(Field::props().at(at)));
+            h.click("count 0");
+            h.click("field");
+            let y = 9.0;
+            if held {
+                h.send(Event::Down {
+                    id: 1,
+                    x: 5.0,
+                    y,
+                    touch: false,
+                    shift: false,
+                })
+            }
+            at.set(5);
+            match ask {
+                0 => drop(oi_ui::debug::semantics(&h.stage)),
+                1 => drop(h.stage.caret()),
+                _ => assert!(h.stage.is_dirty()),
+            }
+            let now = h.now;
+            h.stage.event(input(y), now);
+            h.wait(20.0);
+            assert_eq!(has(&h, ["count 1", "Again"]), [true; 2], "{ask} {held}");
+        }
+    }
+}
+
+/// What an app keeps outside of its UI isn't in any `failed`, so it's for whatever asks for it.
+#[test]
+fn what_is_kept_outside_of_an_app_breaks_what_asks_for_it() {
+    ui! {
+        Asks(half: i32, act: On) =
+            <v>
+                <Count label="count" />
+                <v role=button label="act" w=10 h=10 onClick={act} />
+                <v failed={|why, retry| <Oops why retry />}><text>"half {half}"</></>
+            </>
+    }
+    let (n, half, seen, act) = root(|| {
+        let (n, seen) = (Signal::new(1), Signal::new(0));
+        effect(move || seen.set(*seen.peek() + 10 / *n.it()));
+        let act = On::new(move || assert!(*n.peek() != 7, "act"));
+        (n, Signal::derive(move || 10 / *n.it()), seen, act)
+    });
+    let mut h = show(move || oi_ui::element::component(Asks::props().half(half).act(act)));
+    h.click("count 0");
+    h.wait(20.0);
+    assert_eq!((has(&h, ["count 1", "half 10"]), *seen.peek()), ([true; 2], 10));
+    n.set(0);
+    h.wait(40.0);
+    assert_eq!((has(&h, ["count 1", "Again"]), *seen.peek()), ([true; 2], 10));
+    n.set(5);
+    h.wait(40.0);
+    assert_eq!(
+        (has(&h, ["count 1", "half 2", "Again"]), *seen.peek()),
+        ([true, true, false], 12)
+    );
+    // A callback breaks nothing that shows, but whoever pressed it has to know.
+    n.set(7);
+    h.click("act");
+    h.wait(40.0);
+    assert_eq!(has(&h, ["Something went wrong", "count 1"]), [true, false]);
+    h.click("Try again");
+    h.wait(40.0);
+    assert_eq!(has(&h, ["Something went wrong", "count 1"]), [false, true]);
+}
+
+ui! {
+    Counted(tries: Rc<Cell<u32>>) =
+        mut left := 0
+        <v>
+            <v role=button label="break" w=10 h=10 onClick={|| left = 2} />
+            <v role=button label="mend" w=10 h=10 onClick={|| left = 0} />
+            <v failed={|why, retry| <Oops why retry />}><Leaving left={mut left} tries /></>
+        </>
+    Leaving(mut left: usize, tries: Rc<Cell<u32>>) =
+        on_cleanup(|| left += 1)
+        <text>{count(&tries, ["fine", "fine too"], left)}</>
+}
+fn count(tries: &Cell<u32>, of: [&'static str; 2], at: usize) -> &'static str {
+    tries.set(tries.get() + 1);
+    of[at]
+}
+/// Throwing away what broke may change what it broke by.
+#[test]
+fn it_does_not_try_again_because_of_what_it_threw_away() {
+    let tries = Rc::new(Cell::new(0));
+    let mut h = {
+        let tries = tries.clone();
+        show(move || oi_ui::element::component(Counted::props().tries(tries.clone())))
+    };
+    h.click("break");
+    h.wait(100.0);
+    let tried = tries.get();
+    h.wait(1000.0);
+    assert_eq!(
+        (tries.get(), h.stage.is_dirty(), has(&h, ["Again"])),
+        (tried, false, [true])
+    );
+    h.click("mend");
+    h.wait(100.0);
+    assert_eq!(has(&h, ["fine", "Again"]), [true, false]);
 }
 
 #[test]

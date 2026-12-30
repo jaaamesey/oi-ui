@@ -558,6 +558,19 @@ impl Runtime {
         }
         is
     }
+    /// The nearest that takes what fails in there, and what that's for.
+    fn boundary(&mut self, id: Id) -> Option<(Rc<Boundary>, Id)> {
+        let mut at = Some(id);
+        while let Some(id) = at
+            && let Some(n) = self.try_node(id)
+        {
+            if let Some(b) = n.rare.as_ref().and_then(|r| r.boundary.clone()) {
+                return Some((b, id));
+            }
+            at = n.owner()
+        }
+        None
+    }
     fn is_within(&mut self, id: Id, row: Id) -> bool {
         let mut at = Some(id);
         while let Some(id) = at.filter(|id| *id != row) {
@@ -1519,7 +1532,15 @@ pub(crate) fn mark() -> Mark {
 pub(crate) fn reset(m: Mark) -> (Option<Scope>, Vec<Id>) {
     crate::element::go_back(m.building);
     let said = rt(|r| {
-        let (home, mut from) = (r.at.map(|a| a.home).or(r.owner.map(Scope)), Vec::new());
+        let mut from = Vec::new();
+        let innermost = r.at.map(|a| a.home).or(r.owner.map(Scope));
+        // Something an app keeps outside of its UI isn't in anything that could show it, so it's about whatever asked.
+        let around = r.stack[m.stack..].iter().rev();
+        let around: Vec<_> = around
+            .flat_map(|t| [Some(Scope(t.id)), t.outer.map(|a| a.home)])
+            .collect();
+        let mut around = core::iter::once(innermost).chain(around).flatten();
+        let home = around.find(|s| r.boundary(s.0).is_some()).or(innermost);
         // What it went by: that of the innermost, and of those that asked for it, up to and with the first that isn't just a value. Layout
         // and paint go by a lot more, so of those it's only what was read for that one thing.
         let (ran, mut at) = (r.stack.split_off(m.stack), core::mem::replace(&mut r.at, m.at));
@@ -1540,7 +1561,12 @@ pub(crate) fn reset(m: Mark) -> (Option<Scope>, Vec<Id>) {
                 n.state = State::Dirty
             }
             if n.is_effect() {
-                r.queue(id)
+                if r.boundary(id).is_some() {
+                    r.queue(id)
+                } else {
+                    // Nothing takes it away, so it would never stop. It runs again once something it goes by changes.
+                    r.node(id).state = State::Clean
+                }
             }
         }
         // Where things are and how large isn't what broke it, and that changes as soon as something else shows instead.
@@ -1905,18 +1931,17 @@ impl Scope {
     }
     /// The nearest that takes what fails in here, if that's further in than `end`.
     pub(crate) fn boundary(self, end: Option<Self>) -> Option<Rc<Boundary>> {
+        let (b, of) = rt(|r| r.boundary(self.0))?;
+        // The same if it's `end` that has it, or something around that.
+        let is_in = |end: Self| of != end.0 && rt(|r| r.is_within(of, end.0));
+        end.is_none_or(is_in).then_some(b)
+    }
+    /// Whether anything made in here waits to run again.
+    pub(crate) fn has_due(self) -> bool {
         rt(|r| {
-            let mut at = Some(self.0);
-            while let Some(n) = at
-                .filter(|id| end.is_none_or(|e| e.0 != *id))
-                .and_then(|id| r.try_node(id))
-            {
-                if let Some(b) = n.rare.as_ref().and_then(|r| r.boundary.clone()) {
-                    return Some(b);
-                }
-                at = n.owner()
-            }
-            None
+            let newest = r.try_node(self.0).map(|n| n.newest);
+            let newest = newest.and_then(|ix| r.at(ix));
+            newest.is_some_and(|id| r.node(id).state != State::Clean)
         })
     }
 }

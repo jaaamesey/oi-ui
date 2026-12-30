@@ -435,8 +435,16 @@ impl Stage {
         loop {
             match guard(&f) {
                 Ok(answer) => return answer,
-                Err(e) => e.settle(false, Some(self.root.scope)),
+                Err(e) => self.settle(e),
             }
+        }
+    }
+    /// What broke goes right away, and is built as what shows instead. Otherwise it would only break again.
+    fn settle(&self, e: Fault) {
+        let mut next = Some(e);
+        while let Some(e) = next {
+            e.settle(false, Some(self.root.scope));
+            next = guard(|| self.build()).err()
         }
     }
     fn is_due(&self) -> bool {
@@ -822,7 +830,7 @@ impl Stage {
         clocks().ticking.set(false);
         self.changed = true;
         self.redraw();
-        e.settle(false, Some(self.root.scope))
+        self.settle(e)
     }
     fn screen(&self) -> Rect {
         let w = self.window.peek();
@@ -1251,6 +1259,7 @@ impl Stage {
         while let Err(e) = guard(|| {
             self.pass(now);
             self.settle_rows();
+            self.forget_removed();
             self.leave_as_it_looks()
         }) {
             self.give_up(e)
@@ -1260,7 +1269,7 @@ impl Stage {
         }
     }
     fn take(&mut self, e: Event) {
-        let scope = self.scope;
+        let scope = self.root.scope;
         let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
         self.keying = matches!(e, Event::Key { .. });
         let did = self.moving();

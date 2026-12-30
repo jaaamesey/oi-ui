@@ -236,18 +236,13 @@ ui! {
     /// Someone forgot where the list ends. That only takes what's inside, and the rest of the page goes on.
     Breaking() =
         <Group title="Breaking">
-            <v
-                failed={|why, retry|
-                    {
-                        <v gap=2 align=start>
-                            <text color=danger>"{why}"</>
-                            <btn look=soft onClick={retry}>"Start over"</>
-                        </>
-                    }
-                }
-            >
-                <Stops />
-            </>
+            <v failed={|why, retry| <Broken why retry />}><Stops /></>
+            <v failed={|why, retry| <Broken why retry />}><Destination /></>
+        </>
+    Broken(why: Str, retry: On) =
+        <v gap=2 align=start>
+            <text color=danger>"{why}"</>
+            <btn look=soft onClick={retry}>"Start over"</>
         </>
     Stops() =
         mut at := 0
@@ -256,6 +251,16 @@ ui! {
             <v w=fill />
             <btn look=soft onClick={|| at += 1}>"Next stop"</>
         </>
+    Destination() =
+        mut asked := false
+        if asked {
+            <Last />
+        } else {
+            <btn look=soft onClick={|| asked = true}>"Where does it end?"</>
+        }
+    Last() =
+        name := await last_stop()
+        <text>"At {name}"</>
 
     Rows() =
         mut on := 0
@@ -634,6 +639,13 @@ ui! {
                 }}
             />
         </>
+}
+/// The same mistake, once something has loaded.
+async fn last_stop() -> &'static str {
+    let names: Vec<_> = VIEWS.iter().map(|v| Str::from(v.name)).collect();
+    fetch_text("index.html").await;
+    let many = names.into_iter().filter(|n| !n.is_empty()).count();
+    VIEWS[many].name
 }
 /// Back and forth.
 fn sway(turn: f32) -> f32 {

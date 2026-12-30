@@ -950,7 +950,7 @@ pub(crate) fn surround(is_outermost: bool, build: impl Fn() + 'static) {
         let is_gone = b.is_gone.get();
         release();
         if let Some(was) = shown.take() {
-            was.dispose()
+            b.let_go(was)
         }
         if is_gone {
             return Some(Rc::default());

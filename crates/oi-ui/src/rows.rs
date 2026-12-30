@@ -1197,9 +1197,9 @@ pub(crate) struct Own {
     /// Whether there have been rows before.
     solved: bool,
     last: Last,
-    /// Whether it's in a row that was only made ready.
-    /** Whether it was left halfway, so nothing in here can be counted on. */
+    /// Whether it was left halfway, so nothing in here can be counted on.
     broke: bool,
+    /// Whether it's in a row that was only made ready.
     early: bool,
     /// Whether it waits for its turn to make rows ready, and which are left. What those are is worked out when it's first its turn.
     in_line: bool,

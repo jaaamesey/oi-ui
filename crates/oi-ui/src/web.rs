@@ -1462,7 +1462,8 @@ fn frame(t: f64) {
         if h.stage.has_more_ahead() {
             idle()
         }
-        if moving {
+        // Something the page asked about may have turned out to be broken.
+        if moving || h.stage.is_dirty() {
             return schedule();
         }
         if wheeling {
