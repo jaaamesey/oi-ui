@@ -48,6 +48,26 @@ ui! {
             }
         </>
 
+    /// A menu in a dialog.
+    Nested() =
+        mut asks := true
+        mut open := false
+        <v h=fill>
+            <h role=button label="behind" h=8 onClick={|| {}} />
+            if asks {
+                <layer role=dialog label="dialog" w=60 onDismiss={|| asks = false}>
+                    <h role=button label="more" h=8 w=20 onClick={|| open = true}>
+                        if open {
+                            <layer at=below role=menu label="menu" onDismiss={|| open = false}>
+                                <Item name="one" onClick={|| open = false} />
+                                <Item name="all" onClick={|| asks = false} />
+                            </>
+                        }
+                    </>
+                </>
+            }
+        </>
+
     /// A field that isn't right in the `if`.
     Finds() =
         mut open := false
@@ -291,4 +311,38 @@ fn a_tap_has_what_it_opens_take_the_focus_at_once() {
     h.stage.event(Event::Text("Hi".into()), h.now + 21.0);
     h.wait(100.0);
     assert_eq!(&*h.get("your name").value.clone().unwrap(), "Hi")
+}
+
+/// Hosts say what's on screen right after a press, before there's another frame. What the press closed isn't there any more.
+#[test]
+fn what_a_press_closes_is_gone_at_once() {
+    fn press(h: &mut Harness, name: &str) -> Vec<Str> {
+        let r = h.get(name).rect;
+        let (id, x, y, touch, shift) = (1, r.x + r.w / 2.0, r.y + r.h / 2.0, false, false);
+        h.stage.event(Event::Move { id, x, y, touch }, h.now);
+        h.stage.event(Event::Down { id, x, y, touch, shift }, h.now);
+        h.stage.event(Event::Up { id, x, y, touch }, h.now);
+        let all = oi_ui::semantics::nearby(&h.stage);
+        let all = all.into_iter().map(|n| n.label).collect();
+        h.wait(100.0);
+        all
+    }
+    let (mut h, _) = with(Str::from(""), |s| oi_ui::__component(Menus::props().picked(Mut(s))));
+    press(&mut h, "more");
+    assert_eq!(press(&mut h, "two"), ["under", "more"]);
+
+    let window = Window {
+        w: 100.0,
+        h: 100.0,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, |_| oi_ui::element::component(Nested::props()));
+    press(&mut h, "more");
+    assert_eq!(
+        press(&mut h, "one"),
+        ["dialog", "more"],
+        "the dialog still hides what's behind it"
+    );
+    press(&mut h, "more");
+    assert_eq!(press(&mut h, "all"), ["behind"])
 }

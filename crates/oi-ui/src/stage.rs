@@ -954,13 +954,15 @@ impl Stage {
         }
     }
 
-    /// What lies over the rest of what's on screen, lowest first.
+    /// What lies over the rest of what's on screen, lowest first. What has closed since the last frame isn't there: nothing in it is left to
+    /// look at.
     pub(crate) fn layers(&self) -> Vec<Rc<El>> {
-        self.layout.laid().layers.clone()
+        let laid = self.layout.laid();
+        laid.layers.iter().filter(|l| l.is_here()).cloned().collect()
     }
     /// The layer that has to be dealt with before anything under it.
     pub(crate) fn trap(&self) -> Option<&Rc<El>> {
-        self.traps.last().map(|t| &t.0)
+        self.traps.iter().map(|t| &t.0).rfind(|l| l.is_here())
     }
     /// Moves focus into layers that opened, and back out of those that closed.
     fn trap_focus(&mut self, layers: &[Rc<El>], acting: bool) {
