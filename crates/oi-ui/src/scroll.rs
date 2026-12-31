@@ -1168,6 +1168,9 @@ const NEAR: f64 = 0.02;
 /// And how fast it can be thrown there.
 const BAR_GIVE: f64 = 0.3;
 const BAR_FASTEST: f64 = 0.375;
+/// How many times the finger's own speed a list keeps at most when its bar is thrown. In a long one the bar moves it thousands of times as fast,
+/// and the slightest movement on letting go would send it off at `FASTEST`.
+const BAR_THROW: f64 = 8.0;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
 fn band(over: f64, view: f64) -> f64 {
     (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view
@@ -1267,7 +1270,7 @@ impl Fling {
     pub fn rest(el: Rc<El>, now: f64) -> Option<Self> {
         untrack(|| snaps(&el))?;
         let mut f = Fling::grab(el);
-        f.release(now);
+        f.release(now, now);
         Some(f)
     }
     /// Takes whatever scrolls around `el` to where that shows, on from however it's `moving` already. None if it's all there.
@@ -1419,14 +1422,15 @@ impl Fling {
             self.put()
         })
     }
-    pub fn release(&mut self, now: f64) {
+    /// It lifted `at` some time up to `now`.
+    pub fn release(&mut self, at: f64, now: f64) {
         // The finger went on moving until it lifted, unseen. Starting the glide only now would show as a stumble.
-        let from = self.trail.end(now);
+        let from = now - (at - self.trail.end(at));
         untrack(|| {
             self.ways().for_each(Way::keep_up);
-            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
+            // Letting go of the bar, a list goes on as fast as the bar took it, within reason.
             let bar = self.ratio != 1.0;
-            let speeds = BOTH.map(|a| self.trail.speed(a, self.ratio, now));
+            let speeds = BOTH.map(|a| self.trail.speed(a, self.ratio, at));
             let speeds: Vec<f64> = self
                 .ways
                 .iter()
@@ -1436,7 +1440,7 @@ impl Fling {
                     if out && bar {
                         v.clamp(-BAR_FASTEST, BAR_FASTEST)
                     } else {
-                        v
+                        (v * self.ratio.min(BAR_THROW)).clamp(-FASTEST, FASTEST)
                     }
                 })
                 .collect();

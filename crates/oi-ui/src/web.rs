@@ -867,6 +867,11 @@ fn listen() {
             e.client_y() as f32 / FOREIGN,
         )
     };
+    // The clock is the same as for frames, but some browsers have got that wrong.
+    let when = |e: &dom::PointerEvent| {
+        let (at, now) = (e.time_stamp(), now());
+        if (0.0..5000.0).contains(&(now - at)) { at } else { now }
+    };
     // Fingers land on the page's own text fields, which cover the drawn ones, so the system opens its
     // keyboard and offers its paste menu, loupe and selection handles as it would anywhere.
     // While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
@@ -882,9 +887,7 @@ fn listen() {
     for target in [&pad, &over, &mirror] {
         let c = pad.clone();
         on(target, "pointerdown", move |e: dom::PointerEvent| {
-            // A finger that lands on what the browser still scrolls stops it, and means nothing else.
-            let stops = touch(&e) && host(|h| h.apart.is_stopped(&e, now())) == Some(true);
-            if e.button() == 0 && !stops {
+            if e.button() == 0 {
                 // In a frame, or keys would go on to the page around it.
                 if !document().has_focus().unwrap_or(true) {
                     let _ = window().focus();
@@ -909,35 +912,38 @@ fn listen() {
                     });
                 }
                 hold(true);
-                send(Event::Down {
+                let event = Event::Down {
                     id,
                     x,
                     y,
                     touch: touch(&e),
                     shift: e.shift_key(),
-                })
+                };
+                send_from(event, when(&e))
             }
         });
         on(target, "pointermove", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
-            send(Event::Move {
+            let event = Event::Move {
                 id,
                 x,
                 y,
                 touch: touch(&e),
-            })
+            };
+            send_from(event, when(&e))
         });
         on(target, "pointerup", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
             hold(false);
             // What lies over a field may be gone once it's pressed.
             host(|h| h.lifted = h.stage.field_at(x, y));
-            send(Event::Up {
+            let event = Event::Up {
                 id,
                 x,
                 y,
                 touch: touch(&e),
-            });
+            };
+            send_from(event, when(&e));
         });
         // Fingers that stay put are ours to notice, and the page's own menu would only be in the way.
         on(target, "contextmenu", |e: dom::MouseEvent| {
@@ -972,10 +978,7 @@ fn listen() {
         on(target, "touchend", let_go);
     }
     on(&scroller, "scroll", |_: dom::Event| {
-        let by = host(|h| {
-            h.apart.at = now();
-            h.apart.moved()
-        });
+        let by = host(|h| h.apart.moved());
         if let Some((dx, dy)) = by.flatten() {
             send(Event::Scrolled { dx, dy })
         }
@@ -1396,6 +1399,10 @@ fn selected(i: &dom::HtmlInputElement) -> Option<(u32, u32)> {
 }
 
 fn send(e: Event) {
+    send_from(e, now())
+}
+/// Something that happened `at` some time before now.
+fn send_from(e: Event, at: f64) {
     if !matches!(e, Event::Edit { .. }) {
         catch_up()
     }
@@ -1404,7 +1411,7 @@ fn send(e: Event) {
             matches!(e, Event::Wheel { .. } | Event::Scrolled { .. }),
             matches!(e, Event::Move { .. }),
         );
-        h.stage.event(e, now());
+        h.stage.event_from(e, at, now());
         // A finger does too, and may well take longer than a frame for each.
         if wheel || moves && h.stage.is_scrolling() {
             h.wheeled = now()

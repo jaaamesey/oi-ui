@@ -15,10 +15,13 @@ use alloc::rc::Rc;
 /// has a part of it at a time.
 const LONGEST: f64 = 500_000.0;
 
-/// Its scroll bars go along with it, page busy or not. Browsers that can't do that have them moved with each frame.
+/// Its scroll bars go along with it, page busy or not. Browsers that can't do that have them moved with each frame. A finger on one isn't for
+/// the browser to scroll with, and has as much room around it as `on_bar` says, or a little less.
 pub(super) const BARS: &str =
     "@keyframes oi-bar{from{transform:translate(var(--oi-from))}to{transform:translate(var(--oi-to))}}
-.oi-bar{position:absolute;transform:translate(var(--oi-to))}
+.oi-bar{position:absolute;transform:translate(var(--oi-to));pointer-events:auto;touch-action:pinch-zoom}
+.oi-bar::before{content:'';position:absolute;inset:-14px -3px -14px -20px}
+.oi-bar.oi-x::before{inset:-20px -14px -3px}
 @supports(animation-timeline:scroll()){.oi-bar{animation:oi-bar linear both;animation-timeline:scroll(nearest y)}
 .oi-bar.oi-x{animation-timeline:scroll(nearest x)}}";
 
@@ -127,8 +130,6 @@ pub(super) struct Loose {
     known: (f64, f64),
     /// How far it lets anyone scroll. Safari goes past that and bounces back, which isn't for the app to know.
     most: (f64, f64),
-    /// When that was.
-    pub(super) at: f64,
     styles: BTreeMap<&'static str, String>,
 }
 impl Loose {
@@ -197,7 +198,6 @@ impl Loose {
             base: (0.0, 0.0),
             known: (0.0, 0.0),
             most: (0.0, 0.0),
-            at: f64::MIN,
             styles: BTreeMap::new(),
         };
         new.surround(None);
@@ -268,11 +268,6 @@ impl Loose {
         let unit = FOREIGN as f64;
         let by = ((now.0 - was.0) / unit, (now.1 - was.1) / unit);
         (by != (0.0, 0.0)).then_some(by)
-    }
-    /// Whether something landed on it while it was still moving.
-    pub(super) fn is_stopped(&self, e: &dom::PointerEvent, now: f64) -> bool {
-        let on = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok());
-        self.id.is_some() && now - self.at < 60.0 && on.is_some_and(|t| self.scroller.contains(Some(&t)))
     }
     pub(super) fn hide(&mut self) {
         self.last = None;

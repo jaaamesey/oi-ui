@@ -80,6 +80,10 @@ impl Last {
     fn is_of(&self, el: &Rc<El>) -> bool {
         Rc::ptr_eq(&self.el, el)
     }
+    /// Whether it's among these.
+    pub(super) fn is_on(&self, path: &[Rc<El>]) -> bool {
+        path.iter().any(|e| self.is_of(e))
+    }
     /// Whether a host that scrolls it for fingers does so for one that landed here.
     pub(super) fn is_for_host(&self, el: &Rc<El>, x: f32, y: f32) -> bool {
         let by = (self.travel.0 - self.taken.from.0, self.travel.1 - self.taken.from.1);
@@ -175,7 +179,15 @@ impl Stage {
     pub(super) fn scrolled_apart(&mut self, by: [f64; 2]) {
         if let Some(a) = self.apart.as_ref().filter(|a| a.el.scope.is_live()) {
             let el = a.el.clone();
-            (self.fling, self.rolled) = (None, None);
+            // Whoever has the bar in hand keeps it.
+            if !self
+                .press
+                .as_ref()
+                .is_some_and(|p| p.bar.as_ref().is_some_and(|b| b.held))
+            {
+                self.fling = None
+            }
+            (self.rolled, self.went) = (None, self.now);
             scroll::go_by(&el, by)
         }
     }

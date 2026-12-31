@@ -30,6 +30,8 @@ impl Console {
             h: H as f32 / SCALE,
             // With more than that it runs out of memory.
             ahead: 0.4,
+            // It has nothing that could go on by itself.
+            async_scroll: false,
             ..Window::default()
         };
         let mut stage = Stage::new(window, |window| {

@@ -213,6 +213,10 @@ pub struct Stage {
     pub(crate) lets_out: bool,
     /// Whether the last finger down went somewhere, and so wasn't after a field it was on.
     strayed: bool,
+    /** When what's being dealt with happened, if a host only came to it later. Otherwise it's now. */
+    at: Option<f64>,
+    /** When a host last scrolled something by itself. */
+    went: f64,
     /** Whether something took the last key that was offered. */
     taken: bool,
     mouse: (f32, f32),
@@ -390,6 +394,8 @@ impl Stage {
                 apart: None,
                 marked: Vec::new(),
                 strayed: false,
+                at: None,
+                went: f64::MIN,
                 taken: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -542,13 +548,27 @@ impl Stage {
         let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));
         alarm
             .into_iter()
-            .chain(press.filter(|p| p.waits()).map(|p| p.since + HOLD))
-            .chain(bar.map(|b| b.since + BAR_HOLD))
+            .chain(
+                press
+                    .filter(|p| p.waits() && self.has_been(p.since, HOLD))
+                    .map(|p| p.since + HOLD),
+            )
+            .chain(
+                bar.filter(|b| self.has_been(b.since, BAR_HOLD))
+                    .map(|b| b.since + BAR_HOLD),
+            )
             .chain(self.rolled.as_ref().map(|r| r.1 + ROLLED))
             .chain(self.fling.as_ref().filter(|f| !f.held).map(|f| f.next))
             .reduce(f64::min)
     }
 
+    /// Whether a finger that landed at `since` can have rested for `ms`, going by when it did whatever is being dealt with.
+    fn has_been(&self, since: f64, ms: f64) -> bool {
+        self.at.is_none_or(|at| since + ms <= at)
+    }
+    fn at(&self) -> f64 {
+        self.at.unwrap_or(self.now)
+    }
     /// The only way time goes by, whoever asks. What's due on the way happens at the time it's due, one thing after the other, and all
     /// that comes of it is settled before the next. So whatever begins does so when what caused it happened, and what there is at any
     /// time is the same however many frames there were.
@@ -644,9 +664,10 @@ impl Stage {
             }
         }
         crate::animate::begin(now);
+        let at = self.at.map_or(now, |at| at.min(now));
         if let Some(p) = &mut self.press
             && !p.scrolling
-            && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= now)
+            && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= at)
         {
             b.held = true;
             p.target = None;
@@ -656,7 +677,7 @@ impl Stage {
             self.fling = Some(Fling::grab(b.el.clone()));
             scroll::grab_bar(&b.el, b.axis, true);
         }
-        if self.press.as_ref().is_some_and(|p| p.waits() && p.since + HOLD <= now) {
+        if self.press.as_ref().is_some_and(|p| p.waits() && p.since + HOLD <= at) {
             self.hold()
         }
         if let Some((el, _)) = self.rolled.take_if(|r| r.1 + ROLLED <= now)
@@ -1308,6 +1329,12 @@ impl Stage {
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
+        self.event_from(e, now, now)
+    }
+    /// The same for what already happened `at` some time before `now`, for a host that can tell. While a frame takes long, whatever a finger does
+    /// waits for that, and then comes all at once. How fast it went, or how long it rested, can only be told by when it did.
+    pub fn event_from(&mut self, e: Event, at: f64, now: f64) {
+        self.at = Some(at.min(now));
         crate::reactive::is_news();
         self.drew = false;
         crate::slow::between(self.now.max(now));
@@ -1323,6 +1350,7 @@ impl Stage {
         if let Err(e) = guard(|| self.take(e)) {
             self.give_up(e)
         }
+        self.at = None
     }
     fn take(&mut self, e: Event) {
         let scope = self.root.scope;
@@ -1390,7 +1418,7 @@ impl Stage {
                     let bar = Some(Bar {
                         el: el.clone(),
                         axis: *axis,
-                        since: self.now,
+                        since: self.at(),
                         held: true,
                     });
                     self.press = Some(Press {
@@ -1406,7 +1434,7 @@ impl Stage {
                         bar,
                         drag: None,
                         pull: None,
-                        since: self.now,
+                        since: self.at(),
                         held: false,
                     });
                     return;
@@ -1414,12 +1442,17 @@ impl Stage {
                 let bar = bar.map(|(el, axis)| Bar {
                     el,
                     axis,
-                    since: self.now,
+                    since: self.at(),
                     held: false,
                 });
                 // A finger landing on a moving list stops it, and means nothing else.
-                if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| f.is_on(e))) {
-                    f.catch();
+                let ours = self.fling.as_ref().is_some_and(|f| path.iter().any(|e| f.is_on(e)));
+                let theirs = self.now - self.went < WENT && self.apart.as_ref().is_some_and(|a| a.is_on(&path));
+                if touch && (ours || theirs) {
+                    match &mut self.fling {
+                        Some(f) if ours => f.catch(),
+                        other => *other = None,
+                    }
                     self.press = Some(Press {
                         id,
                         touch,
@@ -1433,7 +1466,7 @@ impl Stage {
                         bar,
                         drag: None,
                         pull: None,
-                        since: self.now,
+                        since: self.at(),
                         held: false,
                     });
                     return;
@@ -1481,7 +1514,7 @@ impl Stage {
                     trail: Vec::new(),
                 });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) {
-                    d.note(self.now, x, y);
+                    d.note(self.at(), x, y);
                     self.dragged(d, false)
                 }
                 self.press = Some(Press {
@@ -1497,7 +1530,7 @@ impl Stage {
                     bar,
                     drag,
                     pull: None,
-                    since: self.now,
+                    since: self.at(),
                     held: false,
                 });
             }
@@ -1507,7 +1540,7 @@ impl Stage {
                     self.hover(path);
                     self.point(x, y)
                 }
-                let now = self.now;
+                let now = self.at();
                 if let Some(mut d) = self
                     .press
                     .as_mut()
@@ -1584,7 +1617,10 @@ impl Stage {
                 {
                     // The finger is scrolling, so it's no longer pressing anything.
                     let apart = self.apart.as_ref().filter(|_| self.can_take_apart == Some(true));
-                    let by_host = el.as_ref().zip(apart).is_some_and(|(e, a)| a.is_for_host(e, p.x, p.y));
+                    let by_host = el
+                        .as_ref()
+                        .zip(apart)
+                        .is_some_and(|(e, a)| p.bar.is_none() && a.is_for_host(e, p.x, p.y));
                     if self.fling.is_none() && !by_host {
                         self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64]))
                     }
@@ -1628,7 +1664,7 @@ impl Stage {
                     write(e.style.press(), false)
                 }
                 if let Some(mut d) = p.drag.filter(|_| !p.scrolling) {
-                    d.note(self.now, x, y);
+                    d.note(self.at(), x, y);
                     self.dragged(&d, true);
                     if d.moved {
                         return;
@@ -1638,14 +1674,14 @@ impl Stage {
                     scroll::grab_bar(&b.el, b.axis, false);
                     // A finger can throw the bar. A mouse puts it down.
                     if touch && let Some(f) = &mut self.fling {
-                        f.release(self.now)
+                        f.release(self.at.unwrap_or(self.now), self.now)
                     } else {
                         self.fling = None
                     }
                     return;
                 }
                 if let Some(f) = &mut self.fling {
-                    f.release(self.now);
+                    f.release(self.at.unwrap_or(self.now), self.now);
                     return;
                 }
                 if p.pull.is_some() {
@@ -1688,7 +1724,7 @@ impl Stage {
                     f.call()
                 }
                 if !twice {
-                    self.clicked = Some((self.now, target.id, x, y))
+                    self.clicked = Some((self.at(), target.id, x, y))
                 } else if let Some(f) = path.iter().find_map(|e| e.style.on_double_click()) {
                     f.call()
                 }
@@ -1705,7 +1741,7 @@ impl Stage {
                         write(e.style.press(), false)
                     }
                     if let Some(mut d) = p.drag.filter(|d| d.moved || !p.touch) {
-                        d.note(self.now, p.last.0, p.last.1);
+                        d.note(self.at(), p.last.0, p.last.1);
                         d.lost = true;
                         self.dragged(&d, true)
                     }
@@ -1713,7 +1749,7 @@ impl Stage {
                         scroll::grab_bar(&b.el, b.axis, false)
                     }
                     if let Some(f) = &mut self.fling {
-                        f.release(self.now)
+                        f.release(self.at.unwrap_or(self.now), self.now)
                     }
                 }
             }
@@ -1737,7 +1773,7 @@ impl Stage {
                             .and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e, by)))
                     }
                     if let Some(f) = &mut self.fling {
-                        f.drag(by, self.now)
+                        f.drag(by, self.at.unwrap_or(self.now))
                     }
                 }
             }
@@ -1805,7 +1841,7 @@ impl Stage {
 
     /// Has whatever wants to know of it take its part of a finger's movement, and returns the rest.
     fn pulled(&mut self, by: f32, done: bool) -> f32 {
-        let now = self.now;
+        let now = self.at();
         let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else {
             return by;
         };
@@ -1909,14 +1945,14 @@ impl Stage {
 
     /// Whether a click is the second of two.
     fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool {
-        first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
+        first.1 == on.id && self.at() - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
     }
 
     fn lift_pad(&mut self) {
         if self.press.is_none()
             && let Some(f) = self.fling.as_mut().filter(|f| f.held)
         {
-            f.release(self.now)
+            f.release(self.at.unwrap_or(self.now), self.now)
         }
     }
 
@@ -2251,6 +2287,8 @@ const SCALE: f32 = 4.0;
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
+/// How long after a host last scrolled something it could still be doing so.
+const WENT: f64 = 60.0;
 /// How long a finger rests on a scroll bar to take hold of it.
 const BAR_HOLD: f64 = 120.0;
 /// How long a caret is there, and then isn't.

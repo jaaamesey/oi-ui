@@ -36,16 +36,19 @@ async function moves(how) {
 }
 // Of all simulated input, this alone goes the way that real input does. A finger's doesn't scroll any frozen page, so that takes a real phone.
 const wheel = () => cdp.send("Input.synthesizeScrollGesture", { x: 450, y: 400, yDistance: -300, gestureSourceType: "mouse", speed: 800 });
-async function swipe() {
+async function swipe(rest = 1500) {
   const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y ? [{ x: 450, y }] : [] });
   await touch("touchStart", 420);
   for (let i = 1; i <= 12; i++) { await nap(16); await touch("touchMove", 420 - i * 20) }
   await touch("touchEnd");
-  await nap(1500);
+  await nap(rest);
 }
 const place = () => page.evaluate(() => document.getElementById("oi-scroll").scrollTop);
 const turn = async () => { await page.mouse.click(810, 24); await nap(1500) };
 
+// It's on by itself.
+assert.notEqual(await page.evaluate(() => document.getElementById("oi-over").style.display), "none", "it isn't on");
+await turn();
 assert.equal(await moves(wheel), false, "nothing should move while it's off, or this can't tell");
 await turn();
 const from = await place();
@@ -54,6 +57,45 @@ assert.ok(Math.abs((await place()) - from - 300) < 2, "the app and the browser s
 const middle = await place();
 await swipe();
 assert.ok((await place()) > middle + 100, "a finger didn't scroll it");
+/** The first row whose number is in view, and how far down that is, in units. In a list this long, how far the browser says it has scrolled starts
+ *  over now and then. */
+const row = () => page.evaluate(() => {
+  const top = document.getElementById("oi-over").getBoundingClientRect().top / 4;
+  const all = [...window.oi("see").matchAll(/Text "#(\d+)[^"]*" at [\d.-]+,([\d.-]+)/g)].map((m) => [+m[1], +m[2] - top]);
+  return all.find(([, y]) => y >= 0);
+});
+/** Takes the bar at the right with a finger or a mouse, pulls it down and lets go: how many rows that took, and how many more went by after, with a half for less
+ *  than a row. */
+async function pull(finger) {
+  const point = (type, y) => finger ? cdp.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x: 893, y }] })
+    : cdp.send("Input.dispatchMouseEvent", { type: { Start: "mousePressed", Move: "mouseMoved", End: "mouseReleased" }[type], x: 893, y, button: "left", buttons: type === "End" ? 0 : 1, clickCount: 1 });
+  // A finger only finds it while it shows, which is just after it scrolled.
+  if (finger) await swipe(200);
+  else { await page.mouse.move(893, 300); await nap(500) }
+  const was = await row();
+  const thumb = await page.evaluate(() => {
+    const b = document.querySelector(".oi-bar:not(.oi-x)").getBoundingClientRect();
+    return b.y + b.height / 2;
+  });
+  assert.ok(thumb > 0, "there's no bar to take");
+  await point("Start", thumb);
+  await nap(200);
+  // Nothing waits for one to arrive before it sends the next.
+  const sent = [];
+  for (let i = 1; i <= 10; i++) { sent.push(point("Move", thumb + i * 24)); await nap(16) }
+  sent.push(point("End", thumb + 240));
+  await Promise.all(sent);
+  const there = await row();
+  await nap(3500);
+  const end = await row();
+  return [there[0] - was[0], end[0] - there[0] + (end[1] === there[1] ? 0 : 0.5)];
+}
+for (const finger of [true, false]) {
+  const [pulled, on] = await pull(finger), how = finger ? "a finger" : "a mouse";
+  // That's a bit over two fifths of the way down 100,000 rows.
+  assert.ok(pulled > 35_000 && pulled < 55_000, `${how} pulled the bar, and ${pulled} rows went by`);
+  assert.ok(finger ? on > 0 : on === 0, `${how} let go of the bar, and ${on} more rows went by`);
+}
 // The spreadsheet's bar at the bottom goes along with it. That of a list this long hardly moves.
 await page.mouse.click(124, 24);
 // Its bars show as soon as it's there, as it was a mouse that opened it.

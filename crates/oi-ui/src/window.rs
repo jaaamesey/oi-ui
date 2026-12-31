@@ -26,7 +26,7 @@ pub struct Window {
     /// read on into those, and they take memory.
     pub ahead: f32,
     /// Whether the largest list goes on scrolling while the app is busy, where the platform can do that. There's nothing to see where it
-    /// isn't drawn yet, rather than that everything waits for it. It takes the memory of a few more screens.
+    /// isn't drawn yet, rather than that everything waits for it. It takes the memory of a few more screens. It's on unless turned off.
     pub async_scroll: bool,
     /// Whether every frame shows what it drew again, in pink, and what it only moved, in blue. That stays until the next one. While it's on
     /// nothing is really moved, and `async_scroll` is off.
@@ -47,7 +47,7 @@ impl Default for Window {
             reduced_motion: false,
             touch: false,
             ahead: 1.0,
-            async_scroll: false,
+            async_scroll: true,
             show_changes: false,
             route: "".into(),
             address: "".into(),
