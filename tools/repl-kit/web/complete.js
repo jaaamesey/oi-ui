@@ -266,7 +266,7 @@ export async function complete(code, at, { about, suggest }, typeOf, byHand = fa
   } else if (top.is === "ui" || /\b(let|for|fn|enum|struct|const)\s+$/.test(line)) return;
   else {
     // `a: ` is of a type, but in what makes a struct, `T { a: `, it's a value.
-    const declared = /(^|[^:]):\s*$/.test(line) && (top.is !== "{" || top.declares || /\b(let|const)\s[^=]*$|\|[^|]*$/.test(line));
+    const declared = /(^|[^:]):\s*$/.test(line) && (top.is !== "{" || top.declares || /\b(let|const)\s[^=]*$|(^|[(,={[>&]|\bmove)\s*\|[^|]*$/.test(line));
     const typed = declared || /->\s*$|\w<$|\bas\s+$|\w<[^>;(]*,\s*$/.test(line);
     if (top.params && !typed) return;
     // Only something that's `mut` can be lent.
