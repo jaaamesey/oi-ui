@@ -116,12 +116,13 @@ const SPAN: [&str; 12] = [
     "leading",
 ];
 /// Props the library writes to, so they take a signal, as a component's do.
-const BOUND: [&str; 9] = [
+const BOUND: [&str; 10] = [
     "snapped",
     "busy",
     "value",
     "selection",
     "pointed",
+    "writing",
     "hover",
     "press",
     "focus",

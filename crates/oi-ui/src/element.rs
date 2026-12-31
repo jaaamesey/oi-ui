@@ -603,7 +603,7 @@ props! { {
     // Arrow keys go from one thing to the next in here, and Tab goes past all of them. Which way `on_drag` goes, if only one.
     arrows: bool, axis: Axis,
 } {
-    // Those that would make all of them larger: a text's style, and how something's shown compared to how it is.
+    // A text's style, and how something's shown compared to how it is. They're apart as all the others would be larger with them.
     style: TextStyle, pose: Pose,
 } {
     on_click: On, on_double_click: On, on_enter: On, on_escape: On, on_blur: On, on_save: On,
@@ -627,6 +627,8 @@ props! { {
     busy: bool,
     // The word in a field that a mouse is on.
     pointed: Option<Word>,
+    // What's written of a word up to the caret, which may be nothing yet, while a field has focus and nothing in it is selected.
+    writing: Option<Word>,
 } }
 
 pub enum Child {

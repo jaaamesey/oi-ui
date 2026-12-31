@@ -89,6 +89,12 @@ pub enum Event {
         shift: bool,
         word: bool,
     },
+    /// The same, but the host does by itself what a key does, unless something takes it: see [`Stage::took`].
+    Offer {
+        key: Str,
+        shift: bool,
+        word: bool,
+    },
     Text(Str),
     /// What an input method has so far, with the caret in it. It replaces what it had before.
     Compose {
@@ -207,6 +213,8 @@ pub struct Stage {
     pub(crate) lets_out: bool,
     /// Whether the last finger down went somewhere, and so wasn't after a field it was on.
     strayed: bool,
+    /** Whether something took the last key that was offered. */
+    taken: bool,
     mouse: (f32, f32),
     /// Layers that want to be dealt with first, and what had focus before each.
     traps: Vec<(Rc<El>, Option<Rc<El>>)>,
@@ -382,6 +390,7 @@ impl Stage {
                 apart: None,
                 marked: Vec::new(),
                 strayed: false,
+                taken: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
                 traps: Vec::new(),
@@ -670,9 +679,12 @@ impl Stage {
         self.forget_removed();
         let typed = crate::inserted();
         if let Some(f) = &self.focus {
-            typed.iter().for_each(|t| match t {
-                crate::Edit::Insert(t) => f.insert(t),
-                crate::Edit::Rewrite(t, at) => f.rewrite(t, *at),
+            // The text and where the caret is in it go together.
+            batch(|| {
+                typed.iter().for_each(|t| match t {
+                    crate::Edit::Insert(t) => f.insert(t),
+                    crate::Edit::Rewrite(t, at) => f.rewrite(t, *at),
+                })
             })
         }
         if let Some(el) = input::take_request().filter(|e| !self.is_focused(e)) {
@@ -804,15 +816,15 @@ impl Stage {
         self.set_focus(None, false);
         self.left = None
     }
-    /// Whether a finger that just lifted here tapped the focused text field, rather than scrolling past.
+    /// The text field under a point, unless something lies over it.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn tapped_field(&self, x: f32, y: f32) -> bool {
-        self.fling.is_none()
-            && !self.strayed
-            && self
-                .focus
-                .as_ref()
-                .is_some_and(|f| f.edit.is_some() && self.ask(|| self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, f))))
+    pub(crate) fn field_at(&self, x: f32, y: f32) -> Option<u32> {
+        self.ask(|| self.path_at(x, y).iter().find(|e| e.edit.is_some()).map(|e| e.id))
+    }
+    /// Whether a finger that just lifted from `field` tapped that, and it has focus, rather than scrolling past.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn tapped(&self, field: u32) -> bool {
+        self.fling.is_none() && !self.strayed && self.focus.as_ref().is_some_and(|f| f.id == field)
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -1140,6 +1152,11 @@ impl Stage {
         })
     }
 
+    /// Whether something took the key that was last offered.
+    pub fn took(&self) -> bool {
+        self.taken
+    }
+
     /// Whether what has focus takes text.
     pub fn typing(&self) -> bool {
         self.focus.as_ref().is_some_and(|f| f.edit.is_some())
@@ -1192,11 +1209,15 @@ impl Stage {
             for e in lit(&old) {
                 write(e.style.focus_ring(), false)
             }
-            focused(&old, false)
+            focused(&old, false);
+            say(old.style.writing(), || None)
         }
         for e in self.hovered.extract_if(.., |e| !alive(e)) {
             write(e.style.hover(), false);
             pointed(&e, |_| None)
+        }
+        if let Some(f) = &self.focus {
+            say(f.style.writing(), || f.word_written())
         }
         // A word that went from under a mouse that hasn't moved. What's there now is only news once it does.
         for e in self.hovered.iter() {
@@ -1244,6 +1265,7 @@ impl Stage {
                     write(e.style.focus_ring(), false)
                 }
                 focused(&old, false);
+                say(old.style.writing(), || None)
             }
             if let Some(el) = &el {
                 focused(el, true);
@@ -1304,8 +1326,11 @@ impl Stage {
     }
     fn take(&mut self, e: Event) {
         let scope = self.root.scope;
-        let typed = matches!(e, Event::Key { .. } | Event::Text(_) | Event::Edit { .. });
-        self.keying = matches!(e, Event::Key { .. });
+        let typed = matches!(
+            e,
+            Event::Key { .. } | Event::Offer { .. } | Event::Text(_) | Event::Edit { .. }
+        );
+        self.keying = matches!(e, Event::Key { .. } | Event::Offer { .. });
         let did = self.moving();
         let pressed = !matches!(e, Event::Move { .. } | Event::Wheel { .. });
         batch(|| scope.run(|| self.handle(e)));
@@ -1736,6 +1761,7 @@ impl Stage {
                 }
             }
             Event::Key { key, shift, word } => self.key(&key, shift, word),
+            Event::Offer { key, shift, word } => self.taken = self.offer(&key, shift, word),
             Event::Text(t) => {
                 if let Some(f) = &self.focus {
                     f.insert(&t);
@@ -1904,6 +1930,18 @@ impl Stage {
             .find_map(|h| h.el.style.on_save())
     }
 
+    /// Whether something that listens takes a key.
+    fn offer(&self, key: &str, shift: bool, word: bool) -> bool {
+        let k = Key::new(key, shift, word);
+        around(self.focus.clone())
+            .iter()
+            .filter_map(|e| e.style.on_key())
+            .any(|on| {
+                on.call_with(k.clone());
+                k.taken()
+            })
+    }
+
     fn key(&mut self, key: &str, shift: bool, word: bool) {
         (self.blink_from, self.keyed) = (self.now, true);
         if key == "s" && word {
@@ -1912,12 +1950,8 @@ impl Stage {
             }
             return;
         }
-        let k = Key::new(key, shift, word);
-        for on in around(self.focus.clone()).iter().filter_map(|e| e.style.on_key()) {
-            on.call_with(k.clone());
-            if k.taken() {
-                return;
-            }
+        if self.offer(key, shift, word) {
+            return;
         }
         if key == "ContextMenu" || key == "F10" && shift {
             if let Some(f) = &self.focus
@@ -2197,8 +2231,11 @@ fn write(s: Option<Signal<bool>>, v: bool) {
 }
 /// Finding the word takes a while, so only where someone wants to know.
 fn pointed(e: &Rc<El>, word: impl Fn(&Rc<El>) -> Option<Word>) {
-    if let Some(s) = e.style.pointed().filter(|s| s.is_live()) {
-        s.sync(word(e))
+    say(e.style.pointed(), || word(e))
+}
+fn say(s: Option<Signal<Option<Word>>>, word: impl Fn() -> Option<Word>) {
+    if let Some(s) = s.filter(|s| s.is_live()) {
+        s.sync(word())
     }
 }
 /// Apps ask for focus by the same signal, so that is.

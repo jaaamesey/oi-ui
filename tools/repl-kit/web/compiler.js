@@ -10,6 +10,16 @@ const waiting = {};
 export const compile = (source, onProgress) => ask("compile", source, onProgress);
 /** Resolves to `{ errors, names }`: what's wrong with it, and what each name in it is, as about.js has them. Compiling comes first. */
 export const check = (source) => ask("check", source);
+/** Resolves to the type that complete.js asks for in `source`. What it asks again while someone types on is only worked out once. */
+export function type(source) {
+  if (typed.source !== source) {
+    typed = { source, answer: ask("type", source) };
+    // One that failed may be asked again.
+    typed.answer.catch(() => { if (typed.source === source) typed = {} });
+  }
+  return typed.answer;
+}
+let typed = {};
 
 async function ask(what, source, onProgress) {
   const id = ++latest;
@@ -20,10 +30,14 @@ async function ask(what, source, onProgress) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   const name = Array.from(new Uint8Array(digest).subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
   const { ready, host } = await made;
-  if (ready.includes(name)) {
+  if (what !== "type" && ready.includes(name)) {
     const r = await fetch(new URL(`ready/${name}.${what === "check" ? "json" : "wasm"}?${host}`, kit));
     const result = r.ok && (what === "check" ? await r.json() : { wasm: new Uint8Array(await r.arrayBuffer()), errors: [] });
-    if (result && mine === waiting[what]) return result;
+    if (result && mine === waiting[what]) {
+      // Or it'd still be told how the compiler gets on once that's fetched for something else.
+      waiting[what] = null;
+      return result;
+    }
   }
   if (mine !== waiting[what]) return;
   if (!globalThis.crossOriginIsolated) throw new Error("SharedArrayBuffer isn't available. Try reloading the page, or another browser");

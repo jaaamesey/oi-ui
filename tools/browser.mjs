@@ -328,6 +328,23 @@ try {
     fake.close();
   }
 
+  // A finger picks what's suggested over a field, which leaves the caret of the field where it's put.
+  if (!process.argv[3] && existsSync("dist/repl/kit/suggest.json")) {
+    const { page } = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true }, `${server.url}repl/`, "Code editor");
+    const code = page.getByRole("textbox", { name: "Code editor" }), item = (name) => page.evaluate((n) => window.oi("see").match(new RegExp(`MenuItem "${n}" at ([\\d.]+),([\\d.]+) ([\\d.]+)x([\\d.]+)`))?.slice(1).map(Number), name);
+    await code.focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("ui! {\n    App() =\n        <v");
+    await page.keyboard.type(" sty");
+    await until(() => item("style"), "it offers style");
+    await shot(page, "repl-phone-suggestions");
+    const [x, y, w, h] = await item("style");
+    await page.touchscreen.tap((x + w / 2) * 4, (y + h / 2) * 4);
+    await until(() => item("title"), "it goes on to what style can be");
+    assert.equal((await code.inputValue()).split("\n")[2], "        <v style=");
+    await page.context().close();
+  }
+
   // And with the real ones: every example runs, and so does something that has yet to be compiled.
   if (!process.argv[3] && existsSync("dist/repl/kit/kit.json")) {
     const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
@@ -346,6 +363,11 @@ try {
       await until(async () => Math.abs((await left()) - 4 - to) < 2, `the middle goes to ${to}`);
     }
     await page.getByRole("textbox", { name: "Code editor" }).focus();
+    // The first edit fetches the compiler, to check it. What there is to run can be run all the while.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("oops");
+    await until(async () => (await page.evaluate(() => window.oi("see"))).includes('Button "Line 1: '), "it's checked");
+    assert.match(await page.evaluate(() => window.oi("see")), /Button "Run" at [^\n]*\d$/m);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.insertText('use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() = mut on := true\n <page><switch value={mut on} label="Mine" /><segments names={["One", "Two"]} value="One" label="Which" /></> }\n');
     await page.keyboard.press("ControlOrMeta+Enter");
@@ -372,6 +394,56 @@ try {
     await point(6, 26, "mut count: i32");
     await shot(page, "repl-hover");
     await point(6, 10, "A button.");
+    // What could be written, while someone does. Each letter by itself, as nothing else counts as typing.
+    const offers = async (...names) => until(async () => { const s = await see(); return s.includes('Menu "Suggestions"') && names.every((n) => s.includes(`MenuItem "${n}"`)) }, `it offers ${names}`);
+    const none = async () => until(async () => !(await see()).includes('Menu "Suggestions"'), "it offers nothing");
+    /** Puts the caret at the end of `text`, by going there. */
+    const at = async (text) => { await code.evaluate((e, to) => { e.focus(); e.setSelectionRange(to, to) }, (await code.inputValue()).indexOf(text) + text.length); await page.waitForTimeout(100) };
+    const has = async (text) => until(async () => (await code.inputValue()).includes(text), `it has ${text}`);
+    await at("<btn ");
+    await page.keyboard.type("lo");
+    await offers("look");
+    await page.keyboard.press("Enter");
+    await offers("filled", "soft", "outline");
+    await shot(page, "repl-suggestions");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await has("<btn look=softonClick");
+    await none();
+    await page.keyboard.type(" ");
+    // After a dot it takes the compiler. The arrows go through what's offered, and leave the caret where it is.
+    await at("mut count := 0");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("more := count.cl");
+    await offers("clamp", "clone");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    await offers("max", "min", "clamp");
+    await shot(page, "repl-suggestions-dot");
+    await page.keyboard.type("ma");
+    await offers("max");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("2");
+    await has("more := count.max(2)");
+    // Without any, they move the caret as always, and only once.
+    await none();
+    const before = (await code.evaluate((e) => e.selectionStart));
+    await page.keyboard.press("ArrowUp");
+    await until(async () => { const to = await code.evaluate((e) => e.value.slice(0, e.selectionStart).split("\n").length); return to === 5 }, `it's one line up from ${before}`);
+    await at("more := count.max(2)");
+    await page.keyboard.press("Control+Space");
+    await offers("count");
+    // Escape only closes them.
+    await page.keyboard.press("Escape");
+    await none();
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+    await page.keyboard.press("Control+Space");
+    await offers("count");
+    await page.mouse.click(...await page.evaluate(() => { const [, x, y, w, h] = window.oi("see").match(/MenuItem "count" at ([\d.]+),([\d.]+) ([\d.]+)x([\d.]+)/).map(Number); return [(x + w / 2) * 4, (y + h / 2) * 4] }));
+    await has("count.max(2)count");
+    await type(program);
     // What each frame of the program draws, and then not any more.
     await page.keyboard.press("ControlOrMeta+Enter");
     await says("Pressed 0");

@@ -24,6 +24,22 @@ export async function check(source, to) {
 }
 const problem = (e, to) => to("problem", e.message, [e.line, e.col, e.endLine, e.endCol, e.level === "error" ? 1 : 0]);
 
+let library, asked = 0;
+/** Says what could be written at `at`: each by its name and what's to say about it, with how much of a word that takes the place of. */
+export async function complete(source, at, byHand, to) {
+  const mine = ++asked;
+  try {
+    const kit = (name) => fetch(new URL(`./kit/${name}.json`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(`${name}: ${r.status}`); return r.json() });
+    library ??= Promise.all([kit("about"), kit("suggest")]).then(([about, suggest]) => ({ about, suggest }));
+    const [{ complete }, { type }] = await Promise.all([import("./complete.js"), import("./compiler.js")]);
+    const found = await complete(source, at, await library, type, byHand);
+    if (mine !== asked) return; // Something else is asked by now.
+    const bytes = (text) => new TextEncoder().encode(text).length;
+    for (const i of found?.items ?? []) to([i.name, i.put, i.title, i.docs, i.from].join("\0"), [bytes(source.slice(found.from, at)), bytes(i.put.slice(0, i.caret))]);
+    to("", []);
+  } catch (e) { library = undefined; console.warn(`couldn't suggest anything: ${e?.message ?? e}`) }
+}
+
 let changes = false;
 /** Whether the program shows what each of its frames draws. Each new one has to be told. */
 export function show(on) {

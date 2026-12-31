@@ -489,10 +489,10 @@ impl Host {
         }
         match e.logical_key {
             Key::Named(NamedKey::ArrowLeft) if alt => self.back(),
-            Key::Named(NamedKey::Space) if !self.writing() => self.send(Event::Key {
+            Key::Named(NamedKey::Space) if control || !self.writing() => self.send(Event::Key {
                 key: " ".into(),
                 shift,
-                word: false,
+                word: control,
             }),
             // These have the names the web gives them.
             Key::Named(k) if k != NamedKey::Space => self.send(Event::Key {

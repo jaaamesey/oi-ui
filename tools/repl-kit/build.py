@@ -10,7 +10,7 @@ Needs rustup, node, xz, objcopy, nm and wasm-bindgen (same version as Cargo.lock
 """
 import functools, glob, gzip, hashlib, json, os, re, shutil, subprocess, sys, urllib.request
 from pathlib import Path
-from index import index
+from index import index, suggestions
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "repl-kit"
@@ -229,6 +229,7 @@ def main(examples):
     shutil.copy(fetch(SITE + "dist/licenses.html"), KIT / "licenses.html")
     said = [json.loads((metadata(c).parent / "outline" / f"{c}.json").read_text()) for c in ("oi_ui", "oi_ui_kit")]
     (KIT / "about.json").write_text(json.dumps(said[0] | said[1], ensure_ascii=False, separators=(",", ":")))
+    (KIT / "suggest.json").write_text(json.dumps(suggestions(Path(sysroot()) / "lib/rustlib/src/rust/library"), ensure_ascii=False, separators=(",", ":")))
     (KIT / "kit.json").write_text(json.dumps({"packs": packs, "ready": [], "host": hashlib.sha256((KIT / "host/oi_bg.wasm").read_bytes()).hexdigest()[:12]}))
     shutil.copytree(Path(__file__).with_name("web"), OUT, dirs_exist_ok=True)
     run("node", Path(__file__).with_name("ready.mjs"), OUT, *examples)

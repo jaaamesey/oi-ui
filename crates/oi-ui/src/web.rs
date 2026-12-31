@@ -54,9 +54,10 @@ struct Host {
     shift: (f32, f32),
     nodes: BTreeMap<u32, (dom::HtmlElement, Option<Node>)>,
     cursor: Cursor,
-    /// What had focus when the finger went down, and where it last came up.
+    /// What had focus when the finger went down.
     touched: Option<u32>,
-    lifted: (f32, f32),
+    /// The field a finger lifted from.
+    lifted: Option<u32>,
     /// When the page was last brought in line, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
     /// The focused field, the text and selection it was last given, and that selection as the browser has it.
@@ -440,7 +441,7 @@ async fn start(app: Box<dyn Fn(Signal<Window>)>) -> Result<(), String> {
             nodes: BTreeMap::new(),
             cursor: Cursor::Default,
             touched: None,
-            lifted: (0.0, 0.0),
+            lifted: None,
             synced: (0.0, 0, None),
             agreed: None,
             wheeled: 0.0,
@@ -929,13 +930,14 @@ fn listen() {
         on(target, "pointerup", move |e: dom::PointerEvent| {
             let (id, x, y) = at(&e);
             hold(false);
+            // What lies over a field may be gone once it's pressed.
+            host(|h| h.lifted = h.stage.field_at(x, y));
             send(Event::Up {
                 id,
                 x,
                 y,
                 touch: touch(&e),
             });
-            host(|h| h.lifted = (x, y));
         });
         // Fingers that stay put are ours to notice, and the page's own menu would only be in the way.
         on(target, "contextmenu", |e: dom::MouseEvent| {
@@ -980,7 +982,7 @@ fn listen() {
     });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| {
-        if e.cancelable() && host(|h| h.stage.tapped_field(h.lifted.0, h.lifted.1)) != Some(true) {
+        if e.cancelable() && host(|h| h.lifted.is_some_and(|f| h.stage.tapped(f))) != Some(true) {
             e.prevent_default()
         }
     });
@@ -1052,11 +1054,23 @@ fn listen() {
                         | "PageDown"
                 )
             };
+        let listened = |h: &mut Host| h.stage.wants_keys();
+        // In a field the browser moves the caret itself, unless someone has another use for the key.
+        if field.is_some() && !ours && (matches!(&*key, "ArrowUp" | "ArrowDown") || key == " " && e.ctrl_key()) {
+            if host(listened) == Some(true) {
+                send(Event::Offer {
+                    key: key.into(),
+                    shift: e.shift_key(),
+                    word: e.ctrl_key() || e.alt_key() || e.meta_key(),
+                });
+                if host(|h| h.stage.took()) == Some(true) {
+                    e.prevent_default()
+                }
+            }
+            return;
+        }
         // Tab, Enter and Space go by the element that has focus on the page.
-        let ours = ours
-            || !matches!(&*key, "Tab" | "Enter" | " ")
-                && host(|h| h.stage.wants_keys()) == Some(true)
-                && (field.is_none() || key.starts_with("Arrow") && !matches!(&*key, "ArrowLeft" | "ArrowRight"));
+        let ours = ours || !matches!(&*key, "Tab" | "Enter" | " ") && field.is_none() && host(listened) == Some(true);
         if ours && (taken || !e.meta_key()) {
             send(Event::Key {
                 key: key.into(),

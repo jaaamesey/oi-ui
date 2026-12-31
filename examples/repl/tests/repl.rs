@@ -300,3 +300,144 @@ fn it_says_whats_what_while_typing() {
         "what's under the mouse may be something else"
     );
 }
+
+/// An editor with this typed in it. A window only knows of names there's a `:=` after.
+fn typing(text: &str) -> Harness {
+    let mut h = open(300.0, 200.0, "");
+    h.click("Code editor");
+    h.key("Ctrl+a");
+    for c in text.chars() {
+        if c == '\n' {
+            h.key("Enter")
+        } else {
+            h.text(&c.to_string())
+        }
+    }
+    h
+}
+fn offered(h: &Harness) -> bool {
+    h.find("Suggestions").is_some()
+}
+
+#[test]
+fn a_suggestion_is_picked_by_keys_and_undone_in_one_go() {
+    let mut h = typing("count := 0\ncounted := 1\nco");
+    assert!(offered(&h));
+    assert!(h.find("MenuItem:count").is_some() && h.find("MenuItem:counted").is_some());
+    h.key("ArrowDown");
+    h.key("Enter");
+    assert_eq!(&*code(&h), "count := 0\ncounted := 1\ncounted");
+    assert!(!offered(&h), "it's picked");
+    h.text("!");
+    assert_eq!(
+        &*code(&h),
+        "count := 0\ncounted := 1\ncounted!",
+        "the caret is after it"
+    );
+    h.key("Ctrl+z");
+    h.key("Ctrl+z");
+    assert_eq!(&*code(&h), "count := 0\ncounted := 1\nco");
+    h.text("u");
+    assert!(offered(&h), "the caret went back to where it was");
+    h.key("ArrowUp");
+    h.key("Tab");
+    assert_eq!(
+        &*code(&h),
+        "count := 0\ncounted := 1\ncounted",
+        "up from the first is the last"
+    );
+}
+
+#[test]
+fn a_suggestion_can_be_pressed() {
+    let mut h = typing("größe := 0\ngrö");
+    h.click("MenuItem:größe");
+    h.text("!");
+    assert_eq!(&*code(&h), "größe := 0\ngröße!", "the field has focus still");
+}
+
+#[test]
+fn suggestions_are_only_there_while_they_are_of_use() {
+    let mut h = typing("count := 0\nco");
+    h.key("Escape");
+    assert!(!offered(&h));
+    h.key("Enter");
+    assert_eq!(&*code(&h), "count := 0\nco\n", "keys do what they always do then");
+    h.text("cx");
+    assert!(!offered(&h), "nothing is called that");
+    h.key("Backspace");
+    h.key("Ctrl+ ");
+    assert!(offered(&h), "someone asked");
+    h.key("ArrowLeft");
+    assert!(!offered(&h), "it's not where they are any more");
+    h.key("Ctrl+ ");
+    assert!(offered(&h), "with nothing written yet, asking gives all there is");
+    h.click("Todos");
+    assert!(!offered(&h), "another program");
+    let mut h = typing("count := 0\nco");
+    h.key("Ctrl+a");
+    h.key("Ctrl+ ");
+    assert!(!offered(&h), "there's no place to ask about");
+    h.key("Enter");
+    assert_eq!(&*code(&h), "\n", "what can't be seen takes no keys");
+    let mut h = typing("count := 0\nx ");
+    h.send(Event::Compose {
+        text: "co".into(),
+        at: 2,
+    });
+    h.key("Ctrl+ ");
+    assert!(!offered(&h), "an input method is still at it");
+    h.send(Event::Compose { text: "".into(), at: 0 });
+    h.text("cou");
+    assert!(offered(&h));
+    let mut h = typing("count := 0\ncount");
+    assert!(offered(&h));
+    h.click("MenuItem:count");
+    assert!(!offered(&h), "nothing to add, so that's that");
+    h.key("Ctrl+ ");
+    h.key("Enter");
+    assert_eq!(&*code(&h), "count := 0\ncount\n", "it was written out already");
+}
+
+/// It opens next to the word, and what's chosen is in view however many there are.
+#[test]
+fn a_long_list_of_suggestions_follows_the_choice() {
+    let names: String = (0..30).map(|i| format!("name{i:02} := {i}\n")).collect();
+    let mut h = typing(&format!("{names}na"));
+    let (caret, menu) = (h.stage.caret().unwrap(), h.get("Suggestions").rect);
+    assert!((menu.x - caret.x).abs() < 15.0, "{menu:?} {caret:?}");
+    for _ in 0..20 {
+        h.key("ArrowDown")
+    }
+    h.wait(20.0);
+    let (row, menu) = (h.get("MenuItem:name20").rect, h.get("Suggestions").rect);
+    assert!(
+        row.y >= menu.y - 0.5 && row.y + row.h <= menu.y + menu.h + 0.5,
+        "{row:?} {menu:?}"
+    );
+    h.key("Enter");
+    assert!(code(&h).ends_with("\nname20"));
+}
+
+/// A finger on a suggestion types it like Enter does, and the field goes on having focus.
+#[test]
+fn a_suggestion_can_be_tapped() {
+    let mut h = typing("count := 0\nco");
+    h.tap("MenuItem:count");
+    assert_eq!(&*code(&h), "count := 0\ncount");
+    assert!(h.get("Code editor").focused);
+}
+
+/// What runs next to the code is a page of its own, which nothing can be drawn over.
+#[test]
+fn what_opens_next_to_a_word_stays_in_the_editor() {
+    let far = " ".repeat(40);
+    let mut h = typing(&format!("count := 0\n{far}co"));
+    let (field, menu) = (h.get("Code editor").rect, h.get("Suggestions").rect);
+    assert!(
+        menu.x >= field.x - 0.1 && menu.right() <= field.right() + 0.1,
+        "{menu:?} {field:?}"
+    );
+    h.key("Tab");
+    assert_eq!(&*code(&h), format!("count := 0\n{far}count"));
+}

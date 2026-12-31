@@ -35,6 +35,15 @@ impl Found {
     }
 }
 
+/// What could be written somewhere.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Offered {
+    /// The program it's for, and where in it, as there's no telling for any other.
+    pub of: Str,
+    pub at: usize,
+    pub all: Vec<Suggestion>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
     Idle,
@@ -93,6 +102,7 @@ mod bridge {
         pub fn build(source: &str, tell: &JsValue) -> js_sys::Promise;
         pub fn check(source: &str, tell: &JsValue) -> js_sys::Promise;
         pub fn show(changes: bool);
+        pub fn complete(source: &str, at: u32, by_hand: bool, tell: &JsValue) -> js_sys::Promise;
     }
 }
 #[cfg(target_family = "wasm")]
@@ -140,6 +150,45 @@ pub fn check(source: Str, on_found: impl Fn(Found) + 'static) {
     let _ = bridge::check(&source, &tell.into_js_value());
 }
 
+/// Finds out what could be written at `asked`. It's told once, unless something else is asked by then.
+#[cfg(target_family = "wasm")]
+pub fn complete(asked: Asked, on_offered: impl Fn(Offered) + 'static) {
+    let source = asked.of;
+    // JavaScript counts in halves of an emoji.
+    let units = |s: &str| s.encode_utf16().count() as u32;
+    let before = source.get(..asked.at).unwrap_or_default();
+    let at = units(before);
+    let offered = core::cell::RefCell::new(Offered {
+        of: source.clone(),
+        at: asked.at,
+        all: Vec::new(),
+    });
+    let tell = Closure::<dyn Fn(String, Vec<f64>)>::new(move |text: String, n: Vec<f64>| {
+        let mut parts = text.split('\0').map(Str::from);
+        let mut next = || parts.next().unwrap_or_default();
+        // How much of a word there is to replace, and where in what's put there the caret goes.
+        let [back, caret] = n[..] else {
+            return batch(|| on_offered(offered.take()));
+        };
+        let (name, put) = (next(), next());
+        let about = About {
+            title: next(),
+            text: next(),
+            from: next(),
+        };
+        let mut o = offered.borrow_mut();
+        let at = o.at.saturating_sub(back as usize)..o.at;
+        o.all.push(Suggestion {
+            name,
+            about,
+            at,
+            put,
+            caret: caret as usize,
+        })
+    });
+    let _ = bridge::complete(&source, at, asked.by_hand, &tell.into_js_value());
+}
+
 /// Builds and runs `source`, and says how it's going until something else is built.
 #[cfg(target_family = "wasm")]
 pub fn build(source: Str, on_status: impl Fn(Status) + 'static) {
@@ -184,6 +233,36 @@ pub fn check(source: Str, on_found: impl Fn(Found) + 'static) {
         of: source.clone(),
         problems,
         names,
+    })
+}
+/// It only offers those same names.
+#[cfg(not(target_family = "wasm"))]
+pub fn complete(asked: Asked, on_offered: impl Fn(Offered) + 'static) {
+    let source = asked.of;
+    let start = source[..asked.at]
+        .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+        .map_or(0, |i| i + 1);
+    let word: Str = source[start..asked.at].into();
+    let (of, at) = (source.clone(), asked.at);
+    check(source, move |found| {
+        let all = found
+            .names
+            .into_iter()
+            .map(|(range, about)| (Str::from(&of[range]), about))
+            .filter(|(name, _)| name.starts_with(&*word) && (!word.is_empty() || asked.by_hand))
+            .map(|(name, about)| Suggestion {
+                caret: name.len(),
+                put: name.clone(),
+                at: start..at,
+                name,
+                about,
+            })
+            .collect();
+        on_offered(Offered {
+            of: of.clone(),
+            at,
+            all,
+        })
     })
 }
 #[cfg(not(target_family = "wasm"))]

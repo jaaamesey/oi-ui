@@ -1,6 +1,7 @@
 // Runs rustc, which is itself a wasm program, on what ../build.py put in kit/.
 import { Kernel, importedMemory } from "./kit/kernel/kernel.js";
 import { about } from "./about.js";
+import { answer } from "./complete.js";
 
 /** Unpacks a file of the kit's a piece at a time, as `unpack.wasm` hands them out. */
 export function* unpacked(unpacker, bytes) {
@@ -88,7 +89,13 @@ export async function loadRustc({ packs, read, limits, ...kernelOptions }) {
     const { wrote } = await run(source, running, "-Zunpretty=thir-flat");
     return { errors, names: about(wrote, source, await library) };
   }
-  return { compile, check, kernel, rustc };
+  /** What type something in a program has, which complete.js wrote for that. */
+  async function type(source, running) {
+    // Long types would go to a file.
+    const { errors } = await run(source, running, "-o", "/work/main.rmeta", "--emit=metadata", "-Zwrite-long-types-to-disk=no");
+    return answer(errors);
+  }
+  return { compile, check, type, kernel, rustc };
 }
 
 /** One of rustc's messages, in the terms of what was typed. */

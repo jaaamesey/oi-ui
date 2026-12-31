@@ -8,7 +8,7 @@ mod compiler;
 mod rust;
 pub mod share;
 pub mod tidy;
-use compiler::{Found, Problem, Status, build, check, show_changes};
+use compiler::{Found, Offered, Problem, Status, build, check, complete, show_changes};
 
 /// Each is a program of its own, ready to run.
 pub const EXAMPLES: [(&str, &str); 8] = [
@@ -87,6 +87,18 @@ ui! {
         mut view := "Code"
         mut selection := (0, 0)
         mut typing := false
+        mut asked: Option<Asked> := None
+        mut offered := Offered::default()
+        effect(|| {
+            if let Some(a) = asked {
+                complete(a, |o| offered = o)
+            }
+        })
+        suggestions := if asked.is_some_and(|a| a.of == offered.of && a.at == offered.at) {
+            offered.all
+        } else {
+            Vec::new()
+        }
         wide := space.w > 200
         // How much of the width the code gets.
         mut part: f32 := storage::load("part").and_then(|p| p.parse().ok()).unwrap_or(0.5)
@@ -183,11 +195,23 @@ ui! {
                             mut typing
                             problems={problems}
                             about={about}
+                            suggestions={suggestions}
+                            mut asked
                             onRun={run}
                         />
                     </>
                 } else if view == "Code" {
-                    <Code window mut source mut selection mut typing problems={problems} about={about} onRun={run} />
+                    <Code
+                        window
+                        mut source
+                        mut selection
+                        mut typing
+                        problems={problems}
+                        about={about}
+                        suggestions={suggestions}
+                        mut asked
+                        onRun={run}
+                    />
                 } else {
                     <Preview status />
                 }
@@ -250,6 +274,8 @@ ui! {
         mut typing: bool,
         problems: Vec<Problem>,
         about: Fn(usize) -> Option<About>,
+        suggestions: Vec<Suggestion>,
+        mut asked: Option<Asked>,
         on_run: On,
     ) =
         pal := ctx(Palette)
@@ -264,6 +290,8 @@ ui! {
                 inks={rust::colours(source, window.dark)}
                 marks={underline(problems, pal.danger, pal.on_surface_dim)}
                 about={about}
+                suggestions={suggestions}
+                mut asked
             />
             if !problems.is_empty() {
                 <v

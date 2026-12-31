@@ -769,7 +769,8 @@ pub(crate) fn rest(el: &Rc<El>, moving: Option<&Fling>) -> Option<Fling> {
                 notice(&historians(says.id), || says.set(i));
             }
             Rest::To(i) => {
-                if s.rest.replace(Some(i)).is_some() && !Live::reduced_motion() {
+                let at_once = el.style.motion().is_some_and(|m| m.get().at(0.0).is_none());
+                if s.rest.replace(Some(i)).is_some() && !at_once && !Live::reduced_motion() {
                     return Some(Fling::to(el.clone(), a, i, moving));
                 }
                 move_to(el, a, rest_of(el, a, to, i))

@@ -163,13 +163,22 @@ impl El {
     /// Says something else altogether.
     pub(crate) fn rewrite(self: &Rc<Self>, text: &str, caret: usize) {
         let old = self.text_value();
-        if text != &*old {
-            self.change(Change {
-                range: 0..old.len(),
-                text: text.into(),
-                select: (caret, caret),
-            })
+        if text == &*old {
+            return;
         }
+        // An app may be wrong about where that is.
+        let caret = text.floor_char_boundary(caret);
+        // Only what's different, so that undoing it goes back to there.
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+        };
+        let start = same(&mut old.chars().zip(text.chars()));
+        let end = same(&mut old[start..].chars().rev().zip(text[start..].chars().rev()));
+        self.change(Change {
+            range: start..old.len() - end,
+            text: text[start..text.len() - end].into(),
+            select: (caret, caret),
+        })
     }
     fn change(self: &Rc<Self>, c: Change) {
         let Some(edit) = &self.edit else { return };
@@ -400,6 +409,27 @@ impl El {
                 w: Num(to - from),
                 h: Num(tall),
             })
+        })
+    }
+
+    /// What's written of a word up to the caret, unless something is selected, or an input method has yet to say what it'll be.
+    pub(crate) fn word_written(self: &Rc<Self>) -> Option<Word> {
+        let edit = self.edit.as_ref()?;
+        let (text, (from, at), marked) = (self.text_value(), *edit.at.peek(), *edit.marked.peek());
+        let before = text.get(..at).filter(|_| from == at && marked.0 == marked.1)?;
+        let start = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+        let (s, p) = (self.lines(), self.pad());
+        let (left, tall) = (p[0] + self.text_start(&s) - self.shift(), s.line_height());
+        let (a, b) = (s.x_of(start), s.x_of(at));
+        // One that's broken over two lines is where its first letter is.
+        let b = if s.row_of(start) == s.row_of(at) { b } else { a };
+        Some(Word {
+            from: start,
+            to: at,
+            x: Num(left + a.min(b)),
+            y: Num(p[1] + s.row_of(start) as f32 * tall),
+            w: Num((b - a).abs()),
+            h: Num(tall),
         })
     }
 

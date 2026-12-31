@@ -47,17 +47,19 @@ async function load() {
   return ready;
 }
 
-// What's wanted: one to compile and one to check, the last of each that was asked for.
+// What's wanted: the last of each kind that was asked for, and which goes first.
+const KINDS = ["compile", "type", "check"];
 let ready, running, busy;
 const wanted = {};
 onmessage = async ({ data }) => {
   wanted[data.what] = data;
   // What it's working on is out of date, or can wait until this is compiled. Safari has to let it finish.
   const old = running;
-  if (old && !safari && (busy.what === data.what || data.what === "compile")) (await ready).kernel.kill(old);
+  if (old && !safari && KINDS.indexOf(data.what) <= KINDS.indexOf(busy.what)) (await ready).kernel.kill(old);
   if (busy) return;
-  while ((busy = wanted.compile ?? wanted.check)) {
-    const { id, what, source } = busy, now = () => wanted[what]?.id === id && !(what === "check" && wanted.compile);
+  const first = () => KINDS.map((k) => wanted[k]).find(Boolean);
+  while ((busy = first())) {
+    const { id, what, source } = busy, now = () => first()?.id === id;
     try {
       const rustc = await (ready ??= load());
       if (!now()) continue;

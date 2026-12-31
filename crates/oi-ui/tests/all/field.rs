@@ -611,3 +611,109 @@ fn a_word_nobody_keeps_any_more_breaks_nothing() {
     h.wait(20.0);
     assert!(h.find("Something went wrong").is_none() && h.find("Code").is_some());
 }
+
+ui! {
+    /// Takes the arrow that goes up, and nothing else.
+    Written(mut value: Str, mut selection: (usize, usize), mut writing: Option<Word>, swap: Str) =
+        <v
+            pad=5
+            onKey={|k| {
+                if &*k.key == "ArrowUp" {
+                    k.take()
+                }
+                if &*k.key == "F2" {
+                    rewrite(swap, 1)
+                }
+            }}
+        >
+            <textarea mut value mut selection mut writing label="Code" style=code nowrap w=60 h=20 />
+            <v role=button label="Elsewhere" w=5 h=5 onClick={|| {}} />
+        </>
+}
+type Writing = (Harness, Signal<Str>, Signal<(usize, usize)>, Signal<Option<Word>>);
+fn written(text: &str, swap: &str) -> Writing {
+    let (value, sel) = (Signal::new(Str::from(text)), Signal::new((0, 0)));
+    let (on, swap) = (Signal::new(None::<Word>), Str::from(swap));
+    let h = Harness::new(Window::default(), move |_| {
+        oi_ui::element::component(
+            Written::props()
+                .value(Mut(value))
+                .selection(Mut(sel))
+                .writing(Mut(on))
+                .swap(swap),
+        )
+    });
+    (h, value, sel, on)
+}
+
+#[test]
+fn a_field_knows_the_word_that_is_being_written() {
+    let (mut h, value, sel, on) = written("", "");
+    let word = || on.get().map(|w| value.get()[w.from..w.to].to_string());
+    assert_eq!(word(), None, "nobody is writing");
+    h.click("Code");
+    assert_eq!(word().as_deref(), Some(""));
+    h.text("a größe");
+    assert_eq!(word().as_deref(), Some("größe"));
+    let (w, caret) = (on.get().expect("there's a word"), h.stage.caret().expect("and a caret"));
+    // Both are where the field says, which is 5 from the corner.
+    assert!((w.x.0 + w.w.0 + 5.0 - caret.x).abs() < 0.01 && (w.y.0 + 5.0 - caret.y).abs() < 0.01);
+    assert!(
+        (w.w.0 / 5.0 - w.x.0 / 2.0).abs() < 0.01,
+        "each letter is as wide as any other"
+    );
+    h.text(".");
+    assert_eq!(word().as_deref(), Some(""));
+    h.key("ArrowLeft");
+    h.key("ArrowLeft");
+    assert_eq!(word().as_deref(), Some("größ"), "only as far as the caret");
+    sel.set((0, 3));
+    h.wait(20.0);
+    assert_eq!(word(), None, "something is selected");
+    sel.set((1, 1));
+    h.wait(20.0);
+    assert_eq!(word().as_deref(), Some("a"));
+    h.click("Elsewhere");
+    assert_eq!(word(), None);
+}
+
+/// Hosts that move the caret by themselves ask first.
+#[test]
+fn an_offered_key_does_nothing_unless_something_takes_it() {
+    let (mut h, _, sel, _) = written("one\ntwo\nsix", "");
+    h.click("Code");
+    sel.set((5, 5));
+    let mut offer = |key: &str| {
+        h.send(Event::Offer {
+            key: key.into(),
+            shift: false,
+            word: false,
+        });
+        h.stage.took()
+    };
+    assert!(offer("ArrowUp"));
+    assert!(!offer("ArrowDown"));
+    assert_eq!(sel.get(), (5, 5), "that's left to the host");
+}
+
+#[test]
+fn undoing_a_rewrite_goes_back_to_where_it_was() {
+    // The caret is asked to be at 1, which isn't always there.
+    for (was, new, caret, undone) in [
+        ("let größe = 1;", "let grüße = 1;", 1, 8),
+        ("aaaa", "aa", 1, 4),
+        ("ab", "", 0, 2),
+        ("ab", "ü", 0, 2),
+    ] {
+        let (mut h, value, sel, _) = written(was, new);
+        h.click("Code");
+        sel.set((0, 0));
+        h.key("F2");
+        assert_eq!(&*value.get(), new);
+        assert_eq!(sel.get(), (caret, caret));
+        h.key("Ctrl+z");
+        assert_eq!((&*value.get(), sel.get()), (was, (undone, undone)));
+        h.key("Ctrl+Shift+z");
+        assert_eq!(&*value.get(), new);
+    }
+}
