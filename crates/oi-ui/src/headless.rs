@@ -2,8 +2,9 @@
 #![expect(clippy::unwrap_used, reason = "it's for tests, and one that stops is one that fails")]
 use crate::{
     Font, Signal, Str, debug, font,
-    gpu::{Backend, Canvas, Gpu},
-    native::{self, apart::Placed},
+    gpu::{Backend, Canvas, Gpu, Over},
+    native,
+    roll::{Placed, Roll},
     paint::{Item, Rect},
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
@@ -151,7 +152,7 @@ impl Harness {
     }
     /// As a host that scrolls the largest list by itself, if the app lets it.
     pub fn apart(mut self) -> Self {
-        self.stage.takes_apart(false);
+        self.stage.takes_apart();
         (self.gpu, self.apart) = (Some(gpu()), Some(Default::default()));
         self.stage.redraw();
         self.frame();
@@ -557,12 +558,12 @@ impl Harness {
         );
         let on = all.target.as_ref().unwrap();
         if let (Some(a), Some(from)) = (&last.apart, &self.apart) {
-            let at = Placed::new(a, 0);
-            let to = [at.travel[0] + by.0, at.travel[1] + by.1];
+            let mut roll = Roll::default();
+            roll.place(Some(Placed::new(a, 0)));
+            roll.go([by.0, by.1]);
             let from = [0, 1].map(|i: usize| from[i].target.as_ref().unwrap());
-            let scale = last.real_pixels_because("it's as the window's thread has it") as f64;
-            let layers: Vec<_> = at.layers(to, from, scale).collect();
-            g.layers().put(on, &layers)
+            let scale = last.real_pixels_because("it's as the window's thread has it");
+            g.layers().put(on, &Over::all(&roll, from, scale))
         }
         read(g, on)
     }

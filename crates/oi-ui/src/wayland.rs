@@ -10,6 +10,7 @@ use crate::{
     gpu::{Backend, Gpu},
     native::{self, Compiled, Workers},
     reactive::writes,
+    roll::News,
     semantics::{self, Node},
     stage::{Drawn, Event, Next, Stage},
     text,
@@ -67,12 +68,8 @@ enum Note {
         by: [f64; 2],
     },
     PadUp,
-    /// What was drawn apart has been scrolled by so much already.
-    Scrolled {
-        of: u32,
-        nth: u64,
-        by: [f64; 2],
-    },
+    /// What was drawn apart is being scrolled already.
+    Rolled(News),
     Failed(String),
     /// The window's thread is over.
     Gone,
@@ -109,8 +106,7 @@ pub fn run(name: &'static str, fonts: &[Font], app: impl Fn(Signal<Window>) + 's
         .map_err(|_| "the window's thread stopped".to_string())
         .flatten()?;
     let mut stage = Stage::new(Window::default(), app);
-    // Fingers come to the app like any other.
-    stage.takes_apart(false);
+    stage.takes_apart();
     let host = Host {
         front: front.clone(),
         shared,
@@ -216,10 +212,12 @@ impl Host {
                 dy: dy as f32,
             }),
             Note::PadUp => self.send(Event::PadUp),
-            Note::Scrolled { of, nth, by: [dx, dy] } => {
-                self.heard = nth;
-                if self.stage.apart() == Some(of) {
-                    self.send(Event::Scrolled { dx, dy })
+            Note::Rolled(news) => {
+                if let News::Scrolled { nth, .. } = news {
+                    self.heard = nth
+                }
+                if let Some(e) = news.event(self.stage.apart()) {
+                    self.send(e)
                 }
             }
             Note::Desktop(d) => {

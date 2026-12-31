@@ -73,26 +73,7 @@ pub(super) struct Last {
     /** For which of the frames that were laid out this was found. */
     of: Rc<paint::Laid>,
     taken: Taken,
-    travel: (f64, f64),
     looks: paint::Looks,
-}
-impl Last {
-    fn is_of(&self, el: &Rc<El>) -> bool {
-        Rc::ptr_eq(&self.el, el)
-    }
-    /// Whether it's among these.
-    pub(super) fn is_on(&self, path: &[Rc<El>]) -> bool {
-        path.iter().any(|e| self.is_of(e))
-    }
-    /// Whether a host that scrolls it for fingers does so for one that landed here.
-    pub(super) fn is_for_host(&self, el: &Rc<El>, x: f32, y: f32) -> bool {
-        let by = (self.travel.0 - self.taken.from.0, self.travel.1 - self.taken.from.1);
-        let is_at = |(r, along): &(Rect, bool)| {
-            let (dx, dy) = if *along { (by.0 as f32, by.1 as f32) } else { (0.0, 0.0) };
-            r.contains(x + dx, y + dy)
-        };
-        self.is_of(el) && !self.taken.places.iter().any(is_at)
-    }
 }
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
@@ -106,35 +87,30 @@ fn is_kept(el: &Rc<El>) -> bool {
 
 impl Stage {
     /// For a host that can put up more than one picture, and scroll one of them by itself. Whether it does is up to `Window::async_scroll`.
-    /// `fingers` says whether it also does that for a finger that's on the list itself. The stage does wherever the host doesn't.
-    pub fn takes_apart(&mut self, fingers: bool) {
-        self.can_take_apart = Some(fingers)
-    }
-    /// It can't after all.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "a window has only one surface to make")
-    )]
-    pub(crate) fn stays_together(&mut self) {
-        self.can_take_apart = None
+    pub fn takes_apart(&mut self) {
+        self.can_take_apart = true
     }
     /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
     pub(super) fn find_apart(&self) -> Option<paint::Loose> {
         let w = self.window.peek();
-        if self.can_take_apart.is_none() || !w.async_scroll || w.show_changes {
+        if !self.can_take_apart || !w.async_scroll || w.show_changes {
             return None;
         }
         let last = self.apart.as_ref().map(|a| &a.el);
-        // What isn't ours lies over everything.
-        if !self.foreign().is_empty() {
-            return None;
-        }
+        // What isn't ours lies over everything, and would stay where it is when the list it's in goes on by itself.
+        let foreign: Vec<Rc<El>> = {
+            let laid = self.shown.laid.clone();
+            let of = |h: paint::Hit| h.el.style.foreign().is_some().then(|| h.el.clone());
+            laid.hits().iter().filter_map(of).collect()
+        };
         untrack(|| {
             self.shown.loose(last, |el, view| {
+                let is_in = |e: &Rc<El>| core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).any(|e| Rc::ptr_eq(&e, el));
                 // What comes to rest at a row does so by itself. And there has to be room for the view and a stretch at the least.
                 el.style.snap().is_none()
                     && AXES.iter().any(|a| scroll::max(el, *a) > 0.0)
                     && !is_kept(el)
+                    && !foreign.iter().any(is_in)
                     && view.w.max(view.h) as f64 * 1.25 < self.longest()
             })
         })
@@ -179,16 +155,15 @@ impl Stage {
     pub(super) fn scrolled_apart(&mut self, by: [f64; 2]) {
         if let Some(a) = self.apart.as_ref().filter(|a| a.el.scope.is_live()) {
             let el = a.el.clone();
-            // Whoever has the bar in hand keeps it.
-            if !self
-                .press
-                .as_ref()
-                .is_some_and(|p| p.bar.as_ref().is_some_and(|b| b.held))
-            {
-                self.fling = None
-            }
-            (self.rolled, self.went) = (None, self.now);
+            (self.fling, self.rolled) = (None, None);
             scroll::go_by(&el, by)
+        }
+    }
+    /// The host has hold of the bar that goes along this axis, or of none.
+    pub(super) fn hold_apart(&self, axis: Option<Axis>) {
+        match self.apart.as_ref().filter(|a| a.el.scope.is_live()).zip(axis) {
+            Some((a, axis)) => scroll::grab_bar(&a.el, axis, true),
+            None => scroll::let_go_bar(),
         }
     }
     /// It's drawn in one again.
@@ -251,7 +226,13 @@ impl Stage {
             // With nothing moved by itself, they only move with it.
             Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view && o.looks.is_as_far(&looks) => o.taken.clone(),
             _ => Taken {
-                places: Rc::new(laid.taken(el, l.view)),
+                // Something that has all there is to itself for now comes first, even if it's nowhere near.
+                places: Rc::new(match self.trap() {
+                    Some(t) if !around(Some(el.clone())).iter().any(|e| Rc::ptr_eq(e, t)) => {
+                        alloc::vec![(l.view, false)]
+                    }
+                    _ => laid.taken(el, l.view),
+                }),
                 from: l.travel,
             },
         };
@@ -291,7 +272,6 @@ impl Stage {
             frames: [behind, inside, front],
             of: laid,
             taken,
-            travel: l.travel,
             looks,
         });
         drawn

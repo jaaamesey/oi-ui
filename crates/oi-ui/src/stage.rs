@@ -79,6 +79,11 @@ pub enum Event {
         dx: f64,
         dy: f64,
     },
+    /// A pointer has hold of the bar the host scrolls that with, or no longer has.
+    Bar {
+        axis: Axis,
+        on: bool,
+    },
     /// A right click, or whatever else asks for a menu there.
     Menu {
         x: f32,
@@ -215,8 +220,6 @@ pub struct Stage {
     strayed: bool,
     /** When what's being dealt with happened, if a host only came to it later. Otherwise it's now. */
     at: Option<f64>,
-    /** When a host last scrolled something by itself. */
-    went: f64,
     /** Whether something took the last key that was offered. */
     taken: bool,
     mouse: (f32, f32),
@@ -242,8 +245,7 @@ pub struct Stage {
     since: Option<f64>,
     asked: (bool, bool),
     /// Whether the host can scroll something by itself, and what it was handed for that last.
-    /** If so, whether the host scrolls it for fingers too. */
-    can_take_apart: Option<bool>,
+    can_take_apart: bool,
     apart: Option<apart::Last>,
     /// What's drawn over the last frame, to show what it changed.
     marked: Vec<Rect>,
@@ -390,12 +392,11 @@ impl Stage {
                 drew: false,
                 since: None,
                 asked: (false, false),
-                can_take_apart: None,
+                can_take_apart: false,
                 apart: None,
                 marked: Vec::new(),
                 strayed: false,
                 at: None,
-                went: f64::MIN,
                 taken: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -841,11 +842,6 @@ impl Stage {
     #[cfg(target_family = "wasm")]
     pub(crate) fn field_at(&self, x: f32, y: f32) -> Option<u32> {
         self.ask(|| self.path_at(x, y).iter().find(|e| e.edit.is_some()).map(|e| e.id))
-    }
-    /// Whether a finger that just lifted from `field` tapped that, and it has focus, rather than scrolling past.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn tapped(&self, field: u32) -> bool {
-        self.fling.is_none() && !self.strayed && self.focus.as_ref().is_some_and(|f| f.id == field)
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -1447,11 +1443,9 @@ impl Stage {
                 });
                 // A finger landing on a moving list stops it, and means nothing else.
                 let ours = self.fling.as_ref().is_some_and(|f| path.iter().any(|e| f.is_on(e)));
-                let theirs = self.now - self.went < WENT && self.apart.as_ref().is_some_and(|a| a.is_on(&path));
-                if touch && (ours || theirs) {
-                    match &mut self.fling {
-                        Some(f) if ours => f.catch(),
-                        other => *other = None,
+                if touch && ours {
+                    if let Some(f) = &mut self.fling {
+                        f.catch()
                     }
                     self.press = Some(Press {
                         id,
@@ -1616,12 +1610,7 @@ impl Stage {
                     && (el.is_some() || pull.is_some())
                 {
                     // The finger is scrolling, so it's no longer pressing anything.
-                    let apart = self.apart.as_ref().filter(|_| self.can_take_apart == Some(true));
-                    let by_host = el
-                        .as_ref()
-                        .zip(apart)
-                        .is_some_and(|(e, a)| p.bar.is_none() && a.is_for_host(e, p.x, p.y));
-                    if self.fling.is_none() && !by_host {
+                    if self.fling.is_none() {
                         self.fling = el.map(|el| Fling::grab_at(el, &p.path[0], [(p.x - x) as f64, (p.y - y) as f64]))
                     }
                     p.pull = pull;
@@ -1779,6 +1768,7 @@ impl Stage {
             }
             Event::PadUp => self.lift_pad(),
             Event::Scrolled { dx, dy } => self.scrolled_apart([dx, dy]),
+            Event::Bar { axis, on } => self.hold_apart(on.then_some(axis)),
             Event::Menu { x, y } => {
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned()
@@ -2159,8 +2149,8 @@ impl Stage {
     pub fn by_id(&self, id: u32) -> Option<Rc<El>> {
         self.elements().into_iter().find(|e| e.id == id)
     }
-    /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
-    fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
+    /// Everything there is in the order Tab goes in, and the first of those that comes after what has focus.
+    fn stops(&self, back: bool) -> (Vec<Stop>, usize) {
         fn go(e: &Rc<El>, out: &mut Vec<Stop>) {
             out.push(Stop::El(e.clone()));
             let kids = e.shown();
@@ -2174,15 +2164,33 @@ impl Stage {
             out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
         }
         let from = self.focus.as_ref().map(|f| f.id).or(self.left);
+        let mut all = Vec::new();
+        go(self.trap().unwrap_or(&self.root), &mut all);
+        if back {
+            all.reverse()
+        }
+        let after = from
+            .and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id)))
+            .map_or(0, |i| i + 1);
+        (all, after)
+    }
+    /// Whether Tab would leave the app from here. With rows on the way that aren't built that's for the key to find out.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn leaves(&self, back: bool) -> bool {
+        self.lets_out
+            && self.trap().is_none()
+            && self.ask(|| {
+                let (all, after) = self.stops(back);
+                !all[after..].iter().any(|s| match s {
+                    Stop::El(e) => is_focusable(e) && self.can_tab(e),
+                    Stop::Rows(_, r) => !r.is_empty(),
+                })
+            })
+    }
+    /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
+    fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
         loop {
-            let mut all = Vec::new();
-            go(self.trap().unwrap_or(&self.root), &mut all);
-            if back {
-                all.reverse()
-            }
-            let after = from
-                .and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id)))
-                .map_or(0, |i| i + 1);
+            let (all, after) = self.stops(back);
             let found = all[after..]
                 .iter()
                 .chain(if self.lets_out && self.trap().is_none() {
@@ -2281,16 +2289,14 @@ fn focused(e: &El, v: bool) {
     }
 }
 /// How far a finger can wander and still have stayed where it is.
-const STRAY: f32 = 2.0;
+pub(crate) const STRAY: f32 = 2.0;
 /// How many real pixels go in a unit, until a host says.
 const SCALE: f32 = 4.0;
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
-/// How long after a host last scrolled something it could still be doing so.
-const WENT: f64 = 60.0;
 /// How long a finger rests on a scroll bar to take hold of it.
-const BAR_HOLD: f64 = 120.0;
+pub(crate) const BAR_HOLD: f64 = 120.0;
 /// How long a caret is there, and then isn't.
 const BLINK: f64 = 530.0;
 /// The most time that is gone through as if someone had been watching.

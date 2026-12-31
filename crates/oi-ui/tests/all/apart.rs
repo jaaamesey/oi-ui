@@ -268,34 +268,12 @@ fn scrolls_as_ever(h: &mut Harness, x: f32, y: f32) {
     swipe(&mut plain, x, y);
     assert_eq!(odd(&h.pixels_scrolled((0.0, 0.0)), &plain.pixels()), 0)
 }
-/// A window has no way to do that, so it's the app that has to.
+/// Whatever the host leaves to the app.
 #[test]
-fn a_finger_scrolls_it_where_the_host_does_not() {
+fn a_finger_the_app_hears_of_scrolls_it_too() {
     let (mut h, _) = two(100, true);
     scrolls_as_ever(&mut h, 60.0, 60.0)
 }
-/// Browsers do, but not from something that wants to know of the finger first.
-#[test]
-fn what_the_host_leaves_to_the_app_still_scrolls_it() {
-    let places = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().taken.places.clone();
-    let (mut h, _) = two(100, true);
-    h.stage.takes_apart(true);
-    let list = places(&h)
-        .iter()
-        .find(|t| t.1 && t.0.y > 30.0)
-        .expect("the lists in it are for the app")
-        .0;
-    scrolls_as_ever(&mut h, 60.0, list.y + list.h / 2.0);
-    let (before, all) = (travel(&h), places(&h));
-    let free = |y: &f32| !all.iter().any(|t| t.0.contains(60.0, *y));
-    let y = (30..70)
-        .map(|y| y as f32)
-        .find(free)
-        .expect("there's text between them");
-    swipe(&mut h, 60.0, y);
-    assert_eq!(travel(&h), before, "from the list itself, which is for the host")
-}
-
 /// Takes the bar of the list on the right by a finger that rested on it, pulls it down and throws it. All that is told `late` at once, as after a
 /// long frame. How far the list got by then, and in the end.
 fn throw(h: &mut Harness, late: f64) -> (f64, f64) {
@@ -334,55 +312,34 @@ fn throw(h: &mut Harness, late: f64) -> (f64, f64) {
     h.wait(3000.0);
     (there, travel(h))
 }
-/// One whose bar shows, on a host that scrolls it for fingers or not.
-fn with_bar(by_host: bool) -> Harness {
+/// One whose bar shows.
+fn with_bar() -> Harness {
     let (mut h, _) = two(100, true);
-    h.stage.takes_apart(by_host);
     h.wait(50.0);
     scrolled(&mut h, 5.0);
     h.wait(50.0);
     assert_eq!(travel(&h), 5.0);
     h
 }
+/// What the host scrolls it with looks the way it does in anyone's hand.
 #[test]
-fn its_bar_is_never_for_the_host() {
-    let (at, end) = throw(&mut with_bar(true), 0.0);
-    assert!(at > 40.0, "the bar only took it to {at}");
-    assert!(end > at + 100.0, "thrown from {at}, it only got to {end}");
-    assert_eq!(throw(&mut with_bar(false), 0.0), (at, end));
-    // Without resting on it first, it's a swipe like any other.
-    let mut h = with_bar(true);
-    let before = travel(&h);
-    swipe(&mut h, 107.0, 4.0);
-    assert!(travel(&h) != before, "nobody scrolled it")
-}
-/// It rounds where it's told to scroll to, and says so.
-#[test]
-fn what_the_host_scrolls_leaves_a_held_bar_alone() {
-    let mut h = with_bar(true);
-    let (id, x, touch) = (1, 107.0, true);
-    h.send(Event::Down {
-        id,
-        x,
-        y: 4.0,
-        touch,
-        shift: false,
-    });
+fn a_bar_that_the_host_has_hold_of_is_thicker() {
+    let mut h = with_bar();
+    let bar = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().bars[0].clone();
+    let before = bar(&h);
+    h.send(Event::Bar { axis: before.axis, on: true });
     h.wait(200.0);
-    let mut was = travel(&h);
-    for y in 5..15 {
-        scrolled(&mut h, 0.05);
-        let y = y as f32;
-        h.send(Event::Move { id, x, y, touch });
-        h.wait(16.0);
-        assert!(travel(&h) > was + 3.0, "it stopped at {was}");
-        was = travel(&h)
-    }
+    let held = bar(&h);
+    assert_eq!(held.rect.w, before.rect.w + 1.0);
+    assert_eq!((held.rect.y, held.run), (before.rect.y, before.run), "where it is, is up to the host");
+    h.send(Event::Bar { axis: before.axis, on: false });
+    h.wait(200.0);
+    assert_eq!(bar(&h).rect, before.rect)
 }
 /// While a frame takes long, nothing is told of what a finger does.
 #[test]
 fn a_bar_can_be_thrown_during_a_long_frame() {
-    let (at_once, late) = (throw(&mut with_bar(true), 0.0), throw(&mut with_bar(true), 700.0));
+    let (at_once, late) = (throw(&mut with_bar(), 0.0), throw(&mut with_bar(), 700.0));
     assert!((at_once.1 - late.1).abs() < 1.0, "{late:?} instead of {at_once:?}")
 }
 

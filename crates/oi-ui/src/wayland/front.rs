@@ -2,8 +2,8 @@
 //! waiting for the app.
 use super::*;
 use crate::{
-    gpu::{Canvas, Layers},
-    native::apart::{Placed, Roll},
+    gpu::{Canvas, Layers, Over},
+    roll::{Placed, Roll},
 };
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc::Sender};
 
@@ -69,7 +69,7 @@ pub(super) struct Pictures {
 struct Pieces {
     at: Placed,
     /** How many real pixels go in a unit there. */
-    scale: f64,
+    scale: f32,
     inside: wgpu::Texture,
     front: wgpu::Texture,
 }
@@ -145,7 +145,7 @@ impl Pen {
         let apart = d.apart.as_ref().and_then(|a| {
             Some(Pieces {
                 at: Placed::new(a, heard),
-                scale: a.front.real_pixels_because("it's which part of a picture to show") as f64,
+                scale: a.front.real_pixels_because("it's which part of a picture to show"),
                 inside: self.inside.target.clone()?,
                 front: self.front.target.clone()?,
             })
@@ -190,8 +190,8 @@ impl Screen {
         self.queue.submit([e.finish()]);
         // Wherever it was last, this picture is what says how far the app has it.
         roll.place(pictures.apart.as_ref().map(|p| p.at.clone()));
-        if let (Some(p), Some(travel)) = (&pictures.apart, roll.travelled()) {
-            let layers: Vec<_> = p.at.layers(travel, [&p.inside, &p.front], p.scale).collect();
+        if let Some(p) = &pictures.apart {
+            let layers = Over::all(roll, [&p.inside, &p.front], p.scale);
             self.layers.put(&texture.texture, &layers)
         }
         drop(pictures);
@@ -314,15 +314,18 @@ impl ApplicationHandler<Ask> for Front {
                 // Nobody moves the pointer while scrolling.
                 if core::mem::replace(&mut self.mouse, to) != to {
                     self.others = false;
-                    self.let_go()
+                    self.roll.pad_up(self.now())
                 }
             }
-            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::Touch(_) => {
-                self.roll.stop()
-            }
+            WindowEvent::KeyboardInput { .. } => self.roll.stop(self.now()),
             _ => {}
         }
-        self.tell(Note::Window(e))
+        // What it scrolls with isn't for the app as well, which hears what comes of it.
+        let ours = self.point(&e);
+        self.pass_on();
+        if !ours {
+            self.tell(Note::Window(e))
+        }
     }
 }
 
@@ -349,14 +352,12 @@ impl Front {
         if self.shared.waits.swap(false, Relaxed) {
             self.tell(Note::Frame)
         }
-        if self.roll.is_gliding() {
-            let went = self.roll.glide(self.now());
-            self.went(went)
-        }
-        if self.due {
+        let more = self.roll.go_on(self.now());
+        self.pass_on();
+        if self.due || more {
             self.show()
         }
-        if self.roll.is_gliding() {
+        if more {
             self.later()
         }
     }
@@ -372,18 +373,49 @@ impl Front {
             self.later()
         }
     }
-    /// It has been scrolled, so the app hears how far, and draws more of it when it can.
-    fn went(&mut self, went: Option<(u32, u64, [f64; 2])>) {
-        if let Some((of, nth, by)) = went {
-            self.tell(Note::Scrolled { of, nth, by });
-            self.later()
+    /// The app hears what it did, and draws more of the list when it can.
+    fn pass_on(&mut self) {
+        for news in self.roll.news() {
+            self.later();
+            self.tell(Note::Rolled(news))
         }
     }
-    fn let_go(&mut self) {
-        self.roll.let_go(self.now());
-        if self.roll.is_gliding() {
-            self.later()
-        }
+    /// Whether something that a pointer does is only for what's scrolled here.
+    fn point(&mut self, e: &WindowEvent) -> bool {
+        let now = self.now();
+        let ours = match e {
+            WindowEvent::MouseInput { state, button, .. } => match (state, button) {
+                (ElementState::Pressed, MouseButton::Left) => self.roll.down(0, self.mouse, false, now),
+                (ElementState::Released, MouseButton::Left) => self.roll.up(0, now),
+                _ => {
+                    self.roll.stop(now);
+                    false
+                }
+            },
+            WindowEvent::CursorMoved { .. } => self.roll.moved(0, self.mouse, now),
+            WindowEvent::Touch(t) => {
+                let p = t.location.to_logical::<f32>(self.scale());
+                let (id, at) = (t.id as i32 + 1, (p.x / FOREIGN, p.y / FOREIGN));
+                match t.phase {
+                    TouchPhase::Started => self.roll.down(id, at, true, now),
+                    TouchPhase::Moved => self.roll.moved(id, at, now),
+                    TouchPhase::Ended => self.roll.up(id, now),
+                    TouchPhase::Cancelled => {
+                        self.roll.cancel(id, now);
+                        false
+                    }
+                }
+            }
+            // Something else has the pointer now, and won't say when it's let go.
+            WindowEvent::Focused(false) => {
+                self.roll.stop(now);
+                false
+            }
+            _ => false,
+        };
+        // It may be on its way from here on, or be about to.
+        self.later();
+        ours
     }
     fn wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         let ((x, y), now) = (self.mouse, self.now());
@@ -391,11 +423,7 @@ impl Front {
             MouseScrollDelta::LineDelta(dx, dy) => {
                 let (dx, dy) = if self.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
                 let by = [dx as f64 * -25.0, dy as f64 * -25.0];
-                if self.roll.takes(x, y, by) {
-                    self.roll.stop();
-                    let went = self.roll.go(by);
-                    self.went(went)
-                } else {
+                if !self.roll.wheel(x, y, by, now) {
                     self.tell(Note::Wheel { x, y, by })
                 }
             }
@@ -403,9 +431,8 @@ impl Front {
                 let d = d.to_logical::<f64>(self.scale());
                 let by = [-d.x / FOREIGN as f64, -d.y / FOREIGN as f64];
                 if by != [0.0; 2] {
-                    if self.roll.is_held() || !self.others && self.roll.takes(x, y, by) {
-                        let went = self.roll.pull(by, now);
-                        self.went(went)
+                    if self.roll.is_padding() || !self.others && self.roll.takes(x, y, by) {
+                        self.roll.pad(by, now)
                     } else {
                         self.others = true;
                         self.tell(Note::Pad { x, y, by })
@@ -415,9 +442,11 @@ impl Front {
                     if core::mem::take(&mut self.others) {
                         self.tell(Note::PadUp)
                     }
-                    self.let_go()
+                    self.roll.pad_up(now)
                 }
             }
         }
+        self.pass_on();
+        self.later()
     }
 }

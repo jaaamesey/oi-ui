@@ -1679,15 +1679,14 @@ impl Backend for Gpu {
 }
 
 /// The most parts that are put over a picture at once.
-#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+#[cfg(any(target_os = "linux", feature = "headless"))]
 const LAYERS: usize = 4;
 /// What can go over something else.
-#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+#[cfg(any(target_os = "linux", feature = "headless"))]
 pub(crate) enum Over<'a> {
     /// Part of a picture. That's where it is in there, and then where it's to go: its corner, how wide it is and how high.
     Part(&'a wgpu::Texture, [u32; 2], [u32; 4]),
-    /// A scroll bar, cut off at what it's in. The page moves its own.
-    #[cfg(native)]
+    /// A scroll bar, cut off at what it's in.
     Bar {
         rect: Rect,
         color: Color,
@@ -1695,13 +1694,29 @@ pub(crate) enum Over<'a> {
         scale: f32,
     },
 }
-#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+#[cfg(any(target_os = "linux", feature = "headless"))]
+impl<'a> Over<'a> {
+    /// What goes over what's behind something that's scrolled apart, from the bottom up. `scale` is how many real pixels are in a unit.
+    pub fn all(roll: &crate::roll::Roll, [inside, front]: [&'a wgpu::Texture; 2], scale: f32) -> Vec<Self> {
+        let part = roll.part((inside.width(), inside.height()), scale as f64);
+        let cut = roll.placed().map(|p| p.view);
+        let bars = roll.bars().into_iter().zip(core::iter::repeat(cut));
+        part.map(|(from, to)| Over::Part(inside, from, to))
+            .into_iter()
+            .chain(bars.filter_map(|((rect, color), inside)| {
+                let inside = inside?;
+                Some(Over::Bar { rect, color, inside, scale })
+            }))
+            .chain([Over::Part(front, [0, 0], [0, 0, front.width(), front.height()])])
+            .collect()
+    }
+}
+#[cfg(any(target_os = "linux", feature = "headless"))]
 impl Over<'_> {
     fn picture(&self) -> Option<&wgpu::Texture> {
         match self {
             Over::Part(from, ..) => Some(from),
-            #[cfg(native)]
-            Over::Bar { .. } => None,
+                    Over::Bar { .. } => None,
         }
     }
     fn quad(&self) -> Quad {
@@ -1719,8 +1734,7 @@ impl Over<'_> {
                     more: [0.0; 4],
                 }
             }
-            #[cfg(native)]
-            Over::Bar {
+                    Over::Bar {
                 rect,
                 color,
                 inside,
@@ -1745,7 +1759,7 @@ impl Over<'_> {
     }
 }
 /// Puts what has been drawn over something else.
-#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+#[cfg(any(target_os = "linux", feature = "headless"))]
 pub(crate) struct Layers {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1757,7 +1771,7 @@ pub(crate) struct Layers {
     /** In place of the letters and gradients, of which there are none. */
     none: wgpu::Texture,
 }
-#[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+#[cfg(any(target_os = "linux", feature = "headless"))]
 impl Layers {
     /// From the bottom up. There can be `LAYERS` of them.
     pub fn put(&self, to: &wgpu::Texture, layers: &[Over]) {
@@ -1803,7 +1817,7 @@ impl Gpu {
         swap(self, canvas)
     }
     /// What puts these over each other, which any thread can do.
-    #[cfg(any(target_family = "wasm", target_os = "linux", feature = "headless"))]
+    #[cfg(any(target_os = "linux", feature = "headless"))]
     pub(crate) fn layers(&self) -> Layers {
         Layers {
             device: self.device.clone(),

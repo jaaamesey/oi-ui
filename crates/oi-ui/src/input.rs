@@ -523,3 +523,66 @@ impl El {
         }
     }
 }
+
+/// Text someone changed from `base` into `theirs` while it had already become `ours`: that, with their change in it. It says where some places
+/// in theirs are in there.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) fn rebase(base: &str, ours: &str, theirs: &str, at: [usize; 2]) -> (alloc::string::String, [usize; 2]) {
+    if ours == base {
+        return (theirs.into(), at);
+    }
+    // Which part of the base each has something else for, and how long that is.
+    let change = |new: &str| {
+        let same = |(a, b): &(char, char)| a == b;
+        let long = |n: usize, (c, _): (char, char)| n + c.len_utf8();
+        let from = base.chars().zip(new.chars()).take_while(same).fold(0, long);
+        let end = base[from..]
+            .chars()
+            .rev()
+            .zip(new[from..].chars().rev())
+            .take_while(same)
+            .fold(0, long);
+        (from, base.len() - end, new.len() - end - from)
+    };
+    let ((a, b, r), (c, d, s)) = (change(ours), change(theirs));
+    // Where a place in the base has gone. What's put in the same place as ours comes after it.
+    let go = |p: usize| {
+        if p < a {
+            p
+        } else if p >= b {
+            p - b + a + r
+        } else {
+            a + r
+        }
+    };
+    let (from, to) = (go(c), go(d).max(go(c)));
+    let places = at.map(|p| {
+        if p <= c {
+            go(p).min(from)
+        } else if p <= c + s {
+            from + p - c
+        } else {
+            go(p - s - c + d) + s + from - to
+        }
+    });
+    ([&ours[..from], &theirs[c..c + s], &ours[to..]].concat(), places)
+}
+#[cfg(test)]
+mod tests {
+    use super::rebase;
+    #[test]
+    fn what_was_typed_meanwhile_stays() {
+        // Enter was ours to handle, and more was typed before the page had the new line.
+        assert_eq!(rebase("ab", "ab\n  ", "abc", [3, 3]), ("ab\n  c".into(), [6, 6]));
+        assert_eq!(rebase("ab", "ab", "abc", [3, 3]), ("abc".into(), [3, 3]));
+        // Somewhere else, before it and after it.
+        assert_eq!(rebase("one two", "One two", "one two!", [8, 8]), ("One two!".into(), [8, 8]));
+        assert_eq!(rebase("one two", "one two three", "1 two", [1, 1]), ("1 two three".into(), [1, 1]));
+        // It was emptied, as a field is that sends what's in it.
+        assert_eq!(rebase("hello", "", "hello!", [6, 6]), ("!".into(), [1, 1]));
+        assert_eq!(rebase("hello", "", "hell", [4, 4]), ("".into(), [0, 0]));
+        // Letters of more than one byte that begin alike.
+        assert_eq!(rebase("é", "éa", "éè", [4, 4]), ("éaè".into(), [5, 5]));
+        assert_eq!(rebase("ab", "xab", "ab", [0, 2]), ("xab".into(), [1, 3]))
+    }
+}

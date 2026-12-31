@@ -800,7 +800,7 @@ pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Items {
     }
     BOTH.into_iter()
         .filter(|a| el.scrolls(*a))
-        .filter_map(|a| bar(el, a, a.of(at)))
+        .filter_map(|a| bar(el, a, a.of(at), true))
         .map(|(rect, color)| Item::Box {
             rect,
             r: rect.w.min(rect.h) / 2.0,
@@ -811,15 +811,16 @@ pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Items {
         })
         .collect()
 }
-/// Each bar as it is at the very start, and how much further along it is at the very end. One that's held stays with the pointer.
+/// Each bar as it is at the very start, and how much further along it is at the very end, whatever has hold of it.
 pub(crate) fn runs(el: &Rc<El>) -> impl Iterator<Item = (Axis, Rect, f32, Color)> {
     let has = el.style.snapped().is_none();
     BOTH.into_iter().filter(move |a| has && el.scrolls(*a)).filter_map(|a| {
-        let ((from, color), (to, _)) = (bar(el, a, 0.0)?, bar(el, a, max(el, a))?);
+        let ((from, color), (to, _)) = (bar(el, a, 0.0, false)?, bar(el, a, max(el, a), false)?);
         Some((a, from, to.x - from.x + to.y - from.y, color))
     })
 }
-fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<(Rect, Color)> {
+/// `stays` says whether one that's held is where the pointer has it, rather than where the list is.
+fn bar(el: &Rc<El>, a: Axis, at: f64, stays: bool) -> Option<(Rect, Color)> {
     let (id, since) = *clocks().scrolled.it();
     let grabbed = *clocks().grabbed.it();
     let now = || *clocks().now.peek();
@@ -849,7 +850,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<(Rect, Color)> {
         return None;
     }
     let (from, size, _) = thumb(el, a, at)?;
-    let from = if held {
+    let from = if held && stays {
         (grabbed.at as f32).clamp(0.0, el.size(a) - size)
     } else {
         from
@@ -897,6 +898,14 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
     })
 }
 
+/// Lets go of whichever scroll bar is held.
+pub(crate) fn let_go_bar() {
+    let (was, since) = (*clocks().grabbed.peek(), *clocks().now.peek());
+    if was.on {
+        clocks().grabbed.set(Grabbed { since, on: false, ..was })
+    }
+}
+
 /// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
 /// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
 #[derive(Clone, Copy)]
@@ -940,6 +949,10 @@ impl Course {
             spring: Some((to, stiff)),
             until,
         }
+    }
+    /// Back to 0, from past it.
+    pub fn back(since: f64, from: f64, speed: f64) -> Self {
+        Course::spring(since, from, speed, 0.0, STIFF)
     }
     /// Let go of between 0 and `max`, or past those, where it's pulled back unless it's thrown back in faster than that.
     fn free(since: f64, from: f64, speed: f64, max: f64) -> Self {
@@ -1172,10 +1185,10 @@ const BAR_FASTEST: f64 = 0.375;
 /// and the slightest movement on letting go would send it off at `FASTEST`.
 const BAR_THROW: f64 = 8.0;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
-fn band(over: f64, view: f64) -> f64 {
+pub(crate) fn band(over: f64, view: f64) -> f64 {
     (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view
 }
-fn unband(shown: f64, view: f64) -> f64 {
+pub(crate) fn unband(shown: f64, view: f64) -> f64 {
     (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55
 }
 
@@ -1220,6 +1233,10 @@ impl Trail {
         } else {
             0.0
         }
+    }
+    /// How fast it goes on once it's let go of. By the bar that's as fast as that took it, within reason.
+    pub fn thrown(&self, a: Axis, ratio: f64, now: f64) -> f64 {
+        (self.speed(a, ratio, now) * ratio.min(BAR_THROW)).clamp(-FASTEST, FASTEST)
     }
 }
 
@@ -1428,19 +1445,17 @@ impl Fling {
         let from = now - (at - self.trail.end(at));
         untrack(|| {
             self.ways().for_each(Way::keep_up);
-            // Letting go of the bar, a list goes on as fast as the bar took it, within reason.
             let bar = self.ratio != 1.0;
-            let speeds = BOTH.map(|a| self.trail.speed(a, self.ratio, at));
             let speeds: Vec<f64> = self
                 .ways
                 .iter()
                 .map(|w| {
-                    let v = speeds[w.a as usize];
+                    let v = self.trail.speed(w.a, self.ratio, at);
                     let out = if v < 0.0 { w.at <= 0.0 } else { w.at >= max(&w.el, w.a) };
                     if out && bar {
                         v.clamp(-BAR_FASTEST, BAR_FASTEST)
                     } else {
-                        (v * self.ratio.min(BAR_THROW)).clamp(-FASTEST, FASTEST)
+                        self.trail.thrown(w.a, self.ratio, at)
                     }
                 })
                 .collect();

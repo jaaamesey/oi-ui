@@ -1,0 +1,823 @@
+//! The app, in a worker of its own. It hears from the page what happens, and hands it pictures of itself. However long it takes for one, the
+//! page goes on showing the last, and scrolling what's in it.
+use super::{
+    system::{self, fetch},
+    wire::{Ask, Given, Note, Now, Picture, Start, Wire, bytes},
+    *,
+};
+use crate::{
+    element::Cursor,
+    font::{self, Want},
+    gpu::{self, Backend, Gpu},
+    image::{self, Data, Got, Pixels, Src},
+    reactive::writes,
+    roll::{News, Placed},
+    semantics::{self, Node},
+    stage::{Drawn, Event, Foreign, Next, Stage},
+    text,
+    window::Window,
+};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    format,
+    string::ToString,
+    sync::Arc,
+};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+struct Host {
+    stage: Stage,
+    /// `None` while the browser has taken the graphics device away.
+    screen: Option<Screen>,
+    /// How many things the page has told, and the last of its scrolls among them.
+    heard: u64,
+    scrolled: u64,
+    /// Whether the page waits to hear what has focus.
+    owes: bool,
+    /// Whether the page mirrors everything, or only text fields.
+    whole: bool,
+    nodes: Vec<Node>,
+    now: Now,
+    /// The pointer, and whether that moved since the page heard what's there.
+    pointer: (f32, f32),
+    pointed: bool,
+    /// The field with the focus and what the page has in it, as far as it has said. And what it was given since.
+    theirs: Option<(u32, Str, (usize, usize))>,
+    given: VecDeque<Given>,
+    /// How many times it has been given something.
+    gave: u64,
+    /// When the page was last told, how much had been written by then, and what had focus.
+    synced: (f64, u64, Option<u32>),
+    /// When a wheel last turned.
+    wheeled: f64,
+    /// The page's own elements that show inside the interface, and where.
+    foreign: Vec<Foreign>,
+    times: Times,
+}
+/// What the longest frame took since that was last asked, and what was done for later ones in between. In milliseconds, for benchmarks.
+#[derive(Default)]
+struct Times {
+    longest: f64,
+    ahead: f64,
+}
+
+/// Something to draw on that gives away what's on it, and starts over.
+struct Board {
+    canvas: dom::OffscreenCanvas,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+impl Board {
+    /// Makes a picture for the page of what has been drawn. None if that has to be tried again.
+    fn take(&mut self, gpu: &Gpu, from: &wgpu::Texture) -> Option<Bitmap> {
+        let (w, h) = (from.width(), from.height());
+        if (self.config.width, self.config.height) != (w, h) {
+            (self.config.width, self.config.height) = (w, h);
+            self.canvas.set_width(w);
+            self.canvas.set_height(h);
+            self.surface.configure(gpu.device(), &self.config);
+        }
+        use wgpu::CurrentSurfaceTexture::*;
+        let texture = match self.surface.get_current_texture() {
+            Success(t) | Suboptimal(t) => t,
+            _ => {
+                self.surface.configure(gpu.device(), &self.config);
+                return None;
+            }
+        };
+        let mut e = gpu.device().create_command_encoder(&Default::default());
+        e.copy_texture_to_texture(from.as_image_copy(), texture.texture.as_image_copy(), from.size());
+        gpu.queue().submit([e.finish()]);
+        gpu.queue().present(texture);
+        self.canvas.transfer_to_image_bitmap().ok()
+    }
+}
+
+/// The graphics device, and what's drawn with it: what's behind the list that the page scrolls, that list, and what's in front of it. Mostly
+/// there's only the first.
+struct Screen {
+    gpu: Gpu,
+    boards: [Board; 3],
+    apart: Option<[gpu::Canvas; 2]>,
+    /** Whether the device has been taken away, which can be before it's ever used. */
+    lost: Arc<AtomicBool>,
+}
+impl Screen {
+    async fn open() -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let board = || {
+            let canvas = dom::OffscreenCanvas::new(1, 1).map_err(|_| "no canvas".to_string())?;
+            let surface = instance
+                .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas.clone()))
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((canvas, surface))
+        };
+        let made = [board()?, board()?, board()?];
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&made[0].1),
+                ..Default::default()
+            })
+            .await
+            .map_err(|_| "no graphics adapter".to_string())?;
+        let (device, queue) = adapter
+            .request_device(&Default::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        // Phones take the device back from tabs in the background.
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| {
+            flag.store(true, Relaxed);
+            replace_lost()
+        });
+        let mut config = made[0]
+            .1
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("no compatible canvas format")?;
+        config.format = config.format.remove_srgb_suffix();
+        config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let gpu = Gpu::new(device, queue, config.format, None);
+        if let Ok(b) = dot().await {
+            gpu.copy(&b);
+        }
+        let mut alpha = [wgpu::CompositeAlphaMode::Opaque]
+            .into_iter()
+            .chain(core::iter::repeat(wgpu::CompositeAlphaMode::PreMultiplied));
+        let boards = made.map(|(canvas, surface)| Board {
+            canvas,
+            surface,
+            config: wgpu::SurfaceConfiguration {
+                alpha_mode: alpha.next().unwrap_or_default(),
+                ..config.clone()
+            },
+        });
+        Ok(Screen {
+            gpu,
+            boards,
+            apart: None,
+            lost,
+        })
+    }
+    /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
+    fn ready(&self) -> impl Future<Output = ()> + use<> {
+        let done = Promise::new(&mut |done, _| {
+            self.gpu.queue().on_submitted_work_done(move || {
+                let _ = done.call0(&JsValue::NULL);
+            })
+        });
+        async {
+            let _ = JsFuture::from(done).await;
+        }
+    }
+    /// Draws what changed. That's a picture of each of the three that's any different, or nothing if it has to be tried again.
+    fn draw(&mut self, d: &Drawn) -> Option<[Option<Bitmap>; 3]> {
+        let differs = |d: &Drawn| !d.damage.is_empty() || d.moved.is_some();
+        let mut new = [None, None, None];
+        if differs(d) {
+            self.gpu.draw(d);
+            new[0] = Some(self.boards[0].take(&self.gpu, self.gpu.target.as_ref()?)?)
+        }
+        let Some(a) = &d.apart else {
+            self.apart = None;
+            return Some(new);
+        };
+        let on = self.apart.get_or_insert_default();
+        for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
+            if differs(part) {
+                self.gpu.draw_on(&mut on[i], part);
+                new[i + 1] = Some(self.boards[i + 1].take(&self.gpu, on[i].target.as_ref()?)?)
+            }
+        }
+        Some(new)
+    }
+}
+
+/// The smallest picture there is.
+async fn dot() -> Result<Pixels, JsValue> {
+    let made = bitmap_of(&dom::ImageData::new_with_sw(1, 1)?)?;
+    let data = Data::Bitmap(JsFuture::from(made).await?.unchecked_into());
+    Ok(Pixels { w: 1, h: 1, data })
+}
+
+fn replace_lost() {
+    if host(|h| h.screen.take_if(|s| s.lost.load(Relaxed)).is_some()) == Some(true) {
+        reopen()
+    }
+}
+/// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
+fn reopen() {
+    if host(|h| h.screen.is_none()) != Some(true) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(screen) = Screen::open().await else { return };
+        screen.ready().await;
+        host(|h| {
+            if h.screen.is_none() {
+                h.screen = Some(screen);
+                h.stage.redraw()
+            }
+        });
+        replace_lost();
+        frame(now());
+    });
+}
+
+local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
+local!(static SCHEDULED: Cell<bool> = Cell::new(false));
+local!(static AHEAD: Cell<bool> = Cell::new(false));
+// What's kept for later visits, which the page has and this only has a copy of.
+local!(static KEPT: RefCell<BTreeMap<String, Str>> = RefCell::new(BTreeMap::new()));
+local!(static BASE: RefCell<Str> = RefCell::new("".into()));
+
+fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.as_mut().map(f)))
+}
+/// Something changed. Within an event or a frame that's seen to, so only what the app's own code does asks for one.
+pub(super) fn changed() {
+    if HOST.with(|h| h.try_borrow().is_ok_and(|h| h.is_some())) {
+        schedule()
+    }
+}
+fn tell(what: Ask) {
+    tell_with(what, &[])
+}
+/// Along with what goes over as it is, and is gone here.
+fn tell_with(what: Ask, along: &[&JsValue]) {
+    let (message, moved) = message(&bytes(&what), along);
+    tried(post(&message, &moved))
+}
+
+pub(super) fn load(key: &str) -> Option<Str> {
+    KEPT.with(|k| k.borrow().get(key).cloned())
+}
+pub(super) fn keep(key: &str, value: Option<&str>) {
+    let value = value.map(Str::from);
+    KEPT.with(|k| match value.clone() {
+        Some(v) => k.borrow_mut().insert(key.into(), v),
+        None => k.borrow_mut().remove(key),
+    });
+    tell(Ask::Keep(key.into(), value))
+}
+
+/// Says so if something goes wrong that nothing catches.
+pub(super) fn watch() {
+    let stopped = Closure::<dyn Fn(JsValue)>::new(|e: JsValue| {
+        let of = |e: &JsValue, name: &str| js_sys::Reflect::get(e, &name.into()).ok().filter(|v| !v.is_undefined());
+        // Whatever the browser calls it says less than what we stopped for.
+        let why = WHY.with(|w| w.borrow_mut().take()).map(|w| w.0.to_string());
+        let theirs = || {
+            let why = of(&e, "reason").unwrap_or(e.clone());
+            of(&why, "message").unwrap_or(why).as_string().unwrap_or_else(|| "the browser stopped it".into())
+        };
+        tell(Ask::Stopped(why.unwrap_or_else(theirs)))
+    });
+    for name in ["error", "unhandledrejection"] {
+        listen_to(name, stopped.as_ref().unchecked_ref())
+    }
+    stopped.forget()
+}
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = postMessage, catch)]
+    fn post(message: &Array, moved: &Array) -> Result<(), JsValue>;
+}
+
+pub(super) fn open(start: Start, fonts: &[Font], app: Box<dyn Fn(Signal<Window>)>) {
+    SHIFT.with(|s| s.set(PERFORMANCE.with(|p| p.time_origin()) - start.began));
+    KEPT.with(|k| k.borrow_mut().extend(start.kept.iter().map(|(k, v)| (k.to_string(), v.clone()))));
+    BASE.with(|b| *b.borrow_mut() = start.base.clone());
+    font::install(fonts);
+    text::use_system(text::System {
+        advance: system::advance,
+        draw: system::draw,
+    });
+    // Whatever is needed from the start travels alongside the graphics device.
+    fetch_wanted();
+    for ix in 0..fonts.len() {
+        share_font(ix)
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        if let Err(why) = begin(start, app).await {
+            tell(Ask::Failed(why))
+        }
+    });
+}
+
+async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), String> {
+    let screen = Screen::open().await?;
+    // Only waited for once everything else is there, which takes a while too.
+    let ready = screen.ready();
+    let mut stage = Stage::new(start.window, app);
+    stage.set_real_pixels(start.real_pixels);
+    stage.native_fields = start.touches;
+    stage.lets_out = !start.whole;
+    stage.takes_apart();
+    stage.read_out(start.whole);
+    ready.await;
+    let route = stage.window.peek().route.clone();
+    HOST.with(|h| {
+        *h.borrow_mut() = Some(Host {
+            stage,
+            screen: Some(screen),
+            heard: 0,
+            scrolled: 0,
+            owes: true,
+            whole: start.whole,
+            nodes: Vec::new(),
+            now: Now {
+                heard: 0,
+                focus: None,
+                field: None,
+                cursor: Cursor::Default,
+                menu: false,
+                under: None,
+                saves: false,
+                listens: false,
+                indents: false,
+                leaves: [false; 2],
+                route,
+            },
+            pointer: (-1.0, -1.0),
+            pointed: false,
+            theirs: None,
+            given: VecDeque::new(),
+            gave: 0,
+            synced: (0.0, u64::MAX, None),
+            wheeled: 0.0,
+            foreign: Vec::new(),
+            times: Times::default(),
+        })
+    });
+    let hear = Closure::<dyn Fn(dom::MessageEvent)>::new(|e: dom::MessageEvent| {
+        if let Some((said, along)) = said(&e.data()) {
+            hear(&said, &along)
+        }
+    });
+    listen_to("message", hear.as_ref().unchecked_ref());
+    // It's there for as long as the app is.
+    hear.forget();
+    tell(Ask::Ready);
+    replace_lost();
+    frame(now());
+    Ok(())
+}
+
+/// Gives the page a font of ours, so carets and handles in its fields fall where the drawn letters are.
+fn share_font(ix: usize) {
+    if let Some((data, covers, name)) = font::ready(ix) {
+        let name = if name.is_empty() {
+            "oi".into()
+        } else {
+            format!("oi-{name}")
+        };
+        tell(Ask::Font(name.into(), covers.into(), data.into()))
+    }
+}
+
+/// Where something is that's said from the page.
+fn at(from: &str) -> String {
+    BASE.with(|b| dom::Url::new_with_base(from, &b.borrow()).map_or_else(|_| from.into(), |u| u.href()))
+}
+/// Gets whatever text and pictures have asked for since last time.
+fn fetch_wanted() {
+    for w in crate::task::wanted() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let data = fetch(&at(&w.from)).await;
+            w.answer(data)
+        });
+    }
+    // Only the page can decode every kind there is.
+    for w in image::wanted() {
+        let (from, data) = match &w.src {
+            Src::At(from) => (Some(from.clone()), Vec::new()),
+            Src::Bytes(b) => (None, b.to_vec()),
+        };
+        tell(Ask::Decode(w.ix, from, data, w.room))
+    }
+    for (what, from) in font::wanted() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut got = fetch(&at(&from)).await;
+            if let (Want::Shaper, Some(data)) = (what, &got) {
+                got = system::shape_with(data).await.then(Vec::new)
+            }
+            font::deliver(what, got);
+            if let Want::Font(ix) = what {
+                share_font(ix)
+            }
+            frame(now());
+        });
+    }
+}
+
+/// Something the page has told.
+fn hear(mut said: &[u8], along: &Array) {
+    let Some(note) = Note::get(&mut said) else { return };
+    host(|h| h.heard += 1);
+    match note {
+        Note::Event(e, at) => send_from(e, at),
+        Note::Release => {
+            host(|h| h.stage.release(now()));
+            send_on(true)
+        }
+        Note::Offer { key, shift, word } => {
+            let e = Event::Offer {
+                key: key.clone(),
+                shift,
+                word,
+            };
+            send(e);
+            // The page left it to us, so what a field does with it is too.
+            if host(|h| h.stage.took()) == Some(false) {
+                send(Event::Key { key, shift, word })
+            }
+        }
+        Note::Has(nth) => {
+            host(|h| h.has(nth));
+        }
+        Note::Kept(key, value) => KEPT.with(|k| match (key, value) {
+            (Some(key), Some(v)) => drop(k.borrow_mut().insert(key.to_string(), v)),
+            (Some(key), None) => drop(k.borrow_mut().remove(&*key)),
+            (None, _) => k.borrow_mut().clear(),
+        }),
+        Note::Edit { of, value, at } => {
+            if let Some((value, [anchor, focus])) = host(|h| h.typed(of, value, at)).flatten() {
+                send(Event::Edit { value, anchor, focus })
+            } else {
+                send_on(true)
+            }
+        }
+        Note::Rolled(news) => {
+            let event = host(|h| {
+                if let News::Scrolled { nth, .. } = news {
+                    h.scrolled = nth
+                }
+                news.event(h.stage.apart())
+            });
+            match event.flatten() {
+                Some(e) => send(e),
+                // It still has to hear that this was dealt with.
+                None => schedule(),
+            }
+        }
+        Note::Around(new, real_pixels, elsewhere) => {
+            host(|h| {
+                let old = (*h.stage.window.peek()).clone();
+                let route = if elsewhere { new.route.clone() } else { old.route.clone() };
+                if elsewhere {
+                    h.now.route = route.clone()
+                }
+                let new = Window {
+                    route,
+                    touch: old.touch,
+                    ahead: old.ahead,
+                    async_scroll: old.async_scroll,
+                    show_changes: old.show_changes,
+                    ..new
+                };
+                if new != old {
+                    h.stage.window.set(new)
+                }
+                h.stage.set_real_pixels(real_pixels);
+                h.owes = true
+            });
+            // Draw now, so there's no old frame to be seen for longer than need be.
+            frame(now())
+        }
+        Note::StepOut => {
+            host(|h| h.stage.step_out());
+            send_on(true);
+            schedule()
+        }
+        Note::Read(on) => {
+            host(|h| {
+                (h.whole, h.stage.lets_out, h.synced.1, h.owes) = (on, !on, u64::MAX, true);
+                h.nodes.clear();
+                h.stage.read_out(on);
+                h.sync(now())
+            });
+            schedule()
+        }
+        Note::Picture(ix, got) => {
+            let got = got.and_then(|(natural, vector)| {
+                let b: Bitmap = along.get(0).dyn_into().ok()?;
+                Some(Got {
+                    natural,
+                    vector,
+                    pixels: Pixels {
+                        w: b.width(),
+                        h: b.height(),
+                        data: Data::Bitmap(b),
+                    },
+                })
+            });
+            image::deliver(ix, got);
+            frame(now())
+        }
+        Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what))),
+        Note::Seen(true) => reopen(),
+        Note::Seen(false) => {
+            host(|h| {
+                if let Some(s) = h.screen.take() {
+                    s.gpu.device().destroy()
+                }
+            });
+        }
+    }
+}
+
+fn send(e: Event) {
+    send_from(e, now())
+}
+/// Something that happened `at` some time before now.
+fn send_from(e: Event, at: f64) {
+    // Those that can move the focus, or what's in a field.
+    let counts = !matches!(
+        e,
+        Event::Move { .. } | Event::Wheel { .. } | Event::Scrolled { .. } | Event::Leave
+    );
+    host(|h| {
+        let (wheel, moves) = (
+            matches!(e, Event::Wheel { .. } | Event::Scrolled { .. }),
+            matches!(e, Event::Move { .. }),
+        );
+        if let Event::Down { x, y, .. } | Event::Move { x, y, .. } = e {
+            (h.pointer, h.pointed) = ((x, y), true)
+        }
+        h.stage.event_from(e, at, now());
+        // A finger does too, and may well take longer than a frame for each.
+        if wheel || moves && h.stage.is_scrolling() {
+            h.wheeled = now()
+        }
+    });
+    if let Some(t) = crate::copied() {
+        tell(Ask::Copy(t))
+    }
+    send_on(counts)
+}
+/// Tells the page what came of something it told.
+fn send_on(counts: bool) {
+    host(|h| {
+        h.owes |= counts;
+        // Straight away, not next frame: the next keystroke edits whatever the field holds by then.
+        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() && !h.stage.is_scrolling() {
+            h.sync(now())
+        } else {
+            h.tell_now()
+        }
+        if h.stage.is_dirty() {
+            schedule()
+        }
+    });
+    fetch_wanted();
+}
+
+/// A frame in a while.
+fn after(ms: i32) {
+    set_timeout(Closure::once_into_js(schedule).unchecked_ref(), ms)
+}
+
+pub(super) fn schedule() {
+    if SCHEDULED.with(|s| s.replace(true)) {
+        return;
+    }
+    request_frame(
+        Closure::once_into_js(|_: f64| {
+            SCHEDULED.with(|s| s.set(false));
+            frame(now())
+        })
+        .unchecked_ref(),
+    )
+}
+
+fn frame(t: f64) {
+    host(|h| {
+        if h.screen.is_none() {
+            return;
+        }
+        let from = now();
+        h.draw(t);
+        h.times.longest = h.times.longest.max(now() - from);
+        let moving = h.stage.is_dirty();
+        // Describing every step of a movement would cost more than drawing it.
+        // A wheel moves in steps, each of which looks like the last.
+        let wheeling = t - h.wheeled < RESTS;
+        // A finger that rests a moment isn't done either.
+        let held = h.stage.is_scrolling();
+        // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
+        if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) {
+            h.sync(t)
+        }
+        // What's ahead goes on in there, also in between frames.
+        if h.stage.has_more_ahead() {
+            idle()
+        }
+        // Something the page asked about may have turned out to be broken.
+        if moving || h.stage.is_dirty() {
+            return schedule();
+        }
+        if wheeling {
+            after(130)
+        }
+        // Idle, apart from a blinking caret.
+        if !h.stage.has_more_ahead()
+            && let Some(at) = h.stage.next_wake()
+        {
+            wake(at - t)
+        }
+    });
+    fetch_wanted();
+}
+/// A frame for what's due.
+fn wake(ms: f64) {
+    after(ms.max(10.0) as i32)
+}
+
+/// Does some work of later frames in a task of its own, as the browser only shows a frame once the callback that drew it is done.
+fn idle() {
+    if AHEAD.with(|a| a.replace(true)) {
+        return;
+    }
+    let task = Closure::once_into_js(|| {
+        AHEAD.with(|a| a.set(false));
+        host(|h| {
+            let from = now();
+            let next = h.stage.idle(from);
+            h.times.ahead += now() - from;
+            match next {
+                Next::Draw => schedule(),
+                Next::Idle => idle(),
+                Next::At(at) => wake(at - from),
+                Next::Wait => (),
+            }
+        });
+        fetch_wanted();
+    });
+    set_timeout(task.unchecked_ref(), 0)
+}
+
+/// How long after it last moved something is done scrolling.
+const RESTS: f64 = 120.0;
+
+impl Host {
+    fn draw(&mut self, t: f64) {
+        let Some(screen) = &mut self.screen else { return };
+        let Some(d) = self.stage.draw(t) else { return };
+        let Some(new) = screen.draw(&d) else {
+            self.stage.redraw();
+            return schedule();
+        };
+        let foreign = self.stage.foreign();
+        let picture = Picture {
+            new: [0, 1, 2].map(|i| new[i].is_some()),
+            real_pixels: d.real_pixels_because("the page's canvas is made of them"),
+            apart: d.apart.as_ref().map(|a| Placed::new(a, self.scrolled)),
+            foreign: (foreign != self.foreign).then(|| foreign.clone()),
+        };
+        self.foreign = foreign;
+        let along: Vec<&JsValue> = new.iter().flatten().map(AsRef::as_ref).collect();
+        tell_with(Ask::Drawn(picture), &along)
+    }
+
+    /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
+    fn sync(&mut self, t: f64) {
+        let written = writes();
+        if written == self.synced.1 {
+            return self.tell_now();
+        }
+        // What's in something that's being measured again stays as it was, so once that's done there's more to say.
+        let keeps = self.stage.keeps();
+        // Tab goes past fields on their own, as we take it where the interface says. The buttons over a phone's keyboard go by the page.
+        let mut nodes = if self.whole {
+            semantics::nearby(&self.stage)
+        } else {
+            semantics::fields(&self.stage)
+        };
+        if !self.whole && !self.stage.native_fields {
+            nodes.iter_mut().for_each(|n| n.stop = false)
+        }
+        if nodes != self.nodes {
+            self.nodes.clone_from(&nodes);
+            tell(Ask::Nodes(nodes, keeps))
+        }
+        (self.now.saves, self.now.leaves) = (
+            self.stage.saver().is_some(),
+            [self.stage.leaves(false), self.stage.leaves(true)],
+        );
+        self.synced = (
+            t,
+            if keeps { u64::MAX } else { written },
+            self.stage.focused().map(|f| f.id),
+        );
+        self.pointed = true;
+        self.owes = true;
+        self.tell_now()
+    }
+
+    /// Tells the page what it goes by meanwhile, if any of that changed or it waits to hear.
+    fn tell_now(&mut self) {
+        let was = self.now.clone();
+        let (x, y) = self.pointer;
+        if core::mem::take(&mut self.pointed) {
+            (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), self.stage.field_at(x, y))
+        }
+        let s = &self.stage;
+        self.now.cursor = s.cursor();
+        self.now.listens = s.wants_keys();
+        self.now.route = s.window.peek().route.clone();
+        self.now.focus = s.focused().map(|f| f.id);
+        self.now.indents = s.focused().is_some_and(|f| f.style.indent().is_some());
+        let field = s.focused().and_then(|f| {
+            let value = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
+            Some((f.id, value, *f.edit.as_ref()?.at.peek()))
+        });
+        self.now.field = self.give(field);
+        self.now.heard = self.heard;
+        let new = Now {
+            heard: was.heard,
+            ..self.now.clone()
+        };
+        if core::mem::take(&mut self.owes) || new != was {
+            tell(Ask::Now(self.now.clone()))
+        }
+    }
+
+    /// What the page still has to put in the field that has focus, which is to be this.
+    fn give(&mut self, field: Option<(u32, Str, (usize, usize))>) -> Option<Given> {
+        if self.theirs.as_ref().map(|t| t.0) != field.as_ref().map(|f| f.0) {
+            self.theirs = None;
+            self.given.clear()
+        }
+        let (id, value, at) = field?;
+        let last = self.given.back().map(|g| (&g.value, g.at));
+        if last.or(self.theirs.as_ref().map(|t| (&t.1, t.2))) != Some((&value, at)) {
+            self.gave += 1;
+            // Until the page has said what's in there, that's nothing.
+            self.theirs.get_or_insert_with(|| (id, "".into(), (0, 0)));
+            let nth = self.gave;
+            self.given.push_back(Given { nth, value, at })
+        }
+        self.given.back().cloned()
+    }
+    /// The page has put in everything it was given up to there.
+    fn has(&mut self, nth: u64) {
+        while let Some(g) = self.given.pop_front_if(|g| g.nth <= nth) {
+            if let Some((_, value, at)) = &mut self.theirs {
+                (*value, *at) = (g.value, g.at)
+            }
+        }
+    }
+    /// What a field is to say, now that someone typed in it or moved the caret. More may have been done to it than the page knew.
+    fn typed(&mut self, of: u32, value: Str, at: (usize, usize)) -> Option<(Str, [usize; 2])> {
+        let f = self.stage.focused().filter(|f| f.id == of)?;
+        let ours = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
+        let theirs = self.theirs.as_ref().filter(|t| t.0 == of).map_or(&ours, |t| &t.1);
+        let (new, places) = crate::input::rebase(theirs, &ours, &value, [at.0, at.1]);
+        self.theirs = Some((of, value, at));
+        self.owes = true;
+        Some((new.into(), places))
+    }
+}
+
+/// What `oi` has to say.
+fn answer(command: &str) -> String {
+    host(|h| {
+        let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+        match verb {
+            "tree" => crate::debug::tree(&h.stage),
+            "see" => crate::debug::semantics(&h.stage),
+            "why" => {
+                let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w"));
+                crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop)
+            }
+            // The page has seen to that, and this comes after.
+            "mirror" => rest.into(),
+            "changes" => {
+                h.stage.window.update(|w| w.show_changes = rest != "off");
+                schedule();
+                rest.into()
+            }
+            "lose" => {
+                if let Some(s) = &h.screen {
+                    s.gpu.device().destroy()
+                }
+                "destroyed the GPU device; it should recover automatically".into()
+            }
+            "times" => {
+                let t = core::mem::take(&mut h.times);
+                format!(r#"{{"longest":{},"ahead":{}}}"#, t.longest, t.ahead)
+            }
+            "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
+            "stats" => format!(
+                "{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory",
+                h.stage.describe(),
+                image::describe(),
+                h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
+                core::arch::wasm32::memory_size(0) * 64
+            ),
+            _ => "tree · see · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose".into(),
+        }
+    })
+    .unwrap_or_default()
+}
