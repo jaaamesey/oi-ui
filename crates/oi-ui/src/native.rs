@@ -5,7 +5,6 @@
     not(target_os = "linux"),
     expect(dead_code, reason = "only the window's thread uses all of it")
 )]
-
 use crate::{
     Font, Signal, Str,
     font::{self, Want},

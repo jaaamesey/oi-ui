@@ -1,15 +1,7 @@
-// Between the interface and the two things that aren't oi: the compiler, and the page that runs what it makes.
+// Between the interface and the two things that aren't oi: the compiler, and what runs what that makes, which frame.js has on the page. This is
+// where the app is, in its worker.
 let latest = 0, tell = () => {};
-
-// A program can't be taken out of a page again, so each gets a page of its own.
-let page, used;
-function open() {
-  const old = document.getElementById("preview"), frame = old.cloneNode();
-  page = { frame, ready: new Promise((ok) => { frame.onready = ok }) };
-  used = false;
-  old.replaceWith(frame);
-}
-open();
+const page = (preview) => postMessage({ preview });
 
 /** Says what's wrong with a program and what the names in it are, without running it. */
 export async function check(source, to) {
@@ -40,14 +32,8 @@ export async function complete(source, at, byHand, to) {
   } catch (e) { library = undefined; console.warn(`couldn't suggest anything: ${e?.message ?? e}`) }
 }
 
-let changes = false;
-/** Whether the program shows what each of its frames draws. Each new one has to be told. */
-export function show(on) {
-  if (on === changes) return;
-  changes = on;
-  tellPage();
-}
-const tellPage = () => page.frame.contentWindow.postMessage({ changes }, "*");
+/** Whether the program shows what each of its frames draws. */
+export const show = (changes) => page({ changes });
 
 export async function build(source, to) {
   const mine = ++latest;
@@ -61,17 +47,11 @@ export async function build(source, to) {
     for (const e of errors ?? []) problem(e, say);
     if (!wasm) return say("failed", "", []);
     say("starting", "", []);
-    if (used) open();
-    await page.ready;
-    if (mine !== latest) return;
-    used = true;
-    page.frame.contentWindow.postMessage({ wasm }, "*");
+    page({ wasm });
   } catch (e) { say("stopped", `Compiler error: ${e?.message ?? e}`, []) }
 }
 
-addEventListener("message", ({ source, data }) => {
-  if (source !== page.frame.contentWindow) return;
-  if (data.ready) page.frame.onready();
-  if (data.running) { if (changes) tellPage(); tell("running", "", []) }
-  if (data.panicked) tell("stopped", data.panicked, []);
+addEventListener("message", ({ data: { preview } }) => {
+  if (preview?.running) tell("running", "", []);
+  if (preview?.panicked) tell("stopped", preview.panicked, []);
 });

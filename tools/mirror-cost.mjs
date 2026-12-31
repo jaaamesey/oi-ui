@@ -1,6 +1,6 @@
 // What mirroring the interface to the DOM costs: the same chores with it on and off by turns, in one page.
 // Usage: node tools/mirror-cost.mjs [rows=1000]
-import { launch, serve } from "./serve.mjs";
+import { launch, serve, shows } from "./serve.mjs";
 const n = Number(process.argv[2] ?? 1000);
 const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -12,7 +12,7 @@ await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
 const cpu = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value * 1000;
 await page.addInitScript((s) => localStorage.setItem("todos", s), Array.from({ length: n }, (_, i) => `-Todo number ${i}`).join("\n"));
 await page.goto(server.url);
-await page.waitForFunction(() => window.oi?.("see").includes("TextField"));
+await shows(page, "TextField");
 await page.evaluate(() => window.oi("mirror on"));
 await sleep(500);
 const b = await page.getByRole("checkbox", { name: "Todo number 1", exact: true }).boundingBox();

@@ -9,7 +9,7 @@ mod run {
     use crate::place::{Host, place};
     use alloc::{format, string::String, vec::Vec};
     use js_sys::{
-        Array, Function, Object, Reflect, Uint8Array,
+        Array, Function, Object, Promise, Reflect, Uint8Array,
         WebAssembly::{Global, Instance, Module, Table},
     };
     use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
@@ -39,9 +39,13 @@ mod run {
         }
     }
 
-    /// Runs a program: the object file rustc makes of it.
+    /// Runs a program: the object file rustc makes of it. That's in a worker, which is what the page has call this again. It's done once the
+    /// program has started.
     #[wasm_bindgen]
-    pub fn run(object: &[u8]) -> Result<(), JsValue> {
+    pub fn run(object: &[u8]) -> Result<Promise, JsValue> {
+        if let Some(started) = oi_ui::web::elsewhere("run", &Array::of1(&Uint8Array::from(object))) {
+            return Ok(started);
+        }
         let page = Page {
             exports: wasm_bindgen::exports(),
             table: wasm_bindgen::function_table().unchecked_into(),
@@ -78,6 +82,6 @@ mod run {
             .dyn_into::<Function>()
             .map_err(|_| "Missing `oi_ui::launch!(App)`")?
             .apply(&JsValue::NULL, &Array::new())?;
-        Ok(())
+        Ok(Promise::resolve(&JsValue::UNDEFINED))
     }
 }

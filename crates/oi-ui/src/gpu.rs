@@ -1705,7 +1705,12 @@ impl<'a> Over<'a> {
             .into_iter()
             .chain(bars.filter_map(|((rect, color), inside)| {
                 let inside = inside?;
-                Some(Over::Bar { rect, color, inside, scale })
+                Some(Over::Bar {
+                    rect,
+                    color,
+                    inside,
+                    scale,
+                })
             }))
             .chain([Over::Part(front, [0, 0], [0, 0, front.width(), front.height()])])
             .collect()
@@ -1716,7 +1721,7 @@ impl Over<'_> {
     fn picture(&self) -> Option<&wgpu::Texture> {
         match self {
             Over::Part(from, ..) => Some(from),
-                    Over::Bar { .. } => None,
+            Over::Bar { .. } => None,
         }
     }
     fn quad(&self) -> Quad {
@@ -1734,7 +1739,7 @@ impl Over<'_> {
                     more: [0.0; 4],
                 }
             }
-                    Over::Bar {
+            Over::Bar {
                 rect,
                 color,
                 inside,

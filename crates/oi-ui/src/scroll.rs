@@ -902,7 +902,11 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
 pub(crate) fn let_go_bar() {
     let (was, since) = (*clocks().grabbed.peek(), *clocks().now.peek());
     if was.on {
-        clocks().grabbed.set(Grabbed { since, on: false, ..was })
+        clocks().grabbed.set(Grabbed {
+            since,
+            on: false,
+            ..was
+        })
     }
 }
 

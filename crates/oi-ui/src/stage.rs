@@ -247,6 +247,8 @@ pub struct Stage {
     /// Whether the host can scroll something by itself, and what it was handed for that last.
     can_take_apart: bool,
     apart: Option<apart::Last>,
+    /// How far it has been scrolled there since, and when that last was.
+    owed: Option<(u32, [f64; 2], f64)>,
     /// What's drawn over the last frame, to show what it changed.
     marked: Vec<Rect>,
 }
@@ -394,6 +396,7 @@ impl Stage {
                 asked: (false, false),
                 can_take_apart: false,
                 apart: None,
+                owed: None,
                 marked: Vec::new(),
                 strayed: false,
                 at: None,
@@ -472,6 +475,7 @@ impl Stage {
             || self.last_size.is_none_or(|s| s.2 != self.scale)
             || crate::task::woken()
             || clocks().now.is_followed()
+            || self.owed.is_some()
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
             || self.is_marked_for_nothing()
@@ -1330,6 +1334,14 @@ impl Stage {
     /// The same for what already happened `at` some time before `now`, for a host that can tell. While a frame takes long, whatever a finger does
     /// waits for that, and then comes all at once. How fast it went, or how long it rested, can only be told by when it did.
     pub fn event_from(&mut self, e: Event, at: f64, now: f64) {
+        // A busy app hears of many at once, and each would have it build the rows that are there.
+        if let Event::Scrolled { dx, dy } = e {
+            return self.scrolled_apart([dx, dy], now);
+        }
+        self.catch_up_apart(now);
+        self.hear(e, at, now)
+    }
+    fn hear(&mut self, e: Event, at: f64, now: f64) {
         self.at = Some(at.min(now));
         crate::reactive::is_news();
         self.drew = false;
@@ -1767,7 +1779,7 @@ impl Stage {
                 }
             }
             Event::PadUp => self.lift_pad(),
-            Event::Scrolled { dx, dy } => self.scrolled_apart([dx, dy]),
+            Event::Scrolled { dx, dy } => self.go_apart([dx, dy]),
             Event::Bar { axis, on } => self.hold_apart(on.then_some(axis)),
             Event::Menu { x, y } => {
                 let path = self.path_at(x, y);

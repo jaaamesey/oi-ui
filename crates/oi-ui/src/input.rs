@@ -576,8 +576,14 @@ mod tests {
         assert_eq!(rebase("ab", "ab\n  ", "abc", [3, 3]), ("ab\n  c".into(), [6, 6]));
         assert_eq!(rebase("ab", "ab", "abc", [3, 3]), ("abc".into(), [3, 3]));
         // Somewhere else, before it and after it.
-        assert_eq!(rebase("one two", "One two", "one two!", [8, 8]), ("One two!".into(), [8, 8]));
-        assert_eq!(rebase("one two", "one two three", "1 two", [1, 1]), ("1 two three".into(), [1, 1]));
+        assert_eq!(
+            rebase("one two", "One two", "one two!", [8, 8]),
+            ("One two!".into(), [8, 8])
+        );
+        assert_eq!(
+            rebase("one two", "one two three", "1 two", [1, 1]),
+            ("1 two three".into(), [1, 1])
+        );
         // It was emptied, as a field is that sends what's in it.
         assert_eq!(rebase("hello", "", "hello!", [6, 6]), ("!".into(), [1, 1]));
         assert_eq!(rebase("hello", "", "hell", [4, 4]), ("".into(), [0, 0]));

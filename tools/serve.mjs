@@ -33,3 +33,13 @@ export async function launch(args = []) {
   });
   return { browser, close: async () => { await browser.close(); if (xvfb) { xvfb.kill(); delete process.env.DISPLAY } } };
 }
+
+/** Waits until the app in `page` says it shows `what`. `waitForFunction` would take a promise for a yes. */
+export async function shows(page, what, patience = 20000) {
+  const end = Date.now() + patience;
+  // Nothing answers in a page that's about to load again.
+  while (!(await page.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) {
+    if (Date.now() > end) throw new Error(`the app doesn't show ${what}`);
+    await page.waitForTimeout(50);
+  }
+}

@@ -68,7 +68,10 @@ impl News {
 /// What moves it by hand.
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
-    #[cfg_attr(target_family = "wasm", expect(dead_code, reason = "browsers have trackpads turn a wheel"))]
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "browsers have trackpads turn a wheel")
+    )]
     Pad,
     Finger,
     /** Which way it goes, and where the bar was when it was taken. */
@@ -207,7 +210,11 @@ impl Roll {
             self.stop(now);
             return false;
         };
-        let bar = p.bars.iter().find(|b| self.is_on_bar(p, b, (x, y), touch)).map(|b| b.axis);
+        let bar = p
+            .bars
+            .iter()
+            .find(|b| self.is_on_bar(p, b, (x, y), touch))
+            .map(|b| b.axis);
         self.finger = Some(Finger {
             id,
             touch,
@@ -287,7 +294,10 @@ impl Roll {
         }
     }
     /// Fingers on a trackpad move it.
-    #[cfg_attr(target_family = "wasm", expect(dead_code, reason = "browsers have trackpads turn a wheel"))]
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "browsers have trackpads turn a wheel")
+    )]
     pub fn pad(&mut self, by: [f64; 2], now: f64) {
         if self.held != Some(Hold::Pad) {
             self.stop(now);
@@ -296,13 +306,19 @@ impl Roll {
         self.pull(by, now)
     }
     /// They've lifted, so it glides on.
-    #[cfg_attr(target_family = "wasm", expect(dead_code, reason = "browsers have trackpads turn a wheel"))]
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "browsers have trackpads turn a wheel")
+    )]
     pub fn pad_up(&mut self, now: f64) {
         if self.held == Some(Hold::Pad) {
             self.release(1.0, now)
         }
     }
-    #[cfg_attr(target_family = "wasm", expect(dead_code, reason = "browsers have trackpads turn a wheel"))]
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "browsers have trackpads turn a wheel")
+    )]
     pub fn is_padding(&self) -> bool {
         self.held == Some(Hold::Pad)
     }
@@ -313,7 +329,9 @@ impl Roll {
 
     /// What there is to see is this long, one way.
     fn long(&self, i: usize) -> f64 {
-        self.at.as_ref().map_or(1.0, |p| if i == 0 { p.view.w } else { p.view.h }) as f64
+        self.at
+            .as_ref()
+            .map_or(1.0, |p| if i == 0 { p.view.w } else { p.view.h }) as f64
     }
     fn pull(&mut self, by: [f64; 2], now: f64) {
         self.trail.note(by, now);
@@ -395,7 +413,11 @@ impl Roll {
         let from = self.trail.end(now);
         self.ways = AXES.map(|a| {
             let i = a as usize;
-            let speed = if ratio == 0.0 { 0.0 } else { self.trail.thrown(a, ratio, now) };
+            let speed = if ratio == 0.0 {
+                0.0
+            } else {
+                self.trail.thrown(a, ratio, now)
+            };
             if self.past[i] != 0.0 {
                 Some(Way::Back(Course::back(from, self.past[i], speed)))
             } else {
@@ -544,7 +566,11 @@ mod tests {
         let mut r = roll(0.0);
         r.go([0.0, 30.0]);
         r.go([0.0, 20.0]);
-        let told = |nth, by| News::Scrolled { of: 1, nth, by: [0.0, by] };
+        let told = |nth, by| News::Scrolled {
+            of: 1,
+            nth,
+            by: [0.0, by],
+        };
         assert_eq!(r.news(), [told(1, 30.0), told(2, 20.0)]);
         assert_eq!(at(&r), 50.0);
         // It has only heard of the first.

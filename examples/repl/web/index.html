@@ -27,12 +27,14 @@
   <style>html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none }</style>
   <script type="module" src="./preview.js"></script>'></iframe>
 <script type="module">
+  import { preview } from "./frame.js";
   import { isolate } from "./isolate.js";
-  import init, { oi } from "./app.js";
+  import init, { oi, worker } from "./app.js";
   await isolate().catch(() => {});
   // A refresh can break off the first try, which would leave the page blank for good.
   const app = await init({ module_or_path: wasm }).catch(() => init({ module_or_path: fetch("./app_bg.wasm", { cache: "reload" }) }));
   app.oi_main();
-  window.oi = oi; // Text views of the interface, for agents: oi("see"), oi("tree"), oi("why #12.w")
+  preview(worker());
+  window.oi = oi; // Text views of the interface, for agents: await oi("see"), oi("tree"), oi("why #12.w")
 </script>
 </html>

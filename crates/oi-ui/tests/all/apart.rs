@@ -327,12 +327,22 @@ fn a_bar_that_the_host_has_hold_of_is_thicker() {
     let mut h = with_bar();
     let bar = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().bars[0].clone();
     let before = bar(&h);
-    h.send(Event::Bar { axis: before.axis, on: true });
+    h.send(Event::Bar {
+        axis: before.axis,
+        on: true,
+    });
     h.wait(200.0);
     let held = bar(&h);
     assert_eq!(held.rect.w, before.rect.w + 1.0);
-    assert_eq!((held.rect.y, held.run), (before.rect.y, before.run), "where it is, is up to the host");
-    h.send(Event::Bar { axis: before.axis, on: false });
+    assert_eq!(
+        (held.rect.y, held.run),
+        (before.rect.y, before.run),
+        "where it is, is up to the host"
+    );
+    h.send(Event::Bar {
+        axis: before.axis,
+        on: false,
+    });
     h.wait(200.0);
     assert_eq!(bar(&h).rect, before.rect)
 }
@@ -419,4 +429,57 @@ fn what_takes_no_input_is_not_for_the_host() {
     still.set(false);
     h.wait(40.0);
     assert!(is_apart(&h))
+}
+
+/// The app may only hear of it once it's done with something else, and that's no reason for the bar to have gone already.
+#[test]
+fn its_bar_shows_after_the_app_was_busy() {
+    let (mut h, _) = two(100, true);
+    let touch = true;
+    h.send(Event::Down {
+        id: 1,
+        x: 60.0,
+        y: 60.0,
+        touch,
+        shift: false,
+    });
+    h.send(Event::Cancel { id: 1 });
+    h.wait(3000.0);
+    let bars = |h: &Harness| h.last.as_ref().unwrap().apart.as_ref().unwrap().bars.len();
+    assert_eq!(bars(&h), 0, "it's there for a moment only");
+    // No frame came in between.
+    h.now += 5000.0;
+    h.stage.event(Event::Scrolled { dx: 0.0, dy: 5.0 }, h.now);
+    h.wait(16.0);
+    assert_eq!(bars(&h), 1)
+}
+
+std::thread_local!(static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+fn row(i: usize) -> String {
+    BUILT.with(|b| b.set(b.get() + 1));
+    format!("row {i}")
+}
+ui! {
+    /// It counts the rows it builds.
+    Counted() =
+        <v h=fill scroll>
+            for i in 0..5000 key=i { <text h=10>{row(i)}</> }
+        </>
+}
+/// A busy app hears of many scrolls at once, and only what's there in the end counts.
+#[test]
+fn many_scrolls_cost_no_more_than_one() {
+    let after = |steps: usize| {
+        let mut h = Harness::new(Window::default(), |_| oi_ui::__component(Counted::props())).apart();
+        h.wait(1000.0);
+        let before = BUILT.with(|b| b.get());
+        for _ in 0..steps {
+            let dy = 6000.0 / steps as f64;
+            h.stage.event(Event::Scrolled { dx: 0.0, dy }, h.now)
+        }
+        h.wait(16.0);
+        assert!((travel(&h) - 6000.0).abs() < 0.01, "{}", travel(&h));
+        BUILT.with(|b| b.get()) - before
+    };
+    assert_eq!(after(60), after(1))
 }

@@ -201,4 +201,3 @@ pub(super) fn draw(s: &str, px: f32, weight: u16, width: f32) -> Option<Mask> {
         })
     })
 }
-

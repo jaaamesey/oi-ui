@@ -105,7 +105,9 @@ impl Stage {
         };
         untrack(|| {
             self.shown.loose(last, |el, view| {
-                let is_in = |e: &Rc<El>| core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).any(|e| Rc::ptr_eq(&e, el));
+                let is_in = |e: &Rc<El>| {
+                    core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).any(|e| Rc::ptr_eq(&e, el))
+                };
                 // What comes to rest at a row does so by itself. And there has to be room for the view and a stretch at the least.
                 el.style.snap().is_none()
                     && AXES.iter().any(|a| scroll::max(el, *a) > 0.0)
@@ -151,12 +153,27 @@ impl Stage {
     pub fn apart(&self) -> Option<u32> {
         self.apart.as_ref().map(|a| a.el.id)
     }
-    /// The host has scrolled it by so much.
-    pub(super) fn scrolled_apart(&mut self, by: [f64; 2]) {
+    /// The host has scrolled it by so much, which the next frame goes by, or whatever happens before that.
+    pub(super) fn scrolled_apart(&mut self, [dx, dy]: [f64; 2], now: f64) {
+        let Some(id) = self.apart() else { return };
+        let (x, y) = self.owed.filter(|b| b.0 == id).map_or((0.0, 0.0), |b| (b.1[0], b.1[1]));
+        self.owed = Some((id, [x + dx, y + dy], now))
+    }
+    /// Has it where the host does.
+    pub(crate) fn catch_up_apart(&mut self, now: f64) {
+        if let Some((id, [dx, dy], at)) = self.owed.take()
+            && self.apart() == Some(id)
+        {
+            self.hear(Event::Scrolled { dx, dy }, at, now)
+        }
+    }
+    pub(super) fn go_apart(&mut self, by: [f64; 2]) {
         if let Some(a) = self.apart.as_ref().filter(|a| a.el.scope.is_live()) {
             let el = a.el.clone();
             (self.fling, self.rolled) = (None, None);
-            scroll::go_by(&el, by)
+            scroll::go_by(&el, by);
+            // The latest frame may be a while ago if the app was busy, and its bar is to show from now on.
+            clocks().scrolled.set((el.id, self.now))
         }
     }
     /// The host has hold of the bar that goes along this axis, or of none.

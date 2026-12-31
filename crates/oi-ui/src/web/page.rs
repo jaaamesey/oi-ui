@@ -19,8 +19,10 @@ struct Page {
     worker: dom::Worker,
     /// Who waits for the app to start.
     started: Option<[Function; 2]>,
-    /// Whether the app hears what it's told.
+    /// Whether the app has begun, and hears what it's told.
     hears: bool,
+    /// What to tell it once it does.
+    early: Vec<Note>,
     /// How many things it has been told, and the last of those that can change what has focus, what's in a field, or the address.
     told: u64,
     counts: u64,
@@ -141,24 +143,30 @@ fn kept(key: &str) -> Option<String> {
 
 /// Has a worker load this same module and call what it exports under that name.
 fn hire(name: &str, with: &Array, start: &Start) -> Result<dom::Worker, JsValue> {
-    // It hears of what goes wrong through `watch`.
+    // It hears of what goes wrong through `watch`, once there is that.
     let script = format!(
-        "import init, * as app from {:?};
+        "const app = import({:?});
         onmessage = async ({{ data: [module, start, name, given] }}) => {{
             onmessage = null;
+            try {{ var {{ default: init, ...js }} = await app }} catch (e) {{ return setTimeout(() => {{ throw e }}) }}
             const wasm = await init({{ module_or_path: module }});
-            app.oi_start(start);
-            (app[name] ?? wasm[name])(...given);
+            js.oi_start(start);
+            (js[name] ?? wasm[name])(...given);
         }};",
         META.with(Meta::url)
     );
-    let kind = dom::BlobPropertyBag::new();
-    kind.set_type("text/javascript");
-    let blob = dom::Blob::new_with_str_sequence_and_options(&Array::of1(&script.into()), &kind)?;
-    let url = dom::Url::create_object_url_with_blob(&blob)?;
-    let options = dom::WorkerOptions::new();
-    options.set_type(dom::WorkerType::Module);
-    let worker = dom::Worker::new_with_options(&url, &options)?;
+    // A page may do without `data:`, and in a sandboxed frame only that gets the graphics card: a blob there doesn't count as secure.
+    let url = if window().origin() == "null" {
+        format!("data:text/javascript,{}", js_sys::encode_uri_component(&script))
+    } else {
+        let kind = dom::BlobPropertyBag::new();
+        kind.set_type("text/javascript");
+        dom::Url::create_object_url_with_blob(&dom::Blob::new_with_str_sequence_and_options(
+            &Array::of1(&script.into()),
+            &kind,
+        )?)?
+    };
+    let worker = dom::Worker::new(&url)?;
     let start = Uint8Array::from(&*bytes(start));
     worker.post_message(&Array::of4(&wasm_bindgen::module(), &start, &name.into(), with))?;
     Ok(worker)
@@ -277,6 +285,7 @@ impl Page {
             worker,
             started,
             hears: false,
+            early: Vec::new(),
             told: 0,
             counts: 0,
             now: None,
@@ -309,8 +318,11 @@ impl Page {
     }
 
     fn tell(&mut self, note: Note) {
-        // It isn't there yet, and starts from what was so when it was made.
+        // It isn't there yet, and starts from what was so when it was made. Whoever asks something waits for the answer.
         if !self.hears {
+            if matches!(note, Note::Asked(..)) {
+                self.early.push(note)
+            }
             return;
         }
         self.told += 1;
@@ -340,6 +352,9 @@ impl Page {
                     self.reflect(true)
                 }
                 self.look_around();
+                for note in core::mem::take(&mut self.early) {
+                    self.tell(note)
+                }
                 if let Some([ok, _]) = self.started.take() {
                     tried(ok.call0(&JsValue::NULL))
                 }
@@ -439,9 +454,9 @@ impl Page {
             && let Some(([sx, sy], [x, y, w, h])) = self.roll.part((b.width(), b.height()), scale)
         {
             let [sx, sy, x, y, w, h] = [sx, sy, x, y, w, h].map(f64::from);
-            tried(on.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                b, sx, sy, w, h, x, y, w, h,
-            ))
+            tried(
+                on.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(b, sx, sy, w, h, x, y, w, h),
+            )
         }
         let sides = |r: crate::paint::Rect| [r.x, r.y, r.w, r.h].map(|v| v as f64 * scale);
         for (bar, c) in self.roll.bars().into_iter().filter(|b| b.1.a > 0.0) {
@@ -593,6 +608,14 @@ impl Page {
 
     fn sync_focus(&mut self, now: &Now) {
         let _quiet = Quiet::new();
+        let left = self.agreed.as_ref().map(|a| a.0).filter(|id| now.focus != Some(*id));
+        self.focus_on(now);
+        // What it said last may never have been put in there.
+        if let Some((e, Some(n))) = left.and_then(|id| self.nodes.get(&id)) {
+            fill(e, n)
+        }
+    }
+    fn focus_on(&mut self, now: &Now) {
         // What has focus may have nothing on the page that could.
         let Some((id, (e, _))) = now.focus.and_then(|id| Some((id, self.nodes.get(&id)?))) else {
             // Without anything of its own on the page it has the pad's, or keys would go to whatever had focus before.
@@ -672,7 +695,6 @@ impl Page {
         }
         self.foreign = now
     }
-
 }
 /// A picture that's no longer shown. They're large, so nobody waits for the browser to notice.
 fn put_away(b: Option<Bitmap>) {
@@ -697,7 +719,12 @@ fn frame() {
 
 /// Makes a picture at the size asked for, and says how large it is by itself and whether it can be of any size. The page keeps the original, still
 /// packed, for next time.
-async fn decode(ix: usize, from: Option<Str>, data: Vec<u8>, room: (f32, f32)) -> Result<(Bitmap, (f32, f32), bool), JsValue> {
+async fn decode(
+    ix: usize,
+    from: Option<Str>,
+    data: Vec<u8>,
+    room: (f32, f32),
+) -> Result<(Bitmap, (f32, f32), bool), JsValue> {
     let (img, vector) = match PICTURES.with(|p| p.borrow().get(&ix).cloned()) {
         Some(p) => p,
         None => {
@@ -713,10 +740,8 @@ async fn decode(ix: usize, from: Option<Str>, data: Vec<u8>, room: (f32, f32)) -
             if vector {
                 kind.set_type("image/svg+xml")
             }
-            let blob = dom::Blob::new_with_u8_array_sequence_and_options(
-                &Array::of1(&Uint8Array::from(&data[..])),
-                &kind,
-            )?;
+            let blob =
+                dom::Blob::new_with_u8_array_sequence_and_options(&Array::of1(&Uint8Array::from(&data[..])), &kind)?;
             let url = dom::Url::create_object_url_with_blob(&blob)?;
             let img = dom::HtmlImageElement::new()?;
             img.set_src(&url);
@@ -820,7 +845,6 @@ fn on<E: JsCast + 'static>(target: &dom::EventTarget, name: &str, f: impl Fn(E) 
     c.forget();
 }
 
-
 /// Something that happened, to whatever the app has there.
 fn send(e: Event) {
     send_from(e, now())
@@ -852,7 +876,11 @@ impl From<&dom::PointerEvent> for Point {
 /// While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
 fn hold(on: bool) {
     let all = body().class_list();
-    tried(if on { all.add_1("oi-held") } else { all.remove_1("oi-held") })
+    tried(if on {
+        all.add_1("oi-held")
+    } else {
+        all.remove_1("oi-held")
+    })
 }
 
 fn pressed(e: dom::PointerEvent) {
@@ -902,7 +930,12 @@ fn pressed(e: dom::PointerEvent) {
     }
 }
 fn went(e: dom::PointerEvent) {
-    let Point { id, at: (x, y), touch, when } = (&e).into();
+    let Point {
+        id,
+        at: (x, y),
+        touch,
+        when,
+    } = (&e).into();
     let ours = page(|p| {
         let (fx, fy) = p.press.from;
         p.press.strayed |= (x - fx).abs().max((y - fy).abs()) > STRAY;
@@ -916,7 +949,12 @@ fn went(e: dom::PointerEvent) {
 }
 fn lifted(e: dom::PointerEvent) {
     hold(false);
-    let Point { id, at: (x, y), touch, when } = (&e).into();
+    let Point {
+        id,
+        at: (x, y),
+        touch,
+        when,
+    } = (&e).into();
     let ours = page(|p| {
         p.down.remove(&id);
         let ours = p.roll.up(id, when);
@@ -949,11 +987,16 @@ fn listen() {
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
-    on(&worker, "error", |e: dom::ErrorEvent| {
+    on(&worker, "error", |e: dom::Event| {
         e.prevent_default();
+        // One that isn't allowed to start doesn't say why.
+        let why = js_sys::Reflect::get(&e, &"message".into())
+            .ok()
+            .and_then(|m| m.as_string());
         page(|p| {
             if !p.hears && p.started.is_some() {
-                p.hear(Ask::Stopped(e.message()), &Array::new())
+                let why = why.unwrap_or_else(|| "its worker didn't start".into());
+                p.hear(Ask::Stopped(why), &Array::new())
             }
         });
     });
@@ -1032,8 +1075,12 @@ fn listen() {
     });
     on(&mirror, "focusin", |e: dom::Event| {
         if !SYNCING.with(Cell::get)
-            && let Some(id) = id_of(e.target())
+            && let Some(e) = e.target().and_then(|t| t.dyn_into::<dom::Element>().ok())
+            && let Some(id) = id_of(Some(e.clone().into()))
         {
+            // What's typed there from here on is news.
+            let field = input_of(&e).map(held);
+            page(|p| p.agreed = field.map(|(value, at)| (id, value, at)));
             send(Event::Focus(id))
         }
     });
@@ -1171,7 +1218,9 @@ fn key(e: dom::KeyboardEvent) {
         && now.saves
     {
         e.prevent_default();
-        return if !e.repeat() { press("s", false, true) };
+        return if !e.repeat() {
+            press("s", false, true)
+        };
     }
     // The browser would break the line itself, but not indent it.
     let taken = long && (key == "Enter" || key == "Tab" && !word && now.indents);
@@ -1180,11 +1229,7 @@ fn key(e: dom::KeyboardEvent) {
     } else if !word && !whole && matches!(&*key, "Tab" | "Enter" | " ") {
         return unmirrored(&e, &key, field.is_some(), &now);
     }
-    if field.is_none()
-        && (key == "ContextMenu" || key == "F10" && e.shift_key())
-        && !whole
-        && now.focus.is_some()
-    {
+    if field.is_none() && (key == "ContextMenu" || key == "F10" && e.shift_key()) && !whole && now.focus.is_some() {
         MENU_KEY.with(|k| k.set(true));
         e.prevent_default();
         return press(&key, e.shift_key(), false);
@@ -1195,7 +1240,15 @@ fn key(e: dom::KeyboardEvent) {
             Some(_) => matches!(&*key, "Enter" | "Escape"),
             None => matches!(
                 &*key,
-                "Escape" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown"
+                "Escape"
+                    | "ArrowUp"
+                    | "ArrowDown"
+                    | "ArrowLeft"
+                    | "ArrowRight"
+                    | "Home"
+                    | "End"
+                    | "PageUp"
+                    | "PageDown"
             ),
         };
     // In a field the browser moves the caret itself, unless someone may have another use for the key. Then the app does either.
@@ -1221,10 +1274,7 @@ const TOLD: &str = "oi-accessibility";
 fn is_outside(e: &dom::Element) -> bool {
     !e.has_attribute("data-oi")
         && e.tag_name() != "BODY"
-        && !matches!(
-            &*e.id(),
-            "oi-pad" | "oi-end" | "oi-accessibility"
-        )
+        && !matches!(&*e.id(), "oi-pad" | "oi-end" | "oi-accessibility")
         && e.closest("[data-oi],#oi-mirror").ok().flatten().is_none()
 }
 fn focus(e: &dom::HtmlElement) {
@@ -1530,6 +1580,12 @@ fn describe(e: &dom::HtmlElement, n: &Node, old: Option<&Node>) {
             let _ = e.remove_attribute("disabled");
         }
     }
+    // Someone may be typing in the one with the focus, so that goes by `sync_focus`.
+    if document().active_element().as_ref() != Some(e.as_ref()) {
+        fill(e, n)
+    }
+}
+fn fill(e: &dom::HtmlElement, n: &Node) {
     if let (Some(v), Some(i)) = (&n.value, input_of(e)) {
         put(i, v)
     }

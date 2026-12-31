@@ -89,7 +89,10 @@ fn said(data: &JsValue) -> Option<(Vec<u8>, Array)> {
     if all.get(0).as_string()? != "oi" {
         return None;
     }
-    Some((all.get(1).dyn_into::<Uint8Array>().ok()?.to_vec(), all.slice(2, all.length())))
+    Some((
+        all.get(1).dyn_into::<Uint8Array>().ok()?.to_vec(),
+        all.slice(2, all.length()),
+    ))
 }
 
 /// What the browser refuses is one thing that's wrong, so it's said, and the app goes on.

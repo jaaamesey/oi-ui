@@ -269,7 +269,10 @@ pub(super) fn watch() {
         let why = WHY.with(|w| w.borrow_mut().take()).map(|w| w.0.to_string());
         let theirs = || {
             let why = of(&e, "reason").unwrap_or(e.clone());
-            of(&why, "message").unwrap_or(why).as_string().unwrap_or_else(|| "the browser stopped it".into())
+            of(&why, "message")
+                .unwrap_or(why)
+                .as_string()
+                .unwrap_or_else(|| "the browser stopped it".into())
         };
         tell(Ask::Stopped(why.unwrap_or_else(theirs)))
     });
@@ -286,7 +289,10 @@ extern "C" {
 
 pub(super) fn open(start: Start, fonts: &[Font], app: Box<dyn Fn(Signal<Window>)>) {
     SHIFT.with(|s| s.set(PERFORMANCE.with(|p| p.time_origin()) - start.began));
-    KEPT.with(|k| k.borrow_mut().extend(start.kept.iter().map(|(k, v)| (k.to_string(), v.clone()))));
+    KEPT.with(|k| {
+        k.borrow_mut()
+            .extend(start.kept.iter().map(|(k, v)| (k.to_string(), v.clone())))
+    });
     BASE.with(|b| *b.borrow_mut() = start.base.clone());
     font::install(fonts);
     text::use_system(text::System {
@@ -464,7 +470,11 @@ fn hear(mut said: &[u8], along: &Array) {
         Note::Around(new, real_pixels, elsewhere) => {
             host(|h| {
                 let old = (*h.stage.window.peek()).clone();
-                let route = if elsewhere { new.route.clone() } else { old.route.clone() };
+                let route = if elsewhere {
+                    new.route.clone()
+                } else {
+                    old.route.clone()
+                };
                 if elsewhere {
                     h.now.route = route.clone()
                 }
@@ -753,8 +763,10 @@ impl Host {
         let last = self.given.back().map(|g| (&g.value, g.at));
         if last.or(self.theirs.as_ref().map(|t| (&t.1, t.2))) != Some((&value, at)) {
             self.gave += 1;
-            // Until the page has said what's in there, that's nothing.
-            self.theirs.get_or_insert_with(|| (id, "".into(), (0, 0)));
+            // Until the page says more, it has there what it was told of all fields.
+            let told = || self.nodes.iter().find(|n| n.id == id).and_then(|n| n.value.clone());
+            self.theirs
+                .get_or_insert_with(|| (id, told().unwrap_or_default(), (0, 0)));
             let nth = self.gave;
             self.given.push_back(Given { nth, value, at })
         }
@@ -783,6 +795,7 @@ impl Host {
 /// What `oi` has to say.
 fn answer(command: &str) -> String {
     host(|h| {
+        h.stage.catch_up_apart(now());
         let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
         match verb {
             "tree" => crate::debug::tree(&h.stage),

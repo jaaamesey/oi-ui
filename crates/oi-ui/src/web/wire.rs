@@ -26,9 +26,17 @@ pub(super) enum Note {
     /** Whatever was held down no longer is. */
     Release,
     /** A key in a text field that the app may have another use for than the field does. */
-    Offer { key: Str, shift: bool, word: bool },
+    Offer {
+        key: Str,
+        shift: bool,
+        word: bool,
+    },
     /** What's in the field that has focus now, by its number. */
-    Edit { of: u32, value: Str, at: (usize, usize) },
+    Edit {
+        of: u32,
+        value: Str,
+        at: (usize, usize),
+    },
     /** That has in it what the app gave it, up to this one. */
     Has(u64),
     /** Another page of the same site has kept this, or no longer does. Without a key that's everything. */

@@ -1,135 +1,185 @@
 // Whether a list goes on scrolling while the app is busy, which only a real browser can say.
 // Usage: ./build-web.sh virtualisation && node tools/frozen.mjs
 import assert from "node:assert/strict";
-import { launch, serve } from "./serve.mjs";
+import { launch, serve, shows } from "./serve.mjs";
 
 const server = await serve("dist");
 const { browser, close } = await launch();
-const page = await browser.newPage({ viewport: { width: 900, height: 620 }, hasTouch: true });
+const context = await browser.newContext({ viewport: { width: 900, height: 620 }, hasTouch: true });
+const page = await context.newPage(), cdp = await context.newCDPSession(page);
 const wrong = [];
 page.on("pageerror", (e) => wrong.push(e.message));
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
 await page.goto(`${server.url}virtualisation/`);
-await page.waitForSelector("#oi-over", { state: "attached" });
-await nap(4000);
-
-// What's on screen, as the browser puts it together. The page has no part in that, so it can be frozen.
-const cdp = await page.context().newCDPSession(page);
-let last, frames = 0;
-cdp.on("Page.screencastFrame", (f) => { last = f.data; frames += 1; cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }) });
-await cdp.send("Page.startScreencast", { format: "png" });
-
-const FROZEN = 3000;
-/** Freezes the page and scrolls it by `how`: whether what's on screen changes before it's over. */
-async function moves(how) {
-  await page.mouse.move(450, 400);
-  await nap(800);
-  await page.evaluate((ms) => setTimeout(() => { const t = performance.now(); while (performance.now() - t < ms); }, 30), FROZEN);
-  await nap(300);
-  const [before, t] = [last, Date.now()];
-  const done = how();
-  let did = false;
-  while (Date.now() - t < FROZEN - 1000) { await nap(50); did ||= last !== before }
-  await done;
-  await nap(1200);
-  return did;
-}
-// Of all simulated input, this alone goes the way that real input does. A finger's doesn't scroll any frozen page, so that takes a real phone.
-const wheel = () => cdp.send("Input.synthesizeScrollGesture", { x: 450, y: 400, yDistance: -300, gestureSourceType: "mouse", speed: 800 });
-async function swipe(rest = 1500) {
-  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y ? [{ x: 450, y }] : [] });
-  await touch("touchStart", 420);
-  for (let i = 1; i <= 12; i++) { await nap(16); await touch("touchMove", 420 - i * 20) }
-  await touch("touchEnd");
-  await nap(rest);
-}
-const place = () => page.evaluate(() => document.getElementById("oi-scroll").scrollTop);
-const turn = async () => { await page.mouse.click(810, 24); await nap(1500) };
-
-// It's on by itself.
-assert.notEqual(await page.evaluate(() => document.getElementById("oi-over").style.display), "none", "it isn't on");
-await turn();
-assert.equal(await moves(wheel), false, "nothing should move while it's off, or this can't tell");
-await turn();
-const from = await place();
-assert.equal(await moves(wheel), true, "a wheel didn't scroll the frozen page");
-assert.ok(Math.abs((await place()) - from - 300) < 2, "the app and the browser scrolled it to different places");
-const middle = await place();
-await swipe();
-assert.ok((await place()) > middle + 100, "a finger didn't scroll it");
-/** The first row whose number is in view, and how far down that is, in units. In a list this long, how far the browser says it has scrolled starts
- *  over now and then. */
-const row = () => page.evaluate(() => {
-  const top = document.getElementById("oi-over").getBoundingClientRect().top / 4;
-  const all = [...window.oi("see").matchAll(/Text "#(\d+)[^"]*" at [\d.-]+,([\d.-]+)/g)].map((m) => [+m[1], +m[2] - top]);
-  return all.find(([, y]) => y >= 0);
-});
-/** Takes the bar at the right with a finger or a mouse, pulls it down and lets go: how many rows that took, and how many more went by after, with a half for less
- *  than a row. */
-async function pull(finger) {
-  const point = (type, y) => finger ? cdp.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x: 893, y }] })
-    : cdp.send("Input.dispatchMouseEvent", { type: { Start: "mousePressed", Move: "mouseMoved", End: "mouseReleased" }[type], x: 893, y, button: "left", buttons: type === "End" ? 0 : 1, clickCount: 1 });
-  // A finger only finds it while it shows, which is just after it scrolled.
-  if (finger) await swipe(200);
-  else { await page.mouse.move(893, 300); await nap(500) }
-  const was = await row();
-  const thumb = await page.evaluate(() => {
-    const b = document.querySelector(".oi-bar:not(.oi-x)").getBoundingClientRect();
-    return b.y + b.height / 2;
-  });
-  assert.ok(thumb > 0, "there's no bar to take");
-  await point("Start", thumb);
-  await nap(200);
-  // Nothing waits for one to arrive before it sends the next.
-  const sent = [];
-  for (let i = 1; i <= 10; i++) { sent.push(point("Move", thumb + i * 24)); await nap(16) }
-  sent.push(point("End", thumb + 240));
-  await Promise.all(sent);
-  const there = await row();
-  await nap(3500);
-  const end = await row();
-  return [there[0] - was[0], end[0] - there[0] + (end[1] === there[1] ? 0 : 0.5)];
-}
-for (const finger of [true, false]) {
-  const [pulled, on] = await pull(finger), how = finger ? "a finger" : "a mouse";
-  // That's a bit over two fifths of the way down 100,000 rows.
-  assert.ok(pulled > 35_000 && pulled < 55_000, `${how} pulled the bar, and ${pulled} rows went by`);
-  assert.ok(finger ? on > 0 : on === 0, `${how} let go of the bar, and ${on} more rows went by`);
-}
-// The spreadsheet's bar at the bottom goes along with it. That of a list this long hardly moves.
-await page.mouse.click(124, 24);
-// Its bars show as soon as it's there, as it was a mouse that opened it.
+await shows(page, 'Text "#', 30000);
 await nap(1500);
-/** Where the bar at the bottom starts and ends. */
-const bar = (png) => page.evaluate(async (png) => {
-  const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-  const on = new OffscreenCanvas(b.width, b.height).getContext("2d");
-  on.drawImage(b, 0, 0);
-  const row = on.getImageData(0, b.height - 5, b.width, 1).data;
-  // It's the longest stretch that isn't light, as letters and lines are thin.
+
+// What's on the canvas, kept in the page under a name. `x` is a column of it that has rows and nothing else.
+await page.evaluate(() => {
+  window.kept = {};
+  window.keep = (name) => {
+    const c = document.querySelector("canvas");
+    window.kept[name] = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+  };
+  /** How far down what's in the list has gone from one to the other, or nothing if they have nothing in common. */
+  window.went = (a, b, x = [200, 700], y = [150, 600]) => {
+    const line = (p, y) => new Uint32Array(p.data.buffer, (y * p.width + x[0]) * 4, x[1] - x[0]);
+    const same = (a, b) => a.every((v, i) => v === b[i]);
+    a = window.kept[a]; b = window.kept[b];
+    for (let by = 0; by < y[1] - y[0] - 60; by++) for (const d of [by, -by]) {
+      const [from, to] = [Math.max(y[0], y[0] - d), Math.min(y[1], y[1] - d)];
+      let all = true;
+      for (let i = from; all && i < to; i++) all = same(line(a, i + d), line(b, i));
+      if (all) return d;
+    }
+    return null;
+  };
+  window.odd = (a, b) => { let n = 0; a = window.kept[a].data; b = window.kept[b].data; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 6) n++; return n };
+});
+const keep = (name) => page.evaluate((n) => window.keep(n), name);
+const went = (a, b) => page.evaluate(([a, b]) => window.went(a, b), [a, b]);
+const see = () => page.evaluate(() => window.oi("see"));
+/** The first row whose number is in view, and how far down that is, in units. */
+const row = async () => {
+  const all = [...(await see()).matchAll(/Text "#(\d+)[^"]*" at [\d.-]+,([\d.-]+)/g)].map((m) => [+m[1], +m[2]]);
+  return all.find(([, y]) => y >= 30);
+};
+const press = async (name) => {
+  const [, x, y, w, h] = (await see()).match(new RegExp(`\\w+ "${name}" at ([\\d.]+),([\\d.]+) ([\\d.]+)x([\\d.]+)`)).map(Number);
+  await page.mouse.click((x + w / 2) * 4, (y + h / 2) * 4);
+};
+const FROZEN = 2500;
+/** Freezes the app, and does something meanwhile. */
+async function frozen(what, rest = 600) {
+  await nap(rest);
+  const busy = page.workers()[0].evaluate((ms) => { const t = performance.now(); while (performance.now() - t < ms); }, FROZEN), t = Date.now();
+  await nap(100);
+  await what();
+  assert.ok(Date.now() - t < FROZEN, "that took longer than the app was frozen");
+  await busy;
+  await nap(800);
+}
+const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x, y }] });
+const mouse = (type, x, y) => cdp.send("Input.dispatchMouseEvent", { type: { Start: "mousePressed", Move: "mouseMoved", End: "mouseReleased" }[type], x, y, button: "left", buttons: type === "End" ? 0 : 1, clickCount: 1 });
+/** Nothing waits for one to arrive before it sends the next. */
+async function drag(point, x, from, to, rest = 0) {
+  const sent = [point("Start", x, from)];
+  await nap(rest);
+  for (let i = 1; i <= 10; i++) { sent.push(point("Move", x, from + (to - from) * i / 10)); await nap(16) }
+  sent.push(point("End", x, to));
+  await Promise.all(sent);
+}
+const tests = {
+  async "a wheel scrolls a frozen app's list"() {
+    await page.mouse.move(450, 400);
+    await keep("before");
+    const was = await row();
+    await frozen(async () => {
+      for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, 40); await nap(30) }
+      await nap(100);
+      await keep("during");
+    });
+    await keep("after");
+    assert.equal(await went("before", "during"), 120);
+    assert.equal(await went("during", "after"), 0, "the app has it somewhere else");
+    assert.notDeepEqual(await row(), was);
+  },
+  async "a finger throws it, and what isn't drawn yet is blank"() {
+    await keep("before");
+    let end;
+    await frozen(async () => {
+      await drag(touch, 450, 500, 300);
+      await nap(50);
+      await keep("early");
+      await nap(900);
+      await keep("late");
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/frozen-blank.png` });
+    });
+    await nap(1500);
+    end = await row();
+    assert.ok((await went("before", "early")) > 180, "it didn't follow the finger");
+    assert.equal(await went("before", "late"), null, "it should be far beyond what there was");
+    assert.ok(end[0] > 3, `it only got to ${end}`);
+  },
+  async "a mouse pulls the bar of a frozen app's list"() {
+    await page.mouse.move(893, 300); await nap(500);
+    const was = await row();
+    const top = await thumb();
+    await frozen(async () => {
+      await drag(mouse, 895, top, top + 240);
+      await nap(50);
+      const now = await thumb();
+      assert.ok(Math.abs(now - top - 240) < 3, `the bar went from ${top} to ${now}`);
+    });
+    const there = await row();
+    assert.ok(there[0] - was[0] > 40_000 && there[0] - was[0] < 65_000, `${there[0] - was[0]} rows went by`);
+    await nap(1000);
+    assert.deepEqual(await row(), there, "a mouse puts it down");
+    // With the app there as well it stays with the mouse, however long the rows turn out to be.
+    const from = await thumb();
+    await drag(mouse, 895, from, from - 100);
+    await nap(500);
+    const to = await thumb();
+    assert.ok(Math.abs(to - from + 100) < 4, `the bar went from ${from} to ${to}`);
+  },
+  async "a finger throws the bar"() {
+    // From the top, so there's room.
+    await press("5 new posts"); await press("Middle"); await nap(1500);
+    const was = await row();
+    // It only shows for a moment after it scrolled.
+    await drag(touch, 450, 500, 300);
+    const top = await thumb();
+    await frozen(async () => {
+      await drag(touch, 893, top, top + 80, 200);
+      await nap(30);
+      const now = await thumb();
+      assert.ok(now - top >= 78, `the bar went from ${top} to ${now}`);
+    }, 0);
+    assert.ok((await row())[0] > was[0] + 10_000);
+    // In a list this long the bar hardly moves by itself, but the rows do.
+    await drag(touch, 450, 500, 300);
+    await drag(touch, 893, await thumb(), (await thumb()) - 80, 200);
+    const there = await row();
+    await nap(2500);
+    const end = await row();
+    assert.ok(there[0] - end[0] > 1, `it went from ${there} to ${end} by itself`);
+  },
+  async "it looks the same as when it's drawn in one"() {
+    await page.mouse.move(450, 400); await nap(1500);
+    await keep("apart");
+    await press("Async scrolling o[nf]+"); await page.mouse.move(450, 400); await nap(1500);
+    await keep("one");
+    // All but the button itself, and the bar, which comes and goes.
+    const odd = await page.evaluate(() => {
+      for (const { data, width } of Object.values(window.kept)) for (let i = 0; i < data.length; i += 4) if (i < 60 * width * 4 || (i / 4) % width > width - 10) data.fill(0, i, i + 4);
+      return window.odd("apart", "one");
+    });
+    assert.equal(odd, 0, `${odd} pixels differ`);
+  },
+  async "nothing moves while that's off, or this couldn't tell"() {
+    await keep("before");
+    await frozen(async () => { await page.mouse.wheel(0, 120); await nap(200); await keep("during") });
+    await keep("after");
+    assert.equal(await went("before", "during"), 0);
+    assert.equal(await went("before", "after"), 120);
+  },
+};
+/** Where the middle of the bar at the right is: the longest dark stretch there. */
+const thumb = () => page.evaluate(() => {
+  const c = document.querySelector("canvas"), all = c.getContext("2d").getImageData(c.width - 4, 0, 1, c.height).data;
   let best = [0, 0];
-  for (let x = 0, from = 0; x <= b.width; x++) {
-    if (x < b.width && row[x * 4] < 185) continue;
-    if (x - from > best[1] - best[0]) best = [from, x];
-    from = x + 1;
+  for (let y = 0, from = 0; y <= c.height; y++) {
+    if (y < c.height && all[y * 4] < 215) continue;
+    if (y - from > best[1] - best[0]) best = [from, y];
+    from = y + 1;
   }
-  return best;
-}, png);
-const start = last;
-let there;
-assert.equal(await moves(async () => {
-  const done = cdp.send("Input.synthesizeScrollGesture", { x: 450, y: 400, xDistance: -6000, gestureSourceType: "mouse", speed: 8000 });
-  await nap(1500);
-  there = last;
-  return done;
-}), true, "a wheel didn't scroll the frozen spreadsheet");
-const [before, during, after] = [await bar(start), await bar(there), await bar(last)];
-assert.ok(during[0] > before[0] + 30, `the bar didn't go along: from ${before} to ${during}`);
-assert.ok(Math.abs(during[0] - after[0]) <= 1 && Math.abs(during[1] - after[1]) <= 1, `the app has the bar at ${after}, and the browser at ${during}`);
-assert.ok(frames > 5);
+  return (best[0] + best[1]) / 2;
+});
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+  try { await test(); console.log("ok", name) } catch (e) { failed++; console.log("FAILED", name, "\n  ", e.message); await page.screenshot({ path: `${process.env.SHOTS ?? "shots"}/frozen-${failed}.png` }) }
+}
 assert.deepEqual(wrong, []);
-await turn();
-assert.equal(await page.evaluate(() => document.getElementById("oi-over").style.display), "none");
-console.log("it goes on while the app is frozen");
 await close();
 server.close();
+process.exit(failed ? 1 : 0);
