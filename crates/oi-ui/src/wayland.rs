@@ -171,7 +171,7 @@ impl Host {
                 Next::Wait => notes.recv().ok(),
                 Next::Idle => notes.try_recv().ok(),
                 Next::At(at) => {
-                    let wait = at.max(self.now() + 5.0) - self.now();
+                    let wait = (at - self.now()).max(0.0);
                     notes.recv_timeout(Duration::from_secs_f64(wait / 1000.0)).ok()
                 }
             };

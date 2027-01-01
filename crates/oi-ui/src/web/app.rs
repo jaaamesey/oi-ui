@@ -781,7 +781,8 @@ fn frame(t: f64) {
 }
 /// A frame for what's due.
 fn wake(ms: f64) {
-    after(ms.max(10.0) as i32)
+    // Timers only count whole ones, and one that's early would find nothing to do.
+    after(libm::ceil(ms.max(0.0)) as i32)
 }
 
 /// Does some work of later frames in a task of its own, as the browser only shows a frame once the callback that drew it is done.
