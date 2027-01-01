@@ -186,6 +186,74 @@ fn what_changes_in_view_comes_first() {
         assert_eq!(odd(&soon, &h.pixels_scrolled((0.0, by))), 0, "by {by}")
     }
 }
+ui! {
+    /// Each row has something blurred that reaches past it.
+    Hazy(of: usize) =
+        <v h=fill scroll>
+            for i in 0..200 key=i {
+                <h h=12 px=2 align=center>
+                    <v w={30.0 + of as f32} h=8 bg={BLUE} blur=3 />
+                    <text>"Row {i} of {of}"</>
+                </>
+            }
+        </>
+}
+fn hazy() -> (Harness, Signal<usize>) {
+    let got = std::rc::Rc::new(std::cell::Cell::new(None));
+    let give = got.clone();
+    let window = Window {
+        w: 110.0,
+        h: 80.0,
+        ..Window::default()
+    };
+    let mut h = Harness::new(window, move |_| {
+        let of = Signal::new(1);
+        give.set(Some(of));
+        oi_ui::__component(Hazy::props().of(of))
+    })
+    .apart();
+    h.wait(1000.0);
+    scrolled(&mut h, 333.0);
+    h.wait(1000.0);
+    assert!(is_apart(&h));
+    (h, got.get().unwrap())
+}
+/// A blur can't be drawn in part, so none is cut in two where what's drawn first ends.
+#[test]
+fn what_is_blurred_is_drawn_at_once() {
+    let (mut h, of) = hazy();
+    for n in 2..6 {
+        of.set(n);
+        h.next(None);
+        h.wait(500.0);
+        let after = [0.0, 40.0, -40.0].map(|by| h.pixels_scrolled((0.0, by)));
+        h.stage.redraw();
+        h.wait(500.0);
+        for (is, by) in after.iter().zip([0.0, 40.0, -40.0]) {
+            assert_eq!(odd(is, &h.pixels_scrolled((0.0, by))), 0, "{n}, by {by}")
+        }
+        scrolled(&mut h, 7.3);
+        h.wait(500.0)
+    }
+}
+/// Something that never stops would otherwise have the rest out of date most of the time.
+#[test]
+fn what_keeps_changing_is_drawn_at_once_before_long() {
+    let (mut h, of) = open(true);
+    let of = of.of;
+    let ready = |h: &Harness| {
+        let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
+        a.ready.h == a.inside.window.h
+    };
+    let mut early = 0;
+    for n in 0..60 {
+        of.set(n + 2);
+        h.next(None);
+        early += !ready(&h) as usize;
+        assert!(n < 30 || ready(&h), "after {n}")
+    }
+    assert!(early > 5, "only {early} were")
+}
 #[test]
 fn it_can_be_turned_off() {
     let (mut h, on) = open(true);

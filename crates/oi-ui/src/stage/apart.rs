@@ -82,18 +82,21 @@ pub(super) struct Last {
 #[derive(Clone, Copy, Default)]
 struct Late {
     sides: [Rect; 4],
-    /** When the first of it was put off. */
-    since: f64,
+    /** From when to when something in view kept changing. */
+    busy: (f64, f64),
 }
 impl Late {
     fn is_none(&self) -> bool {
         self.sides.iter().all(|s| s.area() <= 0.0)
     }
+    /// Something in view has changed. Whether the rest can wait: if it goes on for long, that would be out of date most of the time.
+    fn can_wait(&mut self, now: f64) -> bool {
+        let (since, last) = self.busy;
+        self.busy = (if now - last > RESTED { now } else { since }, now);
+        now - self.busy.0 < LATEST
+    }
     /// Puts off what isn't `seen` of `all` there is, and gives back the rest.
-    fn put_off(&mut self, damage: &[Rect], seen: Rect, all: Rect, now: f64) -> Vec<Rect> {
-        if self.is_none() {
-            self.since = now
-        }
+    fn put_off(&mut self, damage: &[Rect], seen: Rect, all: Rect) -> Vec<Rect> {
         let around = [
             Rect::new(0.0, 0.0, all.w, seen.y),
             Rect::new(0.0, seen.bottom(), all.w, all.h - seen.bottom()),
@@ -110,14 +113,17 @@ impl Late {
     }
     /// What's left of all there is.
     fn ready(&self, all: Rect) -> Rect {
-        let [above, below, left, right] = self.sides.map(|s| Some(s).filter(|s| s.area() > 0.0));
+        // Whatever draws may have gone by a little more than what's damaged.
+        let [above, below, left, right] = self.sides.map(|s| Some(s.grow(1.0)).filter(|_| s.area() > 0.0));
         let (x, y) = (left.map_or(all.x, Rect::right), above.map_or(all.y, Rect::bottom));
         let (to_x, to_y) = (right.map_or(all.right(), |r| r.x), below.map_or(all.bottom(), |b| b.y));
         Rect::new(x, y, to_x - x, to_y - y)
     }
 }
-/// How long that's put off when something in view changes all the time, in ms.
-const LATEST: f64 = 100.0;
+/// For how long that's put off while something in view keeps changing, in ms. Most transitions are over by then.
+const LATEST: f64 = 300.0;
+/// After how long without a change it's another that begins.
+const RESTED: f64 = 100.0;
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
 const MOST: f64 = 8192.0;
@@ -190,9 +196,9 @@ impl Stage {
         self.apart.as_ref().map(|a| &a.late).filter(|l| !l.is_none())
     }
     pub(super) fn make_margin(&mut self) {
-        if let Some(l) = self.late() {
+        if self.late().is_some() {
             // While something moves, it would be drawn for every step of that.
-            self.fills = !self.is_due() || self.now - l.since > LATEST;
+            self.fills = !self.is_due();
             return;
         }
         if let Some((el, a, to)) = self.next_margin() {
@@ -300,13 +306,14 @@ impl Stage {
             .grow(paint::SLACK as f32)
             .intersect(area);
         let rests = same_size && moved.is_none() && old.is_some_and(|o| o.view == l.view);
-        if rests && !fills && damage.iter().any(|d| d.meets(seen)) {
-            *damage = late.put_off(damage, seen, area, self.now)
-        } else {
+        let changes = rests && !fills && damage.iter().any(|d| d.meets(seen));
+        if changes && late.can_wait(self.now) && !inside.is_cut_by(seen) {
+            *damage = late.put_off(damage, seen, area)
+        } else if !late.is_none() {
             let (x, y) = moved.map_or((0.0, 0.0), |m| m.by(whole));
             let all = late.sides.iter().map(|s| s.at(x, y).intersect(area));
-            damage.extend(all.filter(|s| s.area() > 0.0));
-            late = Late::default()
+            *damage = inside.along_with(damage.iter().copied().chain(all), area);
+            late.sides = Default::default()
         }
         let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
         let taken = match old {
