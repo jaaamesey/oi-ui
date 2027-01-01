@@ -1954,7 +1954,7 @@ impl Stage {
 
     /// Whether a click is the second of two.
     fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool {
-        first.1 == on.id && self.at() - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
+        first.1 == on.id && self.at() - first.0 < TWICE && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
     }
 
     fn lift_pad(&mut self) {
@@ -2314,6 +2314,8 @@ fn focused(e: &El, v: bool) {
 }
 /// How far a finger can wander and still have stayed where it is.
 pub(crate) const STRAY: f32 = 2.0;
+/// How long after a tap another still makes it a double one, in ms.
+pub(crate) const TWICE: f64 = 400.0;
 /// How many real pixels go in a unit, until a host says.
 const SCALE: f32 = 4.0;
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.

@@ -102,8 +102,8 @@ async function addsUp(page) {
   }, [was, await look()]);
   assert(off <= 2, `what was drawn in parts is ${off} off from what's drawn at once`);
   await page.emulateMedia({ reducedMotion: null });
-  // That one had to compile them again.
-  await drawing(page).evaluate(() => { self.compiled = [["", false]] });
+  // That one had to compile them again, as it should.
+  await drawing(page).evaluate(() => { for (const one of self.compiled) one[1] = false });
 }
 
 async function open(options, at = url, ready = "TextField", mirrored = true) {
@@ -962,14 +962,20 @@ const parts = {
     const text = phone.page.getByText("Water the plants", { exact: true });
     await phone.page.touchscreen.tap(195, 700);
     await until(() => phone.page.evaluate(() => document.activeElement.tagName !== "INPUT"), "a tap on nothing leaves no field with the focus");
-    await phone.page.evaluate(() => addEventListener("focusin", (e) => { window.from = e.relatedTarget?.tagName }));
+    await phone.page.evaluate(() => { window.fields = 0; addEventListener("focusin", (e) => { window.from = e.relatedTarget?.tagName; window.fields += e.target.tagName === "INPUT" }) });
+    await phone.page.waitForTimeout(500);
+    await phone.page.touchscreen.tap(195, 700);
+    await phone.page.waitForTimeout(500);
+    assert.equal(await phone.page.evaluate(() => window.fields), 0, "a single tap gives no field the focus, seen or not");
     // Sent all at once, as waiting for each to be done on a slow machine can take longer than a double tap may.
     const [tx, ty] = await phone.centre(text), fingers = await phone.page.context().newCDPSession(phone.page);
+    await phone.page.evaluate(() => window.oi("mirror off"));
     await Promise.all(["touchStart", "touchEnd", "touchStart", "touchEnd"].map((type) => fingers.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchStart" ? [{ x: tx, y: ty }] : [] })));
     const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
     await until(() => editor.evaluate((e) => e === document.activeElement), "a double tap opens a focused editor");
     // An iPhone only opens its keyboard for a field that has the focus from a tap, which this isn't any more, or from another field.
     assert.equal(await phone.page.evaluate(() => window.from), "INPUT", "the focus comes from a field");
+    await phone.page.evaluate(() => window.oi("mirror on"));
     // The native caret lands where the drawn letters are.
     const box = await editor.boundingBox();
     await phone.page.waitForTimeout(500);

@@ -12,7 +12,7 @@ use crate::{
     paint::Rect,
     roll::{News, Roll},
     semantics::Node,
-    stage::{Event, Foreign, STRAY},
+    stage::{Event, Foreign, STRAY, TWICE},
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 
@@ -54,9 +54,12 @@ struct Page {
     real_pixels: f32,
     /// Lies over the canvas and takes the input.
     pad: dom::HtmlElement,
-    /// A field that shows nothing, not even a keyboard. An iPhone only opens that for a field that gets the focus during a tap, or from another
-    /// field. What a tap is for is only known once the app says so, so until then this has it.
+    /// A field that nobody sees. An iPhone only opens its keyboard for a field that gets the focus during a tap, or from another field. What a
+    /// double tap is for is only known once the app says so, so until then this has it. Not for any tap, as it may show the bar that goes over
+    /// the keyboard.
     between: dom::HtmlElement,
+    /// When a finger last tapped, and where.
+    tapped: (f64, (f32, f32)),
     /// Whether the page mirrors everything, or only text fields. That's until someone presses `offer`, which is there for screen readers.
     whole: bool,
     offer: dom::HtmlElement,
@@ -374,6 +377,7 @@ impl Page {
             real_pixels: start.real_pixels,
             pad,
             between,
+            tapped: (f64::NEG_INFINITY, (0.0, 0.0)),
             whole: start.whole,
             offer,
             end,
@@ -1097,8 +1101,11 @@ fn tapped(e: dom::Event) {
         let nowhere = document()
             .active_element()
             .is_none_or(|a| a.id() == "oi-pad" || a.tag_name() == "BODY");
-        if !p.press.strayed && nowhere {
+        let (at, (x, y)) = core::mem::replace(&mut p.tapped, (e.time_stamp(), p.press.from));
+        let twice = e.time_stamp() - at < TWICE && (x - p.press.from.0).abs().max((y - p.press.from.1).abs()) < STRAY;
+        if twice && !p.press.strayed && nowhere && !p.whole {
             let _quiet = Quiet::new();
+            p.between.unchecked_ref::<dom::HtmlInputElement>().set_value("");
             focus(&p.between)
         }
     });
