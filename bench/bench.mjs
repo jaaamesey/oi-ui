@@ -9,11 +9,45 @@ import { launch, serve } from "../tools/serve.mjs";
 const rows = (process.argv[2] ?? "100,1000").split(",").map(Number);
 const apps = (process.argv[3] ?? "oi,solid,react").split(",");
 const dir = (a) => fileURLToPath(new URL(a === "oi" ? "../dist/todomvc" : `../dist/bench/${a}`, import.meta.url));
-const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
+const median = (v) => { const s = [...v].sort((a, b) => a - b), at = s.length >> 1; return s.length % 2 ? s[at] : (s[at - 1] + s[at]) / 2 };
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
+const todos = (n) => Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n");
+
+/** Our app with a shader that only does a colour. The software GPU is so slow with the real one that most frames of what moves would be left out, and
+    with them what the processor does for those. */
+function light() {
+  const all = readFileSync(`${dir("oi")}/app_bg.wasm`), from = all.indexOf("@fragment fn fs(o: Out)"), to = all.indexOf("\n}", from);
+  if (from < 0 || to < 0) throw new Error("the shader isn't where it was");
+  all.write("@fragment fn fs(o: Out) -> @location(0) vec4f { return o.color;".padEnd(to - from), from);
+  return { "/app_bg.wasm": all };
+}
+
+/** How long it is until something is on the screen, drawn by the software GPU with the real shader: on the first visit, and on the next. */
+async function shows(app, n) {
+  const server = await serve(dir(app)), { browser, close } = await launch(), out = {};
+  const page = await browser.newPage({ viewport: { width: 1000, height: 720 } }), cdp = await page.context().newCDPSession(page);
+  await page.addInitScript((s) => localStorage.setItem("todos", s), todos(n));
+  let seen;
+  cdp.on("Page.screencastFrame", ({ metadata, data, sessionId }) => { seen.push([metadata.timestamp * 1000, data.length]); cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {}) });
+  for (const visit of ["first", "next", "next", "next"]) {
+    await page.goto("about:blank");
+    await sleep(400);
+    seen = [];
+    await cdp.send("Page.startScreencast", { format: "png" });
+    await page.goto(server.url);
+    await sleep(2000);
+    await cdp.send("Page.stopScreencast");
+    const from = await page.evaluate(() => performance.timeOrigin), most = Math.max(...seen.map((s) => s[1]));
+    (out[`${visit} visit until it shows`] ??= []).push(seen.find((s) => s[0] > from && s[1] > most * 0.6)[0] - from);
+  }
+  await close();
+  server.close();
+  return out;
+}
+
 async function measure(app, n) {
-  const server = await serve(dir(app));
+  const server = await serve(dir(app), app === "oi" ? light() : {});
   const { browser, close } = await launch(["--js-flags=--expose-gc"]);
   const page = await browser.newPage({ viewport: { width: 1000, height: 720 } });
   page.setDefaultTimeout(5000);
@@ -33,20 +67,20 @@ async function measure(app, n) {
     await sleep(rest);
     return [...(await threads())].reduce((sum, [t, ms]) => sum + ms - (from.get(t) ?? 0), 0);
   };
-  await page.addInitScript((s) => localStorage.setItem("todos", s), Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n"));
+  await page.addInitScript((s) => localStorage.setItem("todos", s), todos(n));
 
-  const out = { start: [] };
+  const out = {};
   for (let i = 0; i < 4; i++) {
     await page.goto("about:blank");
     // The one before is still being cleared away.
     await sleep(400);
-    out.start.push(await took(() => page.goto(server.url), 2000));
+    (out[i ? "next visit" : "first visit"] ??= []).push(await took(() => page.goto(server.url), 2000));
   }
-  const op = async (name, turns, act) => {
+  const op = async (name, turns, act, rest = 350) => {
     out[name] = [];
     for (let i = 0; i < turns; i++) {
       await sleep(60);
-      out[name].push(await took(() => act(i), 350));
+      out[name].push(await took(() => act(i), rest));
     }
   };
   // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
@@ -60,6 +94,7 @@ async function measure(app, n) {
   const spot = (b) => () => page.mouse.click(...at(b));
 
   await page.keyboard.type("x");
+  await op("blink the caret for 2.5 s", 2, async () => {}, 2500);
   await op("type a letter", 7, () => page.keyboard.press("a"));
   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
   await op("toggle one", 6, spot(await find("checkbox", "Todo number 1")));
@@ -73,7 +108,7 @@ async function measure(app, n) {
   const bin = at(await find("button", "Delete Todo number 2"));
   await op("delete one", 5, async () => { await page.mouse.move(...bin); await page.mouse.click(...bin) });
   await page.mouse.move(500, 400);
-  await op("scroll 30 frames", 3, async (i) => { for (let k = 0; k < 30; k++) { await page.mouse.wheel(0, i % 2 ? -60 : 60); await sleep(8) } });
+  await op("turn the wheel 30 times", 3, async (i) => { for (let k = 0; k < 30; k++) { await page.mouse.wheel(0, i % 2 ? -60 : 60); await sleep(8) } });
 
   await page.evaluate(() => { gc(); gc() });
   await sleep(300);
@@ -100,8 +135,8 @@ for (const a of apps) { const [raw, gz] = await weigh(a); console.log(`${a}: ${r
 const says = (v) => (v.some(Number.isNaN) ? "–" : `${median(v).toFixed(1)} (${Math.min(...v).toFixed(0)}–${Math.max(...v).toFixed(0)})`);
 for (const n of rows) {
   const got = apps.map(() => ({}));
-  // One at a time, so they never compete for the processor, and each twice, as a browser may have a bad day.
-  for (let i = 0; i < 2; i++) for (const [a, all] of apps.map((a, i) => [a, got[i]])) for (const [k, v] of Object.entries(await measure(a, n))) (all[k] ??= []).push(...v);
+  // One at a time, so they never compete for the processor, and each three times, as a browser may have a bad day.
+  for (let i = 0; i < 3; i++) for (const [a, all] of apps.map((a, i) => [a, got[i]])) for (const [k, v] of Object.entries({ ...(await shows(a, n)), ...(await measure(a, n)) })) (all[k] ??= []).push(...v);
   console.log(`\n| ${n} todos | ${apps.join(" | ")} |\n|---|${apps.map(() => "---:|").join("")}`);
   for (const k of Object.keys(got[0])) console.log(`| ${k} | ${got.map((g) => says(g[k])).join(" | ")} |`);
 }
