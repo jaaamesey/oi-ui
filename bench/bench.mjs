@@ -23,27 +23,22 @@ function light() {
   return { "/app_bg.wasm": all };
 }
 
-/** How long it is until something is on the screen, drawn by the software GPU with the real shader: on the first visit, and on the next. */
+/** How long a first visit takes until the app is on the screen, drawn by the software GPU with the real shader. Later ones start while that's still busy
+    with the last. */
 async function shows(app, n) {
-  const server = await serve(dir(app)), { browser, close } = await launch(), out = {};
+  const server = await serve(dir(app)), { browser, close } = await launch();
   const page = await browser.newPage({ viewport: { width: 1000, height: 720 } }), cdp = await page.context().newCDPSession(page);
   await page.addInitScript((s) => localStorage.setItem("todos", s), todos(n));
-  let seen;
+  const seen = [];
   cdp.on("Page.screencastFrame", ({ metadata, data, sessionId }) => { seen.push([metadata.timestamp * 1000, data.length]); cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {}) });
-  for (const visit of ["first", "next", "next", "next"]) {
-    await page.goto("about:blank");
-    await sleep(400);
-    seen = [];
-    await cdp.send("Page.startScreencast", { format: "png" });
-    await page.goto(server.url);
-    await sleep(2000);
-    await cdp.send("Page.stopScreencast");
-    const from = await page.evaluate(() => performance.timeOrigin), most = Math.max(...seen.map((s) => s[1]));
-    (out[`${visit} visit until it shows`] ??= []).push(seen.find((s) => s[0] > from && s[1] > most * 0.6)[0] - from);
-  }
+  await cdp.send("Page.startScreencast", { format: "png" });
+  await page.goto(server.url);
+  await sleep(2000);
+  const from = await page.evaluate(() => performance.timeOrigin), most = Math.max(...seen.map((s) => s[1]));
+  const first = seen.find((s) => s[0] > from && s[1] > most * 0.6)[0] - from;
   await close();
   server.close();
-  return out;
+  return { "until it shows": [first] };
 }
 
 async function measure(app, n) {
