@@ -1,6 +1,6 @@
 // Times the same TodoMVC chores in each app, in real Chromium with real input. See BENCHMARKS.md.
 // Usage: node bench/bench.mjs [rows=100,1000] [apps=oi,solid,react]
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -20,21 +20,39 @@ async function measure(app, n) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
   // Ours builds rows ahead once a frame has been handed over, which nobody waits for. So that's counted apart, and so is what its longest frame took.
-  const times = async () => (app === "oi" ? JSON.parse(await page.evaluate(() => window.oi("times"))) : { longest: NaN, ahead: 0 });
-  // Main-thread CPU: script, style, layout and paint, but not raster, which happens in the GPU process.
-  const cpu = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value * 1000;
+  const times = async () => (app === "oi" ? JSON.parse((await page.evaluate(() => window.oi("times"))) || `{"longest":0,"ahead":0}`) : { longest: NaN, ahead: 0 });
+  // Script, style, layout and paint, but not raster, which happens in the GPU process. Ours works in a worker too, and that counts.
+  const metrics = async () => (await cdp.send("Performance.getMetrics")).metrics;
+  const session = await browser.newBrowserCDPSession();
+  const workers = async () => {
+    let ns = 0;
+    for (const { id } of (await session.send("SystemInfo.getProcessInfo")).processInfo.filter((p) => p.type === "renderer")) for (const t of readdirSync(`/proc/${id}/task`)) try {
+      const at = `/proc/${id}/task/${t}/`;
+      if (readFileSync(at + "comm", "utf8").startsWith("DedicatedWorker")) ns += Number(readFileSync(at + "schedstat", "utf8").split(" ")[0]);
+    } catch { /* It ended meanwhile. */ }
+    return ns / 1e6;
+  };
+  const cpu = async () => (await metrics()).find((m) => m.name === "TaskDuration").value * 1000 + (await workers());
 
   const seed = Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n");
-  await page.addInitScript((s) => {
+  await page.addInitScript(([s, ours]) => {
     localStorage.setItem("todos", s);
     window.last = 0;
-    // From the input event to the moment the next frame has been produced.
-    const lap = (e) => { const from = e.timeStamp; requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => { window.last = performance.now() - from }; c.port2.postMessage(0) }) };
-    for (const k of ["pointerup", "keydown", "wheel"]) addEventListener(k, lap, { capture: true, passive: true });
-    const seen = () => (window.oi ? window.oi("see").includes("TextField") : document.querySelector(".todo-list li"));
+    // From the input event to the moment the next frame has been produced that can have what came of it. Ours is drawn on a canvas once that's there.
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    let drawn = ours ? -1 : Infinity;
+    CanvasRenderingContext2D.prototype.drawImage = function (...a) { drawn = performance.now(); return draw.apply(this, a) };
+    window.lap = (from) => requestAnimationFrame(() => {
+      if (drawn < from) return window.lap(from);
+      const c = new MessageChannel();
+      c.port1.onmessage = () => { window.last = performance.now() - from };
+      c.port2.postMessage(0);
+    });
+    for (const k of ["pointerup", "keydown", "wheel"]) addEventListener(k, (e) => window.lap(e.timeStamp), { capture: true, passive: true });
+    const seen = () => (ours ? drawn > 0 : document.querySelector(".todo-list li"));
     const poll = () => (seen() ? requestAnimationFrame(() => { window.ready = performance.now() }) : requestAnimationFrame(poll));
     document.addEventListener("DOMContentLoaded", poll);
-  }, seed);
+  }, [seed, app === "oi"]);
 
   const start = [], startCpu = [], startFrame = [], startAhead = [];
   for (let i = 0; i < 4; i++) {
@@ -51,9 +69,9 @@ async function measure(app, n) {
   }
 
   const out = { start: median(start), "start longest frame": median(startFrame), "start cpu": median(startCpu), "start ahead cpu": median(startAhead) };
-  const op = async (name, times, act) => {
+  const op = async (name, turns, act) => {
     const lat = [], work = [], frame = [], ahead = [];
-    for (let i = 0; i < times; i++) {
+    for (let i = 0; i < turns; i++) {
       await sleep(60);
       await times();
       const from = await cpu();
@@ -93,16 +111,16 @@ async function measure(app, n) {
   const bin = at(await find("button", "Delete Todo number 2"));
   await op("delete one", 5, async () => { await page.mouse.move(...bin); await page.mouse.click(...bin) });
   let turn = 0;
-  await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => { window.last = performance.now() - t }; c.port2.postMessage(0) }) }, turn++ % 2 ? "#/" : "#/active") });
+  await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; window.lap(t) }, turn++ % 2 ? "#/" : "#/active") });
   await page.mouse.move(500, 400);
   await op("scroll 30 frames", 3, async (i) => { for (let k = 0; k < 30; k++) { await page.mouse.wheel(0, i % 2 ? -60 : 60); await sleep(8) } });
 
   await page.evaluate(() => { gc(); gc() });
   await sleep(300);
-  const m = (await cdp.send("Performance.getMetrics")).metrics;
+  const m = await metrics();
   const js = m.find((x) => x.name === "JSHeapUsedSize").value / 2 ** 20;
-  const wasm = await page.evaluate(() => Number(window.oi?.("stats").match(/(\d+) KiB/)?.[1] ?? 0) / 1024);
-  const { processInfo } = await (await browser.newBrowserCDPSession()).send("SystemInfo.getProcessInfo");
+  const wasm = await page.evaluate(() => window.oi?.("stats")).then((s) => Number(s?.match(/(\d+) KiB/)?.[1] ?? 0) / 1024);
+  const { processInfo } = await session.send("SystemInfo.getProcessInfo");
   const priv = (id) => Number(readFileSync(`/proc/${id}/smaps_rollup`, "utf8").match(/Private_Dirty:\s+(\d+)/)[1]) / 1024;
   out["JS heap MB"] = js;
   out["wasm memory MB"] = wasm;

@@ -343,12 +343,11 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 
 **Scrolling moves what's on screen already,** and draws only what comes into view and whatever is over it, such as a bar or a dialog. That goes by whole pixels of the screen. `oi_ui::move_pixels(false)` has all of it drawn instead.
 
-**Scrolling goes on while the app is busy.** The largest list that has something to scroll does so in a thread of its own: the browser's on the web, without a worker or `SharedArrayBuffer`, and the window's on Linux. It's drawn up to a screen further on either side, and past that there's nothing to see until the app gets to it. `window.async_scroll = false` turns it off, at any time. `examples/virtualisation` has a button for it, and one that freezes the app.
-- It takes the memory of several more screens, and on the web of about fifteen or more. A list that scrolls both ways takes more than one that doesn't.
-- Only the list and its scroll bar move. Whatever else depends on how far it has scrolled catches up afterwards. In browsers without [scroll-driven animations](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_scroll-driven_animations) the bar does too.
-- A list scrolls the usual way if its corners are rounded, if it's see-through or on its way somewhere, if it's in another one that scrolls, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, if it's over about 6,500 real pixels long on screen, or while there's anything on screen that oi-ui doesn't draw.
+**Scrolling goes on while the app is busy.** The largest list that has something to scroll is drawn by itself, up to a screen further on either side, and the thread with the window or the page moves it: the app has one of its own. Past what's drawn there's nothing to see until the app gets to it. `window.async_scroll = false` turns it off, at any time. `examples/virtualisation` has a button for it, and one that freezes the app.
+- It takes the memory of several more screens, and on the web of about twice as many, as the page and the app both have them.
+- Only the list and its scroll bar move. Whatever else depends on how far it has scrolled catches up afterwards.
+- A list scrolls the usual way if its corners are rounded, if it's see-through or on its way somewhere, if it's in another one that scrolls, if there's glass in it or over it, if it's masked or has `snap`, if `onPull` is around it, if it's over about 6,500 real pixels long on screen, or if there's a `foreign` element in it.
 - What starts on a text field, on a list in it, on something that can be dragged or on something in front of it still waits for the app.
-- On Linux, so does any finger on a touch screen. A wheel and a trackpad don't, but when a trackpad gets to either end it stops dead instead of stretching past it.
 
 **Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 
@@ -380,7 +379,7 @@ The `agent` binary runs the app headlessly:
 cargo run -p todomvc --features headless --bin agent -- 98x175@8 dark 'type Buy milk' 'key Enter' see 'shot a.png' 'why #12.w'
 ```
 
-The same commands work in the browser console, such as `oi("see")`.
+The same commands work in the browser console, such as `await oi("see")`.
 
 **What's redrawn.** With `window.show_changes = true`, or `oi("changes")` in the console, every frame shows what it drew again in pink, and what it only moved in blue. That stays until the next frame. The [REPL](https://jaaamesey.github.io/oi-ui/repl/) has a button for it, and the Game Boy demo has it on Select. While it's off it costs next to nothing. While it's on nothing is really moved.
 

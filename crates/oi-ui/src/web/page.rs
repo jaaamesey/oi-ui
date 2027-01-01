@@ -911,9 +911,14 @@ fn hold() {
     page(|p| p.holds = true);
     tried(body().class_list().add_1("oi-held"))
 }
-/// They take it again once nothing is, and they're where the app wants them after that.
+/// They take it again once nothing is. What was dragged may have moved them, so then they're to be where the app wants them first.
 fn let_go() {
-    if page(|p| p.holds && p.down.is_empty() && p.shown >= p.decides && core::mem::take(&mut p.holds)) == Some(true) {
+    let free = page(|p| {
+        let free = p.holds && p.down.is_empty() && (!p.press.strayed || p.shown >= p.decides);
+        p.holds &= !free;
+        free
+    });
+    if free == Some(true) {
         tried(body().class_list().remove_1("oi-held"))
     }
 }
