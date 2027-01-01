@@ -114,7 +114,7 @@ impl Late {
     /// What's left of all there is.
     fn ready(&self, all: Rect) -> Rect {
         // Whatever draws may have gone by a little more than what's damaged.
-        let [above, below, left, right] = self.sides.map(|s| Some(s.grow(1.0)).filter(|_| s.area() > 0.0));
+        let [above, below, left, right] = self.sides.map(|s| (s.area() > 0.0).then_some(s.grow(1.0)));
         let (x, y) = (left.map_or(all.x, Rect::right), above.map_or(all.y, Rect::bottom));
         let (to_x, to_y) = (right.map_or(all.right(), |r| r.x), below.map_or(all.bottom(), |b| b.y));
         Rect::new(x, y, to_x - x, to_y - y)
