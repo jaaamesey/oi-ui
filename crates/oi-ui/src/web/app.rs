@@ -676,6 +676,10 @@ fn send_from(e: Event, at: f64) {
         if let Event::Down { x, y, .. } | Event::Move { x, y, .. } = e {
             (h.pointer, h.pointed) = ((x, y), true)
         }
+        if let Event::Down { x, y, .. } = e {
+            let fields = h.nodes.iter().filter(|n| n.field.is_some() && !n.disabled);
+            h.now.near = h.stage.is_by_field(x, y, &fields.map(|n| n.rect).collect::<Vec<_>>())
+        }
         h.turned |= matches!(e, Event::Wheel { .. });
         h.rolled |= matches!(e, Event::Scrolled { .. });
         h.stage.event_from(e, at, now());
@@ -875,10 +879,8 @@ impl Host {
         let (x, y) = self.pointer;
         if core::mem::take(&mut self.pointed) {
             self.now.menu = self.stage.has_menu(x, y);
-            // A finger that stops something isn't on a field. And only a finger has a keyboard open.
-            let rests = !self.stage.is_scrolling();
-            self.now.under = self.stage.field_at(x, y).filter(|_| rests);
-            self.now.near = rests && self.stage.window.peek().touch && self.stage.is_by_field(x, y)
+            // A finger that stops something isn't on a field.
+            self.now.under = self.stage.field_at(x, y).filter(|_| !self.stage.is_scrolling())
         }
         let s = &self.stage;
         (self.now.scrolls, self.now.rolls) = (s.is_scrolling() || self.turned, self.rolled);

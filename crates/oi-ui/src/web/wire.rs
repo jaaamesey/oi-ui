@@ -138,7 +138,7 @@ pub(super) struct Now {
     /** What the field with the focus is to say, if that's not what the page has in it. */
     pub field: Option<Given>,
     pub cursor: Cursor,
-    /** Whether what's under the pointer has a menu, which text field is there, and whether a tap there may well give a field the focus. */
+    /** Whether what's under the pointer has a menu, which text field is there, and whether what was last pressed is around one. */
     pub menu: bool,
     pub under: Option<u32>,
     pub near: bool,

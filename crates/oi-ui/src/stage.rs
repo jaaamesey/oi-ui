@@ -851,13 +851,18 @@ impl Stage {
     pub(crate) fn field_at(&self, x: f32, y: f32) -> Option<u32> {
         self.ask(|| self.path_at(x, y).iter().find(|e| e.edit.is_some()).map(|e| e.id))
     }
-    /// Whether a tap there may well have the app give a field the focus, as what it's on has one in it: a label with its field, say.
+    /// Whether what's pressed at a point is around one of these fields, as a label is, say. The app may well give that the focus then.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn is_by_field(&self, x: f32, y: f32) -> bool {
-        fn has_field(e: &Rc<El>) -> bool {
-            e.edit.is_some() || crate::deep(|| e.children().0.iter().any(has_field))
-        }
-        self.ask(|| self.path_at(x, y).iter().find(|e| is_target(e)).is_some_and(has_field))
+    pub(crate) fn is_by_field(&self, x: f32, y: f32, fields: &[Rect]) -> bool {
+        self.ask(|| {
+            let Some(on) = self.path_at(x, y).into_iter().find(is_target) else {
+                return false;
+            };
+            let all = self.locate(&on);
+            let middles = fields.iter().map(|r| (r.x + r.w / 2.0, r.y + r.h / 2.0));
+            let mut there = middles.filter(|m| all.contains(m.0, m.1));
+            there.any(|(x, y)| self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, &on)))
+        })
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
