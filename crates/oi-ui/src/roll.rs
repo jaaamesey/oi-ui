@@ -21,7 +21,7 @@ pub(crate) struct Placed {
     pub corner: [f64; 2],
     /** Which part of the picture may be shown. */
     pub ready: Rect,
-    /** All there is in front of it. Mostly that's nothing. */
+    /** All that the picture in front of it has, if there is one. */
     pub front: Option<Rect>,
     /** On screen when it had travelled `from`. */
     pub taken: Arc<[(Rect, bool)]>,
@@ -40,7 +40,7 @@ impl Placed {
             ends: a.ends.map(both),
             corner: both(a.corner),
             ready: a.ready,
-            front: a.front.frame.cmds().map(|c| c.reach()).reduce(Rect::union),
+            front: (a.front.as_ref()).and_then(|f| f.frame.cmds().map(|c| c.reach()).reduce(Rect::union)),
             taken: Arc::from(&**a.taken.places),
             from: both(a.taken.from),
             bars: Arc::from(&*a.bars),

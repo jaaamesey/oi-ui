@@ -23,8 +23,9 @@ pub struct Apart {
     pub inside: Box<Drawn>,
     /// Which part of that is up to date, and may be shown. What changed in view was drawn first, and the rest comes once there's time.
     pub ready: Rect,
-    /// What's in front of it, as large as the screen, and mostly see-through.
-    pub front: Box<Drawn>,
+    /// What's in front of it, as large as the screen, and mostly see-through. Nothing if nothing goes over it: then the frame this comes with has
+    /// all there is but the list.
+    pub front: Option<Box<Drawn>>,
     pub taken: Taken,
     /// What says how far it has scrolled. That's right over it, and under what's in front.
     pub bars: Vec<ScrollBar>,
@@ -71,7 +72,8 @@ pub(super) struct Last {
     el: Rc<El>,
     view: Rect,
     size: (f32, f32),
-    frames: [Rc<paint::Frame>; 3],
+    frames: [Rc<paint::Frame>; 2],
+    front: Option<Rc<paint::Frame>>,
     /** For which of the frames that were laid out this was found. */
     of: Rc<paint::Laid>,
     taken: Taken,
@@ -283,24 +285,22 @@ impl Stage {
             long(view.1, l.view.bottom(), margin.1, stretch[1]),
         );
         let cut = self.shown.cut(l.nth, corner, at, size);
-        let [behind, inside, front] = [cut.behind, cut.inside, cut.front].map(Rc::new);
+        let ([behind, inside], front) = ([cut.behind, cut.inside].map(Rc::new), cut.front.map(Rc::new));
         let screen = self.screen();
         let last = self.apart.take();
         let old = last.as_ref().filter(|_| !anew);
         let same_size = old.is_some_and(|o| o.size == size);
-        let go = |i: usize, new: &Rc<paint::Frame>, all: Rect, can: bool| match old.filter(|_| can) {
-            Some(o) => o.frames[i].clone().go_on(new, all),
+        let go = |old: Option<&Rc<paint::Frame>>, new: &Rc<paint::Frame>, all: Rect| match old {
+            Some(o) => o.clone().go_on(new, all),
             None => (None, alloc::vec![all]),
         };
         let area = Rect::new(0.0, 0.0, size.0, size.1);
-        let mut parts = [
-            go(0, &behind, screen, true),
-            go(1, &inside, area, same_size),
-            go(2, &front, screen, true),
-        ];
+        let b = go(old.map(|o| &o.frames[0]), &behind, screen);
+        let mut i = go(old.filter(|_| same_size).map(|o| &o.frames[1]), &inside, area);
+        let f = front.as_ref().map(|f| go(old.and_then(|o| o.front.as_ref()), f, screen));
         let fills = core::mem::take(&mut self.fills);
         let mut late = old.filter(|_| same_size).map(|o| o.late).unwrap_or_default();
-        let (moved, damage) = &mut parts[1];
+        let (moved, damage) = &mut i;
         // A little more than what's seen, as the host may have begun to scroll. Once it does, all of it is drawn with what comes into view.
         let seen = l
             .view
@@ -336,7 +336,6 @@ impl Stage {
                 from: l.travel,
             },
         };
-        let [b, i, f] = parts;
         let see_through = |frame: &Rc<paint::Frame>, (moved, damage), size: Rect| {
             let mut d = self.drawn(frame.clone(), damage, moved);
             (d.window.w, d.window.h, d.see_through) = (size.w, size.h, true);
@@ -362,7 +361,7 @@ impl Stage {
             corner: (corner.0 + whole(at.0), corner.1 + whole(at.1)),
             inside: see_through(&inside, i, area),
             ready: late.ready(area),
-            front: see_through(&front, f, screen),
+            front: front.as_ref().zip(f).map(|(front, f)| see_through(front, f, screen)),
             taken: taken.clone(),
             bars,
         });
@@ -370,7 +369,8 @@ impl Stage {
             el: l.el,
             view: l.view,
             size,
-            frames: [behind, inside, front],
+            frames: [behind, inside],
+            front,
             of: laid,
             taken,
             looks,

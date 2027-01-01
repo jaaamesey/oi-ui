@@ -160,7 +160,7 @@ impl Screen {
         let parts = [
             Some(d),
             d.apart.as_ref().map(|a| &*a.inside),
-            d.apart.as_ref().map(|a| &*a.front),
+            d.apart.as_ref().and_then(|a| a.front.as_deref()),
         ];
         let mut new = Vec::new();
         for (of, part) in parts.into_iter().enumerate() {

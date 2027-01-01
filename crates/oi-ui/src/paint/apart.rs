@@ -4,9 +4,11 @@ use super::*;
 
 /// The three of them, as [`Frame::cut`] makes them.
 pub(crate) struct Cut {
+    /** Along with what comes after it, unless some of that goes over it. */
     pub behind: Frame,
     pub inside: Frame,
-    pub front: Frame,
+    /** What comes after it, if some of that goes over it. */
+    pub front: Option<Frame>,
     /** The place its scroll bars have, which are in none of them. */
     pub bars: Rc<Cmd>,
 }
@@ -116,10 +118,19 @@ impl Frame {
         };
         // Whoever scrolls it moves its bars too, so they're not in front.
         let on = of.end + 1;
+        let mut behind = part(0..of.start, self.rides[..nth].to_vec());
+        let after_it = on..self.found.len();
+        let front = if self.part(after_it.clone()).any(|c| c.reach().meets(it.ride.view.rect)) {
+            Some(part(after_it, after(on).collect()))
+        } else {
+            behind.found.extend_from_slice(&self.found[after_it]);
+            behind.rides.extend(after(on - of.start));
+            None
+        };
         Cut {
             bars: self.found[of.end].clone(),
-            behind: part(0..of.start, self.rides[..nth].to_vec()),
-            front: part(on..self.found.len(), after(on).collect()),
+            behind,
+            front,
             inside: part(of, alloc::vec![inside]),
         }
     }

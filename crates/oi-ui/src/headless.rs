@@ -284,7 +284,10 @@ impl Harness {
                 g.draw(&d);
                 if let (Some(a), Some([inside, front])) = (&d.apart, &mut self.apart) {
                     g.draw_on(inside, &a.inside);
-                    g.draw_on(front, &a.front)
+                    match &a.front {
+                        Some(f) => g.draw_on(front, f),
+                        None => *front = Canvas::default(),
+                    }
                 }
                 g.let_go();
                 g.held = None
@@ -561,9 +564,9 @@ impl Harness {
             let mut roll = Roll::default();
             roll.place(Some(Placed::new(a, 0)));
             roll.go([by.0, by.1]);
-            let from = [0, 1].map(|i: usize| from[i].target.as_ref().unwrap());
+            let (inside, front) = (from[0].target.as_ref().unwrap(), from[1].target.as_ref());
             let scale = last.real_pixels_because("it's as the window's thread has it");
-            g.layers().put(on, &Over::all(&roll, from, scale))
+            g.layers().put(on, &Over::all(&roll, inside, front, scale))
         }
         read(g, on)
     }

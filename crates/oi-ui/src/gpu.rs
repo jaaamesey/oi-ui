@@ -1700,9 +1700,14 @@ pub(crate) enum Over<'a> {
 #[cfg(any(target_os = "linux", feature = "headless"))]
 impl<'a> Over<'a> {
     /// What goes over what's behind something that's scrolled apart, from the bottom up. `scale` is how many real pixels are in a unit.
-    pub fn all(roll: &crate::roll::Roll, [inside, front]: [&'a wgpu::Texture; 2], scale: f32) -> Vec<Self> {
+    pub fn all(
+        roll: &crate::roll::Roll,
+        inside: &'a wgpu::Texture,
+        front: Option<&'a wgpu::Texture>,
+        scale: f32,
+    ) -> Vec<Self> {
         let part = roll.part((inside.width(), inside.height()), scale as f64);
-        let over = roll.front((front.width(), front.height()), scale);
+        let over = front.and_then(|f| Some((f, roll.front((f.width(), f.height()), scale)?)));
         let cut = roll.placed().map(|p| p.view);
         let bars = roll.bars().into_iter().zip(core::iter::repeat(cut));
         part.map(|(from, to)| Over::Part(inside, from, to))
@@ -1716,7 +1721,7 @@ impl<'a> Over<'a> {
                     scale,
                 })
             }))
-            .chain(over.map(|at| Over::Part(front, [at[0], at[1]], at)))
+            .chain(over.map(|(front, at)| Over::Part(front, [at[0], at[1]], at)))
             .collect()
     }
 }

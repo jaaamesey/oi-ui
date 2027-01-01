@@ -71,7 +71,7 @@ struct Pieces {
     /** How many real pixels go in a unit there. */
     scale: f32,
     inside: wgpu::Texture,
-    front: wgpu::Texture,
+    front: Option<wgpu::Texture>,
 }
 
 impl Pen {
@@ -138,16 +138,19 @@ impl Pen {
         match &d.apart {
             Some(a) => {
                 self.gpu.draw_on(&mut self.inside, &a.inside);
-                self.gpu.draw_on(&mut self.front, &a.front)
+                match &a.front {
+                    Some(f) => self.gpu.draw_on(&mut self.front, f),
+                    None => self.front = Canvas::default(),
+                }
             }
             None => (self.inside, self.front) = (Canvas::default(), Canvas::default()),
         }
         let apart = d.apart.as_ref().and_then(|a| {
             Some(Pieces {
                 at: Placed::new(a, heard),
-                scale: a.front.real_pixels_because("it's which part of a picture to show"),
+                scale: a.inside.real_pixels_because("it's which part of a picture to show"),
                 inside: self.inside.target.clone()?,
-                front: self.front.target.clone()?,
+                front: self.front.target.clone(),
             })
         });
         // Until here the window's thread could go on scrolling what there was. Now it's all new at once, or what's apart would be where it
@@ -191,7 +194,7 @@ impl Screen {
         // Wherever it was last, this picture is what says how far the app has it.
         roll.place(pictures.apart.as_ref().map(|p| p.at.clone()));
         if let Some(p) = &pictures.apart {
-            let layers = Over::all(roll, [&p.inside, &p.front], p.scale);
+            let layers = Over::all(roll, &p.inside, p.front.as_ref(), p.scale);
             self.layers.put(&texture.texture, &layers)
         }
         drop(pictures);
