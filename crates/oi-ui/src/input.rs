@@ -334,7 +334,10 @@ impl El {
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
                 if at == from {
+                    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
                     let to = match &step {
+                        _ if word && shift && !on && line < at => line,
+                        _ if word && shift && !on => s.step(at, on, false),
                         _ if word => word_from(&text, at, on),
                         Some(step) if !on && indent::on_a_step(&text, at, step) => at - step.len(),
                         _ => s.step(at, on, false),

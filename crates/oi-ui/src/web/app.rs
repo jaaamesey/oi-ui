@@ -534,20 +534,6 @@ fn hear_of(note: Note, along: &Array) {
                 }
                 send_on(true)
             }
-            // All that's before the caret on that line, or only what's selected.
-            ("Backspace", Some(_)) if word && shift => {
-                let press = |key: &str, shift| {
-                    send(Event::Key {
-                        key: key.into(),
-                        shift,
-                        word: false,
-                    })
-                };
-                if host(|h| h.stage.selected()).flatten().is_none() {
-                    press("Home", true)
-                }
-                press("Backspace", false)
-            }
             (k, Some(_)) if !word && k.chars().count() == 1 => send(Event::Text(key)),
             _ => {
                 let tab = &*key == "Tab";
@@ -941,6 +927,8 @@ fn answer(command: &str) -> String {
         match verb {
             "tree" => crate::debug::tree(&h.stage),
             "see" => crate::debug::semantics(&h.stage),
+            // A press goes by what has been drawn, so whatever sends one by itself waits for this.
+            "still" => if h.stage.is_dirty() { "no" } else { "yes" }.into(),
             "why" => {
                 let (id, prop) = rest.trim_start_matches('#').split_once('.').unwrap_or((rest, "w"));
                 crate::debug::why(&h.stage, id.parse().unwrap_or(0), prop)
@@ -970,7 +958,8 @@ fn answer(command: &str) -> String {
                 h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
                 core::arch::wasm32::memory_size(0) * 64
             ),
-            _ => "tree · see · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose".into(),
+            _ => "tree · see · still · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose"
+                .into(),
         }
     })
     .unwrap_or_default()

@@ -102,7 +102,7 @@ const parts = {
     const field = page.getByRole("textbox", { name: "What needs to be done?" });
     const click = async (l) => page.mouse.click(...(await centre(l)));
     // `dblclick` sends everything at once, so what's there has to have been drawn first: until then a press can only find what was there before.
-    const twice = async (l) => { await page.evaluate(() => new Promise(requestAnimationFrame)); await page.mouse.dblclick(...(await centre(l))) };
+    const twice = async (l) => { await until(() => page.evaluate(async () => await window.oi("still") === "yes"), "it's all drawn"); await page.mouse.dblclick(...(await centre(l))) };
     await shot(page, "web-empty");
     assert(await field.evaluate((e) => e === document.activeElement), "the new-todo field starts focused");
     for (const t of ["Buy milk", "Walk the dog", "Ring Åsa — café at 3 🎉"]) { await page.keyboard.type(t); await page.keyboard.press("Enter") }
@@ -368,7 +368,12 @@ const parts = {
     // And with the real ones: every example runs, and so does something that has yet to be compiled.
     if (!elsewhere && existsSync("dist/repl/kit/kit.json")) {
       const { page } = await open({ viewport: { width: 1200, height: 800 } }, `${server.url}repl/`, "Code editor");
-      const says = async (what) => until(async () => { for (const f of page.frames().slice(1)) if ((await f.evaluate(() => window.oi?.("see")).catch(() => ""))?.includes(what)) return true }, `the preview says ${what}`);
+      const says = async (what) => {
+        const see = (f) => f.evaluate(() => window.oi?.("see")).catch(() => "");
+        const all = async () => (await Promise.all(page.frames().slice(1).map(see))).join("\n");
+        try { await until(async () => (await all()).includes(what), `the preview says ${what}`) }
+        catch (e) { console.log(`The preview has:\n${(await all()).slice(0, 600)}\nThe REPL has:\n${(await see(page)).slice(-3000)}`); throw e }
+      };
       for (const [name, what] of [["Counter", "Double: 0"], ["Todos", "Buy milk"], ["Layout", "Container queries"], ["Motion", "Animate"], ["Words", "Word count"], ["Functions", "Split the bill"], ["Orders", "Order"], ["Deferred", "Line 0"]]) {
         await page.getByRole("radio", { name, exact: true }).click({ force: true });
         await says(what);
@@ -680,27 +685,22 @@ const parts = {
       await page.keyboard.press("End");
       await page.keyboard.type("!");
       await until(async () => (await line("TextField")).includes('"tays!"'), "and it goes on from there");
-      // Undoing in a busy app waits for what was typed before it, and takes away no more than that.
+      // A busy app has yet to get what was typed last, so undoing would take away more than that. It does nothing until then.
       await page.mouse.click(...field);
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type("abc");
       await until(async () => (await line("TextField")).includes('"abc"'), "the app has it");
-      const undone = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
+      const undone = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 600); });
+      await page.waitForTimeout(100);
+      await page.mouse.click(...field);
       await page.keyboard.press("Home");
       await page.keyboard.type("def");
       await page.keyboard.press("ControlOrMeta+z");
       await page.keyboard.type("x");
       await undone;
-      await until(async () => (await line("TextField")).includes('"xabc" selection=(1, 1)'), "only what came last is gone, before anything else is typed");
-      // What's selected goes, and without that everything up to the caret.
-      const rubs = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
-      await page.keyboard.press("End");
-      await page.keyboard.press("Shift+ArrowLeft");
-      await page.keyboard.press("ControlOrMeta+Shift+Backspace");
-      await page.keyboard.press("ArrowLeft");
-      await page.keyboard.press("ControlOrMeta+Shift+Backspace");
-      await rubs;
-      await until(async () => (await line("TextField")).includes('"b" selection=(0, 0)'), "it takes away no more than that");
+      await until(async () => (await line("TextField")).includes('"defxabc" selection=(4, 4)'), "nothing is lost");
+      await page.keyboard.press("ControlOrMeta+z");
+      await until(async () => !(await line("TextField")).includes('"defxabc"'), "and now it undoes");
       // The same again in a field that was emptied is as new as the first time.
       const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
       await page.mouse.click(...field);

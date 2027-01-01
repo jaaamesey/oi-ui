@@ -13,7 +13,7 @@ use crate::{
     semantics::Node,
     stage::{Event, Foreign, STRAY},
 };
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 struct Page {
     worker: dom::Worker,
@@ -77,8 +77,6 @@ struct Page {
     agreed: Option<(u32, Str, (usize, usize))>,
     /// How much of what the app gave that field is in it.
     has: u64,
-    /// An undo that waits for that to be all of it, as the browser knows nothing of it before, and whatever was done after it.
-    later: VecDeque<Note>,
     /// That field as it was last looked at, by its number.
     read: Option<(u32, Raw)>,
 }
@@ -367,7 +365,6 @@ impl Page {
             press: Press::default(),
             agreed: None,
             has: 0,
-            later: VecDeque::new(),
             read: None,
         })
     }
@@ -381,17 +378,6 @@ impl Page {
             }
             return;
         }
-        let input = matches!(
-            note,
-            Note::Event(..) | Note::Offer { .. } | Note::Typed { .. } | Note::Paste(_)
-        );
-        if input && !self.later.is_empty() || undoes(&note).is_some() {
-            return self.later.push_back(note);
-        }
-        self.pass(note)
-    }
-    /// Tells it right away.
-    fn pass(&mut self, note: Note) {
         self.told += 1;
         if matches!(
             &note,
@@ -427,9 +413,6 @@ impl Page {
     }
     /// Whether it's not clear yet where something typed now goes.
     fn is_undecided(&self) -> bool {
-        !self.later.is_empty() || self.is_behind()
-    }
-    fn is_behind(&self) -> bool {
         self.now.as_ref().is_some_and(|n| n.heard < self.decides)
     }
     /// Along with something that's gone here afterwards.
@@ -1138,8 +1121,7 @@ fn listen() {
                 ));
             }
             page(|p| p.hear(ask, &along));
-            let_go();
-            go_on()
+            let_go()
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
@@ -1366,29 +1348,6 @@ fn press(key: &str, shift: bool, word: bool) {
     let key = key.into();
     send(Event::Key { key, shift, word })
 }
-/// Whether that undoes something, or does it again with `false`.
-fn undoes(note: &Note) -> Option<bool> {
-    match note {
-        Note::Typed { key, shift, word: true } if matches!(&**key, "z" | "y") => Some(&**key == "z" && !shift),
-        _ => None,
-    }
-}
-/// What waited for an undo, and that as soon as the app is done with everything before it. The browser does it if a field has the focus by then.
-fn go_on() {
-    let next = || {
-        page(|p| {
-            let is_undo = undoes(p.later.front()?).is_some();
-            (!is_undo || !p.is_behind()).then(|| p.later.pop_front()).flatten()
-        })
-        .flatten()
-    };
-    while let Some(note) = next() {
-        match undoes(&note).filter(|_| active().is_some()) {
-            Some(back) => drop(exec_command(if back { "undo" } else { "redo" }, false, "")),
-            None => drop(page(|p| p.pass(note))),
-        }
-    }
-}
 /// Whether the app has yet to deal with what someone pressed just now, which can move the focus or the caret. What they type on top of that is for
 /// the app to put where it belongs.
 fn is_undecided() -> bool {
@@ -1459,10 +1418,18 @@ fn key(e: dom::KeyboardEvent) {
         && let Some((key, word)) = typed(&e, now.saves)
     {
         e.prevent_default();
+        // The browser would undo more than what came last, as it has yet to hear of that. So this does nothing for now.
+        if word && field.is_some() && matches!(&*key, "z" | "y") {
+            return;
+        }
         // One that's held down presses a button once.
         if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
             read_field();
-            let shift = e.shift_key() || e.meta_key() && &*key == "Backspace";
+            let shift = if word && &*key == "Backspace" {
+                e.meta_key()
+            } else {
+                e.shift_key()
+            };
             tell(Note::Typed { key, shift, word })
         }
         return;
@@ -1876,13 +1843,13 @@ fn fill(e: &dom::HtmlElement, n: &Node) {
 fn input_of(e: &dom::Element) -> Option<&dom::HtmlInputElement> {
     matches!(&*e.tag_name(), "INPUT" | "TEXTAREA").then(|| e.unchecked_ref())
 }
-/// Changes what a field says. In a long one as if it had been typed, so the browser can still undo what came before.
+/// Changes what a field says. In the one someone is in it's as if that had been typed, so the browser can still undo what came before.
 fn put(i: &dom::HtmlInputElement, value: &str) {
     let old = i.value();
     if old == value {
         return;
     }
-    if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
+    if document().active_element().as_ref() == Some(i.as_ref()) {
         let same = |(a, b): &(char, char)| a == b;
         let size = |(c, _): (char, char)| c.len_utf8();
         let front: usize = old.chars().zip(value.chars()).take_while(same).map(size).sum();
