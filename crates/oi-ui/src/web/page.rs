@@ -33,8 +33,6 @@ struct Page {
     counts: u64,
     /// The last of those that decide where what's typed next goes.
     decides: u64,
-    /// An undo or redo that came before the field had all that was typed, and whatever was typed after that.
-    later: Vec<Note>,
     /// The last of those that there's nothing more to show of.
     shown: u64,
     now: Option<Now>,
@@ -365,7 +363,6 @@ impl Page {
             rolled: 0,
             counts: 0,
             decides: 0,
-            later: Vec::new(),
             shown: 0,
             now: None,
             asked: BTreeMap::new(),
@@ -433,25 +430,12 @@ impl Page {
         if decides {
             self.decides = self.told
         }
-        // What's undone was in the field that had the focus, which may now be another.
-        if decides && !matches!(note, Note::Typed { .. } | Note::Paste(_)) {
-            for n in core::mem::take(&mut self.later) {
-                if undoes(&n).is_none() {
-                    self.tell(n)
-                }
-            }
-        }
         let (message, moved) = message(&bytes(&note), it.as_slice());
         tried(self.worker.post_message_with_transfer(&message, &moved))
     }
     /// Whether it's not clear yet where something typed now goes.
     fn is_undecided(&self) -> bool {
-        !self.later.is_empty() || self.now.as_ref().is_some_and(|n| n.heard < self.decides)
-    }
-    /// What's next of what had to wait. It's undone by the browser, which first needs all that came before it.
-    fn next_later(&mut self) -> Option<Note> {
-        let waits = undoes(self.later.first()?).is_some() && self.now.as_ref().is_none_or(|n| n.heard < self.counts);
-        (!waits).then(|| self.later.remove(0))
+        self.now.as_ref().is_some_and(|n| n.heard < self.decides)
     }
 
     /// What the app has to say.
@@ -1262,7 +1246,6 @@ fn listen() {
                 read_field()
             }
             page(|p| p.hear(ask, &along));
-            go_on_typing();
             let_go()
         }
     });
@@ -1363,8 +1346,7 @@ fn listen() {
         let text = e.clipboard_data().and_then(|d| d.get_data("text/plain").ok());
         if let Some(text) = text.filter(|t| !t.is_empty() && is_undecided()) {
             e.prevent_default();
-            let note = Note::Paste(text.into());
-            page(|p| if p.later.is_empty() { p.tell(note) } else { p.later.push(note) });
+            tell(Note::Paste(text.into()))
         }
     });
     on(&mirror, "click", |e: dom::Event| {
@@ -1544,30 +1526,6 @@ fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
     let ours = matches!(&*letter, "a" | "c" | "x" | "y") || letter == "s" && saves;
     (letter == "z" || ours && !e.shift_key()).then(|| (letter.into(), true))
 }
-/// What the browser calls it, if that's to undo something or to do it again.
-fn undoes(note: &Note) -> Option<&'static str> {
-    match note {
-        Note::Typed { key, shift, word: true } => match &**key {
-            "z" if !shift => Some("undo"),
-            "z" | "y" => Some("redo"),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-/// Goes on with what had to wait, as far as that goes by now.
-fn go_on_typing() {
-    while let Some(note) = page(Page::next_later).flatten() {
-        match undoes(&note) {
-            Some(what) if active().is_some() => {
-                exec_command(what, false, "");
-                read_field()
-            }
-            Some(_) => {}
-            None => tell(note),
-        }
-    }
-}
 /// The page can't wait for what the app makes of a key, so it goes by what that last said.
 fn key(e: dom::KeyboardEvent) {
     // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
@@ -1593,6 +1551,10 @@ fn key(e: dom::KeyboardEvent) {
         && let Some((key, word)) = typed(&e, now.saves)
     {
         e.prevent_default();
+        // The browser would undo more than what came last, as it has yet to hear of that. So this does nothing for now.
+        if word && field.is_some() && matches!(&*key, "z" | "y") {
+            return;
+        }
         // One that's held down presses a button once.
         if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
             read_field();
@@ -1602,14 +1564,7 @@ fn key(e: dom::KeyboardEvent) {
             } else {
                 e.shift_key()
             };
-            let note = Note::Typed { key, shift, word };
-            page(|p| {
-                if field.is_some() && undoes(&note).is_some() || !p.later.is_empty() {
-                    p.later.push(note)
-                } else {
-                    p.tell(note)
-                }
-            });
+            tell(Note::Typed { key, shift, word })
         }
         return;
     }

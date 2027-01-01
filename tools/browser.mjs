@@ -757,7 +757,7 @@ const parts = {
       await page.keyboard.press("End");
       await page.keyboard.type("!");
       await until(async () => (await line("TextField")).includes('"tays!"'), "and it goes on from there");
-      // A busy app has yet to get what was typed last, so undoing that waits for it, and so does what's typed after that.
+      // A busy app has yet to get what was typed last, so undoing would take away more than that. It does nothing until then.
       await page.mouse.click(...field);
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type("abc");
@@ -770,7 +770,7 @@ const parts = {
       await page.keyboard.press("ControlOrMeta+z");
       await page.keyboard.type("x");
       await undone;
-      await until(async () => (await line("TextField")).includes('"xabc" selection=(1, 1)'), "only what was typed last is undone");
+      await until(async () => (await line("TextField")).includes('"defxabc" selection=(4, 4)'), "nothing is lost");
       // The same again in a field that was emptied is as new as the first time.
       const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
       await page.mouse.click(...field);
