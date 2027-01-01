@@ -26,10 +26,16 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
+/// How much earlier the other place may be that a throw's speed goes by. Less than what the app looks back.
+const THROWN_MS: f64 = 40.0;
+
 struct Host {
     stage: Stage,
     /// `None` while the browser has taken the graphics device away.
     screen: Option<Screen>,
+    /// Where each pointer went, when, and how many things the page told that with. It waits for what else has come, as a busy app only needs the
+    /// latest.
+    went: Vec<(i32, Event, f64, u64)>,
     /// How many things the page has told, and the last of its scrolls among them.
     heard: u64,
     scrolled: u64,
@@ -394,6 +400,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
                 route,
             },
             framed: 0.0,
+            went: Vec::new(),
             pointer: (-1.0, -1.0),
             pointed: false,
             theirs: None,
@@ -472,6 +479,12 @@ fn fetch_wanted() {
 /// Something the page has told.
 fn hear(mut said: &[u8], along: &Array) {
     let Some(note) = Note::get(&mut said) else { return };
+    if let Note::Event(e @ Event::Move { id, .. }, at) = note {
+        host(|h| h.goes(id, e, at));
+        // What has come by now is heard before this.
+        return set_timeout(Closure::once_into_js(hear_went).unchecked_ref(), 0);
+    }
+    hear_went();
     host(|h| h.heard += 1);
     let does = matches!(
         note,
@@ -484,6 +497,13 @@ fn hear(mut said: &[u8], along: &Array) {
     );
     hear_of(note, along);
     if does {
+        soon()
+    }
+}
+fn hear_went() {
+    for (_, e, at, n) in host(|h| core::mem::take(&mut h.went)).unwrap_or_default() {
+        host(|h| h.heard += n);
+        send_from(e, at);
         soon()
     }
 }
@@ -910,6 +930,18 @@ impl Host {
             self.given.push_back(Given { nth, value, at })
         }
         self.given.back().cloned()
+    }
+    /// Two places are enough to tell how fast a pointer was thrown, as long as one is from a little earlier.
+    fn goes(&mut self, id: i32, e: Event, at: f64) {
+        let mut same = (0..self.went.len()).rev().filter(|i| self.went[*i].0 == id);
+        let n = match (same.next(), same.next()) {
+            (Some(last), Some(before)) => {
+                let is_near = at - self.went[before].2 <= THROWN_MS;
+                self.went.remove(if is_near { last } else { before }).3
+            }
+            _ => 0,
+        };
+        self.went.push((id, e, at, n + 1))
     }
     /// The page has put in everything it was given up to there.
     fn has(&mut self, nth: u64) {

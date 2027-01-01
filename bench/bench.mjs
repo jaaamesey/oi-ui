@@ -38,10 +38,15 @@ async function measure(app, n) {
   await page.addInitScript(([s, ours]) => {
     localStorage.setItem("todos", s);
     window.last = 0;
-    // From the input event to the moment the next frame has been produced that can have what came of it. Ours is drawn on a canvas once that's there.
+    // From the input event to the moment the next frame has been produced that can have what came of it. Ours is a new picture from the app, and not one that was there
+    // and is drawn again, as a press does.
     const draw = CanvasRenderingContext2D.prototype.drawImage;
     let drawn = ours ? -1 : Infinity;
-    CanvasRenderingContext2D.prototype.drawImage = function (...a) { drawn = performance.now(); return draw.apply(this, a) };
+    const known = new WeakSet();
+    CanvasRenderingContext2D.prototype.drawImage = function (...a) {
+      if (!known.has(a[0])) { known.add(a[0]); drawn = performance.now() }
+      return draw.apply(this, a);
+    };
     window.lap = (from) => requestAnimationFrame(() => {
       if (drawn < from) return window.lap(from);
       const c = new MessageChannel();

@@ -517,7 +517,7 @@ const parts = {
       // What lies over a list stays where it is and gets its clicks, while the list goes on under it with the app frozen.
       await page.getByRole("textbox", { name: "Code editor" }).focus();
       await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut n := 0\n mut place := "Oslo"\n <v h=fill w=fill bg=surface><v w=fill h=fill scroll>for i in 0..400 { <v px=4 py=2 w=fill><text>"Row {i}"</></> }</><v pin={(end, end)} pad=4 w=45><btn onClick={|| n += 1}>"Over {n}"</></><v pin={(end, start)} pad=4 w=60><select options={["Lisbon", "Oslo", "Kyoto"]} value={mut place} label="Where" /></></> }\n`);
+      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut n := 0\n mut moves := 0\n mut thrown := false\n mut place := "Oslo"\n <v h=fill w=fill bg=surface><v w=fill h=fill scroll>for i in 0..400 { <v px=4 py=2 w=fill><text>"Row {i}"</></> }</><v pin={(end, end)} pad=4 w=45><btn onClick={|| n += 1}>"Over {n}"</></><v pin={(end, start)} pad=4 w=60><select options={["Lisbon", "Oslo", "Kyoto"]} value={mut place} label="Where" /></><v pin={(start, end)} w=60 h=30 bg=surface onDrag={|d| { moves += 1; if d.done { thrown = d.vx > 20.0 } }}><text>"Moves {moves} {thrown}"</></></> }\n`);
       await page.keyboard.press("ControlOrMeta+Enter");
       await says("Over 0");
       await page.waitForTimeout(1500);
@@ -541,6 +541,23 @@ const parts = {
       assert(Date.now() - from < 4000, "the app was frozen all along");
       await frozen;
       await says("Over 1");
+      // An app that can't keep up with a pointer goes by where that is by now, and not by all the places it has been.
+      const drag = await where("Moves 0 false");
+      await hover(drag.x + 20, drag.y + 20);
+      await page.mouse.down();
+      const slow = page.workers().find((w) => w.url().startsWith("data:")).evaluate(() => { const t = performance.now(); while (performance.now() - t < 1500); });
+      // From inside the page, so that it's just as fast on any machine.
+      await top.evaluate(([x, y]) => {
+        const send = (type, x) => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "mouse", isPrimary: true, bubbles: true, clientX: x, clientY: y, buttons: type === "pointerup" ? 0 : 1 }));
+        for (let i = 1; i <= 50; i++) { send("pointermove", x + i * 3); const t = performance.now(); while (performance.now() - t < 5); }
+        send("pointerup", x + 150);
+      }, [drag.x - box.x + 20, drag.y - box.y + 20]);
+      await page.mouse.up();
+      await slow;
+      await page.waitForTimeout(300);
+      const moves = Number((await top.evaluate(() => window.oi("see"))).match(/Moves (\d+)/)[1]);
+      await says(`Moves ${moves} true`);
+      assert(moves > 0 && moves < 10, `it was told of ${moves} moves`);
       const select = await where("Where Oslo");
       await hover(select.x + select.width / 2, select.y + select.height / 2);
       await page.mouse.down();
@@ -760,6 +777,32 @@ const parts = {
     await count(page.getByText("This app needs WebGPU"), 1);
     assert.equal(await page.evaluate(() => window.oi("see")), "");
     assert.equal(await page.locator("canvas").count(), 0);
+    await page.close();
+  },
+  async early() {
+    // What changes around the app while it starts is what it starts with.
+    const page = await (await browser.newContext({ viewport: { width: 1000, height: 720 }, colorScheme: "light" })).newPage();
+    await page.addInitScript(() => {
+      const Plain = Blob;
+      window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? ["const t = performance.now(); while (performance.now() - t < 1500);", ...parts] : parts, how) } };
+    });
+    await page.goto(url);
+    await until(() => page.workers().length > 0, "it starts");
+    await page.waitForTimeout(300);
+    await page.setViewportSize({ width: 600, height: 500 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.evaluate(() => { location.hash = "#/active" });
+    await shows(page, "TextField");
+    await page.waitForTimeout(500);
+    // Without a caret, which blinks.
+    const has = async () => (await page.evaluate(() => document.activeElement.blur()), await page.waitForTimeout(300), [(await page.evaluate(() => window.oi("tree"))).split("\n")[0], (await page.screenshot()).toString("base64")]);
+    const first = await has();
+    await page.reload();
+    await shows(page, "TextField");
+    await page.waitForTimeout(500);
+    const again = await has();
+    assert.equal(first[0], again[0], "it has the size the page has by now");
+    assert.equal(first[1], again[1], "and looks like it had always been so");
     await page.close();
   },
   async sandboxed() {

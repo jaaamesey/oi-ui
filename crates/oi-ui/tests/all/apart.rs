@@ -405,6 +405,15 @@ fn a_finger_the_app_hears_of_scrolls_it_too() {
     let (mut h, _) = two(100, true);
     scrolls_as_ever(&mut h, 60.0, 60.0)
 }
+/// A list in it goes sideways, so a finger on that is for the app first. Going up or down, it still scrolls the one around it.
+#[test]
+fn a_finger_on_a_list_in_it_scrolls_it_too() {
+    let (mut h, _) = two(100, true);
+    let places = h.last.as_ref().unwrap().apart.as_ref().unwrap().taken.places.clone();
+    let list = places.iter().find(|t| t.1 && t.0.y > 30.0);
+    let list = list.expect("the lists in it are for the app").0;
+    scrolls_as_ever(&mut h, 60.0, list.y + list.h / 2.0)
+}
 /// Takes the bar of the list on the right by a finger that rested on it, pulls it down and throws it. All that is told `late` at once, as after a
 /// long frame. How far the list got by then, and in the end.
 fn throw(h: &mut Harness, late: f64) -> (f64, f64) {

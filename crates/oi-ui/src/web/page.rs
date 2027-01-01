@@ -591,6 +591,10 @@ impl Page {
     }
     /// Tells of whatever changed around the app.
     fn look_around(&mut self) {
+        // It hears of all that's different once it's there.
+        if !self.hears {
+            return;
+        }
         let (new, real_pixels) = (measure(self.window.clone()), real_pixels());
         if (&new, real_pixels) != (&self.window, self.real_pixels) {
             let elsewhere = new.route != self.window.route;
