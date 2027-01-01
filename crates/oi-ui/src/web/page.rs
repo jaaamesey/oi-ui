@@ -13,7 +13,7 @@ use crate::{
     semantics::Node,
     stage::{Event, Foreign, STRAY},
 };
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 struct Page {
     worker: dom::Worker,
@@ -77,8 +77,8 @@ struct Page {
     agreed: Option<(u32, Str, (usize, usize))>,
     /// How much of what the app gave that field is in it.
     has: u64,
-    /// What's to be undone or done again there once that's all of it, as the browser knows nothing of it before.
-    undoes: Vec<bool>,
+    /// An undo that waits for that to be all of it, as the browser knows nothing of it before, and whatever was done after it.
+    later: VecDeque<Note>,
     /// That field as it was last looked at, by its number.
     read: Option<(u32, Raw)>,
 }
@@ -367,7 +367,7 @@ impl Page {
             press: Press::default(),
             agreed: None,
             has: 0,
-            undoes: Vec::new(),
+            later: VecDeque::new(),
             read: None,
         })
     }
@@ -381,6 +381,17 @@ impl Page {
             }
             return;
         }
+        let input = matches!(
+            note,
+            Note::Event(..) | Note::Offer { .. } | Note::Typed { .. } | Note::Paste(_)
+        );
+        if input && !self.later.is_empty() || undoes(&note).is_some() {
+            return self.later.push_back(note);
+        }
+        self.pass(note)
+    }
+    /// Tells it right away.
+    fn pass(&mut self, note: Note) {
         self.told += 1;
         if matches!(
             &note,
@@ -416,6 +427,9 @@ impl Page {
     }
     /// Whether it's not clear yet where something typed now goes.
     fn is_undecided(&self) -> bool {
+        !self.later.is_empty() || self.is_behind()
+    }
+    fn is_behind(&self) -> bool {
         self.now.as_ref().is_some_and(|n| n.heard < self.decides)
     }
     /// Along with something that's gone here afterwards.
@@ -1125,7 +1139,7 @@ fn listen() {
             }
             page(|p| p.hear(ask, &along));
             let_go();
-            undo()
+            go_on()
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
@@ -1352,11 +1366,27 @@ fn press(key: &str, shift: bool, word: bool) {
     let key = key.into();
     send(Event::Key { key, shift, word })
 }
-/// Undoes what had to wait for the app, if that's done with everything before it.
-fn undo() {
-    let all = page(|p| (!p.is_undecided()).then(|| core::mem::take(&mut p.undoes))).flatten();
-    for back in all.unwrap_or_default() {
-        exec_command(if back { "undo" } else { "redo" }, false, "");
+/// Whether that undoes something, or does it again with `false`.
+fn undoes(note: &Note) -> Option<bool> {
+    match note {
+        Note::Typed { key, shift, word: true } if matches!(&**key, "z" | "y") => Some(&**key == "z" && !shift),
+        _ => None,
+    }
+}
+/// What waited for an undo, and that as soon as the app is done with everything before it. The browser does it if a field has the focus by then.
+fn go_on() {
+    let next = || {
+        page(|p| {
+            let is_undo = undoes(p.later.front()?).is_some();
+            (!is_undo || !p.is_behind()).then(|| p.later.pop_front()).flatten()
+        })
+        .flatten()
+    };
+    while let Some(note) = next() {
+        match undoes(&note).filter(|_| active().is_some()) {
+            Some(back) => drop(exec_command(if back { "undo" } else { "redo" }, false, "")),
+            None => drop(page(|p| p.pass(note))),
+        }
     }
 }
 /// Whether the app has yet to deal with what someone pressed just now, which can move the focus or the caret. What they type on top of that is for
@@ -1377,6 +1407,8 @@ fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
     // It also goes by words with that, and to the end of a line with Cmd. With Ctrl it has keys of its own.
     if is_mac && !e.ctrl_key() && matches!(&*key, "ArrowLeft" | "ArrowRight" | "Backspace" | "Delete") {
         return Some(match &*key {
+            // As far as the start of the line, which is with Shift elsewhere.
+            "Backspace" if e.meta_key() => (key.into(), true),
             "ArrowLeft" if e.meta_key() => ("Home".into(), false),
             "ArrowRight" if e.meta_key() => ("End".into(), false),
             _ => (key.into(), e.alt_key()),
@@ -1427,26 +1459,11 @@ fn key(e: dom::KeyboardEvent) {
         && let Some((key, word)) = typed(&e, now.saves)
     {
         e.prevent_default();
-        if word && matches!(&*key, "z" | "y") {
-            page(|p| p.undoes.push(&*key == "z" && !e.shift_key()));
-            return;
-        }
-        // The start of the line is as far as a Mac goes with this.
-        if e.meta_key() && &*key == "Backspace" {
-            tell(Note::Typed {
-                key: "Home".into(),
-                shift: true,
-                word: false,
-            })
-        }
         // One that's held down presses a button once.
         if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
             read_field();
-            tell(Note::Typed {
-                key,
-                shift: e.shift_key(),
-                word,
-            })
+            let shift = e.shift_key() || e.meta_key() && &*key == "Backspace";
+            tell(Note::Typed { key, shift, word })
         }
         return;
     }

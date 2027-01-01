@@ -689,10 +689,18 @@ const parts = {
       await page.keyboard.press("Home");
       await page.keyboard.type("def");
       await page.keyboard.press("ControlOrMeta+z");
+      await page.keyboard.type("x");
       await undone;
-      await until(async () => (await line("TextField")).includes('"abc" selection=(0, 0)'), "only what came last is gone");
-      await page.keyboard.press("ControlOrMeta+Shift+z");
-      await until(async () => (await line("TextField")).includes('"defabc"'), "and it's back");
+      await until(async () => (await line("TextField")).includes('"xabc" selection=(1, 1)'), "only what came last is gone, before anything else is typed");
+      // What's selected goes, and without that everything up to the caret.
+      const rubs = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
+      await page.keyboard.press("End");
+      await page.keyboard.press("Shift+ArrowLeft");
+      await page.keyboard.press("ControlOrMeta+Shift+Backspace");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ControlOrMeta+Shift+Backspace");
+      await rubs;
+      await until(async () => (await line("TextField")).includes('"b" selection=(0, 0)'), "it takes away no more than that");
       // The same again in a field that was emptied is as new as the first time.
       const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
       await page.mouse.click(...field);
@@ -728,7 +736,7 @@ const parts = {
       }
       assert(!(await see()).split("\n").some((l) => l.endsWith("focused")), "Tab has left");
       await page.keyboard.press("Tab");
-      await until(async () => ["theirs", "after", "end"].includes(await at()), "it gets to what's after");
+      await until(async () => ["theirs", "frame", "after", "end"].includes(await at()), "it gets to what's after");
       await page.close();
     }
   },

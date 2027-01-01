@@ -534,6 +534,20 @@ fn hear_of(note: Note, along: &Array) {
                 }
                 send_on(true)
             }
+            // All that's before the caret on that line, or only what's selected.
+            ("Backspace", Some(_)) if word && shift => {
+                let press = |key: &str, shift| {
+                    send(Event::Key {
+                        key: key.into(),
+                        shift,
+                        word: false,
+                    })
+                };
+                if host(|h| h.stage.selected()).flatten().is_none() {
+                    press("Home", true)
+                }
+                press("Backspace", false)
+            }
             (k, Some(_)) if !word && k.chars().count() == 1 => send(Event::Text(key)),
             _ => {
                 let tab = &*key == "Tab";
