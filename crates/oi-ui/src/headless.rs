@@ -353,7 +353,7 @@ impl Harness {
     fn center(&mut self, query: &str) -> (f32, f32) {
         let id = self.only(query).id;
         if let Some(el) = self.stage.by_id(id) {
-            crate::scroll::reveal(&el)
+            crate::scroll::reveal(&el);
         }
         self.turn();
         let r = self.get(&format!("#{id}")).rect;

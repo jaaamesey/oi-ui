@@ -37,7 +37,7 @@ impl Placed {
             travel: both(a.travel),
             ends: a.ends.map(both),
             corner: both(a.corner),
-            front: (a.front.as_ref()).and_then(|f| f.frame.cmds().map(|c| c.reach()).reduce(Rect::union)),
+            front: a.front.as_ref().and_then(|f| f.frame.reach()),
             taken: Arc::from(&**a.taken.places),
             from: both(a.taken.from),
             bars: Arc::from(&*a.bars),
@@ -165,7 +165,7 @@ impl Roll {
     /// How far it has travelled by now.
     pub fn travelled(&self) -> Option<[f64; 2]> {
         let p = self.at.as_ref()?;
-        Some([0, 1].map(|i| self.travel(p, i) + self.slides[i].at - self.inside(i)))
+        Some([0, 1].map(|i| p.ends[0][i] + self.slides[i].at))
     }
     /// Whether something at this point is for the list, rather than for something in it or in front of it.
     fn is_on(&self, x: f32, y: f32) -> Option<&Placed> {
@@ -203,13 +203,11 @@ impl Roll {
             now > p.ends[0][main]
         }
     }
-    /// Scrolls it, as far as it goes.
+    /// Scrolls it at once, as far as it goes, whatever it was doing that way.
     pub fn go(&mut self, by: [f64; 2]) {
-        let was = self.put;
         self.tell(by);
-        for i in 0..2 {
-            let end = self.slides[i].end;
-            self.slides[i].keep_up(self.put[i] - was[i], end)
+        for i in (0..2).filter(|i| by[*i] != 0.0) {
+            self.slides[i] = Slide::new(self.put[i], self.end(i))
         }
     }
     /// The app hears of where it is by now.
@@ -247,7 +245,7 @@ impl Roll {
         if self.finger.is_some() {
             return self.is_dragging();
         }
-        let moving = self.is_moving();
+        let moving = self.go_on(now);
         let bar = self.bar_at((x, y), touch);
         // One that lands on it while it's moving stops it, and means nothing else, whatever is there.
         let catches = touch && moving && bar.is_none() && self.reaches(x, y, false).is_some();
@@ -311,7 +309,6 @@ impl Roll {
         let held = self.held;
         match held {
             Some(Hold::Bar(axis, _)) => {
-                self.let_go_bar();
                 // A finger can throw the bar. A mouse puts it down.
                 match self.at.as_ref().and_then(|p| ratio(p, axis)).filter(|_| f.touch) {
                     Some(ratio) => self.release(ratio, now),
@@ -363,20 +360,20 @@ impl Roll {
     fn is_moving(&self) -> bool {
         self.slides.iter().any(|s| s.course.is_some())
     }
-    /// Something has hold of the list itself, wherever that is right now.
+    /// Something has hold of it, wherever it is right now.
     fn hold(&mut self, by: Hold) {
-        for i in 0..2 {
-            let view = self.long(i);
-            self.slides[i].catch(view)
+        let views = [0, 1].map(|i| self.long(i));
+        for (s, view) in self.slides.iter_mut().zip(views) {
+            s.catch(view)
         }
         self.trail.clear();
         self.held = Some(by)
     }
     fn pull(&mut self, by: [f64; 2], now: f64) {
         self.trail.note(by, now);
-        for i in (0..2).filter(|i| self.end(*i) > 0.0) {
-            let view = self.long(i);
-            self.slides[i].pull(by[i], view)
+        let views = [0, 1].map(|i| self.long(i));
+        for ((s, by), view) in self.slides.iter_mut().zip(by).zip(views).filter(|((s, _), _)| s.end > 0.0) {
+            s.pull(by, view)
         }
         self.follow()
     }
@@ -412,8 +409,7 @@ impl Roll {
         if let Some(f) = &mut self.finger {
             f.from = f.last
         }
-        self.trail.clear();
-        self.held = Some(Hold::Bar(axis, along));
+        self.hold(Hold::Bar(axis, along));
         self.news.push(News::Bar { of, axis, on: true })
     }
     fn let_go_bar(&mut self) {
@@ -446,6 +442,7 @@ impl Roll {
     }
     /// It's let go of. `ratio` is how far it went for each unit the pointer did.
     fn release(&mut self, ratio: f64, now: f64) {
+        self.let_go_bar();
         self.held = None;
         let from = self.trail.end(now);
         for (a, s) in AXES.into_iter().zip(&mut self.slides).filter(|(_, s)| s.end > 0.0) {

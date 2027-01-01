@@ -106,6 +106,55 @@ fn it_looks_the_same() {
         looks_the_same(&mut h, &format!("at rest after {i}"));
     }
 }
+ui! {
+    /// A list that's cut off at round corners: its own, or those of what it's in.
+    Round(own: bool, smooth: bool) =
+        <v h=fill pad=5 bg={Color::rgb(0xe8f0ff)}>
+            <v
+                w=fill
+                h=fill
+                r={if own { 0.0 } else { 9.0 }}
+                squircle={if smooth { 1.0 } else { 0.0 }}
+                clip
+            >
+                <v
+                    w=fill
+                    h=fill
+                    scroll
+                    r={if own { 9.0 } else { 0.0 }}
+                    squircle={if smooth { 1.0 } else { 0.0 }}
+                >
+                    for i in 0..200 key=i {
+                        <v px=2 py=1 bg={if i % 2 == 0 { TINT } else { BLUE }}>
+                            <text>"Row {i}"</>
+                        </>
+                    }
+                </>
+            </>
+        </>
+}
+#[test]
+fn round_corners_cut_it_off_as_ever() {
+    let window = Window {
+        w: 110.0,
+        h: 80.0,
+        async_scroll: true,
+        ..Window::default()
+    };
+    for (own, smooth) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut h = Harness::new(window.clone(), move |_| {
+            oi_ui::__component(Round::props().own(own).smooth(smooth))
+        })
+        .apart();
+        h.wait(1000.0);
+        for by in [0.0, 7.0, 33.3, 400.0, 90000.0] {
+            scrolled(&mut h, by);
+            h.wait(400.0);
+            assert!(is_apart(&h), "own: {own}");
+            looks_the_same(&mut h, &format!("own: {own}, smooth: {smooth}, by {by}"))
+        }
+    }
+}
 /// With nothing new from the app, there's all that's within a screen of the view, and nothing past that.
 #[test]
 fn it_goes_on_while_the_app_is_busy() {

@@ -146,12 +146,10 @@ ui! {
                 }
             }
         })
-        // Once nobody has typed for a moment. The examples come checked.
+        // The compiler drops what it's at for the next one, so only what was typed last gets to the end.
         effect(|| {
             if found.of != source {
-                after(if source == example(tab) { 1 } else { 400 }, || {
-                    check(source, |f| found = f)
-                })
+                check(source, |f| found = f)
             }
         })
         // Nothing that was found out about what was there before.

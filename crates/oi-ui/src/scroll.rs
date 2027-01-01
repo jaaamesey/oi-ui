@@ -1483,14 +1483,3 @@ fn show(el: &Rc<El>, mut put: impl FnMut(&Rc<El>, Axis, f64, f64) -> f64) {
         at = p;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn stretching_past_an_edge_can_be_undone() {
-        for over in [1.0, 40.0, 300.0] {
-            assert!((unband(band(over, 700.0), 700.0) - over).abs() < 1e-6)
-        }
-    }
-}

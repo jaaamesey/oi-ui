@@ -125,8 +125,6 @@ const COLORS: u32 = 1024;
 const STEPS: u32 = 256;
 const RAMPS: u32 = 64;
 const QUADS: usize = 4096;
-/// How many frames a sheet is kept for without being used. Something that comes and goes would have it made again each time.
-const KEEP: u32 = 60;
 /// Textures drawn on the way to a frame count from here. Below are pictures.
 const SHEETS: u32 = 1 << 20;
 
@@ -303,8 +301,8 @@ struct Sheet {
     used: bool,
     /** Whether what comes next can draw over it. */
     free: bool,
-    /** For how many frames it hasn't been. */
-    idle: u32,
+    /** The last frame it was. */
+    last: u32,
 }
 
 /// A picture that's drawn on, frame after frame. A [`Gpu`] has one of its own, and can draw on others.
@@ -785,7 +783,8 @@ impl Gpu {
             .iter()
             .position(|s| (!s.used || s.free) && (s.texture.width(), s.texture.height()) == (w, h))
         {
-            (self.sheets[i].used, self.sheets[i].free) = (true, false);
+            let s = &mut self.sheets[i];
+            (s.used, s.free, s.last) = (true, false, self.now);
             return i;
         }
         let texture = Self::texture(&self.device, (w, h), self.format);
@@ -796,7 +795,7 @@ impl Gpu {
             view,
             used: true,
             free: false,
-            idle: 0,
+            last: self.now,
         });
         self.sheets.len() - 1
     }
@@ -1618,10 +1617,18 @@ impl Backend for Gpu {
         }
         self.measure((width, height));
         self.now += 1;
-        for s in &mut self.sheets {
-            s.idle = if s.used { 0 } else { s.idle + 1 }
-        }
-        self.sheets.retain(|s| s.idle < KEEP);
+        // Something that comes and goes would have them made again each time, so what wasn't used is kept, latest first, for as long as all of
+        // that is no larger than the screen.
+        self.sheets.sort_by_key(|s| core::cmp::Reverse(s.last));
+        let mut spare = width as u64 * height as u64;
+        self.sheets.retain(|s| {
+            let size = s.texture.width() as u64 * s.texture.height() as u64;
+            if !s.used && size <= spare {
+                spare -= size;
+                return true;
+            }
+            s.used
+        });
         if let Some(m) = &frame.moved {
             self.shift(m, scale, (width, height))
         }
@@ -1880,7 +1887,6 @@ impl Gpu {
         }
         self.touch([x, y, w, h]);
         let sheet = self.sheet(width, height);
-        self.sheets[sheet].idle = 0;
         let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,

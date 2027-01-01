@@ -265,15 +265,13 @@ fn the_middle_can_be_moved() {
     assert!((h.get("Resize the code").rect.x - now.x).abs() < 0.25, "it's kept");
 }
 
-/// Without running anything: what's wrong, as soon as nobody types any more, and what a name is, once a mouse stays on it.
+/// Without running anything: what's wrong, and what a name is, once a mouse stays on it.
 #[test]
 fn it_says_whats_what_while_typing() {
     let mut h = open(300.0, 200.0, "");
     h.click("Code editor");
     h.key("Ctrl+a");
     h.text("many := 3\n(");
-    h.wait(200.0);
-    assert!(h.find("Line 2").is_none(), "someone may still be typing");
     h.wait(400.0);
     assert!(h.find("Line 2").is_some(), "{}", h.command("see"));
     h.text(")");

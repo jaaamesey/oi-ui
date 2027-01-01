@@ -1231,7 +1231,7 @@ impl Stage {
                 self.fling = Some(f)
             }
         } else {
-            scroll::reveal(el)
+            scroll::reveal(el);
         }
     }
 

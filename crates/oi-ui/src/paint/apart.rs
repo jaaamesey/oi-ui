@@ -7,7 +7,7 @@ pub(crate) struct Cut {
     /** Along with what comes after it, unless some of that goes over it. */
     pub behind: Frame,
     pub inside: Frame,
-    /** What comes after it, if some of that goes over it. */
+    /** What comes after it, if some of that goes over it. And over all it isn't to show in, what's behind it. */
     pub front: Option<Frame>,
     /** The place its scroll bars have, which are in none of them. */
     pub bars: Rc<Cmd>,
@@ -26,11 +26,10 @@ impl Frame {
     /// The largest that `may`, and can be drawn apart without looking any different. Of two that are as large, it's the one that `was`.
     pub(crate) fn loose(&self, was: Option<&Rc<El>>, may: impl Fn(&Rc<El>, Rect) -> bool) -> Option<Loose> {
         let can = |(nth, r): &(usize, &Ridden)| {
-            let view = &r.ride.view;
-            view.r == 0.0
-                && view.rect.w >= 1.0
-                && view.rect.h >= 1.0
-                && may(&r.ride.el, view.rect)
+            let view = r.ride.view.rect;
+            view.w >= 1.0
+                && view.h >= 1.0
+                && may(&r.ride.el, view)
                 && self.comes_off(*nth)
         };
         let is = |r: &Ridden| was.is_some_and(|e| Rc::ptr_eq(e, &r.ride.el));
@@ -120,8 +119,13 @@ impl Frame {
         let on = of.end + 1;
         let mut behind = part(0..of.start, self.rides[..nth].to_vec());
         let after_it = on..self.found.len();
-        let front = if self.part(after_it.clone()).any(|c| c.reach().meets(it.ride.view.rect)) {
-            Some(part(after_it, after(on).collect()))
+        let covers = it.ride.view.r > 0.0;
+        let front = if covers || self.part(after_it.clone()).any(|c| c.reach().meets(it.ride.view.rect)) {
+            let mut front = part(after_it, after(on).collect());
+            if covers {
+                front.cover(&behind, &it.ride.view)
+            }
+            Some(front)
         } else {
             behind.found.extend_from_slice(&self.found[after_it]);
             behind.rides.extend(after(on - of.start));
@@ -133,6 +137,72 @@ impl Frame {
             front,
             inside: part(of, alloc::vec![inside]),
         }
+    }
+    /// Begins with what's `behind` a view, wherever that's cut off inside of its box. So whoever puts something that moves in between needs to
+    /// know of nothing but the box, whatever the rest is cut off by.
+    fn cover(&mut self, behind: &Frame, view: &Clip) {
+        // No element has these for a name.
+        let edge = |nth: u32, items: Items, layer: Option<Layer>| {
+            Rc::new(Cmd {
+                id: u32::MAX - nth,
+                items: Rc::new(items),
+                x: 0.0,
+                y: 0.0,
+                clip: Clip {
+                    rect: view.rect,
+                    ..Clip::NONE
+                },
+                opacity: 1.0,
+                bounds: view.rect,
+                layer: layer.map(boxed::Box::new),
+                whole: None,
+                spread: 0.0,
+            })
+        };
+        let full = || {
+            [Item::Box {
+                rect: view.rect,
+                r: 0.0,
+                color: Color::hex(0xffffffff),
+                stroke: 0.0,
+                blur: 0.0,
+                smooth: 0.0,
+            }]
+            .into_iter()
+            .collect()
+        };
+        let mut shape = edge(3, full(), None);
+        Rc::make_mut(&mut shape).clip = *view;
+        // The screen is white before anything is drawn.
+        let before = [edge(0, Items::new(), Some(Layer::Open)), edge(1, full(), None)];
+        let after = [
+            edge(2, Items::new(), Some(Layer::Open)),
+            shape,
+            edge(4, Items::new(), Some(Layer::Mask(true))),
+            edge(5, Items::new(), Some(Layer::Close(Haze::even(0.0)))),
+        ];
+        let by = before.len() + behind.found.len() + after.len();
+        let on = |r: &Ridden, by: usize| Ridden {
+            ride: Rc::new(r.ride.with(r.ride.view, r.ride.at.start + by..r.ride.at.end + by)),
+            ..r.clone()
+        };
+        let under = behind.rides.iter().map(|r| on(r, before.len()));
+        self.rides = under.chain(self.rides.iter().map(|r| on(r, by))).collect();
+        let found = before.into_iter().chain(behind.found.iter().cloned()).chain(after);
+        self.found.splice(0..0, found);
+    }
+    /// Around all there is to see. What's in something drawn apart shows where that goes.
+    pub(crate) fn reach(&self) -> Option<Rect> {
+        let mut deep = 0;
+        let shown = self.cmds().filter_map(|c| {
+            match c.layer.as_deref() {
+                None => {}
+                Some(Layer::Open) => deep += 1,
+                Some(_) => deep -= 1,
+            }
+            (deep == 0).then(|| c.reach().intersect(c.clip.rect))
+        });
+        shown.reduce(Rect::union)
     }
 }
 impl Ride {
