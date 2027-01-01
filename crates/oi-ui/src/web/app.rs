@@ -45,8 +45,6 @@ struct Host {
     whole: bool,
     nodes: Vec<Node>,
     now: Now,
-    /// When the last frame was.
-    framed: f64,
     /// The pointer, and whether that moved since the page heard what's there.
     pointer: (f32, f32),
     pointed: bool,
@@ -247,7 +245,6 @@ fn reopen() {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
-local!(static SOON: Cell<bool> = Cell::new(false));
 local!(static AHEAD: Cell<bool> = Cell::new(false));
 // What's kept for later visits, which the page has and this only has a copy of.
 local!(static KEPT: RefCell<BTreeMap<String, Str>> = RefCell::new(BTreeMap::new()));
@@ -373,7 +370,6 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
                 leaves: [false; 2],
                 route,
             },
-            framed: 0.0,
             went: Vec::new(),
             pointer: (-1.0, -1.0),
             pointed: false,
@@ -464,25 +460,12 @@ fn hear(mut said: &[u8], along: &Array) {
     }
     hear_went();
     host(|h| h.heard += 1);
-    let does = matches!(
-        note,
-        Note::Event(..)
-            | Note::Entered { .. }
-            | Note::Edit { .. }
-            | Note::Offer { .. }
-            | Note::Typed { .. }
-            | Note::Paste(_)
-    );
-    hear_of(note, along);
-    if does {
-        soon()
-    }
+    hear_of(note, along)
 }
 fn hear_went() {
     for (_, e, at, n) in host(|h| core::mem::take(&mut h.went)).unwrap_or_default() {
         host(|h| h.heard += n);
-        send_from(e, at);
-        soon()
+        send_from(e, at)
     }
 }
 /// The text field that has focus.
@@ -715,18 +698,6 @@ fn after(ms: i32) {
     set_timeout(Closure::once_into_js(schedule).unchecked_ref(), ms)
 }
 
-/// What someone does after a rest shows a frame earlier if this doesn't wait for the browser to ask for one. First comes whatever else the page
-/// has to say of it.
-fn soon() {
-    let rested = host(|h| now() - h.framed > 15.0) == Some(true);
-    if rested && SCHEDULED.with(Cell::get) && !SOON.with(|s| s.replace(true)) {
-        let task = Closure::once_into_js(|| {
-            SOON.with(|s| s.set(false));
-            frame(now())
-        });
-        set_timeout(task.unchecked_ref(), 0)
-    }
-}
 pub(super) fn schedule() {
     if SCHEDULED.with(|s| s.replace(true)) {
         return;
@@ -746,7 +717,6 @@ fn frame(t: f64) {
             return;
         }
         let from = now();
-        h.framed = from;
         h.draw(t);
         h.times.longest = h.times.longest.max(now() - from);
         let moving = h.stage.is_dirty();
