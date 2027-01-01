@@ -21,6 +21,8 @@ pub(crate) struct Placed {
     pub corner: [f64; 2],
     /** Which part of the picture may be shown. */
     pub ready: Rect,
+    /** All there is in front of it. Mostly that's nothing. */
+    pub front: Option<Rect>,
     /** On screen when it had travelled `from`. */
     pub taken: Arc<[(Rect, bool)]>,
     pub from: [f64; 2],
@@ -38,6 +40,7 @@ impl Placed {
             ends: a.ends.map(both),
             corner: both(a.corner),
             ready: a.ready,
+            front: a.front.frame.cmds().map(|c| c.reach()).reduce(Rect::union),
             taken: Arc::from(&**a.taken.places),
             from: both(a.taken.from),
             bars: Arc::from(&*a.bars),
@@ -71,10 +74,7 @@ impl News {
 /// What moves it by hand.
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "browsers have trackpads turn a wheel")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     Pad,
     Finger,
     /** Which way it goes, and where the bar was when it was taken. */
@@ -158,6 +158,11 @@ impl Roll {
     /// Whether something at this point is for the list, rather than for something in it or in front of it.
     fn is_on(&self, x: f32, y: f32) -> Option<&Placed> {
         self.reaches(x, y, true)
+    }
+    /// Whether this point is in it, and not on something in front of it.
+    #[cfg(target_family = "wasm")]
+    pub fn has(&self, (x, y): (f32, f32)) -> bool {
+        self.reaches(x, y, false).is_some()
     }
     /// It, if nothing in front of it takes what's at this point. With `rows_too` nothing in it may either.
     fn reaches(&self, x: f32, y: f32, rows_too: bool) -> Option<&Placed> {
@@ -304,10 +309,7 @@ impl Roll {
         }
     }
     /// Fingers on a trackpad move it.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "browsers have trackpads turn a wheel")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     pub fn pad(&mut self, by: [f64; 2], now: f64) {
         if self.held != Some(Hold::Pad) {
             self.stop(now);
@@ -316,19 +318,13 @@ impl Roll {
         self.pull(by, now)
     }
     /// They've lifted, so it glides on.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "browsers have trackpads turn a wheel")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     pub fn pad_up(&mut self, now: f64) {
         if self.held == Some(Hold::Pad) {
             self.release(1.0, now)
         }
     }
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "browsers have trackpads turn a wheel")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     pub fn is_padding(&self) -> bool {
         self.held == Some(Hold::Pad)
     }
@@ -494,6 +490,16 @@ impl Roll {
         let p = self.at.as_ref()?;
         part(p.view, p.corner, p.ready, self.travelled()?, size, scale)
     }
+    /// The part of the picture in front that has anything in it, in real pixels: its corner, how wide it is and how high.
+    pub fn front(&self, (w, h): (u32, u32), scale: f32) -> Option<[u32; 4]> {
+        let all = self.at.as_ref()?.front?.scaled(scale);
+        let along = |from: f32, to: f32, most: u32| {
+            let from = libm::floorf(from).max(0.0) as u32;
+            (from, (libm::ceilf(to).max(0.0) as u32).min(most).saturating_sub(from))
+        };
+        let ((x, w), (y, h)) = (along(all.x, all.right(), w), along(all.y, all.bottom(), h));
+        (w > 0 && h > 0).then_some([x, y, w, h])
+    }
 }
 /// How far a pointer has gone since it went down.
 fn moved(f: &Finger, axis: Axis) -> f32 {
@@ -551,6 +557,7 @@ mod tests {
             ends: [[0.0, 0.0], [0.0, 1000.0]],
             corner: [0.0, 0.0],
             ready: Rect::new(0.0, 0.0, 100.0, 400.0),
+            front: None,
             taken: taken.into(),
             from: [0.0; 2],
             bars: Arc::from([ScrollBar {

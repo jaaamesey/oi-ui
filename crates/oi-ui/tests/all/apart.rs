@@ -178,7 +178,8 @@ fn what_changes_in_view_comes_first() {
     on.of.set(3);
     h.next(None);
     scrolled(&mut h, 20.0);
-    assert_eq!(parts(&h).0.h, all.h);
+    let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
+    assert_eq!((a.ready.y, a.ready.h), (0.0, a.inside.window.h));
     for by in [0.0, 60.0, -60.0] {
         let soon = h.pixels_scrolled((0.0, by));
         h.stage.redraw();

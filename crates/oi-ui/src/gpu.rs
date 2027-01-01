@@ -325,6 +325,8 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
+    /// The part of the picture that the last frame changed: its corner, how wide it is and how high.
+    pub(crate) touched: Option<[u32; 4]>,
     /// How large the picture is that this last said.
     size: (u32, u32),
     atlas: wgpu::Texture,
@@ -437,6 +439,7 @@ impl Gpu {
             cache,
         );
         Gpu {
+            touched: None,
             device,
             queue,
             pipelines,
@@ -1699,6 +1702,7 @@ impl<'a> Over<'a> {
     /// What goes over what's behind something that's scrolled apart, from the bottom up. `scale` is how many real pixels are in a unit.
     pub fn all(roll: &crate::roll::Roll, [inside, front]: [&'a wgpu::Texture; 2], scale: f32) -> Vec<Self> {
         let part = roll.part((inside.width(), inside.height()), scale as f64);
+        let over = roll.front((front.width(), front.height()), scale);
         let cut = roll.placed().map(|p| p.view);
         let bars = roll.bars().into_iter().zip(core::iter::repeat(cut));
         part.map(|(from, to)| Over::Part(inside, from, to))
@@ -1712,7 +1716,7 @@ impl<'a> Over<'a> {
                     scale,
                 })
             }))
-            .chain([Over::Part(front, [0, 0], [0, 0, front.width(), front.height()])])
+            .chain(over.map(|at| Over::Part(front, [at[0], at[1]], at)))
             .collect()
     }
 }
@@ -1810,6 +1814,7 @@ impl Layers {
 impl Gpu {
     /// Draws on something else than what's on screen.
     pub fn draw_on(&mut self, canvas: &mut Canvas, frame: &Drawn) {
+        self.touched = None;
         let swap = |g: &mut Self, c: &mut Canvas| {
             core::mem::swap(&mut g.target, &mut c.target);
             core::mem::swap(&mut g.sheets, &mut c.sheets)
@@ -1842,6 +1847,11 @@ impl Gpu {
             self.write(&self.screen.clone(), bytemuck::cast_slice(&size))
         }
     }
+    fn touch(&mut self, [x, y, w, h]: [u32; 4]) {
+        let [left, top, wide, high] = self.touched.unwrap_or([x, y, w, h]);
+        let (l, t) = (x.min(left), y.min(top));
+        self.touched = Some([l, t, (x + w).max(left + wide) - l, (y + h).max(top + high) - t])
+    }
     /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
     fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
         let by = m.by(whole(scale));
@@ -1863,6 +1873,7 @@ impl Gpu {
         for s in &mut self.sheets {
             s.used = false
         }
+        self.touch([x, y, w, h]);
         let sheet = self.sheet(width, height);
         self.sheets[sheet].idle = 0;
         let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
@@ -1916,6 +1927,7 @@ impl Gpu {
             (r > x && b > y).then(|| [x, y, r - x, b - y])
         };
         let Some(at) = pixels(*d) else { return true };
+        self.touch(at);
         ops.push(Op::Region(at));
         let mut from = quads.len() as u32;
         let page = at.map(|v| v as f32);

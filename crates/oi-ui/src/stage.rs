@@ -1391,6 +1391,7 @@ impl Stage {
     }
 
     fn handle(&mut self, e: Event) {
+        let when = self.at();
         if let Event::Down { x, y, touch, .. } | Event::Move { x, y, touch, .. } = e {
             if self.window.peek().touch != touch {
                 self.window.update(|w| w.touch = touch)
@@ -1681,14 +1682,14 @@ impl Stage {
                     scroll::grab_bar(&b.el, b.axis, false);
                     // A finger can throw the bar. A mouse puts it down.
                     if touch && let Some(f) = &mut self.fling {
-                        f.release(self.at.unwrap_or(self.now), self.now)
+                        f.release(when, self.now)
                     } else {
                         self.fling = None
                     }
                     return;
                 }
                 if let Some(f) = &mut self.fling {
-                    f.release(self.at.unwrap_or(self.now), self.now);
+                    f.release(when, self.now);
                     return;
                 }
                 if p.pull.is_some() {
@@ -1756,7 +1757,7 @@ impl Stage {
                         scroll::grab_bar(&b.el, b.axis, false)
                     }
                     if let Some(f) = &mut self.fling {
-                        f.release(self.at.unwrap_or(self.now), self.now)
+                        f.release(when, self.now)
                     }
                 }
             }
@@ -1780,7 +1781,7 @@ impl Stage {
                             .and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e, by)))
                     }
                     if let Some(f) = &mut self.fling {
-                        f.drag(by, self.at.unwrap_or(self.now))
+                        f.drag(by, when)
                     }
                 }
             }
@@ -1957,10 +1958,11 @@ impl Stage {
     }
 
     fn lift_pad(&mut self) {
+        let at = self.at();
         if self.press.is_none()
             && let Some(f) = self.fling.as_mut().filter(|f| f.held)
         {
-            f.release(self.at.unwrap_or(self.now), self.now)
+            f.release(at, self.now)
         }
     }
 

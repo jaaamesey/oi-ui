@@ -72,16 +72,44 @@ const drawing = (page) => page.workers()[0];
 // The one the REPL's preview runs in, among all those it compiles with.
 const preview = (page) => page.workers().find((w) => w.url().startsWith("data:"));
 
+// Keeps it from doing anything else for so long.
+const spin = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
+const stall = (worker, ms) => worker.evaluate(spin, ms);
+// Has the app's worker, whose script is made up by the page, run something before or after the rest of it.
+const within = (page, before, after) => page.addInitScript(([before, after]) => {
+  const Plain = Blob;
+  window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? [before, ...parts, after] : parts, how) } };
+}, [before, after]);
+// The app only sends what changed, which has to add up to what it draws when it starts over. Nothing may move meanwhile, and carets blink.
+async function addsUp(page) {
+  const look = async () => (await page.waitForTimeout(700), (await page.screenshot()).toString("base64"));
+  const devices = () => drawing(page).evaluate(() => self.cold.length);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.activeElement.blur());
+  const was = await look(), before = await devices();
+  await page.evaluate(() => window.oi("lose"));
+  await until(async () => (await devices()) === before + 1, "another graphics device takes the place of one that's lost");
+  const off = await page.evaluate(async (all) => {
+    const [a, b] = await Promise.all(all.map(async (png) => {
+      const i = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), on = new OffscreenCanvas(i.width, i.height).getContext("2d");
+      on.drawImage(i, 0, 0);
+      return on.getImageData(0, 0, i.width, i.height).data;
+    }));
+    return a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
+  }, [was, await look()]);
+  assert(off <= 2, `what was drawn in parts is ${off} off from what's drawn at once`);
+  await page.emulateMedia({ reducedMotion: null });
+}
+
 async function open(options, at = url, ready = "TextField", mirrored = true) {
   const page = await (await browser.newContext(options)).newPage();
-  await page.addInitScript((watch) => {
+  await page.addInitScript(() => {
     const focus = HTMLElement.prototype.focus;
     window.focused = 0;
     HTMLElement.prototype.focus = function (o) { window.focused++; focus.call(this, o) };
-    // The app draws in a worker, whose script is one that's made up here.
-    const Plain = Blob;
-    window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? [...parts, `(${watch})()`] : parts, how) } };
-  }, `${watch}`);
+  });
+  await within(page, "", `(${watch})()`);
   page.on("console", (m) => { if (["error", "warning"].includes(m.type())) console.log(`[${m.type()}]`, m.text()) });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.goto(at);
@@ -91,7 +119,8 @@ async function open(options, at = url, ready = "TextField", mirrored = true) {
   const close = page.close.bind(page);
   page.close = async () => {
     assert(await drawing(page).evaluate(() => self.compiled.length > 0 && self.compiled.every(([, late]) => !late)), "shaders are only compiled at boot");
-    assert.deepEqual(await drawing(page).evaluate(() => self.cold), [[]], "everything has been drawn with before the first frame");
+    assert(await drawing(page).evaluate(() => self.cold.every((late) => !late.length)), "everything has been drawn with before the first frame");
+    await addsUp(page);
     await close();
   };
   const centre = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] };
@@ -162,6 +191,7 @@ const parts = {
     await shot(page, "web-focus");
     // A trackpad moves the list by exactly what the browser says, glide and all, and stops at the edges.
     // Asked of the app itself: the mirror may lag while things move.
+    await addsUp(page);
     await page.setViewportSize({ width: 1000, height: 300 });
     await page.waitForTimeout(300);
     const path = await page.evaluate(async () => {
@@ -181,6 +211,7 @@ const parts = {
       return { steps, settled: (await top()) === rest && rest === home };
     });
     assert(path.steps.every(([want, got, ours]) => Math.abs(want - got) < 0.011 && ours) && path.settled, JSON.stringify(path));
+    await addsUp(page);
     await page.setViewportSize({ width: 1000, height: 720 });
     // Assistive tech clicks the mirror directly.
     await page.getByRole("button", { name: "Clear completed" }).evaluate((e) => e.click());
@@ -512,7 +543,7 @@ const parts = {
       const inside = page.frames().at(-1);
       await until(() => inside.evaluate(() => document.activeElement.tagName === "INPUT"), "the first box has the focus");
       await page.waitForTimeout(300);
-      const busy = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+      const busy = stall(preview(page), 500);
       await page.keyboard.type("123");
       await busy;
       await says("Code 1-2-3.");
@@ -531,7 +562,7 @@ const parts = {
       // Right after Playwright has taken a picture, Chromium gives the page around a frame what's meant for the frame, for an event or two.
       const hover = async (x, y) => { for (const by of [3, 2, 1, 0]) { await page.mouse.move(x - by, y); await page.waitForTimeout(60); } };
       const [over, under] = [await look(still), await look(rows)];
-      const frozen = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 4000); }), from = Date.now();
+      const frozen = stall(preview(page), 4000), from = Date.now();
       await hover(rows.x + 60, rows.y + 100);
       await page.mouse.wheel(0, 170);
       await until(async () => (await look(rows)) !== under, "the list goes on");
@@ -547,7 +578,7 @@ const parts = {
       const drag = await where("Moves 0 false");
       await hover(drag.x + 20, drag.y + 20);
       await page.mouse.down();
-      const slow = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 1500); });
+      const slow = stall(preview(page), 1500);
       // From inside the page, so that it's just as fast on any machine.
       await top.evaluate(([x, y]) => {
         const send = (type, x) => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "mouse", isPrimary: true, bubbles: true, clientX: x, clientY: y, buttons: type === "pointerup" ? 0 : 1 }));
@@ -664,7 +695,7 @@ const parts = {
     // A busy app gets what's typed meanwhile, where it goes by what was pressed before it.
     await page.click("#theirs");
     const field = await centre("TextField");
-    const busy = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 700); });
+    const busy = stall(drawing(page), 700);
     await page.mouse.click(...field);
     await page.keyboard.type("Twp");
     await page.keyboard.press("Backspace");
@@ -675,7 +706,7 @@ const parts = {
     await until(async () => (await see()).includes('"Two words"') && (await line("TextField")).includes('"more"'), "what was typed is where it should be");
     assert.equal(await page.inputValue("#theirs"), "");
       // So are keys that do something else there, in the order they came in.
-      const again = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 900); });
+      const again = stall(drawing(page), 900);
       await page.keyboard.press("Enter");
       await page.keyboard.type("ab");
       await page.keyboard.press("ArrowLeft");
@@ -694,7 +725,7 @@ const parts = {
       // Into a field by itself, the browser puts the caret at the end, which the app has yet to hear. What's selected and typed there still counts.
       await page.mouse.click(5, 700);
       await until(async () => !(await line("TextField")).endsWith("focused"), "it's left");
-      const away = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+      const away = stall(drawing(page), 500);
       await page.waitForTimeout(50);
       await page.mouse.click(5, 700);
       await page.locator("input[data-oi]").first().focus();
@@ -704,7 +735,7 @@ const parts = {
       await until(async () => (await line("TextField")).includes('"tays" selection=(4, 4)'), "it's typed over what was selected");
       // What an input method writes goes over what was selected right before, which the page has yet to hear.
       await page.mouse.click(...field);
-      const late = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
+      const late = stall(drawing(page), 400);
       await page.mouse.click(...field);
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.insertText("tays");
@@ -720,7 +751,7 @@ const parts = {
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type("abc");
       await until(async () => (await line("TextField")).includes('"abc"'), "the app has it");
-      const undone = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 600); });
+      const undone = stall(drawing(page), 600);
       await page.waitForTimeout(100);
       await page.mouse.click(...field);
       await page.keyboard.press("Home");
@@ -755,7 +786,7 @@ const parts = {
       // A busy app says later that Tab left it. Then the next one gets to what comes after.
       await page.evaluate(() => { const e = document.createElement("button"); e.id = "end"; document.body.append(e) });
       for (let i = 0; i < 30 && (await see()).split("\n").some((l) => l.endsWith("focused")); i++) {
-        const a = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 120); });
+        const a = stall(drawing(page), 120);
         await page.keyboard.press("End");
         await page.keyboard.press("Escape");
         await page.mouse.click(...field);
@@ -771,10 +802,7 @@ const parts = {
   async without() {
     // A browser without WebGPU is told so, and nobody waits for an app that won't come.
     const page = await (await browser.newContext()).newPage();
-    await page.addInitScript(() => {
-      const Plain = Blob;
-      window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? [...parts, "Object.defineProperty(navigator, 'gpu', { value: undefined })"] : parts, how) } };
-    });
+    await within(page, "", "Object.defineProperty(navigator, 'gpu', { value: undefined })");
     await page.goto(url);
     await count(page.getByText("This app needs WebGPU"), 1);
     assert.equal(await page.evaluate(() => window.oi("see")), "");
@@ -787,7 +815,7 @@ const parts = {
     const { page } = await open({ viewport: { width: 1200, height: 800 }, hasTouch: true }, `${server.url}repl/`, "Code editor");
     await page.getByRole("textbox", { name: "Code editor" }).focus();
     await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! {\n App() = <v h=fill w=fill bg=surface scroll>for i in 0..400 key=i { <Row i /> }</>\n Row(i: usize) =\n mut draft := ""\n <input value={mut draft} label="Field {i}" w=60 h=10 />\n}\n`);
+    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! {\n App() =\n mut find := ""\n <v h=fill w=fill bg=surface><input value={mut find} label="Search" w=60 h=10 /><v h=fill w=fill scroll>for i in 0..400 key=i { <Row i /> }</></>\n Row(i: usize) =\n mut draft := ""\n <input value={mut draft} label="Field {i}" w=60 h=10 />\n}\n`);
     await page.keyboard.press("ControlOrMeta+Enter");
     const see = async () => (await page.frames().at(-1).evaluate(() => window.oi?.("see")).catch(() => "")) ?? "";
     await until(async () => (await see()).includes('"Field 3"'), "the list is there");
@@ -816,7 +844,16 @@ const parts = {
       await inside(() => document.activeElement.blur());
       await until(async () => !(await focused()).length, "it's left again");
     };
-    const freeze = async () => { const done = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 2000); }); await page.waitForTimeout(50); return () => done; };
+    const freeze = async () => { const done = stall(preview(page), 2000); await page.waitForTimeout(50); return () => done; };
+    // One outside the list gets a tap while that glides. An iPhone only opens its keyboard for a tap that goes through to the page's own field.
+    await inside(() => addEventListener("touchend", (e) => { window.through = !e.defaultPrevented }));
+    await drag(box.x + 400, 40, true);
+    await page.waitForTimeout(100);
+    await Promise.all([touch("Start", x, box.y + 20), touch("End")]);
+    assert(await inside(() => window.through), "a field above a list that glides gets its tap");
+    await until(async () => (await focused()).join().includes('"Search"'), "and the focus");
+    await inside(() => document.activeElement.blur());
+    await page.waitForTimeout(1500);
     // What starts beside the fields is scrolled by the page, and what starts on one by the app.
     for (const [who, from] of [["the page", box.x + 400], ["the app", x]]) for (const wait of [0, 100]) {
       await drag(from, 40, true);
@@ -841,10 +878,7 @@ const parts = {
   async early() {
     // What changes around the app while it starts is what it starts with.
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 720 }, colorScheme: "light" })).newPage();
-    await page.addInitScript(() => {
-      const Plain = Blob;
-      window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? ["const t = performance.now(); while (performance.now() - t < 1500);", ...parts] : parts, how) } };
-    });
+    await within(page, `(${spin})(1500);`, "");
     await page.goto(url);
     await until(() => page.workers().length > 0, "it starts");
     await page.waitForTimeout(300);

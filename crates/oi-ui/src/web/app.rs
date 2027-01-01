@@ -2,13 +2,13 @@
 //! page goes on showing the last, and scrolling what's in it.
 use super::{
     system::{self, fetch},
-    wire::{Ask, Given, Note, Now, Picture, Start, Wire, bytes},
+    wire::{Ask, Given, Note, Now, Patch, Picture, Start, Wire, bytes},
     *,
 };
 use crate::{
     element::{Cursor, El},
     font::{self, Want},
-    gpu::{self, Backend, Gpu},
+    gpu::{self, Gpu},
     image::{self, Data, Got, Pixels, Src},
     reactive::writes,
     roll::{News, Placed},
@@ -57,8 +57,10 @@ struct Host {
     gave: u64,
     /// When the page was last told, how much had been written by then, and what had focus.
     synced: (f64, u64, Option<u32>),
-    /// When a wheel last turned.
+    /// When a wheel last turned, and whether that scrolled something since the page heard where its fields are: here, or there.
     wheeled: f64,
+    turned: bool,
+    rolled: bool,
     /// The page's own elements that show inside the interface, and where.
     foreign: Vec<Foreign>,
     times: Times,
@@ -72,44 +74,15 @@ struct Times {
     ahead: f64,
 }
 
-/// Something to draw on that gives away what's on it, and starts over.
-struct Board {
-    canvas: dom::OffscreenCanvas,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-}
-impl Board {
-    /// Makes a picture for the page of what has been drawn. None if that has to be tried again.
-    fn take(&mut self, gpu: &Gpu, from: &wgpu::Texture) -> Option<Bitmap> {
-        let (w, h) = (from.width(), from.height());
-        if (self.config.width, self.config.height) != (w, h) {
-            (self.config.width, self.config.height) = (w, h);
-            self.canvas.set_width(w);
-            self.canvas.set_height(h);
-            self.surface.configure(gpu.device(), &self.config);
-        }
-        use wgpu::CurrentSurfaceTexture::*;
-        let texture = match self.surface.get_current_texture() {
-            Success(t) | Suboptimal(t) => t,
-            _ => {
-                self.surface.configure(gpu.device(), &self.config);
-                return None;
-            }
-        };
-        let mut e = gpu.device().create_command_encoder(&Default::default());
-        e.copy_texture_to_texture(from.as_image_copy(), texture.texture.as_image_copy(), from.size());
-        gpu.queue().submit([e.finish()]);
-        gpu.queue().present(texture);
-        self.canvas.transfer_to_image_bitmap().ok()
-    }
-}
-
 /// The graphics device, and what's drawn with it: what's behind the list that the page scrolls, that list, and what's in front of it. Mostly
 /// there's only the first.
 struct Screen {
     gpu: Gpu,
-    boards: [Board; 3],
-    apart: Option<[gpu::Canvas; 2]>,
+    pictures: [gpu::Canvas; 3],
+    /** Gives the page what's drawn on it, and starts over. */
+    board: dom::OffscreenCanvas,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
     /** Whether the device has been taken away, which can be before it's ever used. */
     lost: Arc<AtomicBool>,
     due: Arc<Due>,
@@ -124,24 +97,16 @@ struct Due {
 }
 /// One is being shown while the next is drawn.
 const AT_ONCE: u32 = 2;
-/// Frees pictures that nobody will see.
-fn drop_all(new: [Option<Bitmap>; 3]) {
-    new.into_iter().flatten().for_each(|b| b.close())
-}
 impl Screen {
     async fn open() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let board = || {
-            let canvas = dom::OffscreenCanvas::new(1, 1).map_err(|_| "no canvas".to_string())?;
-            let surface = instance
-                .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas.clone()))
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((canvas, surface))
-        };
-        let made = [board()?, board()?, board()?];
+        let board = dom::OffscreenCanvas::new(1, 1).map_err(|_| "no canvas".to_string())?;
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(board.clone()))
+            .map_err(|e| e.to_string())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&made[0].1),
+                compatible_surface: Some(&surface),
                 ..Default::default()
             })
             .await
@@ -157,31 +122,22 @@ impl Screen {
             flag.store(true, Relaxed);
             replace_lost()
         });
-        let mut config = made[0]
-            .1
+        let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("no compatible canvas format")?;
         config.format = config.format.remove_srgb_suffix();
         config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let gpu = Gpu::new(device, queue, config.format, None);
         if let Ok(b) = dot().await {
             gpu.copy(&b);
         }
-        let mut alpha = [wgpu::CompositeAlphaMode::Opaque]
-            .into_iter()
-            .chain(core::iter::repeat(wgpu::CompositeAlphaMode::PreMultiplied));
-        let boards = made.map(|(canvas, surface)| Board {
-            canvas,
-            surface,
-            config: wgpu::SurfaceConfiguration {
-                alpha_mode: alpha.next().unwrap_or_default(),
-                ..config.clone()
-            },
-        });
         Ok(Screen {
             gpu,
-            boards,
-            apart: None,
+            pictures: Default::default(),
+            board,
+            surface,
+            config,
             lost,
             due: Arc::default(),
         })
@@ -197,12 +153,30 @@ impl Screen {
             let _ = JsFuture::from(done).await;
         }
     }
-    /// Draws what changed. That's a picture of each of the three that's any different, or nothing if it has to be tried again.
-    fn draw(&mut self, d: &Drawn) -> Option<[Option<Bitmap>; 3]> {
-        let mut new = [None, None, None];
-        if !self.draw_all(d, &mut new) {
-            drop_all(new);
-            return None;
+    /// Draws what changed, and gives that to the page. Nothing if it has to be tried again.
+    fn draw(&mut self, d: &Drawn) -> Option<Vec<(Patch, Bitmap)>> {
+        // The page puts what's behind right on the screen if nothing goes over it, and otherwise needs all of it once.
+        let whole = self.pictures[1].target.is_some() != d.apart.is_some();
+        let parts = [
+            Some(d),
+            d.apart.as_ref().map(|a| &*a.inside),
+            d.apart.as_ref().map(|a| &*a.front),
+        ];
+        let mut new = Vec::new();
+        for (of, part) in parts.into_iter().enumerate() {
+            let Some(part) = part else {
+                self.pictures[of] = Default::default();
+                continue;
+            };
+            self.gpu.draw_on(&mut self.pictures[of], part);
+            let Some(from) = self.pictures[of].target.clone() else {
+                continue;
+            };
+            let size = [from.width(), from.height()];
+            let all = (whole && of == 0).then_some([0, 0, size[0], size[1]]);
+            if let Some(at) = all.or(self.gpu.touched) {
+                new.push((Patch { of, size, at }, self.take(&from, at)?))
+            }
         }
         let due = self.due.clone();
         due.frames.fetch_add(1, Relaxed);
@@ -214,32 +188,29 @@ impl Screen {
         });
         Some(new)
     }
-    fn draw_all(&mut self, d: &Drawn, new: &mut [Option<Bitmap>; 3]) -> bool {
-        let differs = |d: &Drawn| !d.damage.is_empty() || d.moved.is_some();
-        if differs(d) {
-            self.gpu.draw(d);
-            let from = self.gpu.target.as_ref();
-            new[0] = from.and_then(|t| self.boards[0].take(&self.gpu, t));
-            if new[0].is_none() {
-                return false;
-            }
+    /// Cuts out part of a picture. None if that has to be tried again.
+    fn take(&mut self, from: &wgpu::Texture, [x, y, w, h]: [u32; 4]) -> Option<Bitmap> {
+        let device = self.gpu.device();
+        if (self.config.width, self.config.height) != (w, h) {
+            (self.config.width, self.config.height) = (w, h);
+            self.board.set_width(w);
+            self.board.set_height(h);
+            self.surface.configure(device, &self.config);
         }
-        let Some(a) = &d.apart else {
-            self.apart = None;
-            return true;
+        use wgpu::CurrentSurfaceTexture::*;
+        let (Success(to) | Suboptimal(to)) = self.surface.get_current_texture() else {
+            self.surface.configure(device, &self.config);
+            return None;
         };
-        let on = self.apart.get_or_insert_default();
-        for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
-            if differs(part) {
-                self.gpu.draw_on(&mut on[i], part);
-                let from = on[i].target.as_ref();
-                new[i + 1] = from.and_then(|t| self.boards[i + 1].take(&self.gpu, t));
-                if new[i + 1].is_none() {
-                    return false;
-                }
-            }
-        }
-        true
+        let mut e = device.create_command_encoder(&Default::default());
+        let part = wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            ..from.as_image_copy()
+        };
+        e.copy_texture_to_texture(part, to.texture.as_image_copy(), to.texture.size());
+        self.gpu.queue().submit([e.finish()]);
+        self.gpu.queue().present(to);
+        self.board.transfer_to_image_bitmap().ok()
     }
 }
 
@@ -327,7 +298,7 @@ pub(super) fn watch() {
                 .as_string()
                 .unwrap_or_else(|| "the browser stopped it".into())
         };
-        tell(Ask::Stopped(why.unwrap_or_else(theirs)))
+        tell(Ask::Stopped(why.unwrap_or_else(theirs).into()))
     });
     for name in ["error", "unhandledrejection"] {
         listen_to(name, stopped.as_ref().unchecked_ref())
@@ -359,7 +330,7 @@ pub(super) fn open(start: Start, fonts: &[Font], app: Box<dyn Fn(Signal<Window>)
     }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(why) = begin(start, app).await {
-            tell(Ask::Failed(why))
+            tell(Ask::Failed(why.into()))
         }
     });
 }
@@ -388,6 +359,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             now: Now {
                 heard: 0,
                 scrolls: false,
+                rolls: false,
                 draws: true,
                 focus: None,
                 field: None,
@@ -409,6 +381,8 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             gave: 0,
             synced: (0.0, u64::MAX, None),
             wheeled: 0.0,
+            turned: false,
+            rolled: false,
             foreign: Vec::new(),
             times: Times::default(),
             untaken: 0,
@@ -481,9 +455,11 @@ fn fetch_wanted() {
 fn hear(mut said: &[u8], along: &Array) {
     let Some(note) = Note::get(&mut said) else { return };
     if let Note::Event(e @ Event::Move { id, .. }, at) = note {
-        host(|h| h.goes(id, e, at));
         // What has come by now is heard before this.
-        return set_timeout(Closure::once_into_js(hear_went).unchecked_ref(), 0);
+        if host(|h| h.goes(id, e, at)) == Some(true) {
+            set_timeout(Closure::once_into_js(hear_went).unchecked_ref(), 0)
+        }
+        return;
     }
     hear_went();
     host(|h| h.heard += 1);
@@ -665,7 +641,7 @@ fn hear_of(note: Note, along: &Array) {
             image::deliver(ix, got);
             frame(now())
         }
-        Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what))),
+        Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what).into())),
         Note::Seen(true) => reopen(),
         Note::Seen(false) => {
             host(|h| {
@@ -695,6 +671,8 @@ fn send_from(e: Event, at: f64) {
         if let Event::Down { x, y, .. } | Event::Move { x, y, .. } = e {
             (h.pointer, h.pointed) = ((x, y), true)
         }
+        h.turned |= matches!(e, Event::Wheel { .. });
+        h.rolled |= matches!(e, Event::Scrolled { .. });
         h.stage.event_from(e, at, now());
         // A finger does too, and may well take longer than a frame for each.
         if wheel || moves && h.stage.is_scrolling() {
@@ -839,21 +817,23 @@ impl Host {
             return schedule();
         };
         let foreign = self.stage.foreign();
+        let (new, along): (Vec<_>, Vec<_>) = new.into_iter().unzip();
         let picture = Picture {
             heard: self.heard,
-            new: [0, 1, 2].map(|i| new[i].is_some()),
+            new,
             real_pixels: d.real_pixels_because("the page's canvas is made of them"),
             apart: d.apart.as_ref().map(|a| Placed::new(a, self.scrolled)),
             foreign: (foreign != self.foreign).then(|| foreign.clone()),
         };
         self.foreign = foreign;
         self.untaken += 1;
-        let along: Vec<&JsValue> = new.iter().flatten().map(AsRef::as_ref).collect();
+        let along: Vec<&JsValue> = along.iter().map(AsRef::as_ref).collect();
         tell_with(Ask::Drawn(picture), &along)
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
     fn sync(&mut self, t: f64) {
+        (self.turned, self.rolled) = (false, false);
         let written = writes();
         if written == self.synced.1 {
             return self.tell_now();
@@ -889,10 +869,12 @@ impl Host {
         let was = self.now.clone();
         let (x, y) = self.pointer;
         if core::mem::take(&mut self.pointed) {
-            (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), self.stage.field_at(x, y))
+            // A finger that stops something isn't on a field.
+            let under = self.stage.field_at(x, y).filter(|_| !self.stage.is_scrolling());
+            (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), under)
         }
         let s = &self.stage;
-        self.now.scrolls = s.is_scrolling() || now() - self.wheeled < RESTS;
+        (self.now.scrolls, self.now.rolls) = (s.is_scrolling() || self.turned, self.rolled);
         self.now.draws = s.is_dirty();
         self.now.cursor = s.cursor();
         self.now.listens = s.wants_keys();
@@ -933,8 +915,8 @@ impl Host {
         }
         self.given.back().cloned()
     }
-    /// Two places are enough to tell how fast a pointer was thrown, as long as one is from a little earlier.
-    fn goes(&mut self, id: i32, e: Event, at: f64) {
+    /// Two places are enough to tell how fast a pointer was thrown, as long as one is from a little earlier. Whether that's the first there is.
+    fn goes(&mut self, id: i32, e: Event, at: f64) -> bool {
         let mut same = (0..self.went.len()).rev().filter(|i| self.went[*i].0 == id);
         let n = match (same.next(), same.next()) {
             (Some(last), Some(before)) => {
@@ -943,7 +925,8 @@ impl Host {
             }
             _ => 0,
         };
-        self.went.push((id, e, at, n + 1))
+        self.went.push((id, e, at, n + 1));
+        self.went.len() == 1
     }
     /// The page has put in everything it was given up to there.
     fn has(&mut self, nth: u64) {

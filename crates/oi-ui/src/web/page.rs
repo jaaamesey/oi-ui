@@ -3,12 +3,13 @@
 //! work natively. Screen readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
 use super::{
     system::fetch,
-    wire::{Ask, Note, Now, Picture, Start, Wire, bytes},
+    wire::{Ask, Note, Now, Patch, Picture, Start, Wire, bytes},
     *,
 };
 use crate::{
     element::{Cursor, Role},
     image,
+    paint::Rect,
     roll::{News, Roll},
     semantics::Node,
     stage::{Event, Foreign, STRAY},
@@ -38,15 +39,14 @@ struct Page {
     asked: BTreeMap<u32, Function>,
     questions: u32,
 
-    canvas: dom::HtmlCanvasElement,
-    on: dom::CanvasRenderingContext2d,
-    /// What's behind the list that's scrolled here, that list, and what's in front of it. Mostly there's only the first.
-    pictures: [Option<Bitmap>; 3],
+    screen: Board,
+    /// What's behind the list that's scrolled here, that list, and what's in front of it. Without one it all goes right on the screen.
+    pictures: Vec<Board>,
     /// How many real pixels go in a unit there.
     scale: f32,
     roll: Roll,
-    /// Whether there's something new to show, and whether a frame has been asked for.
-    due: bool,
+    /// Where there's something new to show, in real pixels, and whether a frame has been asked for.
+    due: Option<Rect>,
     waits: bool,
 
     window: Window,
@@ -242,7 +242,7 @@ fn fail(why: &str) {
         return;
     };
     p.worker.terminate();
-    for e in [&p.canvas, &p.pad, &p.offer, &p.end, &p.mirror] {
+    for e in [&p.screen.0, &p.pad, &p.offer, &p.end, &p.mirror] {
         e.remove()
     }
     for f in p.asked.values() {
@@ -263,6 +263,19 @@ fn sorry(why: &str) {
     tried(body().append_child(&p))
 }
 
+/// Something to draw on, which has no size yet: it would be black until there's a picture.
+type Board = (dom::HtmlCanvasElement, dom::CanvasRenderingContext2d);
+fn board(style: &str, see_through: bool) -> Result<Board, JsValue> {
+    let canvas: dom::HtmlCanvasElement = make("canvas").unchecked_into();
+    attribute(&canvas, "style", style);
+    canvas.set_width(0);
+    canvas.set_height(0);
+    let look = js_sys::Object::new();
+    js_sys::Reflect::set(&look, &"alpha".into(), &see_through.into())?;
+    let on = canvas.get_context_with_context_options("2d", &look)?;
+    Ok((canvas, on.ok_or("no canvas")?.unchecked_into()))
+}
+
 impl Page {
     fn new(worker: dom::Worker, start: &Start, started: Option<[Function; 2]>) -> Result<Self, JsValue> {
         let make = |tag: &str, style: &str| {
@@ -271,19 +284,9 @@ impl Page {
             e
         };
         let body = body();
-        let canvas: dom::HtmlCanvasElement =
-            make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
-        attribute(&canvas, "aria-hidden", "true");
-        // It would be black until there's a picture.
-        canvas.set_width(0);
-        canvas.set_height(0);
-        let look = js_sys::Object::new();
-        js_sys::Reflect::set(&look, &"alpha".into(), &false.into())?;
-        let on = canvas
-            .get_context_with_context_options("2d", &look)?
-            .ok_or("no canvas")?
-            .unchecked_into();
-        tried(body.append_child(&canvas));
+        let screen = board("position:fixed;left:0;top:0;pointer-events:none", false)?;
+        attribute(&screen.0, "aria-hidden", "true");
+        tried(body.append_child(&screen.0));
         let style = self::make("style");
         // What's selected is drawn on the canvas.
         let rules = ".oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}";
@@ -343,12 +346,11 @@ impl Page {
             now: None,
             asked: BTreeMap::new(),
             questions: 0,
-            canvas,
-            on,
-            pictures: [None, None, None],
+            screen,
+            pictures: Vec::new(),
             scale: 1.0,
             roll: Roll::default(),
-            due: false,
+            due: None,
             waits: false,
             window: start.window.clone(),
             real_pixels: start.real_pixels,
@@ -381,49 +383,36 @@ impl Page {
             }
             return;
         }
+        self.tell_with(note, None)
+    }
+    /// Along with something that may be gone here afterwards.
+    fn tell_with(&mut self, note: Note, it: Option<&JsValue>) {
         self.told += 1;
-        if matches!(
-            &note,
-            Note::Release
-                | Note::Offer { .. }
-                | Note::Typed { .. }
-                | Note::Paste(_)
-                | Note::Edit { .. }
-                | Note::Entered { .. }
-                | Note::StepOut
-                | Note::Around(_, _, true)
-        ) || matches!(&note, Note::Event(e, _) if !matches!(e, Event::Move { .. } | Event::Wheel { .. } | Event::Leave))
-        {
+        let (counts, decides) = match &note {
+            Note::Offer { .. } | Note::Typed { .. } | Note::Paste(_) => (true, true),
+            Note::Event(e, _) => match e {
+                Event::Move { .. } | Event::Wheel { .. } | Event::Leave => (false, false),
+                Event::Down { .. } | Event::Up { .. } | Event::Cancel { .. } => (true, true),
+                Event::Key { .. } | Event::Activate(_) => (true, true),
+                _ => (true, false),
+            },
+            Note::Release | Note::Edit { .. } | Note::Entered { .. } | Note::StepOut | Note::Around(_, _, true) => {
+                (true, false)
+            }
+            _ => (false, false),
+        };
+        if counts {
             self.counts = self.told
         }
-        if matches!(
-            &note,
-            Note::Offer { .. }
-                | Note::Typed { .. }
-                | Note::Paste(_)
-                | Note::Event(
-                    Event::Down { .. }
-                        | Event::Up { .. }
-                        | Event::Cancel { .. }
-                        | Event::Key { .. }
-                        | Event::Activate(_),
-                    _
-                )
-        ) {
+        if decides {
             self.decides = self.told
         }
-        let (message, moved) = message(&bytes(&note), &[]);
+        let (message, moved) = message(&bytes(&note), it.as_slice());
         tried(self.worker.post_message_with_transfer(&message, &moved))
     }
     /// Whether it's not clear yet where something typed now goes.
     fn is_undecided(&self) -> bool {
         self.now.as_ref().is_some_and(|n| n.heard < self.decides)
-    }
-    /// Along with something that's gone here afterwards.
-    fn tell_with(&mut self, note: Note, it: &JsValue) {
-        self.told += 1;
-        let (message, moved) = message(&bytes(&note), &[it]);
-        tried(self.worker.post_message_with_transfer(&message, &moved))
     }
 
     /// What the app has to say.
@@ -467,7 +456,7 @@ impl Page {
                 let made = decode(ix, from, data, room).await.ok();
                 let note = Note::Picture(ix, made.as_ref().map(|m| (m.1, m.2)));
                 page(|p| match &made {
-                    Some(m) => p.tell_with(note, &m.0),
+                    Some(m) => p.tell_with(note, Some(&m.0)),
                     None => p.tell(note),
                 });
             }),
@@ -489,7 +478,7 @@ impl Page {
             Ask::Left(_) => {}
             Ask::Answer(nth, text) => {
                 if let Some(f) = self.asked.remove(&nth) {
-                    tried(f.call1(&JsValue::NULL, &text.into()))
+                    tried(f.call1(&JsValue::NULL, &(&*text).into()))
                 }
             }
             // That's the end of this, so it's seen to before.
@@ -512,21 +501,61 @@ impl Page {
         }
     }
 
+    /// What there is to see of the list, but for what's in it.
+    fn looks(&self) -> Option<impl PartialEq + use<>> {
+        let at = self.roll.placed()?;
+        Some((
+            at.view,
+            at.corner,
+            at.ready,
+            at.front,
+            self.roll.travelled(),
+            self.roll.bars(),
+        ))
+    }
     /// Something new to show. What's apart in it is wherever it has been scrolled to by now.
     fn take(&mut self, new: Picture, along: &Array) {
-        let mut along = along.iter();
-        for (new, on) in new.new.into_iter().zip(&mut self.pictures) {
-            if new {
-                let is = along.next().and_then(|b| b.dyn_into().ok());
-                put_away(core::mem::replace(on, is))
-            }
-        }
-        if new.apart.is_none() {
-            self.pictures[1..].iter_mut().for_each(|p| put_away(p.take()))
-        }
+        let (before, view) = (self.looks(), self.view());
         self.shown = new.heard;
         self.scale = new.real_pixels;
         self.roll.place(new.apart);
+        if self.looks() != before {
+            self.dirty(view);
+            self.dirty(self.view())
+        }
+        match self.roll.placed() {
+            Some(_) if self.pictures.is_empty() => {
+                self.pictures = (0..3).filter_map(|_| board("", true).ok()).collect()
+            }
+            Some(_) => {}
+            // They're large, so nobody waits for the browser to notice.
+            None => self.pictures.drain(..).for_each(|(p, _)| p.set_width(0)),
+        }
+        for (Patch { of, size, at }, b) in new.new.into_iter().zip(along.iter()) {
+            if of == 0 {
+                self.resize(size)
+            }
+            let (on, c) = self.pictures.get(of).unwrap_or(&self.screen);
+            if [on.width(), on.height()] != size {
+                on.set_width(size[0]);
+                on.set_height(size[1])
+            }
+            let b: Bitmap = b.unchecked_into();
+            let [x, y, w, h] = at.map(f64::from);
+            c.clear_rect(x, y, w, h);
+            tried(c.draw_image_with_image_bitmap(&b, x, y));
+            b.close();
+            let rect = |[x, y, w, h]: [u32; 4]| Rect::new(x as f32, y as f32, w as f32, h as f32);
+            let part = self.roll.part(size.into(), self.scale as f64);
+            self.dirty(match part {
+                _ if of != 1 => Some(rect(at)),
+                Some(([sx, sy], to)) => {
+                    let to = rect(to);
+                    Some(rect(at).at(to.x - sx as f32, to.y - sy as f32).intersect(to))
+                }
+                None => None,
+            })
+        }
         if let Some(f) = new.foreign {
             self.place_foreign(f)
         }
@@ -534,34 +563,50 @@ impl Page {
         // Whoever held on to something that's gone no longer does.
         self.pass_on()
     }
-    fn show(&mut self) {
-        self.due = false;
-        let Some(behind) = &self.pictures[0] else { return };
-        let (w, h, on) = (behind.width(), behind.height(), &self.on);
+    fn resize(&self, [w, h]: [u32; 2]) {
+        let on = &self.screen.0;
         // Zooming in the browser changes how large its pixels are, but not how many there are.
-        if (self.canvas.width(), self.canvas.height()) != (w, h) {
-            self.canvas.set_width(w);
-            self.canvas.set_height(h);
+        if (on.width(), on.height()) != (w, h) {
+            on.set_width(w);
+            on.set_height(h);
         }
         for (k, v) in [("width", w), ("height", h)] {
             let v = format!("{}px", v as f32 * FOREIGN / self.scale);
-            if self.canvas.style().get_property_value(k).ok().as_ref() != Some(&v) {
-                property(&self.canvas, k, &v)
+            if on.style().get_property_value(k).ok().as_ref() != Some(&v) {
+                property(on, k, &v)
             }
         }
-        let put = |b: &Bitmap| tried(on.draw_image_with_image_bitmap(b, 0.0, 0.0));
-        put(behind);
-        let Some(at) = self.roll.placed() else { return };
-        let scale = self.scale as f64;
-        if let Some(b) = &self.pictures[1]
-            && let Some(([sx, sy], [x, y, w, h])) = self.roll.part((b.width(), b.height()), scale)
-        {
-            let [sx, sy, x, y, w, h] = [sx, sy, x, y, w, h].map(f64::from);
+    }
+    /// Puts together what's new, if it's in parts.
+    fn show(&mut self) {
+        let Some(due) = self.due.take() else { return };
+        let (Some(at), [behind, inside, front]) = (self.roll.placed(), &self.pictures[..]) else {
+            return;
+        };
+        let (on, scale) = (&self.screen.1, self.scale as f64);
+        let put = |(p, _): &Board, from: [u32; 2], to: [u32; 4]| {
+            let ([sx, sy], [x, y, w, h]) = (from.map(f64::from), to.map(f64::from));
             tried(
-                on.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(b, sx, sy, w, h, x, y, w, h),
+                on.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                    p, sx, sy, w, h, x, y, w, h,
+                ),
             )
+        };
+        let size = |(p, _): &Board| (p.width(), p.height());
+        let ([x, y], [right, bottom]) = (
+            [due.x, due.y].map(libm::floorf),
+            [due.right(), due.bottom()].map(libm::ceilf),
+        );
+        on.save();
+        on.begin_path();
+        on.rect(x as f64, y as f64, (right - x) as f64, (bottom - y) as f64);
+        on.clip();
+        let (w, h) = size(behind);
+        put(behind, [0, 0], [0, 0, w, h]);
+        if let Some((from, to)) = self.roll.part(size(inside), scale) {
+            put(inside, from, to)
         }
-        let sides = |r: crate::paint::Rect| [r.x, r.y, r.w, r.h].map(|v| v as f64 * scale);
+        let sides = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v as f64 * scale);
         for (bar, c) in self.roll.bars().into_iter().filter(|b| b.1.a > 0.0) {
             on.save();
             let ([x, y, w, h], [r, g, b]) = (sides(at.view), [c.r, c.g, c.b].map(|v| v * 255.0));
@@ -575,8 +620,24 @@ impl Page {
             on.fill();
             on.restore()
         }
-        if let Some(b) = &self.pictures[2] {
-            put(b)
+        if let Some(at) = self.roll.front(size(front), self.scale) {
+            put(front, [at[0], at[1]], at)
+        }
+        on.restore()
+    }
+    /// The list has gone somewhere, or its bar has.
+    fn rolls(&mut self) {
+        self.dirty(self.view());
+        self.later()
+    }
+    /// What it's seen through, in real pixels.
+    fn view(&self) -> Option<Rect> {
+        self.roll.placed().map(|p| p.view.scaled(self.scale))
+    }
+    fn dirty(&mut self, more: Option<Rect>) {
+        self.due = match (self.due, more) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
         }
     }
     fn later(&mut self) {
@@ -587,8 +648,7 @@ impl Page {
     /// The app hears what was done here, and draws more of the list when it can.
     fn pass_on(&mut self) {
         for news in self.roll.news() {
-            self.due = true;
-            self.later();
+            self.rolls();
             let scrolled = matches!(news, News::Scrolled { .. });
             self.tell(Note::Rolled(news));
             if scrolled {
@@ -596,9 +656,11 @@ impl Page {
             }
         }
     }
-    /// Whether the page's own fields may still be where they were before something was scrolled. Then only the app can tell which one is meant.
+    /// Whether the page's own field that was pressed may still be where it was before something was scrolled. Then only the app can tell which one
+    /// is meant.
     fn is_behind(&self) -> bool {
-        self.now.as_ref().is_some_and(|n| n.scrolls || n.heard < self.rolled)
+        let is = |n: &Now| n.scrolls || (n.rolls || n.heard < self.rolled) && self.roll.has(self.press.from);
+        self.now.as_ref().is_some_and(is)
     }
     /// Tells of whatever changed around the app.
     fn look_around(&mut self) {
@@ -821,24 +883,16 @@ impl Page {
         self.foreign = now
     }
 }
-/// A picture that's no longer shown. They're large, so nobody waits for the browser to notice.
-fn put_away(b: Option<Bitmap>) {
-    if let Some(b) = b {
-        b.close()
-    }
-}
 
 fn frame() {
     page(|p| {
         p.waits = false;
         let more = p.roll.go_on(now());
         p.pass_on();
-        if p.due || more {
-            p.show()
-        }
         if more {
-            p.later()
+            p.rolls()
         }
+        p.show()
     });
 }
 
@@ -1051,7 +1105,6 @@ fn pressed(e: dom::PointerEvent) {
             strayed: ours,
             nth: p.told + 1,
         };
-        p.due = true;
         p.later();
         p.pass_on();
         ours
@@ -1086,8 +1139,7 @@ fn step(e: &dom::PointerEvent) {
         p.pass_on();
         // Past its edge it goes along too, which isn't news to the app.
         if ours {
-            p.due = true;
-            p.later()
+            p.rolls()
         }
         ours
     });
@@ -1220,7 +1272,7 @@ fn listen() {
         let field = id_of(e.target());
         let meant = page(|p| {
             let knows = p.now.as_ref().filter(|n| n.heard >= p.press.nth);
-            !p.press.strayed && !p.is_behind() && knows.is_none_or(|n| n.under == field)
+            !p.press.strayed && knows.map_or(!p.is_behind(), |n| n.under == field)
         });
         if e.cancelable() && meant != Some(true) {
             e.prevent_default()

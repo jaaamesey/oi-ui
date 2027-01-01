@@ -11,12 +11,7 @@ use crate::{
     theme::Color,
     window::Window,
 };
-use alloc::{
-    collections::BTreeSet,
-    string::{String, ToString},
-    sync::Arc,
-    vec::Vec,
-};
+use alloc::{collections::BTreeSet, string::ToString, sync::Arc, vec::Vec};
 use core::cell::RefCell;
 
 /// What the page tells the app.
@@ -103,19 +98,26 @@ pub(super) enum Ask {
     Decode(usize, Option<Str>, Vec<u8>, (f32, f32)),
     /** A font's name, which characters it's for, and what's in it. */
     Font(Str, Str, Vec<u8>),
-    Answer(u32, String),
+    Answer(u32, Str),
     /** Tab has left the app, backwards or not, which it got to hear of when the page couldn't tell yet. */
     Left(bool),
     /** It can't start. */
-    Failed(String),
+    Failed(Str),
     /** Something went wrong that nothing caught, so it may have stopped for good. */
-    Stopped(String),
+    Stopped(Str),
 }
-/// Something new to look at. Which of the three parts changed says `new`, and those come along.
+/// Part of a picture that's new, and comes along: of which of the three, how large that is in all, and where it goes: its corner, how wide it is
+/// and how high.
+pub(super) struct Patch {
+    pub of: usize,
+    pub size: [u32; 2],
+    pub at: [u32; 4],
+}
+/// Something new to look at.
 pub(super) struct Picture {
     /** How much of what it was told this shows. */
     pub heard: u64,
-    pub new: [bool; 3],
+    pub new: Vec<Patch>,
     pub real_pixels: f32,
     pub apart: Option<Placed>,
     pub foreign: Option<Vec<Foreign>>,
@@ -125,8 +127,9 @@ pub(super) struct Picture {
 pub(super) struct Now {
     /** How much of what it was told this has in it. */
     pub heard: u64,
-    /** Whether its fields may be elsewhere by now than where it last said. */
+    /** Whether its fields may be elsewhere by now than where it last said, as something has scrolled. And those in what's drawn apart. */
     pub scrolls: bool,
+    pub rolls: bool,
     /** Whether there's a picture of that still to come. */
     pub draws: bool,
     pub focus: Option<u32>,
@@ -193,14 +196,6 @@ impl Wire for Str {
         let (it, rest) = from.split_at_checked(n)?;
         *from = rest;
         Some(core::str::from_utf8(it).ok()?.into())
-    }
-}
-impl Wire for String {
-    fn put(&self, to: &mut Vec<u8>) {
-        Str::from(&**self).put(to)
-    }
-    fn get(from: &mut &[u8]) -> Option<Self> {
-        Some(Str::get(from)?.to_string())
     }
 }
 crate::local!(static NAMES: RefCell<BTreeSet<&'static str>> = RefCell::new(BTreeSet::new()));
@@ -299,10 +294,11 @@ fields! {
     Field { size, weight, tracking, font, height, pad, multiline, wraps, code, shift }
     Foreign { name, rect, clip, r }
     ScrollBar { axis, color, rect, run }
-    Placed { id, view, travel, ends, corner, ready, taken, from, bars, heard }
+    Placed { id, view, travel, ends, corner, ready, front, taken, from, bars, heard }
     Start { window, real_pixels, touches, whole, kept, base, began }
+    Patch { of, size, at }
     Picture { heard, new, real_pixels, apart, foreign }
-    Now { heard, scrolls, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
+    Now { heard, scrolls, rolls, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
     Given { nth, value, at }
 }
 ways! {

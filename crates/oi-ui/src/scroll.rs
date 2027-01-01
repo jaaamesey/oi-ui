@@ -183,7 +183,8 @@ pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
 /// How far it can go back and on from there before rows are asked for again. There have to be enough for all of that.
 pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
     let hold = el.scroll.as_ref().map(|s| s.holds[a as usize].it());
-    hold.and_then(|h| h.room).unwrap_or_else(|| (0.0, wide(el.view(a))))
+    hold.and_then(|h| h.room)
+        .unwrap_or_else(|| (0.0, wide(el, a, el.view(a))))
 }
 /// How far past the view, and past the stretch it's in, there's to be all there is, as a host may show that before the next frame.
 pub(crate) fn margin(el: &Rc<El>, a: Axis) -> f64 {
@@ -207,9 +208,11 @@ pub(crate) fn set_margin(el: &Rc<El>, a: Axis, to: f64) {
     }
 }
 /// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often, but there
-/// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more.
-fn wide(view: f32) -> f64 {
-    libm::ceil((view as f64 * (Live::ahead() as f64).min(1.0) / 8.0).max(1.0))
+/// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more. With a margin there's
+/// plenty, and each new stretch is a whole new picture for the host.
+fn wide(el: &Rc<El>, a: Axis, view: f32) -> f64 {
+    let least = view as f64 * (Live::ahead() as f64).min(1.0) / 8.0;
+    libm::ceil(least.max(1.0).max(margin(el, a) / 3.0))
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
@@ -388,7 +391,7 @@ pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
     *kept(&s.stretches[a as usize], el, "stretch", move |el| {
         let s = el.scroll.as_ref().expect("only scrollers are asked");
         let hold = s.holds[a as usize].it();
-        let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el.size(a))));
+        let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el, a, el.size(a))));
         let at = held(el, s, a).unwrap_or(hold.at);
         // With less in it than there was, it shows the end until it takes hold there.
         let end = at.clamp(0.0, max(el, a));
@@ -473,7 +476,7 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Optio
     (Spot { by: 0.0, ..on }, Some(hold))
 }
 fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
-    let wide = wide(el.size(a));
+    let wide = wide(el, a, el.size(a));
     let from = libm::floor(to / wide) * wide;
     let mut hold = Hold {
         at: to,
