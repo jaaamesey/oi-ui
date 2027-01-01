@@ -63,6 +63,8 @@ async function measure(app, n) {
   const start = [], startCpu = [], startFrame = [], startAhead = [];
   for (let i = 0; i < 4; i++) {
     await page.goto("about:blank");
+    // The one before is still being cleared away, and what its worker took would go from the count.
+    await sleep(400);
     const from = await cpu();
     await page.goto(server.url);
     await page.waitForFunction(() => window.ready, null, { polling: 50 });
