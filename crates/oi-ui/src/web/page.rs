@@ -386,6 +386,7 @@ impl Page {
                 | Note::Typed { .. }
                 | Note::Paste(_)
                 | Note::Edit { .. }
+                | Note::Entered { .. }
                 | Note::StepOut
                 | Note::Around(_, _, true)
         ) || matches!(&note, Note::Event(e, _) if !matches!(e, Event::Move { .. } | Event::Wheel { .. } | Event::Leave))
@@ -1239,8 +1240,11 @@ fn listen() {
         {
             // What's typed there from here on is news.
             let field = input_of(&e).map(held);
-            page(|p| p.agreed = field.map(|(value, at)| (id, value, at)));
-            send(Event::Focus(id))
+            page(|p| p.agreed = field.clone().map(|(value, at)| (id, value, at)));
+            send(Event::Focus(id));
+            if let Some((value, at)) = field {
+                tell(Note::Entered { of: id, value, at })
+            }
         }
     });
     for of in [&mirror, &pad] {
@@ -1634,19 +1638,12 @@ fn read_field() {
         let Some((_, old, was)) = p.agreed.as_ref().filter(|a| a.0 == of && (&a.1, a.2) != (&value, at)) else {
             return;
         };
-        let was = *was;
         // What someone types goes where the caret was, or in place of what was selected, and has the caret after it.
         let from = was.0.min(was.1);
         let typed = **old != *value && old.get(..from) == value.get(..from);
         let added = value.get(from..at.1).filter(|_| typed).unwrap_or_default().into();
         p.agreed = Some((of, value.clone(), at));
-        p.tell(Note::Edit {
-            of,
-            was,
-            value,
-            at,
-            added,
-        })
+        p.tell(Note::Edit { of, value, at, added })
     });
 }
 /// Asks the app, or does what only concerns the page. There's nothing to say of one that isn't there yet.

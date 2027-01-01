@@ -550,7 +550,8 @@ pub(crate) fn rebase(
     fn around(text: &str, (a, b): (usize, usize)) -> Option<(&str, &str)> {
         Some((text.get(..a.min(b))?, text.get(a.max(b)..)?))
     }
-    if let Some(((before, after), (front, back))) = around(base, had).zip(around(ours, have))
+    if theirs != base
+        && let Some(((before, after), (front, back))) = around(base, had).zip(around(ours, have))
         && let Some(typed) = theirs.strip_prefix(before).and_then(|t| t.strip_suffix(after))
         && !typed.is_empty()
         && at == [before.len() + typed.len(); 2]
@@ -614,6 +615,11 @@ mod tests {
         assert_eq!(
             rebase(("a b", (3, 2)), ("a = b", (5, 4)), "a cd", [4, 4]),
             ("a = cd".into(), [6, 6])
+        );
+        // Moving the caret off what's selected isn't typing that.
+        assert_eq!(
+            rebase(("abc", (0, 3)), ("abc", (3, 3)), "abc", [3, 3]),
+            ("abc".into(), [3, 3])
         );
         // All of it had been selected meanwhile, so it's typed in place of that.
         assert_eq!(
