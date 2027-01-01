@@ -112,7 +112,8 @@ def run(Desktop, shots):
         d.sway("[app_id=gallery] kill"); assert d.app.wait(5) == 0
 
         d.size, d.scale = (800, 700), 1.5; d.output(); d.open("virtualisation")
-        d.get("button:Async scrolling off"); d.still()
+        d.get("button:Async scrolling on"); d.still()
+        d.click("button:Async scrolling on"); d.get("button:Async scrolling off"); d.still()
         # The app has the first thread to itself, so that says whether it's busy.
         busy = lambda: open(f"/proc/{d.app.pid}/task/{d.app.pid}/stat").read().rsplit(")")[1].split()[0] == "R"
         def frozen(scroll):

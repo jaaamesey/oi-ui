@@ -498,7 +498,7 @@ const parts = {
       // Boxes that move on after each letter get them all, however fast they come: the page types into the one that had the focus last.
       await page.getByRole("textbox", { name: "Code editor" }).focus();
       await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut a := ""\n mut b := ""\n mut c := ""\n mut second := false\n mut third := false\n effect { if !a.is_empty() { second = true } }\n effect { if !b.is_empty() { third = true } }\n <v align=start><input value={mut a} label="A" w=60 h=10 /><input value={mut b} label="B" focus={mut second} w=60 h=10 /><input value={mut c} label="C" focus={mut third} w=60 h=10 /><text>"Code {a}-{b}-{c}."</></> }\n`);
+      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut a := ""\n mut b := ""\n mut c := ""\n mut second := false\n mut third := false\n effect(|| if !a.is_empty() { second = true })\n effect(|| if !b.is_empty() { third = true })\n <v align=start><input value={mut a} label="A" w=60 h=10 /><input value={mut b} label="B" focus={mut second} w=60 h=10 /><input value={mut c} label="C" focus={mut third} w=60 h=10 /><text>"Code {a}-{b}-{c}."</></> }\n`);
       await page.keyboard.press("ControlOrMeta+Enter");
       await says("Code --.");
       await page.mouse.click(x + 60, y + 20);
@@ -509,6 +509,39 @@ const parts = {
       await page.keyboard.type("123");
       await busy;
       await says("Code 1-2-3.");
+      // What lies over a list stays where it is and gets its clicks, while the list goes on under it with the app frozen.
+      await page.getByRole("textbox", { name: "Code editor" }).focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut n := 0\n mut place := "Oslo"\n <v h=fill w=fill bg=surface><v w=fill h=fill scroll>for i in 0..400 { <v px=4 py=2 w=fill><text>"Row {i}"</></> }</><v pin={(end, end)} pad=4 w=45><btn onClick={|| n += 1}>"Over {n}"</></><v pin={(end, start)} pad=4 w=60><select options={["Lisbon", "Oslo", "Kyoto"]} value={mut place} label="Where" /></></> }\n`);
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await says("Over 0");
+      await page.waitForTimeout(1500);
+      const top = page.frames().at(-1), box = await page.locator("#preview").boundingBox();
+      const where = async (what) => { const [, l, t, w, h] = (await top.evaluate(() => window.oi("see"))).match(new RegExp(`"${what}" at ([-\\d.]+),([-\\d.]+) ([\\d.]+)x([\\d.]+)`)).map(Number); return { x: box.x + l * 4, y: box.y + t * 4, width: w * 4, height: h * 4 }; };
+      const button = await where("Over 0"), rows = { x: box.x + 10, y: box.y + 40, width: 120, height: 300 };
+      const look = async (clip) => (await page.screenshot({ clip })).toString("base64");
+      const still = { ...button, x: button.x + 6, y: button.y + 6, width: button.width - 12, height: button.height - 12 };
+      // Right after Playwright has taken a picture, Chromium gives the page around a frame what's meant for the frame, for an event or two.
+      const hover = async (x, y) => { for (const by of [3, 2, 1, 0]) { await page.mouse.move(x - by, y); await page.waitForTimeout(60); } };
+      const [over, under] = [await look(still), await look(rows)];
+      const frozen = page.workers().find((w) => w.url().startsWith("data:")).evaluate(() => { const t = performance.now(); while (performance.now() - t < 4000); }), from = Date.now();
+      await hover(rows.x + 60, rows.y + 100);
+      await page.mouse.wheel(0, 170);
+      await until(async () => (await look(rows)) !== under, "the list goes on");
+      assert.equal(await look(still), over, "the button over it stays");
+      await shot(page, "overlaid-frozen");
+      await hover(button.x + button.width / 2, button.y + button.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+      assert(Date.now() - from < 4000, "the app was frozen all along");
+      await frozen;
+      await says("Over 1");
+      const select = await where("Where Oslo");
+      await hover(select.x + select.width / 2, select.y + select.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+      await says('MenuItem "Kyoto"');
+      await shot(page, "overlaid-menu");
       await page.close();
     }
   },
@@ -634,11 +667,32 @@ const parts = {
       await again;
       await until(async () => (await see()).includes('"more"') && (await see()).includes('"axb"') && (await line("TextField")).includes('"tays"'), "every key did what it does, in order");
       assert(!(await line("TextField")).endsWith("focused"), "Tab went on");
+      // What an input method writes goes over what was selected right before, which the page has yet to hear.
+      await page.mouse.click(...field);
+      const late = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
+      await page.mouse.click(...field);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText("tays");
+      await late;
+      await until(async () => (await line("TextField")).includes('"tays"'), "it replaces all of it");
       // With the focus elsewhere the browser has what's in the field, and goes on from there.
       await page.mouse.click(...field);
       await page.keyboard.press("End");
       await page.keyboard.type("!");
       await until(async () => (await line("TextField")).includes('"tays!"'), "and it goes on from there");
+      // Undoing in a busy app waits for what was typed before it, and takes away no more than that.
+      await page.mouse.click(...field);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("abc");
+      await until(async () => (await line("TextField")).includes('"abc"'), "the app has it");
+      const undone = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });
+      await page.keyboard.press("Home");
+      await page.keyboard.type("def");
+      await page.keyboard.press("ControlOrMeta+z");
+      await undone;
+      await until(async () => (await line("TextField")).includes('"abc" selection=(0, 0)'), "only what came last is gone");
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await until(async () => (await line("TextField")).includes('"defabc"'), "and it's back");
       // The same again in a field that was emptied is as new as the first time.
       const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
       await page.mouse.click(...field);

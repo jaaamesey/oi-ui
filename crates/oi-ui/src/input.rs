@@ -543,9 +543,6 @@ pub(crate) fn rebase(
     theirs: &str,
     at: [usize; 2],
 ) -> (alloc::string::String, [usize; 2]) {
-    if ours == base {
-        return (theirs.into(), at);
-    }
     // What's typed goes where the caret is, and that's wherever it has been put since.
     fn around(text: &str, (a, b): (usize, usize)) -> Option<(&str, &str)> {
         Some((text.get(..a.min(b))?, text.get(a.max(b)..)?))
@@ -556,6 +553,9 @@ pub(crate) fn rebase(
         && at == [before.len() + typed.len(); 2]
     {
         return ([front, typed, back].concat(), [front.len() + typed.len(); 2]);
+    }
+    if ours == base {
+        return (theirs.into(), at);
     }
     // Which part of the base each has something else for, and how long that is.
     let change = |new: &str| {
@@ -611,6 +611,11 @@ mod tests {
         assert_eq!(
             rebase(("a b", (3, 2)), ("a = b", (5, 4)), "a cd", [4, 4]),
             ("a = cd".into(), [6, 6])
+        );
+        // All of it had been selected meanwhile, so it's typed in place of that.
+        assert_eq!(
+            rebase(("one two", (7, 7)), ("one two", (0, 7)), "one twox", [8, 8]),
+            ("x".into(), [1, 1])
         );
         assert_eq!(
             rebase(("ab", (0, 0)), ("ab", (0, 0)), "abc", [3, 3]),

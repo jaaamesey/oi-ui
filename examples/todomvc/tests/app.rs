@@ -264,6 +264,7 @@ fn the_scroll_bar_can_be_dragged() {
             shift: false,
         });
         h.wait(rest);
+        let from = top(&h);
         for i in 1..=6 {
             h.wait(16.0);
             h.send(Move {
@@ -281,9 +282,15 @@ fn the_scroll_bar_can_be_dragged() {
         });
         let at = top(&h);
         h.wait(1500.0);
-        // The glide a finger at that speed (2.5 units every 16ms) gets anywhere: speed / -ln(0.998).
+        // A finger at that speed (2.5 units every 16ms) gets a glide of 78 anywhere: speed / -ln(0.998). Here the list went further than the finger
+        // did, and goes on like that, up to 8 times as fast.
         if touch {
-            assert!((at - top(&h) - 78.0).abs() < 6.25, "{}", at - top(&h))
+            let glide = 78.0 * ((from - at) / 15.0).min(8.0);
+            let went = at - top(&h);
+            assert!(
+                glide > 4.0 * 78.0 && (went - glide).abs() < glide * 0.08,
+                "{went} rather than {glide}"
+            )
         } else {
             assert_eq!(top(&h), at)
         }

@@ -125,9 +125,11 @@ const tests = {
     assert.deepEqual(await row(), there, "a mouse puts it down");
     // With the app there as well it stays with the mouse, however long the rows turn out to be.
     const from = await thumb();
-    let to;
-    await drag(mouse, 895, from, from - 100, 0, async () => { await nap(500); to = await thumb() });
+    let to, held;
+    await drag(mouse, 895, from, from - 100, 0, async () => { await nap(500); [to, held] = [await thumb(), await row()] });
     assert.ok(Math.abs(to - from + 100) < 4, `the bar went from ${from} to ${to}`);
+    await nap(500);
+    assert.deepEqual(await row(), held, "it stays there when it's let go of");
   },
   async "a finger throws the bar"() {
     // From the top, so there's room.

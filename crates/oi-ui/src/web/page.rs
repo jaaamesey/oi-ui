@@ -21,6 +21,8 @@ struct Page {
     started: Option<[Function; 2]>,
     /// Whether the app has begun, and hears what it's told.
     hears: bool,
+    /// Whether something went wrong before that, so it may never.
+    stopped: bool,
     /// What to tell it once it does.
     early: Vec<Note>,
     /// How many things it has been told, and the last of those that can change what has focus, what's in a field, or the address.
@@ -75,6 +77,8 @@ struct Page {
     agreed: Option<(u32, Str, (usize, usize))>,
     /// How much of what the app gave that field is in it.
     has: u64,
+    /// What's to be undone or done again there once that's all of it, as the browser knows nothing of it before.
+    undoes: Vec<bool>,
     /// That field as it was last looked at, by its number.
     read: Option<(u32, Raw)>,
 }
@@ -329,6 +333,7 @@ impl Page {
             worker,
             started,
             hears: false,
+            stopped: false,
             early: Vec::new(),
             told: 0,
             counts: 0,
@@ -362,6 +367,7 @@ impl Page {
             press: Press::default(),
             agreed: None,
             has: 0,
+            undoes: Vec::new(),
             read: None,
         })
     }
@@ -490,6 +496,7 @@ impl Page {
             Ask::Stopped(why) => {
                 // It may never get to what it's asked, if it hasn't by now.
                 if !self.hears {
+                    self.stopped = true;
                     self.early.retain(|n| !matches!(n, Note::Asked(..)));
                     for f in core::mem::take(&mut self.asked).into_values() {
                         tried(f.call1(&JsValue::NULL, &"".into()))
@@ -1117,7 +1124,8 @@ fn listen() {
                 ));
             }
             page(|p| p.hear(ask, &along));
-            let_go()
+            let_go();
+            undo()
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
@@ -1344,6 +1352,13 @@ fn press(key: &str, shift: bool, word: bool) {
     let key = key.into();
     send(Event::Key { key, shift, word })
 }
+/// Undoes what had to wait for the app, if that's done with everything before it.
+fn undo() {
+    let all = page(|p| (!p.is_undecided()).then(|| core::mem::take(&mut p.undoes))).flatten();
+    for back in all.unwrap_or_default() {
+        exec_command(if back { "undo" } else { "redo" }, false, "");
+    }
+}
 /// Whether the app has yet to deal with what someone pressed just now, which can move the focus or the caret. What they type on top of that is for
 /// the app to put where it belongs.
 fn is_undecided() -> bool {
@@ -1384,9 +1399,8 @@ fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
     } else {
         e.code().trim_start_matches("Key").to_lowercase()
     };
-    // Undoing is up to the browser, as it has what was typed there.
-    let ours = matches!(&*letter, "a" | "c" | "x") || letter == "s" && saves;
-    (ours && !e.shift_key()).then(|| (letter.into(), true))
+    let ours = matches!(&*letter, "a" | "c" | "x" | "y") || letter == "s" && saves;
+    (letter == "z" || ours && !e.shift_key()).then(|| (letter.into(), true))
 }
 /// The page can't wait for what the app makes of a key, so it goes by what that last said.
 fn key(e: dom::KeyboardEvent) {
@@ -1413,6 +1427,18 @@ fn key(e: dom::KeyboardEvent) {
         && let Some((key, word)) = typed(&e, now.saves)
     {
         e.prevent_default();
+        if word && matches!(&*key, "z" | "y") {
+            page(|p| p.undoes.push(&*key == "z" && !e.shift_key()));
+            return;
+        }
+        // The start of the line is as far as a Mac goes with this.
+        if e.meta_key() && &*key == "Backspace" {
+            tell(Note::Typed {
+                key: "Home".into(),
+                shift: true,
+                word: false,
+            })
+        }
         // One that's held down presses a button once.
         if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
             read_field();
@@ -1638,11 +1664,15 @@ pub(super) fn ask(what: &str) -> Promise {
                 p.reflect(on);
                 p.tell(Note::Read(on))
             }
-            p.questions += 1;
-            p.asked.insert(p.questions, ok.clone());
-            p.tell(Note::Asked(p.questions, what.into()))
+            let waits = p.hears || !p.stopped;
+            if waits {
+                p.questions += 1;
+                p.asked.insert(p.questions, ok.clone());
+                p.tell(Note::Asked(p.questions, what.into()))
+            }
+            waits
         });
-        if asked.is_none() {
+        if asked != Some(true) {
             let _ = ok.call1(&JsValue::NULL, &"".into());
         }
     })
