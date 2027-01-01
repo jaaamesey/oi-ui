@@ -139,11 +139,35 @@ const tests = {
     // In a list this long the bar hardly moves by itself, but the rows do.
     await drag(touch, 450, 500, 300);
     const at = await thumb();
+    // Where on its canvas the page puts the list, from when the finger is up.
+    const places = page.evaluate(() => new Promise((ok) => {
+      const on = CanvasRenderingContext2D.prototype, draw = on.drawImage, all = new Set();
+      addEventListener("pointerup", () => {
+        on.drawImage = function (...a) { if (a.length === 9) all.add(a.slice(1).join()); return draw.apply(this, a) };
+        setTimeout(() => { on.drawImage = draw; ok(all.size) }, 1500);
+      }, { capture: true, once: true });
+    }));
     await drag(touch, 893, at, at - 120, 200);
-    const there = await row();
-    await nap(2500);
-    const end = await row();
-    assert.ok(there[0] - end[0] > 1, `it went from ${there} to ${end} by itself`);
+    assert.ok((await places) >= 10, `it was in ${await places} places after that`);
+    await nap(1000);
+  },
+  async "a wheel scrolls a frozen spreadsheet sideways, and its bar goes along"() {
+    await press("Sheet"); await page.mouse.move(450, 400); await nap(1500);
+    const before = await thumb(true);
+    let during;
+    await keep("before");
+    await frozen(async () => {
+      for (let i = 0; i < 40; i++) { await page.mouse.wheel(200, 0); await nap(16) }
+      await nap(100);
+      during = await thumb(true);
+      await keep("during");
+    }, 0);
+    const after = await thumb(true);
+    assert.ok(during > before + 30, `the bar didn't go along: from ${before} to ${during}`);
+    assert.ok(Math.abs(during - after) <= 2, `the app has the bar at ${after}, and the page at ${during}`);
+    await keep("after");
+    assert.ok((await page.evaluate(() => window.odd("before", "after"))) > 1000, "it's still where it was");
+    await press("Feed"); await page.mouse.move(450, 400); await nap(1500);
   },
   async "it looks the same as when it's drawn in one"() {
     await page.mouse.move(450, 400); await nap(1500);
@@ -165,17 +189,18 @@ const tests = {
     assert.equal(await went("before", "after"), 120);
   },
 };
-/** Where the middle of the bar at the right is: the longest dark stretch there. */
-const thumb = () => page.evaluate(() => {
-  const c = document.querySelector("canvas"), all = c.getContext("2d").getImageData(c.width - 4, 0, 1, c.height).data;
+/** Where the middle of the bar at the right is, or of the one at the bottom: the longest dark stretch there. */
+const thumb = (bottom = false) => page.evaluate((bottom) => {
+  const c = document.querySelector("canvas"), on = c.getContext("2d");
+  const all = (bottom ? on.getImageData(0, c.height - 4, c.width, 1) : on.getImageData(c.width - 4, 0, 1, c.height)).data;
   let best = [0, 0];
-  for (let y = 0, from = 0; y <= c.height; y++) {
-    if (y < c.height && all[y * 4] < 215) continue;
+  for (let y = 0, from = 0; y <= all.length / 4; y++) {
+    if (y < all.length / 4 && all[y * 4] < 215) continue;
     if (y - from > best[1] - best[0]) best = [from, y];
     from = y + 1;
   }
   return (best[0] + best[1]) / 2;
-});
+}, bottom);
 let failed = 0;
 for (const [name, test] of Object.entries(tests)) {
   try { await test(); console.log("ok", name) } catch (e) { failed++; console.log("FAILED", name, "\n  ", e.message); await page.screenshot({ path: `${process.env.SHOTS ?? "shots"}/frozen-${failed}.png` }) }

@@ -31,11 +31,20 @@ pub(super) enum Note {
         shift: bool,
         word: bool,
     },
-    /** What's in the field that has focus now, by its number. */
+    /** A key that's for the app to make sense of, whatever has the focus by the time it gets there. */
+    Typed {
+        key: Str,
+        shift: bool,
+        word: bool,
+    },
+    /** What someone pasted, likewise. */
+    Paste(Str),
+    /** What's in the field that has focus now, by its number, and what was added to it if that's all that happened. */
     Edit {
         of: u32,
         value: Str,
         at: (usize, usize),
+        added: Str,
     },
     /** That has in it what the app gave it, up to this one. */
     Has(u64),
@@ -54,6 +63,8 @@ pub(super) enum Note {
     Asked(u32, Str),
     /** Whether anyone can see the page. */
     Seen(bool),
+    /** It has the last picture it was sent. */
+    Took,
 }
 
 /// The first thing it's told.
@@ -87,6 +98,8 @@ pub(super) enum Ask {
     /** A font's name, which characters it's for, and what's in it. */
     Font(Str, Str, Vec<u8>),
     Answer(u32, String),
+    /** Tab has left the app, backwards or not, which it got to hear of when the page couldn't tell yet. */
+    Left(bool),
     /** It can't start. */
     Failed(String),
     /** Something went wrong that nothing caught, so it may have stopped for good. */
@@ -299,11 +312,12 @@ ways! {
         16 Focus(id), 17 Activate(id), 18 Blur,
     }
     Note {
-        0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
+        0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
         6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 10 Seen(on), 11 Has(nth), 12 Kept(key, value),
+        13 Took, 14 Typed { key, shift, word }, 15 Paste(text),
     }
     Ask {
         0 Ready, 1 Drawn(picture), 2 Nodes(nodes, keeps), 3 Now(now), 4 Keep(key, value), 5 Copy(text), 6 Decode(ix, from, data, room),
-        7 Font(name, covers, data), 8 Answer(nth, text), 9 Failed(why), 10 Stopped(why),
+        7 Font(name, covers, data), 8 Answer(nth, text), 9 Failed(why), 10 Stopped(why), 11 Left(back),
     }
 }

@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{
-    element::Cursor,
+    element::{Cursor, El},
     font::{self, Want},
     gpu::{self, Backend, Gpu},
     image::{self, Data, Got, Pixels, Src},
@@ -18,8 +18,9 @@ use crate::{
     window::Window,
 };
 use alloc::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     format,
+    rc::Rc,
     string::ToString,
     sync::Arc,
 };
@@ -55,6 +56,8 @@ struct Host {
     /// The page's own elements that show inside the interface, and where.
     foreign: Vec<Foreign>,
     times: Times,
+    /// How many pictures the page has been sent and hasn't said it has. A busy page would otherwise have ever more of them waiting.
+    untaken: u32,
 }
 /// What the longest frame took since that was last asked, and what was done for later ones in between. In milliseconds, for benchmarks.
 #[derive(Default)]
@@ -115,6 +118,10 @@ struct Due {
 }
 /// One is being shown while the next is drawn.
 const AT_ONCE: u32 = 2;
+/// Frees pictures that nobody will see.
+fn drop_all(new: [Option<Bitmap>; 3]) {
+    new.into_iter().flatten().for_each(|b| b.close())
+}
 impl Screen {
     async fn open() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -173,12 +180,6 @@ impl Screen {
             due: Arc::default(),
         })
     }
-    /// Whether it's still busy with earlier frames. Then there's another frame by itself once it's not.
-    fn is_behind(&self) -> bool {
-        let behind = self.due.frames.load(Relaxed) >= AT_ONCE;
-        self.due.waits.store(behind, Relaxed);
-        behind
-    }
     /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
     fn ready(&self) -> impl Future<Output = ()> + use<> {
         let done = Promise::new(&mut |done, _| {
@@ -192,22 +193,10 @@ impl Screen {
     }
     /// Draws what changed. That's a picture of each of the three that's any different, or nothing if it has to be tried again.
     fn draw(&mut self, d: &Drawn) -> Option<[Option<Bitmap>; 3]> {
-        let differs = |d: &Drawn| !d.damage.is_empty() || d.moved.is_some();
         let mut new = [None, None, None];
-        if differs(d) {
-            self.gpu.draw(d);
-            new[0] = Some(self.boards[0].take(&self.gpu, self.gpu.target.as_ref()?)?)
-        }
-        if let Some(a) = &d.apart {
-            let on = self.apart.get_or_insert_default();
-            for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
-                if differs(part) {
-                    self.gpu.draw_on(&mut on[i], part);
-                    new[i + 1] = Some(self.boards[i + 1].take(&self.gpu, on[i].target.as_ref()?)?)
-                }
-            }
-        } else {
-            self.apart = None;
+        if !self.draw_all(d, &mut new) {
+            drop_all(new);
+            return None;
         }
         let due = self.due.clone();
         due.frames.fetch_add(1, Relaxed);
@@ -218,6 +207,33 @@ impl Screen {
             }
         });
         Some(new)
+    }
+    fn draw_all(&mut self, d: &Drawn, new: &mut [Option<Bitmap>; 3]) -> bool {
+        let differs = |d: &Drawn| !d.damage.is_empty() || d.moved.is_some();
+        if differs(d) {
+            self.gpu.draw(d);
+            let from = self.gpu.target.as_ref();
+            new[0] = from.and_then(|t| self.boards[0].take(&self.gpu, t));
+            if new[0].is_none() {
+                return false;
+            }
+        }
+        let Some(a) = &d.apart else {
+            self.apart = None;
+            return true;
+        };
+        let on = self.apart.get_or_insert_default();
+        for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
+            if differs(part) {
+                self.gpu.draw_on(&mut on[i], part);
+                let from = on[i].target.as_ref();
+                new[i + 1] = from.and_then(|t| self.boards[i + 1].take(&self.gpu, t));
+                if new[i + 1].is_none() {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -258,6 +274,8 @@ local!(static SOON: Cell<bool> = Cell::new(false));
 local!(static AHEAD: Cell<bool> = Cell::new(false));
 // What's kept for later visits, which the page has and this only has a copy of.
 local!(static KEPT: RefCell<BTreeMap<String, Str>> = RefCell::new(BTreeMap::new()));
+// The pictures whose files the page has.
+local!(static THEIRS: RefCell<BTreeSet<usize>> = RefCell::new(BTreeSet::new()));
 local!(static BASE: RefCell<Str> = RefCell::new("".into()));
 
 fn host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
@@ -385,6 +403,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             wheeled: 0.0,
             foreign: Vec::new(),
             times: Times::default(),
+            untaken: 0,
         })
     });
     let hear = Closure::<dyn Fn(dom::MessageEvent)>::new(|e: dom::MessageEvent| {
@@ -429,6 +448,8 @@ fn fetch_wanted() {
     for w in image::wanted() {
         let (from, data) = match &w.src {
             Src::At(from) => (Some(from.clone()), Vec::new()),
+            // It keeps those, so the whole file goes over once.
+            Src::Bytes(_) if THEIRS.with(|t| t.borrow().contains(&w.ix)) => (None, Vec::new()),
             Src::Bytes(b) => (None, b.to_vec()),
         };
         tell(Ask::Decode(w.ix, from, data, w.room))
@@ -452,11 +473,18 @@ fn fetch_wanted() {
 fn hear(mut said: &[u8], along: &Array) {
     let Some(note) = Note::get(&mut said) else { return };
     host(|h| h.heard += 1);
-    let does = matches!(note, Note::Event(..) | Note::Edit { .. } | Note::Offer { .. });
+    let does = matches!(
+        note,
+        Note::Event(..) | Note::Edit { .. } | Note::Offer { .. } | Note::Typed { .. } | Note::Paste(_)
+    );
     hear_of(note, along);
     if does {
         soon()
     }
+}
+/// The text field that has focus.
+fn field() -> Option<Rc<El>> {
+    host(|h| h.stage.focused().filter(|f| f.edit.is_some()).cloned()).flatten()
 }
 fn hear_of(note: Note, along: &Array) {
     match note {
@@ -485,11 +513,47 @@ fn hear_of(note: Note, along: &Array) {
             (Some(key), None) => drop(k.borrow_mut().remove(&*key)),
             (None, _) => k.borrow_mut().clear(),
         }),
-        Note::Edit { of, value, at } => {
+        Note::Edit { of, value, at, added } => {
             if let Some((value, [anchor, focus])) = host(|h| h.typed(of, value, at)).flatten() {
                 send(Event::Edit { value, anchor, focus })
+            }
+            // The focus has moved on, which the page is yet to hear. So that's where it was meant to go.
+            else if !added.is_empty() && field().is_some() {
+                send(Event::Text(added))
             } else {
                 send_on(true)
+            }
+        }
+        Note::Typed { key, shift, word } => match (&*key, field()) {
+            ("c" | "x", Some(_)) if word => {
+                if let Some(t) = host(|h| h.stage.selected()).flatten() {
+                    tell(Ask::Copy(t));
+                    if &*key == "x" {
+                        return send(Event::Text("".into()));
+                    }
+                }
+                send_on(true)
+            }
+            (k, Some(_)) if !word && k.chars().count() == 1 => send(Event::Text(key)),
+            _ => {
+                let tab = &*key == "Tab";
+                send(Event::Key { key, shift, word });
+                if tab && host(|h| h.stage.lets_out && h.stage.focused().is_none()) == Some(true) {
+                    tell(Ask::Left(shift))
+                }
+            }
+        },
+        Note::Paste(text) => match field() {
+            Some(f) => send(Event::Text(f.pasted(&text))),
+            None => send_on(true),
+        },
+        Note::Took => {
+            let next = host(|h| {
+                h.untaken = h.untaken.saturating_sub(1);
+                h.screen.as_ref().is_some_and(|s| s.due.waits.swap(false, Relaxed))
+            });
+            if next == Some(true) {
+                schedule()
             }
         }
         Note::Rolled(news) => {
@@ -560,6 +624,9 @@ fn hear_of(note: Note, along: &Array) {
                     },
                 })
             });
+            if got.is_some() {
+                THEIRS.with(|t| t.borrow_mut().insert(ix));
+            }
             image::deliver(ix, got);
             frame(now())
         }
@@ -653,7 +720,7 @@ pub(super) fn schedule() {
 
 fn frame(t: f64) {
     host(|h| {
-        if h.screen.as_ref().is_none_or(Screen::is_behind) {
+        if h.is_behind() {
             return;
         }
         let from = now();
@@ -722,6 +789,13 @@ fn idle() {
 const RESTS: f64 = 120.0;
 
 impl Host {
+    /// Whether the graphics card or the page is still busy with earlier frames. Then there's another frame by itself once it's not.
+    fn is_behind(&self) -> bool {
+        let Some(s) = &self.screen else { return true };
+        let behind = s.due.frames.load(Relaxed).max(self.untaken) >= AT_ONCE;
+        s.due.waits.store(behind, Relaxed);
+        behind
+    }
     fn draw(&mut self, t: f64) {
         let Some(screen) = &mut self.screen else { return };
         let Some(d) = self.stage.draw(t) else { return };
@@ -738,6 +812,7 @@ impl Host {
             foreign: (foreign != self.foreign).then(|| foreign.clone()),
         };
         self.foreign = foreign;
+        self.untaken += 1;
         let along: Vec<&JsValue> = new.iter().flatten().map(AsRef::as_ref).collect();
         tell_with(Ask::Drawn(picture), &along)
     }
@@ -763,10 +838,7 @@ impl Host {
             self.nodes.clone_from(&nodes);
             tell(Ask::Nodes(nodes, keeps))
         }
-        (self.now.saves, self.now.leaves) = (
-            self.stage.saver().is_some(),
-            [self.stage.leaves(false), self.stage.leaves(true)],
-        );
+        (self.now.saves, self.now.leaves) = (self.stage.saver().is_some(), self.stage.leaves());
         self.synced = (
             t,
             if keeps { u64::MAX } else { written },

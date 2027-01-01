@@ -13,7 +13,7 @@ use crate::{
     semantics::Node,
     stage::{Event, Foreign, STRAY},
 };
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet};
 
 struct Page {
     worker: dom::Worker,
@@ -26,11 +26,10 @@ struct Page {
     /// How many things it has been told, and the last of those that can change what has focus, what's in a field, or the address.
     told: u64,
     counts: u64,
-    /// The last of those that decide where what's typed next goes, and what has been typed since.
+    /// The last of those that decide where what's typed next goes.
     decides: u64,
     /// The last of those that there's nothing more to show of.
     shown: u64,
-    typed: VecDeque<(Str, bool)>,
     now: Option<Now>,
     asked: BTreeMap<u32, Function>,
     questions: u32,
@@ -57,6 +56,8 @@ struct Page {
     end: dom::HtmlElement,
     /// Whether Tab has been to `offer`, which nobody can see, so it goes there once.
     offered: bool,
+    /// Whether it has left the app and only has to get to what comes after that, as the browser wasn't asked at the time.
+    leaving: bool,
     mirror: dom::HtmlElement,
     /// Holds what's in the mirror, and moves it all at once when it scrolls. Where that is, and what's in it is placed from there.
     moved: dom::HtmlElement,
@@ -74,6 +75,10 @@ struct Page {
     agreed: Option<(u32, Str, (usize, usize))>,
     /// How much of what the app gave that field is in it.
     has: u64,
+    /// That field as it was last looked at, by its number.
+    read: Option<(u32, Raw)>,
+    /// Whether an input method is halfway through something there.
+    composes: bool,
 }
 /// The last time something was pressed: where, whether by a finger, whether that went somewhere since, and which of the things told it was.
 #[derive(Default)]
@@ -102,6 +107,10 @@ impl Drop for Quiet {
 }
 #[wasm_bindgen]
 extern "C" {
+    type Field;
+    /// The browser's own text, rather than a copy.
+    #[wasm_bindgen(method, getter, js_name = value)]
+    fn text(this: &Field) -> JsValue;
     type Meta;
     #[wasm_bindgen(method, getter)]
     fn url(this: &Meta) -> String;
@@ -155,8 +164,10 @@ fn hire(name: &str, with: &Array, start: &Start) -> Result<dom::Worker, JsValue>
         "const app = import({:?});
         onmessage = async ({{ data: [module, start, name, given] }}) => {{
             onmessage = null;
-            try {{ var {{ default: init, ...js }} = await app }} catch (e) {{ return setTimeout(() => {{ throw e }}) }}
-            const wasm = await init({{ module_or_path: module }});
+            try {{
+                var {{ default: init, ...js }} = await app;
+                var wasm = await init({{ module_or_path: module }});
+            }} catch (e) {{ return setTimeout(() => {{ throw e }}) }}
             js.oi_start(start);
             (js[name] ?? wasm[name])(...given);
         }};",
@@ -173,6 +184,7 @@ fn hire(name: &str, with: &Array, start: &Start) -> Result<dom::Worker, JsValue>
             &kind,
         )?)?
     };
+    // The address stays for as long as the page does, as some browsers only look there later.
     let worker = dom::Worker::new(&url)?;
     let start = Uint8Array::from(&*bytes(start));
     worker.post_message(&Array::of4(&wasm_bindgen::module(), &start, &name.into(), with))?;
@@ -204,15 +216,37 @@ pub(super) fn open(name: &str, with: &Array) -> Promise {
         base: document().base_uri().ok().flatten().unwrap_or_default().into(),
         began: PERFORMANCE.with(|p| p.time_origin()),
     };
-    let made = hire(name, with, &start).and_then(|worker| Page::new(worker, &start, ends));
+    let made = hire(name, with, &start).and_then(|worker| Page::new(worker, &start, ends.clone()));
     match made {
         Ok(p) => {
             PAGE.with(|h| *h.borrow_mut() = Some(p));
             listen()
         }
-        Err(why) => sorry(&format!("{why:?}")),
+        Err(why) => {
+            sorry(&format!("This app couldn't start ({why:?})."));
+            if let Some([_, no]) = ends {
+                tried(no.call1(&JsValue::NULL, &why))
+            }
+        }
     }
     done
+}
+/// There won't be an app, so nobody is to wait for one, and nothing of it is to be in the way.
+fn fail(why: &str) {
+    sorry(why);
+    let Some(p) = PAGE.with(|h| h.borrow_mut().take()) else {
+        return;
+    };
+    p.worker.terminate();
+    for e in [&p.canvas, &p.pad, &p.offer, &p.end, &p.mirror] {
+        e.remove()
+    }
+    for f in p.asked.values() {
+        tried(f.call1(&JsValue::NULL, &"".into()))
+    }
+    if let Some([_, no]) = p.started {
+        tried(no.call1(&JsValue::NULL, &js_sys::Error::new(why)))
+    }
 }
 fn sorry(why: &str) {
     let p = make("p");
@@ -221,7 +255,7 @@ fn sorry(why: &str) {
         "style",
         "font:16px system-ui;max-width:32em;margin:20vh auto;padding:0 24px",
     );
-    p.set_text_content(Some(&format!("This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later.")));
+    p.set_text_content(Some(why));
     tried(body().append_child(&p))
 }
 
@@ -236,6 +270,9 @@ impl Page {
         let canvas: dom::HtmlCanvasElement =
             make("canvas", "position:fixed;left:0;top:0;pointer-events:none").unchecked_into();
         attribute(&canvas, "aria-hidden", "true");
+        // It would be black until there's a picture.
+        canvas.set_width(0);
+        canvas.set_height(0);
         let look = js_sys::Object::new();
         js_sys::Reflect::set(&look, &"alpha".into(), &false.into())?;
         let on = canvas
@@ -297,7 +334,6 @@ impl Page {
             counts: 0,
             decides: 0,
             shown: 0,
-            typed: VecDeque::new(),
             now: None,
             asked: BTreeMap::new(),
             questions: 0,
@@ -315,6 +351,7 @@ impl Page {
             offer,
             end,
             offered: false,
+            leaving: false,
             mirror,
             moved,
             shift: (0.0, 0.0),
@@ -325,13 +362,16 @@ impl Page {
             press: Press::default(),
             agreed: None,
             has: 0,
+            read: None,
+            composes: false,
         })
     }
 
     fn tell(&mut self, note: Note) {
-        // It isn't there yet, and starts from what was so when it was made. Whoever asks something waits for the answer.
+        // It isn't there yet, and starts from what was so when it was made. Whoever asks something waits for the answer, and what's kept may
+        // have changed since.
         if !self.hears {
-            if matches!(note, Note::Asked(..)) {
+            if matches!(note, Note::Asked(..) | Note::Kept(..)) {
                 self.early.push(note)
             }
             return;
@@ -339,7 +379,13 @@ impl Page {
         self.told += 1;
         if matches!(
             &note,
-            Note::Release | Note::Offer { .. } | Note::Edit { .. } | Note::StepOut | Note::Around(_, _, true)
+            Note::Release
+                | Note::Offer { .. }
+                | Note::Typed { .. }
+                | Note::Paste(_)
+                | Note::Edit { .. }
+                | Note::StepOut
+                | Note::Around(_, _, true)
         ) || matches!(&note, Note::Event(e, _) if !matches!(e, Event::Move { .. } | Event::Wheel { .. } | Event::Leave))
         {
             self.counts = self.told
@@ -347,6 +393,8 @@ impl Page {
         if matches!(
             &note,
             Note::Offer { .. }
+                | Note::Typed { .. }
+                | Note::Paste(_)
                 | Note::Event(
                     Event::Down { .. }
                         | Event::Up { .. }
@@ -388,7 +436,10 @@ impl Page {
                     tried(ok.call0(&JsValue::NULL))
                 }
             }
-            Ask::Drawn(new) => self.take(new, along),
+            Ask::Drawn(new) => {
+                self.take(new, along);
+                self.tell(Note::Took)
+            }
             Ask::Nodes(nodes, keeps) => self.sync_mirror(nodes, keeps),
             Ask::Now(now) => self.follow_app(now),
             Ask::Keep(key, value) => {
@@ -423,12 +474,18 @@ impl Page {
                     let _ = document().fonts().add(&f);
                 }
             }
+            Ask::Left(back) => {
+                let _quiet = Quiet::new();
+                (self.offered, self.leaving) = (true, !back);
+                focus(if back { &self.offer } else { &self.pad })
+            }
             Ask::Answer(nth, text) => {
                 if let Some(f) = self.asked.remove(&nth) {
                     tried(f.call1(&JsValue::NULL, &text.into()))
                 }
             }
-            Ask::Failed(why) => sorry(&why),
+            // That's the end of this, so it's seen to before.
+            Ask::Failed(_) => {}
             Ask::Stopped(why) => {
                 let e = js_sys::Error::new(&why);
                 match self.started.take() {
@@ -674,7 +731,8 @@ impl Page {
             self.agreed = None;
             return;
         };
-        if let Some(g) = now.field.as_ref().filter(|g| g.nth > self.has) {
+        // It would take away from under an input method what that's working on, so it waits until that's done.
+        if let Some(g) = now.field.as_ref().filter(|g| g.nth > self.has && !self.composes) {
             put(input, &g.value);
             let (a, b) = (to_units(&g.value, g.at.0), to_units(&g.value, g.at.1));
             if selected(input) != Some((a.min(b), a.max(b))) {
@@ -992,6 +1050,11 @@ fn step(e: &dom::PointerEvent) {
         p.press.strayed |= (x - fx).abs().max((y - fy).abs()) > STRAY;
         let ours = p.roll.moved(id, (x, y), when);
         p.pass_on();
+        // Past its edge it goes along too, which isn't news to the app.
+        if ours {
+            p.due = true;
+            p.later()
+        }
         ours
     });
     if ours == Some(false) {
@@ -1034,9 +1097,13 @@ fn listen() {
         if let Some((said, along)) = said(&e.data())
             && let Some(ask) = Ask::get(&mut &*said)
         {
+            if let Ask::Failed(why) = ask {
+                return fail(&format!(
+                    "This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later."
+                ));
+            }
             page(|p| p.hear(ask, &along));
-            let_go();
-            type_on()
+            let_go()
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
@@ -1046,12 +1113,10 @@ fn listen() {
         let why = js_sys::Reflect::get(&e, &"message".into())
             .ok()
             .and_then(|m| m.as_string());
-        page(|p| {
-            if !p.hears && p.started.is_some() {
-                let why = why.unwrap_or_else(|| "its worker didn't start".into());
-                p.hear(Ask::Stopped(why), &Array::new())
-            }
-        });
+        if page(|p| !p.hears && p.started.is_some()) == Some(true) {
+            let why = why.unwrap_or_else(|| "its worker didn't".into());
+            fail(&format!("This app couldn't start ({why})."))
+        }
     });
     on(&offer, "click", |_: dom::Event| {
         if let Some(s) = store() {
@@ -1121,6 +1186,25 @@ fn listen() {
     on(&document(), "keydown", key);
     on(&mirror, "input", |_: dom::Event| read_field());
     on(&document(), "selectionchange", |_: dom::Event| read_field());
+    on(&mirror, "compositionstart", |_: dom::Event| {
+        page(|p| p.composes = true);
+    });
+    on(&mirror, "compositionend", |_: dom::Event| {
+        page(|p| p.composes = false);
+        read_field();
+        page(|p| {
+            if let Some(now) = p.now.clone().filter(|n| n.heard >= p.counts) {
+                p.sync_focus(&now)
+            }
+        });
+    });
+    on(&document(), "paste", |e: dom::ClipboardEvent| {
+        let text = e.clipboard_data().and_then(|d| d.get_data("text/plain").ok());
+        if let Some(text) = text.filter(|_| is_undecided()) {
+            e.prevent_default();
+            tell(Note::Paste(text.into()))
+        }
+    });
     on(&mirror, "click", |e: dom::Event| {
         if let Some(id) = id_of(e.target()) {
             send(Event::Activate(id))
@@ -1179,7 +1263,11 @@ fn listen() {
     on(&window(), "pageshow", |_: dom::Event| tell(Note::Seen(true)));
     // From another page of the same site.
     on(&window(), "storage", |e: dom::StorageEvent| match e.key() {
-        Some(k) => tell(Note::Kept(Some(k.into()), e.new_value().map(Into::into))),
+        // What's there by now, as this page may have kept something itself since.
+        Some(k) => {
+            let now = kept(&k).map(Into::into);
+            tell(Note::Kept(Some(k.into()), now))
+        }
         None => tell(Note::Kept(None, None)),
     });
 
@@ -1242,48 +1330,44 @@ fn press(key: &str, shift: bool, word: bool) {
     let key = key.into();
     send(Event::Key { key, shift, word })
 }
-/// Someone may type on before the app has dealt with what they pressed just now, which can have moved the focus or the caret. So that waits.
-/// Whether it does.
-fn wait_with(key: &str, shift: bool, field: bool, on: Option<dom::EventTarget>) -> bool {
-    if on
-        .and_then(|t| t.dyn_into::<dom::Element>().ok())
-        .is_some_and(|e| is_outside(&e))
-    {
-        return false;
-    }
-    page(|p| {
-        // These do something to a button too, which the page knows by itself.
-        let types = match key {
-            "Enter" | " " | "Backspace" => field || !p.typed.is_empty(),
-            _ => key.chars().count() == 1,
-        };
-        let waits = types && (p.is_undecided() || !p.typed.is_empty());
-        if waits {
-            p.typed.push_back((key.into(), shift))
-        }
-        waits
-    }) == Some(true)
+/// Whether the app has yet to deal with what someone pressed just now, which can move the focus or the caret. What they type on top of that is for
+/// the app to put where it belongs.
+fn is_undecided() -> bool {
+    !document().active_element().is_some_and(|e| is_outside(&e)) && page(|p| p.is_undecided()) == Some(true)
 }
-/// Types what had to wait, as far as that's clear by now.
-fn type_on() {
-    while let Some((key, shift)) = page(|p| (!p.is_undecided()).then(|| p.typed.pop_front()))
-        .flatten()
-        .flatten()
-    {
-        if document().active_element().is_some_and(|e| is_outside(&e)) {
-            page(|p| p.typed.clear());
-            return;
-        }
-        match &*key {
-            k if k == "Enter" || active().is_none() => press(k, shift, false),
-            "Backspace" => {
-                exec_command("delete", false, "");
-            }
-            _ => {
-                exec_command("insertText", false, &key);
-            }
-        }
+/// What the app is to make of a key by itself: what it's called, and whether that's with Ctrl or Cmd. Nothing if that's up to the browser.
+fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
+    let key = e.key();
+    let (word, third) = (e.ctrl_key() || e.meta_key(), e.get_modifier_state("AltGraph"));
+    let writes = key.chars().count() == 1;
+    // A Mac has its third letters under Option.
+    if writes && (third || !word && (!e.alt_key() || !key.is_ascii())) {
+        return Some((key.into(), false));
     }
+    if e.alt_key() || third {
+        return None;
+    }
+    if !writes {
+        let ours = matches!(
+            &*key,
+            "Enter" | "Tab" | "Escape" | "Backspace" | "Delete" | "Home" | "End"
+        ) || key.starts_with("Arrow")
+            || key.starts_with("Page");
+        return ours.then(|| (key.into(), word));
+    }
+    // Shortcuts go by the letter, or by where it is on keyboards without Latin ones.
+    let letter = if key.is_ascii() {
+        key.to_lowercase()
+    } else {
+        e.code().trim_start_matches("Key").to_lowercase()
+    };
+    let ours = match &*letter {
+        "z" => true,
+        "a" | "c" | "x" | "y" => !e.shift_key(),
+        "s" => saves && !e.shift_key(),
+        _ => false,
+    };
+    ours.then(|| (letter.into(), true))
 }
 /// The page can't wait for what the app makes of a key, so it goes by what that last said.
 fn key(e: dom::KeyboardEvent) {
@@ -1306,8 +1390,20 @@ fn key(e: dom::KeyboardEvent) {
     let long = field.as_ref().is_some_and(|e| e.tag_name() == "TEXTAREA");
     let key = e.key();
     let word = !plain(&e);
-    if !word && wait_with(&key, e.shift_key(), field.is_some(), e.target()) {
-        return e.prevent_default();
+    if is_undecided()
+        && let Some((key, word)) = typed(&e, now.saves)
+    {
+        e.prevent_default();
+        // One that's held down presses a button once.
+        if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
+            read_field();
+            tell(Note::Typed {
+                key,
+                shift: e.shift_key(),
+                word,
+            })
+        }
+        return;
     }
     // The browser would offer to save the page.
     if (e.ctrl_key() || e.meta_key())
@@ -1408,11 +1504,13 @@ fn unmirrored(e: &dom::KeyboardEvent, key: &str, field: bool, now: &Now) {
         }
         return;
     }
+    // Whatever else was done since, it isn't about to leave any more.
+    let leaving = page(|p| core::mem::take(&mut p.leaving)) == Some(true) && idle && nowhere && !shift;
     let to_end = |ix: i32| {
         page(|p| p.end.set_tab_index(ix));
     };
-    to_end(0);
-    if offering && shift {
+    to_end(if leaving { -1 } else { 0 });
+    if leaving || offering && shift {
         return;
     }
     page(|p| p.offered = true);
@@ -1476,6 +1574,12 @@ fn held(i: &dom::HtmlInputElement) -> (Str, (usize, usize)) {
 fn selected(i: &dom::HtmlInputElement) -> Option<(u32, u32)> {
     i.selection_start().ok()?.zip(i.selection_end().ok()?)
 }
+/// The same as the browser has it, for finding out whether it's any different without going through it here.
+type Raw = (JsValue, Option<(u32, u32)>, Option<String>);
+fn raw(i: &dom::HtmlInputElement) -> Raw {
+    let value = i.unchecked_ref::<Field>().text();
+    (value, selected(i), i.selection_direction().ok().flatten())
+}
 /// Passes on what's in the field that has focus, and what's selected there, if either isn't what the app knows of.
 fn read_field() {
     if SYNCING.with(Cell::get) {
@@ -1485,14 +1589,36 @@ fn read_field() {
     let Some(of) = input.get_attribute("data-oi").and_then(|id| id.parse().ok()) else {
         return;
     };
+    // Mostly nothing has changed, and a long text takes a while to go through.
+    let raw = raw(&input);
+    if page(|p| p.read.as_ref().is_some_and(|r| *r == (of, raw.clone()))) == Some(true) {
+        return;
+    }
     let (value, at) = held(&input);
     page(|p| {
-        let new = Some((of, value.clone(), at));
-        if p.agreed.as_ref().is_some_and(|a| a.0 == of) && p.agreed != new {
-            p.agreed = new;
-            p.tell(Note::Edit { of, value, at })
-        }
+        p.read = Some((of, raw));
+        let Some((_, old, _)) = p.agreed.as_ref().filter(|a| a.0 == of && (&a.1, a.2) != (&value, at)) else {
+            return;
+        };
+        let (front, back) = alike(old, &value);
+        let added = if front + back == old.len() {
+            &value[front..value.len() - back]
+        } else {
+            ""
+        };
+        let added = added.into();
+        p.agreed = Some((of, value.clone(), at));
+        p.tell(Note::Edit { of, value, at, added })
     });
+}
+/// How much of two texts is the same, from the front and then from the back.
+fn alike(a: &str, b: &str) -> (usize, usize) {
+    let same = |(a, b): &(char, char)| a == b;
+    let size = |(c, _): (char, char)| c.len_utf8();
+    let front: usize = a.chars().zip(b.chars()).take_while(same).map(size).sum();
+    let (a, b) = (&a[front..], &b[front..]);
+    let back = a.chars().rev().zip(b.chars().rev()).take_while(same).map(size).sum();
+    (front, back)
 }
 
 /// Asks the app, or does what only concerns the page. There's nothing to say of one that isn't there yet.
@@ -1704,19 +1830,7 @@ fn put(i: &dom::HtmlInputElement, value: &str) {
         return;
     }
     if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
-        let front = old
-            .chars()
-            .zip(value.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|c| c.0.len_utf8())
-            .sum::<usize>();
-        let back = old[front..]
-            .chars()
-            .rev()
-            .zip(value[front..].chars().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|c| c.0.len_utf8())
-            .sum::<usize>();
+        let (front, back) = alike(&old, value);
         let new = &value[front..value.len() - back];
         let _ = i.set_selection_range(to_units(&old, front), to_units(&old, old.len() - back));
         exec_command(if new.is_empty() { "delete" } else { "insertText" }, false, new);

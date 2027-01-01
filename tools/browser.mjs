@@ -495,6 +495,20 @@ const parts = {
       await page.keyboard.type("cd");
       await says("Hi cd!");
       await says("line 1 1");
+      // Boxes that move on after each letter get them all, however fast they come: the page types into the one that had the focus last.
+      await page.getByRole("textbox", { name: "Code editor" }).focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! { App() =\n mut a := ""\n mut b := ""\n mut c := ""\n mut second := false\n mut third := false\n effect { if !a.is_empty() { second = true } }\n effect { if !b.is_empty() { third = true } }\n <v align=start><input value={mut a} label="A" w=60 h=10 /><input value={mut b} label="B" focus={mut second} w=60 h=10 /><input value={mut c} label="C" focus={mut third} w=60 h=10 /><text>"Code {a}-{b}-{c}."</></> }\n`);
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await says("Code --.");
+      await page.mouse.click(x + 60, y + 20);
+      const inside = page.frames().at(-1);
+      await until(() => inside.evaluate(() => document.activeElement.tagName === "INPUT"), "the first box has the focus");
+      await page.waitForTimeout(300);
+      const busy = page.workers().at(-1).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+      await page.keyboard.type("123");
+      await busy;
+      await says("Code 1-2-3.");
       await page.close();
     }
   },
@@ -603,8 +617,56 @@ const parts = {
     await busy;
     await until(async () => (await see()).includes('"Two words"') && (await line("TextField")).includes('"more"'), "what was typed is where it should be");
     assert.equal(await page.inputValue("#theirs"), "");
+      // So are keys that do something else there, in the order they came in.
+      const again = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 900); });
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("ab");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.type("x");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("gone");
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("stays");
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Delete");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("zz");
+      await again;
+      await until(async () => (await see()).includes('"more"') && (await see()).includes('"axb"') && (await line("TextField")).includes('"tays"'), "every key did what it does, in order");
+      assert(!(await line("TextField")).endsWith("focused"), "Tab went on");
+      // With the focus elsewhere the browser has what's in the field, and goes on from there.
+      await page.mouse.click(...field);
+      await page.keyboard.press("End");
+      await page.keyboard.type("!");
+      await until(async () => (await line("TextField")).includes('"tays!"'), "and it goes on from there");
+      // A busy app says later that Tab left it. Then the next one gets to what comes after.
+      await page.evaluate(() => { const e = document.createElement("button"); e.id = "end"; document.body.append(e) });
+      for (let i = 0; i < 12 && (await see()).split("\n").some((l) => l.endsWith("focused")); i++) {
+        const a = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 120); });
+        await page.keyboard.press("End");
+        await page.keyboard.press("Escape");
+        await page.mouse.click(...field);
+        for (let k = 0; k <= i; k++) await page.keyboard.press("Tab");
+        await a;
+      }
+      assert(!(await see()).split("\n").some((l) => l.endsWith("focused")), "Tab has left");
+      await page.keyboard.press("Tab");
+      await until(async () => ["theirs", "after", "end"].includes(await at()), "it gets to what's after");
       await page.close();
     }
+  },
+  async without() {
+    // A browser without WebGPU is told so, and nobody waits for an app that won't come.
+    const page = await (await browser.newContext()).newPage();
+    await page.addInitScript(() => {
+      const Plain = Blob;
+      window.Blob = class extends Plain { constructor(parts, how) { super(how?.type === "text/javascript" ? [...parts, "Object.defineProperty(navigator, 'gpu', { value: undefined })"] : parts, how) } };
+    });
+    await page.goto(url);
+    await count(page.getByText("This app needs WebGPU"), 1);
+    assert.equal(await page.evaluate(() => window.oi("see")), "");
+    assert.equal(await page.locator("canvas").count(), 0);
+    await page.close();
   },
   async sandboxed() {
     // An app in a sandboxed frame has no storage, which mustn't stop it.

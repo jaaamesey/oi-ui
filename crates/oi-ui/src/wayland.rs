@@ -515,13 +515,8 @@ impl Host {
         let Some(f) = self.stage.focused().filter(|f| f.edit.is_some()) else {
             return;
         };
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let text = if f.multiline() {
-            text
-        } else {
-            text.trim_end_matches('\n').replace('\n', " ")
-        };
-        self.send(Event::Text(text.into()))
+        let text = f.pasted(text);
+        self.send(Event::Text(text))
     }
     fn back(&mut self) {
         let Some(s) = self.shown.as_mut().filter(|s| s.trail.len() > 1) else {

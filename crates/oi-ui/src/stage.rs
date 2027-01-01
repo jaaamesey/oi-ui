@@ -1370,8 +1370,7 @@ impl Stage {
         let did = self.moving();
         let pressed = !matches!(e, Event::Move { .. } | Event::Wheel { .. });
         batch(|| scope.run(|| self.handle(e)));
-        // What that opened may take the focus. A phone only opens its keyboard now, and the next key is for whatever has it. So that's built
-        // right away, though not laid out.
+        // What that opened may take the focus, and the next key is for whatever has it. So that's built right away, though not laid out.
         let opened = tell_all() || pressed && self.window.peek().touch && self.layout.is_moved();
         let layers = opened.then(|| self.build());
         self.take_note(true);
@@ -2186,18 +2185,22 @@ impl Stage {
             .map_or(0, |i| i + 1);
         (all, after)
     }
-    /// Whether Tab would leave the app from here. With rows on the way that aren't built that's for the key to find out.
+    /// Whether Tab would leave the app from here, on and back. With rows on the way that aren't built that's for the key to find out.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn leaves(&self, back: bool) -> bool {
-        self.lets_out
-            && self.trap().is_none()
-            && self.ask(|| {
-                let (all, after) = self.stops(back);
-                !all[after..].iter().any(|s| match s {
-                    Stop::El(e) => is_focusable(e) && self.can_tab(e),
-                    Stop::Rows(_, r) => !r.is_empty(),
-                })
-            })
+    pub(crate) fn leaves(&self) -> [bool; 2] {
+        if !self.lets_out || self.trap().is_some() {
+            return [false; 2];
+        }
+        let stops = |s: &Stop| match s {
+            Stop::El(e) => is_focusable(e) && self.can_tab(e),
+            Stop::Rows(_, r) => !r.is_empty(),
+        };
+        self.ask(|| {
+            let (all, after) = self.stops(false);
+            // Without anything that has the focus, all of it is ahead either way.
+            let before = after.checked_sub(1).unwrap_or(all.len());
+            [!all[after..].iter().any(stops), !all[..before].iter().rev().any(stops)]
+        })
     }
     /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
     fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {

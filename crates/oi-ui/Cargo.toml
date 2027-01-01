@@ -41,7 +41,7 @@ js-sys = { version = "0.3", default-features = false }
 wasm-bindgen = { version = "0.2", default-features = false }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
 web-sys = { version = "0.3", default-features = false, features = [
-  "AddEventListenerOptions", "CanvasRenderingContext2d", "ImageData", "ReadableStream", "ReadableWritablePair", "Response", "TextMetrics", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
+  "AddEventListenerOptions", "CanvasRenderingContext2d", "ClipboardEvent", "DataTransfer", "ImageData", "ReadableStream", "ReadableWritablePair", "Response", "TextMetrics", "console", "CssStyleDeclaration", "Document", "DomTokenList", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "FontFace", "FontFaceDescriptors", "FontFaceSet",
   "Blob", "BlobPropertyBag", "HtmlCanvasElement", "HtmlImageElement", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "Url", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location",
   "ErrorEvent", "MessageEvent", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "StorageEvent", "Worker",
   "MediaQueryList", "css", "Node", "Performance", "PointerEvent", "Storage", "VisualViewport", "WheelEvent", "Window",

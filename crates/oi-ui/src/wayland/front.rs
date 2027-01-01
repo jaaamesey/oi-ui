@@ -413,8 +413,12 @@ impl Front {
             }
             _ => false,
         };
-        // It may be on its way from here on, or be about to.
-        self.later();
+        // It may be on its way from here on, or be about to. A pointer that only passes over it changes nothing.
+        let passes = matches!(e, WindowEvent::CursorMoved { .. })
+            || matches!(e, WindowEvent::Touch(t) if t.phase == TouchPhase::Moved);
+        if ours || !passes {
+            self.later()
+        }
         ours
     }
     fn wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
@@ -432,7 +436,8 @@ impl Front {
                 let by = [-d.x / FOREIGN as f64, -d.y / FOREIGN as f64];
                 if by != [0.0; 2] {
                     if self.roll.is_padding() || !self.others && self.roll.takes(x, y, by) {
-                        self.roll.pad(by, now)
+                        self.roll.pad(by, now);
+                        self.later()
                     } else {
                         self.others = true;
                         self.tell(Note::Pad { x, y, by })
@@ -442,11 +447,11 @@ impl Front {
                     if core::mem::take(&mut self.others) {
                         self.tell(Note::PadUp)
                     }
-                    self.roll.pad_up(now)
+                    self.roll.pad_up(now);
+                    self.later()
                 }
             }
         }
-        self.pass_on();
-        self.later()
+        self.pass_on()
     }
 }

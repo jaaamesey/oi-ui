@@ -259,6 +259,16 @@ impl El {
         edit.marked.set((from, from + text.len()));
         edit.select(from + at.min(text.len()), from + at.min(text.len()));
     }
+    /// Text from elsewhere, as it goes in here.
+    #[cfg(any(target_family = "wasm", target_os = "linux"))]
+    pub(crate) fn pasted(&self, text: &str) -> Str {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if self.multiline() {
+            text.into()
+        } else {
+            text.trim_end_matches('\n').replace('\n', " ").into()
+        }
+    }
     pub(crate) fn selected(&self) -> Option<Str> {
         let (text, r) = (self.text_value(), self.edit.as_ref()?.range());
         text.get(r).filter(|t| !t.is_empty()).map(Into::into)

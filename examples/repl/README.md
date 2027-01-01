@@ -14,7 +14,7 @@ An in-browser editor, compiler and preview for oi-ui. There's no server; everyth
 
 `cargo run -p repl` opens the UI natively for development. It has no compiler or preview, and only checks for unmatched brackets.
 
-`web/bridge.js` connects the UI to `compiler.js` and `preview.js`, which are in [`tools/repl-kit`](../../tools/repl-kit).
+`web/bridge.js` connects the UI to `compiler.js`, in the worker that both are in, and `web/frame.js` has the frame that programs run in, whose script is `preview.js`. The compiler and that are in [`tools/repl-kit`](../../tools/repl-kit).
 
 ## How it compiles
 
