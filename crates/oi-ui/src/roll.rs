@@ -154,13 +154,23 @@ impl Roll {
     }
     /// Whether something at this point is for the list, rather than for something in it or in front of it.
     fn is_on(&self, x: f32, y: f32) -> Option<&Placed> {
+        self.reaches(x, y, true)
+    }
+    /// It, if nothing in front of it takes what's at this point. With `rows_too` nothing in it may either.
+    fn reaches(&self, x: f32, y: f32, rows_too: bool) -> Option<&Placed> {
         let p = self.at.as_ref().filter(|p| p.view.contains(x, y))?;
         let along = [0, 1].map(|i| (self.travel(p, i) - p.from[i]) as f32);
         let taken = p.taken.iter().any(|(r, along_with)| {
             let (dx, dy) = if *along_with { (along[0], along[1]) } else { (0.0, 0.0) };
-            r.contains(x + dx, y + dy)
+            (rows_too || !along_with) && r.contains(x + dx, y + dy)
         });
         (!taken).then_some(p)
+    }
+    /// The bar at this point. That lies over whatever is in the list.
+    fn bar_at(&self, (x, y): (f32, f32), touch: bool) -> Option<Axis> {
+        let p = self.reaches(x, y, false)?;
+        let on = p.bars.iter().find(|b| self.is_on_bar(p, b, (x, y), touch));
+        on.map(|b| b.axis)
     }
     /// Whether something at this point scrolls it by so much, rather than something else or nothing.
     pub fn takes(&self, x: f32, y: f32, by: [f64; 2]) -> bool {
@@ -206,15 +216,11 @@ impl Roll {
             return self.is_dragging();
         }
         let moving = self.ways.iter().any(Option::is_some);
-        let Some(p) = self.is_on(x, y) else {
+        let bar = self.bar_at((x, y), touch);
+        if bar.is_none() && self.is_on(x, y).is_none() {
             self.stop(now);
             return false;
-        };
-        let bar = p
-            .bars
-            .iter()
-            .find(|b| self.is_on_bar(p, b, (x, y), touch))
-            .map(|b| b.axis);
+        }
         self.finger = Some(Finger {
             id,
             touch,
@@ -714,6 +720,21 @@ mod tests {
         assert!(r.up(0, 41.0));
         assert_eq!(r.news(), [bar(false)]);
         assert!(!r.go_on(60.0), "it was put down, not thrown")
+    }
+    #[test]
+    fn a_bar_lies_over_the_rows_but_not_over_what_is_in_front() {
+        let with = |along: bool| {
+            let mut r = Roll::default();
+            let taken = Arc::from([(Rect::new(0.0, 0.0, 100.0, 100.0), along)]);
+            r.place(placed(1, 0.0, 0).map(|p| Placed { taken, ..p }));
+            r
+        };
+        assert!(with(true).down(0, (98.0, 10.0), false, 0.0));
+        assert!(!with(false).down(0, (98.0, 10.0), false, 0.0));
+        let mut r = with(true);
+        assert!(!r.down(1, (50.0, 10.0), true, 0.0));
+        r.moved(1, (50.0, 90.0), 20.0);
+        assert_eq!(at(&r), 0.0, "beside the bar it's for what's in the row")
     }
     #[test]
     fn a_finger_that_rests_on_the_bar_can_throw_it() {

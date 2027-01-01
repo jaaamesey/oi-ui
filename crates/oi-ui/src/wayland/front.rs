@@ -314,7 +314,10 @@ impl ApplicationHandler<Ask> for Front {
                 // Nobody moves the pointer while scrolling.
                 if core::mem::replace(&mut self.mouse, to) != to {
                     self.others = false;
-                    self.roll.pad_up(self.now())
+                    if self.roll.is_padding() {
+                        self.roll.pad_up(self.now());
+                        self.later()
+                    }
                 }
             }
             WindowEvent::KeyboardInput { .. } => self.roll.stop(self.now()),

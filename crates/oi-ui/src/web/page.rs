@@ -77,8 +77,6 @@ struct Page {
     has: u64,
     /// That field as it was last looked at, by its number.
     read: Option<(u32, Raw)>,
-    /// Whether an input method is halfway through something there.
-    composes: bool,
 }
 /// The last time something was pressed: where, whether by a finger, whether that went somewhere since, and which of the things told it was.
 #[derive(Default)]
@@ -92,6 +90,8 @@ struct Press {
 local!(static PAGE: RefCell<Option<Page>> = RefCell::new(None));
 // Set while this side moves DOM focus, so the resulting events aren't taken for the user's.
 local!(static SYNCING: Cell<bool> = Cell::new(false));
+// The field that an input method is halfway through something in. One that's gone doesn't say so when that ends.
+local!(static COMPOSES: Cell<Option<u32>> = Cell::new(None));
 local!(static MENU_KEY: Cell<bool> = Cell::new(false));
 struct Quiet;
 impl Quiet {
@@ -363,7 +363,6 @@ impl Page {
             agreed: None,
             has: 0,
             read: None,
-            composes: false,
         })
     }
 
@@ -474,11 +473,13 @@ impl Page {
                     let _ = document().fonts().add(&f);
                 }
             }
-            Ask::Left(back) => {
+            // Unless they've gone somewhere else on the page by now.
+            Ask::Left(back) if !document().active_element().is_some_and(|e| is_outside(&e)) => {
                 let _quiet = Quiet::new();
                 (self.offered, self.leaving) = (true, !back);
                 focus(if back { &self.offer } else { &self.pad })
             }
+            Ask::Left(_) => {}
             Ask::Answer(nth, text) => {
                 if let Some(f) = self.asked.remove(&nth) {
                     tried(f.call1(&JsValue::NULL, &text.into()))
@@ -487,6 +488,13 @@ impl Page {
             // That's the end of this, so it's seen to before.
             Ask::Failed(_) => {}
             Ask::Stopped(why) => {
+                // It may never get to what it's asked, if it hasn't by now.
+                if !self.hears {
+                    self.early.retain(|n| !matches!(n, Note::Asked(..)));
+                    for f in core::mem::take(&mut self.asked).into_values() {
+                        tried(f.call1(&JsValue::NULL, &"".into()))
+                    }
+                }
                 let e = js_sys::Error::new(&why);
                 match self.started.take() {
                     Some([_, no]) => tried(no.call1(&JsValue::NULL, &e)),
@@ -732,7 +740,11 @@ impl Page {
             return;
         };
         // It would take away from under an input method what that's working on, so it waits until that's done.
-        if let Some(g) = now.field.as_ref().filter(|g| g.nth > self.has && !self.composes) {
+        if let Some(g) = now
+            .field
+            .as_ref()
+            .filter(|g| g.nth > self.has && COMPOSES.with(Cell::get) != Some(id))
+        {
             put(input, &g.value);
             let (a, b) = (to_units(&g.value, g.at.0), to_units(&g.value, g.at.1));
             if selected(input) != Some((a.min(b), a.max(b))) {
@@ -743,6 +755,8 @@ impl Page {
             // As the browser has it, which may count otherwise.
             let (value, at) = held(input);
             self.agreed = Some((id, value, at));
+            // The same may be typed again, which is news then.
+            self.read = None;
             self.tell(Note::Has(self.has))
         } else if self.agreed.as_ref().is_none_or(|a| a.0 != id) {
             let (value, at) = held(input);
@@ -1186,11 +1200,11 @@ fn listen() {
     on(&document(), "keydown", key);
     on(&mirror, "input", |_: dom::Event| read_field());
     on(&document(), "selectionchange", |_: dom::Event| read_field());
-    on(&mirror, "compositionstart", |_: dom::Event| {
-        page(|p| p.composes = true);
+    on(&mirror, "compositionstart", |e: dom::Event| {
+        COMPOSES.with(|c| c.set(id_of(e.target())))
     });
     on(&mirror, "compositionend", |_: dom::Event| {
-        page(|p| p.composes = false);
+        COMPOSES.with(|c| c.set(None));
         read_field();
         page(|p| {
             if let Some(now) = p.now.clone().filter(|n| n.heard >= p.counts) {
@@ -1200,7 +1214,7 @@ fn listen() {
     });
     on(&document(), "paste", |e: dom::ClipboardEvent| {
         let text = e.clipboard_data().and_then(|d| d.get_data("text/plain").ok());
-        if let Some(text) = text.filter(|_| is_undecided()) {
+        if let Some(text) = text.filter(|t| !t.is_empty() && is_undecided()) {
             e.prevent_default();
             tell(Note::Paste(text.into()))
         }
@@ -1338,13 +1352,22 @@ fn is_undecided() -> bool {
 /// What the app is to make of a key by itself: what it's called, and whether that's with Ctrl or Cmd. Nothing if that's up to the browser.
 fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
     let key = e.key();
+    let is_mac = window().navigator().platform().is_ok_and(|p| p.starts_with("Mac"));
     let (word, third) = (e.ctrl_key() || e.meta_key(), e.get_modifier_state("AltGraph"));
     let writes = key.chars().count() == 1;
     // A Mac has its third letters under Option.
     if writes && (third || !word && (!e.alt_key() || !key.is_ascii())) {
         return Some((key.into(), false));
     }
-    if e.alt_key() || third {
+    // It also goes by words with that, and to the end of a line with Cmd. With Ctrl it has keys of its own.
+    if is_mac && !e.ctrl_key() && matches!(&*key, "ArrowLeft" | "ArrowRight" | "Backspace" | "Delete") {
+        return Some(match &*key {
+            "ArrowLeft" if e.meta_key() => ("Home".into(), false),
+            "ArrowRight" if e.meta_key() => ("End".into(), false),
+            _ => (key.into(), e.alt_key()),
+        });
+    }
+    if e.alt_key() || third || is_mac && e.ctrl_key() {
         return None;
     }
     if !writes {
@@ -1361,13 +1384,9 @@ fn typed(e: &dom::KeyboardEvent, saves: bool) -> Option<(Str, bool)> {
     } else {
         e.code().trim_start_matches("Key").to_lowercase()
     };
-    let ours = match &*letter {
-        "z" => true,
-        "a" | "c" | "x" | "y" => !e.shift_key(),
-        "s" => saves && !e.shift_key(),
-        _ => false,
-    };
-    ours.then(|| (letter.into(), true))
+    // Undoing is up to the browser, as it has what was typed there.
+    let ours = matches!(&*letter, "a" | "c" | "x") || letter == "s" && saves;
+    (ours && !e.shift_key()).then(|| (letter.into(), true))
 }
 /// The page can't wait for what the app makes of a key, so it goes by what that last said.
 fn key(e: dom::KeyboardEvent) {
@@ -1597,30 +1616,17 @@ fn read_field() {
     let (value, at) = held(&input);
     page(|p| {
         p.read = Some((of, raw));
-        let Some((_, old, _)) = p.agreed.as_ref().filter(|a| a.0 == of && (&a.1, a.2) != (&value, at)) else {
+        let Some((_, old, was)) = p.agreed.as_ref().filter(|a| a.0 == of && (&a.1, a.2) != (&value, at)) else {
             return;
         };
-        let (front, back) = alike(old, &value);
-        let added = if front + back == old.len() {
-            &value[front..value.len() - back]
-        } else {
-            ""
-        };
-        let added = added.into();
+        // What someone types goes where the caret was, or in place of what was selected, and has the caret after it.
+        let from = was.0.min(was.1);
+        let typed = **old != *value && old.get(..from) == value.get(..from);
+        let added = value.get(from..at.1).filter(|_| typed).unwrap_or_default().into();
         p.agreed = Some((of, value.clone(), at));
         p.tell(Note::Edit { of, value, at, added })
     });
 }
-/// How much of two texts is the same, from the front and then from the back.
-fn alike(a: &str, b: &str) -> (usize, usize) {
-    let same = |(a, b): &(char, char)| a == b;
-    let size = |(c, _): (char, char)| c.len_utf8();
-    let front: usize = a.chars().zip(b.chars()).take_while(same).map(size).sum();
-    let (a, b) = (&a[front..], &b[front..]);
-    let back = a.chars().rev().zip(b.chars().rev()).take_while(same).map(size).sum();
-    (front, back)
-}
-
 /// Asks the app, or does what only concerns the page. There's nothing to say of one that isn't there yet.
 pub(super) fn ask(what: &str) -> Promise {
     Promise::new(&mut |ok, _| {
@@ -1830,7 +1836,11 @@ fn put(i: &dom::HtmlInputElement, value: &str) {
         return;
     }
     if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
-        let (front, back) = alike(&old, value);
+        let same = |(a, b): &(char, char)| a == b;
+        let size = |(c, _): (char, char)| c.len_utf8();
+        let front: usize = old.chars().zip(value.chars()).take_while(same).map(size).sum();
+        let (a, b) = (&old[front..], &value[front..]);
+        let back: usize = a.chars().rev().zip(b.chars().rev()).take_while(same).map(size).sum();
         let new = &value[front..value.len() - back];
         let _ = i.set_selection_range(to_units(&old, front), to_units(&old, old.len() - back));
         exec_command(if new.is_empty() { "delete" } else { "insertText" }, false, new);

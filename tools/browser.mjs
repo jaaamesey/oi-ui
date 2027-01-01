@@ -639,9 +639,32 @@ const parts = {
       await page.keyboard.press("End");
       await page.keyboard.type("!");
       await until(async () => (await line("TextField")).includes('"tays!"'), "and it goes on from there");
+      // The same again in a field that was emptied is as new as the first time.
+      const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
+      await page.mouse.click(...field);
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.press("Delete");
+      await holds("");
+      for (let i = 1; i <= 2; i++) {
+        await page.keyboard.type("q");
+        await until(async () => (await line("TextField")).includes('"q"'), "the app has it");
+        await page.keyboard.press("Enter");
+        await until(async () => (await see()).split('Text "q"').length === i + 1, `${i} of them`);
+        await holds("");
+      }
+      // An input method that's interrupted halfway doesn't keep the app from emptying the field later.
+      const ime = await page.context().newCDPSession(page);
+      await ime.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+      await holds("ni");
+      await page.mouse.click(5, 700);
+      await until(async () => !(await line("TextField")).endsWith("focused"), "it's left");
+      await page.mouse.click(...field);
+      await page.keyboard.press("Enter");
+      await until(async () => (await see()).includes('Text "ni"'), "it's added");
+      await holds("");
       // A busy app says later that Tab left it. Then the next one gets to what comes after.
       await page.evaluate(() => { const e = document.createElement("button"); e.id = "end"; document.body.append(e) });
-      for (let i = 0; i < 12 && (await see()).split("\n").some((l) => l.endsWith("focused")); i++) {
+      for (let i = 0; i < 30 && (await see()).split("\n").some((l) => l.endsWith("focused")); i++) {
         const a = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 120); });
         await page.keyboard.press("End");
         await page.keyboard.press("Escape");

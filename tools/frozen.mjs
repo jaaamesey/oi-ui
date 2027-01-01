@@ -59,15 +59,24 @@ async function frozen(what, rest = 600) {
   await busy;
   await nap(800);
 }
-const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x, y }] });
-const mouse = (type, x, y) => cdp.send("Input.dispatchMouseEvent", { type: { Start: "mousePressed", Move: "mouseMoved", End: "mouseReleased" }[type], x, y, button: "left", buttons: type === "End" ? 0 : 1, clickCount: 1 });
-/** Nothing waits for one to arrive before it sends the next. */
-async function drag(point, x, from, to, rest = 0) {
-  const sent = [point("Start", x, from)];
+const touch = (type, x, y, timestamp) => cdp.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x, y }], timestamp });
+const mouse = (type, x, y, timestamp) => cdp.send("Input.dispatchMouseEvent", { type: { Start: "mousePressed", Move: "mouseMoved", End: "mouseReleased" }[type], x, y, button: "left", buttons: type === "End" ? 0 : 1, clickCount: 1, timestamp });
+/** Nothing waits for one to arrive before it sends the next. They say themselves when they were, as a busy machine is late to ask. `held` comes
+    before it's let go. */
+async function drag(point, x, from, to, rest = 0, held) {
+  const start = Date.now() / 1000, at = (i) => start + (rest + i * 16) / 1000;
+  const sent = [point("Start", x, from, start)];
   await nap(rest);
-  for (let i = 1; i <= 10; i++) { sent.push(point("Move", x, from + (to - from) * i / 10)); await nap(16) }
-  sent.push(point("End", x, to));
+  for (let i = 1; i <= 10; i++) { await nap(17); sent.push(point("Move", x, from + (to - from) * i / 10, at(i))) }
+  await held?.();
+  sent.push(point("End", x, to, held ? undefined : at(11)));
   await Promise.all(sent);
+}
+/** Where the bar is once `is` says so. The page takes input at once, but shows it with its next frame, and on a busy machine that can be a while. */
+async function settles(is) {
+  let at;
+  for (let i = 0; i < 40 && !is(at = await thumb()); i++) await nap(25);
+  return at;
 }
 const tests = {
   async "a wheel scrolls a frozen app's list"() {
@@ -107,8 +116,7 @@ const tests = {
     const top = await thumb();
     await frozen(async () => {
       await drag(mouse, 895, top, top + 240);
-      await nap(50);
-      const now = await thumb();
+      const now = await settles((at) => Math.abs(at - top - 240) < 3);
       assert.ok(Math.abs(now - top - 240) < 3, `the bar went from ${top} to ${now}`);
     });
     const there = await row();
@@ -117,9 +125,8 @@ const tests = {
     assert.deepEqual(await row(), there, "a mouse puts it down");
     // With the app there as well it stays with the mouse, however long the rows turn out to be.
     const from = await thumb();
-    await drag(mouse, 895, from, from - 100);
-    await nap(500);
-    const to = await thumb();
+    let to;
+    await drag(mouse, 895, from, from - 100, 0, async () => { await nap(500); to = await thumb() });
     assert.ok(Math.abs(to - from + 100) < 4, `the bar went from ${from} to ${to}`);
   },
   async "a finger throws the bar"() {
@@ -131,8 +138,7 @@ const tests = {
     const top = await thumb();
     await frozen(async () => {
       await drag(touch, 893, top, top + 80, 200);
-      await nap(30);
-      const now = await thumb();
+      const now = await settles((at) => at - top >= 78);
       assert.ok(now - top >= 78, `the bar went from ${top} to ${now}`);
     }, 0);
     assert.ok((await row())[0] > was[0] + 10_000);
