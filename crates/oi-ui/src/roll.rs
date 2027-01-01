@@ -220,7 +220,9 @@ impl Roll {
         }
         let moving = self.ways.iter().any(Option::is_some);
         let bar = self.bar_at((x, y), touch);
-        if bar.is_none() && self.is_on(x, y).is_none() {
+        // One that lands on it while it's moving stops it, and means nothing else, whatever is there.
+        let catches = touch && moving && bar.is_none() && self.reaches(x, y, false).is_some();
+        if !catches && bar.is_none() && self.is_on(x, y).is_none() {
             self.stop(now);
             return false;
         }
@@ -232,8 +234,7 @@ impl Roll {
             since: now,
             bar,
         });
-        // One that lands on it while it's moving stops it, and means nothing else.
-        if touch && moving && bar.is_none() {
+        if catches {
             self.ways = [None; 2];
             for i in 0..2 {
                 self.pulled[i] = self.past[i].signum() * unband(self.past[i].abs(), self.long(i))
@@ -766,6 +767,24 @@ mod tests {
         assert!(!r.down(1, (50.0, 10.0), true, 0.0));
         r.moved(1, (50.0, 90.0), 20.0);
         assert_eq!(at(&r), 0.0, "beside the bar it's for what's in the row")
+    }
+    #[test]
+    fn a_finger_stops_it_wherever_it_lands() {
+        let mut r = roll(0.0);
+        for i in 0..4 {
+            r.pad([0.0, 60.0], i as f64 * 16.0)
+        }
+        r.pad_up(50.0);
+        assert!(r.go_on(66.0), "it glides");
+        // Something in it that takes input, and is there by now.
+        let p = r.placed().cloned().map(|p| Placed {
+            taken: Arc::from([(Rect::new(0.0, 0.0, 100.0, 1000.0), true)]),
+            ..p
+        });
+        r.place(p);
+        assert!(r.down(1, (50.0, 50.0), true, 70.0), "it's for nothing in there");
+        assert!(!r.go_on(90.0) && r.up(1, 90.0));
+        assert!(!r.down(1, (50.0, 50.0), true, 200.0), "and the next one is")
     }
     #[test]
     fn a_finger_that_rests_on_the_bar_can_throw_it() {

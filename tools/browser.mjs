@@ -69,6 +69,8 @@ function watch() {
   });
 }
 const drawing = (page) => page.workers()[0];
+// The one the REPL's preview runs in, among all those it compiles with.
+const preview = (page) => page.workers().find((w) => w.url().startsWith("data:"));
 
 async function open(options, at = url, ready = "TextField", mirrored = true) {
   const page = await (await browser.newContext(options)).newPage();
@@ -510,7 +512,7 @@ const parts = {
       const inside = page.frames().at(-1);
       await until(() => inside.evaluate(() => document.activeElement.tagName === "INPUT"), "the first box has the focus");
       await page.waitForTimeout(300);
-      const busy = page.workers().at(-1).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+      const busy = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
       await page.keyboard.type("123");
       await busy;
       await says("Code 1-2-3.");
@@ -529,7 +531,7 @@ const parts = {
       // Right after Playwright has taken a picture, Chromium gives the page around a frame what's meant for the frame, for an event or two.
       const hover = async (x, y) => { for (const by of [3, 2, 1, 0]) { await page.mouse.move(x - by, y); await page.waitForTimeout(60); } };
       const [over, under] = [await look(still), await look(rows)];
-      const frozen = page.workers().find((w) => w.url().startsWith("data:")).evaluate(() => { const t = performance.now(); while (performance.now() - t < 4000); }), from = Date.now();
+      const frozen = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 4000); }), from = Date.now();
       await hover(rows.x + 60, rows.y + 100);
       await page.mouse.wheel(0, 170);
       await until(async () => (await look(rows)) !== under, "the list goes on");
@@ -545,7 +547,7 @@ const parts = {
       const drag = await where("Moves 0 false");
       await hover(drag.x + 20, drag.y + 20);
       await page.mouse.down();
-      const slow = page.workers().find((w) => w.url().startsWith("data:")).evaluate(() => { const t = performance.now(); while (performance.now() - t < 1500); });
+      const slow = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 1500); });
       // From inside the page, so that it's just as fast on any machine.
       await top.evaluate(([x, y]) => {
         const send = (type, x) => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "mouse", isPrimary: true, bubbles: true, clientX: x, clientY: y, buttons: type === "pointerup" ? 0 : 1 }));
@@ -777,6 +779,63 @@ const parts = {
     await count(page.getByText("This app needs WebGPU"), 1);
     assert.equal(await page.evaluate(() => window.oi("see")), "");
     assert.equal(await page.locator("canvas").count(), 0);
+    await page.close();
+  },
+  async fields() {
+    // A list of nothing but text fields, which the page has its own of, and which those have to keep up with.
+    if (elsewhere || !existsSync("dist/repl/kit/kit.json")) return;
+    const { page } = await open({ viewport: { width: 1200, height: 800 }, hasTouch: true }, `${server.url}repl/`, "Code editor");
+    await page.getByRole("textbox", { name: "Code editor" }).focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(`use oi_ui_kit::prelude::*;\noi_ui::launch!(App);\nui! {\n App() = <v h=fill w=fill bg=surface scroll>for i in 0..400 key=i { <Row i /> }</>\n Row(i: usize) =\n mut draft := ""\n <input value={mut draft} label="Field {i}" w=60 h=10 />\n}\n`);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    const see = async () => (await page.frames().at(-1).evaluate(() => window.oi?.("see")).catch(() => "")) ?? "";
+    await until(async () => (await see()).includes('"Field 3"'), "the list is there");
+    await page.waitForTimeout(1500);
+    const box = await page.locator("#preview").boundingBox(), x = box.x + 60, y = box.y + 300;
+    const fingers = await page.context().newCDPSession(page);
+    const touch = (type, x, y, timestamp) => fingers.send("Input.dispatchTouchEvent", { type: `touch${type}`, touchPoints: type === "End" ? [] : [{ x, y }], timestamp });
+    const tap = () => Promise.all([touch("Start", x, y), touch("End")]);
+    // Just as fast on any machine, as it says itself when each step was.
+    const drag = async (x, each, throws) => {
+      const at = (i) => from + i * 0.008, from = Date.now() / 1000 - 0.1;
+      await Promise.all([touch("Start", x, y + 200, at(0)), ...Array.from({ length: 10 }, (_, i) => touch("Move", x, y + 200 - (i + 1) * each, at(i + 1))), ...(throws ? [touch("End", x, y, at(11))] : [])]);
+      if (!throws) { await page.waitForTimeout(200); await touch("End"); }
+    };
+    const inside = (what) => page.frames().at(-1).evaluate(what);
+    const focused = async () => (await see()).split("\n").filter((l) => l.includes("TextField") && l.includes("focused"));
+    // It's the one that's there, whatever it's called.
+    const right = async (how) => {
+      await until(async () => (await focused()).length === 1, `${how}: a field has the focus`);
+      await page.waitForTimeout(700);
+      const [[, name, top, h]] = (await focused()).map((l) => l.match(/"(Field \d+)" at [-\d.]+,([-\d.]+) [\d.]+x([\d.]+)/));
+      const at = (y - box.y) / 4 - top;
+      // Give or take a pixel, where two of them meet.
+      assert(at >= -0.25 && at <= +h + 0.25, `${how}: ${name} has the focus, which is ${at} units off`);
+      assert.equal(await inside(() => document.activeElement.getAttribute("aria-label")), name, `${how}: on the page too`);
+      await inside(() => document.activeElement.blur());
+      await until(async () => !(await focused()).length, "it's left again");
+    };
+    const freeze = async () => { const done = preview(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 2000); }); await page.waitForTimeout(50); return () => done; };
+    // What starts beside the fields is scrolled by the page, and what starts on one by the app.
+    for (const [who, from] of [["the page", box.x + 400], ["the app", x]]) for (const wait of [0, 100]) {
+      await drag(from, 40, true);
+      await page.waitForTimeout(wait);
+      await tap();
+      await page.waitForTimeout(1000);
+      assert.deepEqual(await focused(), [], `a finger that stops what ${who} scrolls means nothing else`);
+      await tap();
+      await right("a tap once it's still");
+    }
+    for (const how of ["tap", "click"]) {
+      const thaw = await freeze();
+      if (how === "tap") await drag(box.x + 400, 13, false);
+      else { await page.mouse.move(box.x + 400, y); await page.mouse.wheel(0, 170); }
+      await page.waitForTimeout(200);
+      await (how === "tap" ? tap() : page.mouse.click(x, y));
+      await thaw();
+      await right(`a ${how} after scrolling a frozen app`);
+    }
     await page.close();
   },
   async early() {

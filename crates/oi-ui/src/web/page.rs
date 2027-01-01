@@ -9,7 +9,7 @@ use super::{
 use crate::{
     element::{Cursor, Role},
     image,
-    roll::Roll,
+    roll::{News, Roll},
     semantics::Node,
     stage::{Event, Foreign, STRAY},
 };
@@ -27,6 +27,8 @@ struct Page {
     early: Vec<Note>,
     /// How many things it has been told, and the last of those that can change what has focus, what's in a field, or the address.
     told: u64,
+    /// The last of those that scrolled.
+    rolled: u64,
     counts: u64,
     /// The last of those that decide where what's typed next goes.
     decides: u64,
@@ -334,6 +336,7 @@ impl Page {
             stopped: false,
             early: Vec::new(),
             told: 0,
+            rolled: 0,
             counts: 0,
             decides: 0,
             shown: 0,
@@ -586,8 +589,16 @@ impl Page {
         for news in self.roll.news() {
             self.due = true;
             self.later();
-            self.tell(Note::Rolled(news))
+            let scrolled = matches!(news, News::Scrolled { .. });
+            self.tell(Note::Rolled(news));
+            if scrolled {
+                self.rolled = self.told
+            }
         }
+    }
+    /// Whether the page's own fields may still be where they were before something was scrolled. Then only the app can tell which one is meant.
+    fn is_behind(&self) -> bool {
+        self.now.as_ref().is_some_and(|n| n.scrolls || n.heard < self.rolled)
     }
     /// Tells of whatever changed around the app.
     fn look_around(&mut self) {
@@ -1199,12 +1210,17 @@ fn listen() {
             e.prevent_default()
         }
     });
+    on(&mirror, "mousedown", |e: dom::Event| {
+        if page(|p| p.is_behind()) == Some(true) {
+            e.prevent_default()
+        }
+    });
     // A finger that was scrolling, or pressed something drawn over the field, didn't mean the field.
     on(&mirror, "touchend", |e: dom::Event| {
         let field = id_of(e.target());
         let meant = page(|p| {
             let knows = p.now.as_ref().filter(|n| n.heard >= p.press.nth);
-            !p.press.strayed && knows.is_none_or(|n| n.under == field)
+            !p.press.strayed && !p.is_behind() && knows.is_none_or(|n| n.under == field)
         });
         if e.cancelable() && meant != Some(true) {
             e.prevent_default()

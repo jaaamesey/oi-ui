@@ -125,6 +125,8 @@ pub(super) struct Picture {
 pub(super) struct Now {
     /** How much of what it was told this has in it. */
     pub heard: u64,
+    /** Whether its fields may be elsewhere by now than where it last said. */
+    pub scrolls: bool,
     /** Whether there's a picture of that still to come. */
     pub draws: bool,
     pub focus: Option<u32>,
@@ -300,7 +302,7 @@ fields! {
     Placed { id, view, travel, ends, corner, ready, taken, from, bars, heard }
     Start { window, real_pixels, touches, whole, kept, base, began }
     Picture { heard, new, real_pixels, apart, foreign }
-    Now { heard, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
+    Now { heard, scrolls, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
     Given { nth, value, at }
 }
 ways! {

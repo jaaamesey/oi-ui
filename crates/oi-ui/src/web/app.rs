@@ -387,6 +387,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             nodes: Vec::new(),
             now: Now {
                 heard: 0,
+                scrolls: false,
                 draws: true,
                 focus: None,
                 field: None,
@@ -891,6 +892,7 @@ impl Host {
             (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), self.stage.field_at(x, y))
         }
         let s = &self.stage;
+        self.now.scrolls = s.is_scrolling() || now() - self.wheeled < RESTS;
         self.now.draws = s.is_dirty();
         self.now.cursor = s.cursor();
         self.now.listens = s.wants_keys();
