@@ -143,7 +143,8 @@ const tests = {
       const now = await settles((at) => at - top >= 78);
       assert.ok(now - top >= 78, `the bar went from ${top} to ${now}`);
     }, 0);
-    assert.ok((await row())[0] > was[0] + 10_000);
+    const now = await row();
+    assert.ok(now[0] > was[0] + 10_000, `it went from ${was} to ${now}`);
     // In a list this long the bar hardly moves by itself, but the rows do.
     await drag(touch, 450, 500, 300);
     const at = await thumb();
@@ -161,21 +162,22 @@ const tests = {
   },
   async "a wheel scrolls a frozen spreadsheet sideways, and its bar goes along"() {
     await press("Sheet"); await page.mouse.move(450, 400); await nap(1500);
-    const before = await thumb(true);
-    let during;
-    await keep("before");
-    await frozen(async () => {
-      for (let i = 0; i < 40; i++) { await page.mouse.wheel(200, 0); await nap(16) }
-      await nap(100);
-      during = await thumb(true);
-      await keep("during");
-    }, 0);
-    const after = await thumb(true);
-    assert.ok(during > before + 30, `the bar didn't go along: from ${before} to ${during}`);
-    assert.ok(Math.abs(during - after) <= 2, `the app has the bar at ${after}, and the page at ${during}`);
-    await keep("after");
-    assert.ok((await page.evaluate(() => window.odd("before", "after"))) > 1000, "it's still where it was");
-    await press("Feed"); await page.mouse.move(450, 400); await nap(1500);
+    try {
+      const before = await thumb(true);
+      let during;
+      await keep("before");
+      await frozen(async () => {
+        for (let i = 0; i < 40; i++) { await page.mouse.wheel(200, 0); await nap(16) }
+        await nap(100);
+        during = await thumb(true);
+        await keep("during");
+      }, 0);
+      const after = await thumb(true);
+      assert.ok(during > before + 30, `the bar didn't go along: from ${before} to ${during}`);
+      assert.ok(Math.abs(during - after) <= 2, `the app has the bar at ${after}, and the page at ${during}`);
+      await keep("after");
+      assert.ok((await page.evaluate(() => window.odd("before", "after"))) > 1000, "it's still where it was");
+    } finally { await press("Feed"); await page.mouse.move(450, 400); await nap(1500) }
   },
   async "it looks the same as when it's drawn in one"() {
     await page.mouse.move(450, 400); await nap(1500);

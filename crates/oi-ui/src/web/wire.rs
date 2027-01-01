@@ -66,6 +66,8 @@ pub(super) enum Note {
     Seen(bool),
     /** It has the last picture it was sent. */
     Took,
+    /** Nothing it has drawn is there any more. */
+    Afresh,
 }
 
 /// The first thing it's told.
@@ -318,7 +320,7 @@ ways! {
     Note {
         0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
         6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 10 Seen(on), 11 Has(nth), 12 Kept(key, value),
-        13 Took, 14 Typed { key, shift, word }, 15 Paste(text), 16 Entered { of, value, at },
+        13 Took, 14 Typed { key, shift, word }, 15 Paste(text), 16 Entered { of, value, at }, 17 Afresh,
     }
     Ask {
         0 Ready, 1 Drawn(picture), 2 Nodes(nodes, keeps), 3 Now(now), 4 Keep(key, value), 5 Copy(text), 6 Decode(ix, from, data, room),

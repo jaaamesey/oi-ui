@@ -83,6 +83,8 @@ const within = (page, before, after) => page.addInitScript(([before, after]) => 
 // The app only sends what changed, which has to add up to what it draws when it starts over. Nothing may move meanwhile, and carets blink.
 async function addsUp(page) {
   const look = async () => (await page.waitForTimeout(700), (await page.screenshot()).toString("base64"));
+  assert(await drawing(page).evaluate(() => self.compiled.length > 0 && self.compiled.every(([, late]) => !late)), "shaders are only compiled at boot");
+  assert(await drawing(page).evaluate(() => self.cold.every((late) => !late.length)), "everything has been drawn with before the first frame");
   const devices = () => drawing(page).evaluate(() => self.cold.length);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.mouse.move(0, 0);
@@ -100,6 +102,8 @@ async function addsUp(page) {
   }, [was, await look()]);
   assert(off <= 2, `what was drawn in parts is ${off} off from what's drawn at once`);
   await page.emulateMedia({ reducedMotion: null });
+  // That one had to compile them again.
+  await drawing(page).evaluate(() => { self.compiled = [["", false]] });
 }
 
 async function open(options, at = url, ready = "TextField", mirrored = true) {
@@ -118,8 +122,6 @@ async function open(options, at = url, ready = "TextField", mirrored = true) {
   // Looked at last, once everything in it has been on screen.
   const close = page.close.bind(page);
   page.close = async () => {
-    assert(await drawing(page).evaluate(() => self.compiled.length > 0 && self.compiled.every(([, late]) => !late)), "shaders are only compiled at boot");
-    assert(await drawing(page).evaluate(() => self.cold.every((late) => !late.length)), "everything has been drawn with before the first frame");
     await addsUp(page);
     await close();
   };
@@ -192,6 +194,13 @@ const parts = {
     // A trackpad moves the list by exactly what the browser says, glide and all, and stops at the edges.
     // Asked of the app itself: the mirror may lag while things move.
     await addsUp(page);
+    // A canvas that the browser has lost comes back empty.
+    await page.evaluate(() => {
+      const canvas = document.querySelector("canvas");
+      canvas.getContext("2d").fillRect(0, 0, 9999, 9999);
+      canvas.dispatchEvent(new Event("contextrestored"));
+    });
+    await addsUp(page);
     await page.setViewportSize({ width: 1000, height: 300 });
     await page.waitForTimeout(300);
     const path = await page.evaluate(async () => {
@@ -258,6 +267,8 @@ const parts = {
       await page.mouse.move(195, 400);
       for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 500); await page.waitForTimeout(60) }
       await shot(page, "web-components");
+      // The app scrolls this by itself, so most of each picture is one that was moved.
+      await addsUp(page);
       // What a panic takes with it on the web, where it stops WebAssembly for real: only what's in the nearest `failed`.
       await page.mouse.wheel(0, 9999);
       await page.evaluate(() => window.oi("mirror on"));
@@ -949,11 +960,16 @@ const parts = {
     await tap(phone.page.getByRole("checkbox", { name: "Water the plants" }));
     assert.match(await phone.see(), /"1 left"/);
     const text = phone.page.getByText("Water the plants", { exact: true });
+    await phone.page.touchscreen.tap(195, 700);
+    await until(() => phone.page.evaluate(() => document.activeElement.tagName !== "INPUT"), "a tap on nothing leaves no field with the focus");
+    await phone.page.evaluate(() => addEventListener("focusin", (e) => { window.from = e.relatedTarget?.tagName }));
     // Sent all at once, as waiting for each to be done on a slow machine can take longer than a double tap may.
     const [tx, ty] = await phone.centre(text), fingers = await phone.page.context().newCDPSession(phone.page);
     await Promise.all(["touchStart", "touchEnd", "touchStart", "touchEnd"].map((type) => fingers.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchStart" ? [{ x: tx, y: ty }] : [] })));
     const editor = phone.page.getByRole("textbox", { name: "Edit todo" });
     await until(() => editor.evaluate((e) => e === document.activeElement), "a double tap opens a focused editor");
+    // An iPhone only opens its keyboard for a field that has the focus from a tap, which this isn't any more, or from another field.
+    assert.equal(await phone.page.evaluate(() => window.from), "INPUT", "the focus comes from a field");
     // The native caret lands where the drawn letters are.
     const box = await editor.boundingBox();
     await phone.page.waitForTimeout(500);

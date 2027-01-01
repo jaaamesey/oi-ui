@@ -643,6 +643,10 @@ fn hear_of(note: Note, along: &Array) {
         }
         Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what).into())),
         Note::Seen(true) => reopen(),
+        Note::Afresh => {
+            host(|h| h.stage.redraw());
+            schedule()
+        }
         Note::Seen(false) => {
             host(|h| {
                 if let Some(s) = h.screen.take() {

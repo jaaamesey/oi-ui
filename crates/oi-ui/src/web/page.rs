@@ -40,8 +40,9 @@ struct Page {
     questions: u32,
 
     screen: Board,
-    /// What's behind the list that's scrolled here, that list, and what's in front of it. Without one it all goes right on the screen.
-    pictures: Vec<Board>,
+    /// What's behind the list that's scrolled here, that list, and what's in front of it. Without one it all goes right on the screen, and
+    /// these have no size.
+    pictures: [Board; 3],
     /// How many real pixels go in a unit there.
     scale: f32,
     roll: Roll,
@@ -53,6 +54,9 @@ struct Page {
     real_pixels: f32,
     /// Lies over the canvas and takes the input.
     pad: dom::HtmlElement,
+    /// A field that shows nothing, not even a keyboard. An iPhone only opens that for a field that gets the focus during a tap, or from another
+    /// field. What a tap is for is only known once the app says so, so until then this has it.
+    between: dom::HtmlElement,
     /// Whether the page mirrors everything, or only text fields. That's until someone presses `offer`, which is there for screen readers.
     whole: bool,
     offer: dom::HtmlElement,
@@ -242,7 +246,7 @@ fn fail(why: &str) {
         return;
     };
     p.worker.terminate();
-    for e in [&p.screen.0, &p.pad, &p.offer, &p.end, &p.mirror] {
+    for e in [&p.screen.0, &p.pad, &p.between, &p.offer, &p.end, &p.mirror] {
         e.remove()
     }
     for f in p.asked.values() {
@@ -300,6 +304,20 @@ impl Page {
             attribute(&pad, k, v)
         }
         tried(body.append_child(&pad));
+        let between = make(
+            "input",
+            "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px;pointer-events:none",
+        );
+        for (k, v) in [
+            ("id", "oi-between"),
+            ("aria-hidden", "true"),
+            ("tabindex", "-1"),
+            ("inputmode", "none"),
+            ("autocomplete", "off"),
+        ] {
+            attribute(&between, k, v)
+        }
+        tried(body.append_child(&between));
         let mirror = make(
             "div",
             "position:fixed;inset:0;overflow:clip;pointer-events:none;outline:none",
@@ -347,7 +365,7 @@ impl Page {
             asked: BTreeMap::new(),
             questions: 0,
             screen,
-            pictures: Vec::new(),
+            pictures: [board("", true)?, board("", true)?, board("", true)?],
             scale: 1.0,
             roll: Roll::default(),
             due: None,
@@ -355,6 +373,7 @@ impl Page {
             window: start.window.clone(),
             real_pixels: start.real_pixels,
             pad,
+            between,
             whole: start.whole,
             offer,
             end,
@@ -523,19 +542,16 @@ impl Page {
             self.dirty(view);
             self.dirty(self.view())
         }
-        match self.roll.placed() {
-            Some(_) if self.pictures.is_empty() => {
-                self.pictures = (0..3).filter_map(|_| board("", true).ok()).collect()
-            }
-            Some(_) => {}
-            // They're large, so nobody waits for the browser to notice.
-            None => self.pictures.drain(..).for_each(|(p, _)| p.set_width(0)),
+        let is_apart = self.roll.placed().is_some();
+        // They're large, so nobody waits for the browser to notice.
+        if !is_apart {
+            self.pictures.iter().for_each(|(p, _)| p.set_width(0))
         }
         for (Patch { of, size, at }, b) in new.new.into_iter().zip(along.iter()) {
             if of == 0 {
                 self.resize(size)
             }
-            let (on, c) = self.pictures.get(of).unwrap_or(&self.screen);
+            let (on, c) = if is_apart { &self.pictures[of] } else { &self.screen };
             if [on.width(), on.height()] != size {
                 on.set_width(size[0]);
                 on.set_height(size[1])
@@ -580,7 +596,7 @@ impl Page {
     /// Puts together what's new, if it's in parts.
     fn show(&mut self) {
         let Some(due) = self.due.take() else { return };
-        let (Some(at), [behind, inside, front]) = (self.roll.placed(), &self.pictures[..]) else {
+        let (Some(at), [behind, inside, front]) = (self.roll.placed(), &self.pictures) else {
             return;
         };
         let (on, scale) = (&self.screen.1, self.scale as f64);
@@ -810,6 +826,9 @@ impl Page {
                 } else {
                     let _ = a.unchecked_ref::<dom::HtmlElement>().blur();
                 }
+            }
+            if document().active_element().as_ref() == Some(self.between.as_ref()) {
+                focus(&self.pad)
             }
             self.agreed = None;
             return;
@@ -1069,6 +1088,21 @@ fn let_go() {
     }
 }
 
+/// A finger has left, and not from a field that was meant. The app may still give one the focus for it.
+fn tapped(e: dom::Event) {
+    if e.cancelable() {
+        e.prevent_default()
+    }
+    page(|p| {
+        let nowhere = document()
+            .active_element()
+            .is_none_or(|a| a.id() == "oi-pad" || a.tag_name() == "BODY");
+        if !p.press.strayed && nowhere {
+            let _quiet = Quiet::new();
+            focus(&p.between)
+        }
+    });
+}
 fn pressed(e: dom::PointerEvent) {
     if e.button() != 0 {
         return;
@@ -1168,13 +1202,18 @@ fn lifted(e: dom::PointerEvent) {
 }
 
 fn listen() {
-    let Some((worker, pad, mirror, offer, end)) = page(|p| {
+    let Some((worker, pad, mirror, offer, end, boards)) = page(|p| {
         (
             p.worker.clone(),
             p.pad.clone(),
             p.mirror.clone(),
             p.offer.clone(),
             p.end.clone(),
+            [&p.screen]
+                .into_iter()
+                .chain(&p.pictures)
+                .map(|b| b.0.clone())
+                .collect::<Vec<_>>(),
         )
     }) else {
         return;
@@ -1257,11 +1296,7 @@ fn listen() {
     on(&pad, "pointerleave", |_: dom::PointerEvent| send(Event::Leave));
     // Focus is ours to move, and there are no compatibility mouse events to want.
     on(&pad, "mousedown", |e: dom::Event| e.prevent_default());
-    on(&pad, "touchend", |e: dom::Event| {
-        if e.cancelable() {
-            e.prevent_default()
-        }
-    });
+    on(&pad, "touchend", tapped);
     on(&mirror, "mousedown", |e: dom::Event| {
         if page(|p| p.is_behind()) == Some(true) {
             e.prevent_default()
@@ -1274,8 +1309,8 @@ fn listen() {
             let knows = p.now.as_ref().filter(|n| n.heard >= p.press.nth);
             !p.press.strayed && knows.map_or(!p.is_behind(), |n| n.under == field)
         });
-        if e.cancelable() && meant != Some(true) {
-            e.prevent_default()
+        if meant != Some(true) {
+            tapped(e)
         }
     });
     on(&document(), "keydown", key);
@@ -1356,6 +1391,10 @@ fn listen() {
             tell(Note::Seen(true))
         }
     });
+    // A canvas that lost what was on it is empty again, and the app only sends what changes.
+    for c in boards {
+        on(&c, "contextrestored", |_: dom::Event| tell(Note::Afresh))
+    }
     // Browsers can hold on to the graphics of a page that's gone, and a refresh then has to start next to it.
     on(&window(), "pagehide", |_: dom::Event| tell(Note::Seen(false)));
     on(&window(), "pageshow", |_: dom::Event| tell(Note::Seen(true)));
@@ -1490,7 +1529,7 @@ fn key(e: dom::KeyboardEvent) {
     let field = e
         .target()
         .and_then(|t| t.dyn_into::<dom::Element>().ok())
-        .filter(|e| input_of(e).is_some());
+        .filter(|e| input_of(e).is_some() && e.id() != "oi-between");
     let long = field.as_ref().is_some_and(|e| e.tag_name() == "TEXTAREA");
     let key = e.key();
     let word = !plain(&e);
@@ -1579,7 +1618,7 @@ const TOLD: &str = "oi-accessibility";
 fn is_outside(e: &dom::Element) -> bool {
     !e.has_attribute("data-oi")
         && e.tag_name() != "BODY"
-        && !matches!(&*e.id(), "oi-pad" | "oi-end" | "oi-accessibility")
+        && !matches!(&*e.id(), "oi-pad" | "oi-between" | "oi-end" | "oi-accessibility")
         && e.closest("[data-oi],#oi-mirror").ok().flatten().is_none()
 }
 fn focus(e: &dom::HtmlElement) {
@@ -1599,7 +1638,10 @@ fn unmirrored(e: &dom::KeyboardEvent, key: &str, field: bool, now: &Now) {
         return;
     };
     let (idle, shift) = (now.focus.is_none(), e.shift_key());
-    let (offering, nowhere) = (on.id() == offer.id(), on.id() == pad.id() || on.tag_name() == "BODY");
+    let (offering, nowhere) = (
+        on.id() == offer.id(),
+        matches!(&*on.id(), "oi-pad" | "oi-between") || on.tag_name() == "BODY",
+    );
     // Something of the page's own, which we've no part in.
     if !offering && !nowhere && id_of(Some(on.into())).is_none() {
         return;
