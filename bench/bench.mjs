@@ -1,4 +1,4 @@
-// Times the same TodoMVC chores in each app, in real Chromium with real input. See BENCHMARKS.md.
+// What the same TodoMVC chores take the processor in each app, in real Chromium with real input. See BENCHMARKS.md.
 // Usage: node bench/bench.mjs [rows=100,1000] [apps=oi,solid,react]
 import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -17,82 +17,37 @@ async function measure(app, n) {
   const { browser, close } = await launch(["--js-flags=--expose-gc", "--enable-precise-memory-info"]);
   const page = await browser.newPage({ viewport: { width: 1000, height: 720 } });
   page.setDefaultTimeout(5000);
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
-  // Ours builds rows ahead once a frame has been handed over, which nobody waits for. So that's counted apart, and so is what its longest frame took.
-  const times = async () => (app === "oi" ? JSON.parse((await page.evaluate(() => window.oi("times"))) || `{"longest":0,"ahead":0}`) : { longest: NaN, ahead: 0 });
-  // Script, style, layout and paint, but not raster, which happens in the GPU process. Ours works in a worker too, and that counts.
-  const metrics = async () => (await cdp.send("Performance.getMetrics")).metrics;
-  const session = await browser.newBrowserCDPSession();
-  // What the threads of a kind of process have run for.
-  const threads = async (type, name) => {
-    let ns = 0;
-    for (const { id } of (await session.send("SystemInfo.getProcessInfo")).processInfo.filter((p) => p.type === type)) for (const t of readdirSync(`/proc/${id}/task`)) try {
-      const at = `/proc/${id}/task/${t}/`;
-      if (readFileSync(at + "comm", "utf8").startsWith(name)) ns += Number(readFileSync(at + "schedstat", "utf8").split(" ")[0]);
+  const cdp = await page.context().newCDPSession(page), session = await browser.newBrowserCDPSession();
+  // What each thread of the page's process has run for, in ms. That's script, style, layout, working out what to draw, and our worker.
+  // Drawing itself is in the GPU process for all of them, and isn't counted: there's no GPU here, and how long it takes to pretend says nothing.
+  const threads = async () => {
+    const all = new Map();
+    for (const { id } of (await session.send("SystemInfo.getProcessInfo")).processInfo.filter((p) => p.type === "renderer")) for (const t of readdirSync(`/proc/${id}/task`)) try {
+      all.set(t, Number(readFileSync(`/proc/${id}/task/${t}/schedstat`, "utf8").split(" ")[0]) / 1e6);
     } catch { /* It ended meanwhile. */ }
-    return ns / 1e6;
+    return all;
   };
-  const cpu = async () => (await metrics()).find((m) => m.name === "TaskDuration").value * 1000 + (await threads("renderer", "DedicatedWorker"));
+  const took = async (act, rest) => {
+    const from = await threads();
+    await act();
+    await sleep(rest);
+    return [...(await threads())].reduce((sum, [t, ms]) => sum + ms - (from.get(t) ?? 0), 0);
+  };
+  await page.addInitScript((s) => localStorage.setItem("todos", s), Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n"));
 
-  const seed = Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n");
-  await page.addInitScript(([s, ours]) => {
-    localStorage.setItem("todos", s);
-    window.last = 0;
-    // From the input event to the moment the next frame has been produced that can have what came of it. Ours is a new picture from the app, and not one that was there
-    // and is drawn again, as a press does.
-    const draw = CanvasRenderingContext2D.prototype.drawImage;
-    let drawn = ours ? -1 : Infinity;
-    const known = new WeakSet();
-    CanvasRenderingContext2D.prototype.drawImage = function (...a) {
-      if (!known.has(a[0])) { known.add(a[0]); drawn = performance.now() }
-      return draw.apply(this, a);
-    };
-    window.lap = (from) => requestAnimationFrame(() => {
-      if (drawn < from) return window.lap(from);
-      const c = new MessageChannel();
-      c.port1.onmessage = () => { window.last = performance.now() - from };
-      c.port2.postMessage(0);
-    });
-    for (const k of ["pointerup", "keydown", "wheel"]) addEventListener(k, (e) => window.lap(e.timeStamp), { capture: true, passive: true });
-    const seen = () => (ours ? drawn > 0 : document.querySelector(".todo-list li"));
-    const poll = () => (seen() ? requestAnimationFrame(() => { window.ready = performance.now() }) : requestAnimationFrame(poll));
-    document.addEventListener("DOMContentLoaded", poll);
-  }, [seed, app === "oi"]);
-
-  const start = [], startCpu = [], startFrame = [], startAhead = [];
+  const out = { start: [] };
   for (let i = 0; i < 4; i++) {
     await page.goto("about:blank");
-    // The one before is still being cleared away, and what its worker took would go from the count.
+    // The one before is still being cleared away.
     await sleep(400);
-    const from = await cpu();
-    await page.goto(server.url);
-    await page.waitForFunction(() => window.ready, null, { polling: 50 });
-    await sleep(300);
-    start.push(await page.evaluate(() => window.ready));
-    const { longest, ahead: later } = await times();
-    startCpu.push(await cpu() - from - later);
-    startFrame.push(longest);
-    startAhead.push(later);
+    out.start.push(await took(() => page.goto(server.url), 2000));
   }
-
-  const out = { start, "start longest frame": startFrame, "start cpu": startCpu, "start ahead cpu": startAhead };
   const op = async (name, turns, act) => {
-    const lat = [], work = [], frame = [], ahead = [], drawing = [];
+    out[name] = [];
     for (let i = 0; i < turns; i++) {
       await sleep(60);
-      await times();
-      const from = await cpu(), drew = await threads("GPU", "");
-      await act(i);
-      await sleep(350);
-      lat.push(await page.evaluate(() => window.last));
-      const { longest, ahead: later } = await times();
-      work.push(await cpu() - from - later);
-      frame.push(longest);
-      ahead.push(later);
-      drawing.push(await threads("GPU", "") - drew);
+      out[name].push(await took(() => act(i), 350));
     }
-    Object.assign(out, { [name]: lat, [name + " longest frame"]: frame, [name + " cpu"]: work, [name + " ahead cpu"]: ahead, [name + " GPU process"]: drawing });
   };
   // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
   const find = async (role, name) => {
@@ -104,15 +59,13 @@ async function measure(app, n) {
   const at = (b) => [b.x + b.width / 2, b.y + b.height / 2];
   const spot = (b) => () => page.mouse.click(...at(b));
 
-  await op("idle", 3, async () => {});
-  for (const k of Object.keys(out)) if (k.startsWith("idle")) delete out[k];
   await page.keyboard.type("x");
   await op("type a letter", 7, () => page.keyboard.press("a"));
   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
   await op("toggle one", 6, spot(await find("checkbox", "Todo number 1")));
   // While some are done and others aren't, or there'd be nothing to change.
   let turn = 0;
-  await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; window.lap(t) }, turn++ % 2 ? "#/" : "#/active") });
+  await op("switch filter", 4, async () => { await page.evaluate((h) => { location.hash = h }, turn++ % 2 ? "#/" : "#/active") });
   const all = app === "oi" ? await find("button", "Mark all as complete") : await page.locator("label[for=toggle-all]").boundingBox();
   await op("toggle all", 4, spot(all));
   // The DOM apps' stylesheet only shows this button while its row is hovered.
@@ -124,8 +77,9 @@ async function measure(app, n) {
 
   await page.evaluate(() => { gc(); gc() });
   await sleep(300);
-  const m = await metrics();
-  const js = m.find((x) => x.name === "JSHeapUsedSize").value / 2 ** 20;
+  await cdp.send("Performance.enable");
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const js = metrics.find((x) => x.name === "JSHeapUsedSize").value / 2 ** 20;
   const wasm = await page.evaluate(() => window.oi?.("stats")).then((s) => Number(s?.match(/(\d+) KiB/)?.[1] ?? 0) / 1024);
   const { processInfo } = await session.send("SystemInfo.getProcessInfo");
   const priv = (id) => Number(readFileSync(`/proc/${id}/smaps_rollup`, "utf8").match(/Private_Dirty:\s+(\d+)/)[1]) / 1024;
@@ -153,6 +107,6 @@ for (const n of rows) {
   // One at a time, so they never compete for the processor, and each twice, as a browser may have a bad day.
   for (let i = 0; i < 2; i++) for (const [a, all] of apps.map((a, i) => [a, got[i]])) for (const [k, v] of Object.entries(await measure(a, n))) (all[k] ??= []).push(...v);
   console.log(`\n| ${n} todos | ${apps.join(" | ")} |\n|---|${apps.map(() => "---:|").join("")}`);
-  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => says(g[k])).join(" | ")} |`);
+  for (const k of Object.keys(got[0])) console.log(`| ${k} | ${got.map((g) => says(g[k])).join(" | ")} |`);
 }
 process.exit(0);
