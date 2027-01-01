@@ -14,10 +14,10 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 async function measure(app, n) {
   const server = await serve(dir(app));
-  const { browser, close } = await launch(["--js-flags=--expose-gc", "--enable-precise-memory-info"]);
+  const { browser, close } = await launch(["--js-flags=--expose-gc"]);
   const page = await browser.newPage({ viewport: { width: 1000, height: 720 } });
   page.setDefaultTimeout(5000);
-  const cdp = await page.context().newCDPSession(page), session = await browser.newBrowserCDPSession();
+  const session = await browser.newBrowserCDPSession();
   // What each thread of the page's process has run for, in ms. That's script, style, layout, working out what to draw, and our worker.
   // Drawing itself is in the GPU process for all of them, and isn't counted: there's no GPU here, and how long it takes to pretend says nothing.
   const threads = async () => {
@@ -77,13 +77,9 @@ async function measure(app, n) {
 
   await page.evaluate(() => { gc(); gc() });
   await sleep(300);
-  await cdp.send("Performance.enable");
-  const { metrics } = await cdp.send("Performance.getMetrics");
-  const js = metrics.find((x) => x.name === "JSHeapUsedSize").value / 2 ** 20;
   const wasm = await page.evaluate(() => window.oi?.("stats")).then((s) => Number(s?.match(/(\d+) KiB/)?.[1] ?? 0) / 1024);
   const { processInfo } = await session.send("SystemInfo.getProcessInfo");
   const priv = (id) => Number(readFileSync(`/proc/${id}/smaps_rollup`, "utf8").match(/Private_Dirty:\s+(\d+)/)[1]) / 1024;
-  out["JS heap MB"] = [js];
   out["wasm memory MB"] = [wasm];
   out["page process MB"] = [Math.max(...processInfo.filter((p) => p.type === "renderer").map((p) => priv(p.id)))];
   out["GPU process MB"] = [priv(processInfo.find((p) => p.type === "GPU").id)];
