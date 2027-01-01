@@ -383,6 +383,16 @@ pub(crate) fn hold(on: bool) {
     HOLD.with(|h| h.set(on))
 }
 
+/// A font that the app has under this number, for what draws its letters.
+#[cfg(target_family = "wasm")]
+pub(crate) fn put(ix: usize, data: Vec<u8>) {
+    library(|l| {
+        while l.fonts.len() <= ix {
+            l.add(Font::Static(&[]), "")
+        }
+        l.fonts[ix].data = data.leak()
+    })
+}
 /// A font that's here, for pages that need it too: its data, what it covers as CSS has it, and its name.
 #[cfg(target_family = "wasm")]
 pub(crate) fn ready(ix: usize) -> Option<(&'static [u8], String, &'static str)> {

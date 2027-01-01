@@ -2,17 +2,19 @@
 //! pictures and other things that only the browser can pass on. Both are the same build, so neither has to expect anything else.
 use crate::{
     Str,
-    element::{Cursor, Range, Role},
+    element::{Align, Cursor, Range, Role},
     layout::Axis,
-    paint::Rect,
+    paint::{Items, Layer, Rect},
     roll::{News, Placed},
     semantics::{Field, Node},
     stage::{Event, Foreign, ScrollBar},
+    text::{Shaped, Track},
     theme::Color,
     window::Window,
 };
-use alloc::{collections::BTreeSet, string::ToString, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, rc::Rc, string::ToString, sync::Arc, vec::Vec};
 use core::cell::RefCell;
+use smallvec::SmallVec;
 
 /// What the page tells the app.
 pub(super) enum Note {
@@ -58,16 +60,13 @@ pub(super) enum Note {
     StepOut,
     /** Whether a screen reader wants to know of everything. */
     Read(bool),
-    /** A picture that was asked for, how large it is by itself, and whether it can be of any size. The bitmap comes along. */
-    Picture(usize, Option<((f32, f32), bool)>),
+    /** A picture that was asked for, how large it is by itself, and whether it can be of any size. And
+    how many pixels the one that was made has, which stays on the page. */
+    Picture(usize, Option<((f32, f32), bool, (u32, u32))>),
     /** For `oi`. */
     Asked(u32, Str),
-    /** Whether anyone can see the page. */
-    Seen(bool),
     /** It has the last picture it was sent. */
     Took,
-    /** Nothing it has drawn is there any more. */
-    Afresh,
 }
 
 /// The first thing it's told.
@@ -98,8 +97,8 @@ pub(super) enum Ask {
     Copy(Str),
     /** A picture to decode, from an address or from what's in the file, and how large it's to be. */
     Decode(usize, Option<Str>, Vec<u8>, (f32, f32)),
-    /** A font's name, which characters it's for, and what's in it. */
-    Font(Str, Str, Vec<u8>),
+    /** A font's number, its name, which characters it's for, and what's in it. */
+    Font(usize, Str, Str, Vec<u8>),
     Answer(u32, Str),
     /** Tab has left the app, backwards or not, which it got to hear of when the page couldn't tell yet. */
     Left(bool),
@@ -108,18 +107,13 @@ pub(super) enum Ask {
     /** Something went wrong that nothing caught, so it may have stopped for good. */
     Stopped(Str),
 }
-/// Part of a picture that's new, and comes along: of which of the three, how large that is in all, and where it goes: its corner, how wide it is
-/// and how high.
-pub(super) struct Patch {
-    pub of: usize,
-    pub size: [u32; 2],
-    pub at: [u32; 4],
-}
 /// Something new to look at.
 pub(super) struct Picture {
     /** How much of what it was told this shows. */
     pub heard: u64,
-    pub new: Vec<Patch>,
+    /** What there is to draw, in something this large. */
+    pub frame: Told,
+    pub size: [f32; 2],
     pub real_pixels: f32,
     pub apart: Option<Placed>,
     pub foreign: Option<Vec<Foreign>>,
@@ -159,7 +153,7 @@ pub(super) struct Given {
     pub at: (usize, usize),
 }
 
-pub(super) trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     fn put(&self, to: &mut Vec<u8>);
     /// Nothing if there's less than there should be.
     fn get(from: &mut &[u8]) -> Option<Self>;
@@ -180,7 +174,7 @@ macro_rules! numbers {
         }
     })* };
 }
-numbers!(u8, i32, u32, u64, usize, f32, f64);
+numbers!(u8, u16, i16, i32, u32, u64, usize, f32, f64);
 impl Wire for bool {
     fn put(&self, to: &mut Vec<u8>) {
         to.push(*self as u8)
@@ -237,6 +231,55 @@ impl<T: Wire> Wire for Arc<[T]> {
         Some(Vec::get(from)?.into())
     }
 }
+impl<T: Wire> Wire for Rc<[T]> {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.len().put(to);
+        self.iter().for_each(|i| i.put(to))
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        Some(Vec::get(from)?.into())
+    }
+}
+impl<T: Wire> Wire for SmallVec<[T; 1]> {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.len().put(to);
+        self.iter().for_each(|i| i.put(to))
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        (0..usize::get(from)?).map(|_| T::get(from)).collect()
+    }
+}
+/// What's shared is made again on the other side.
+macro_rules! held {
+    ($($t:ty: $of:ty),*) => { $(impl Wire for $t {
+        fn put(&self, to: &mut Vec<u8>) { (**self).put(to) }
+        fn get(from: &mut &[u8]) -> Option<Self> { Some(<$of>::get(from)?.into()) }
+    })* };
+}
+held!(Rc<Shaped>: Shaped, Rc<Items>: Items, Rc<Track>: Track, Box<Layer>: Layer);
+impl Wire for core::ops::Range<usize> {
+    fn put(&self, to: &mut Vec<u8>) {
+        (self.start, self.end).put(to)
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        let (start, end) = Wire::get(from)?;
+        Some(start..end)
+    }
+}
+/// A frame, as `Teller` writes it.
+pub(super) struct Told(pub Vec<u8>);
+impl Wire for Told {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.0.len().put(to);
+        to.extend_from_slice(&self.0)
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        let n = usize::get(from)?;
+        let (it, rest) = from.split_at_checked(n)?;
+        *from = rest;
+        Some(Told(it.to_vec()))
+    }
+}
 impl<T: Wire> Wire for Option<T> {
     fn put(&self, to: &mut Vec<u8>) {
         self.is_some().put(to);
@@ -257,6 +300,16 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
         Some((A::get(from)?, B::get(from)?))
     }
 }
+impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.0.put(to);
+        self.1.put(to);
+        self.2.put(to)
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        Some((A::get(from)?, B::get(from)?, C::get(from)?))
+    }
+}
 impl<T: Wire, const N: usize> Wire for [T; N] {
     fn put(&self, to: &mut Vec<u8>) {
         self.iter().for_each(|i| i.put(to))
@@ -272,6 +325,7 @@ macro_rules! fields {
         fn get(from: &mut &[u8]) -> Option<Self> { Some($t { $($f: Wire::get(from)?),* }) }
     })* };
 }
+pub(crate) use fields;
 /// Each way something can be goes by a number, and then has what's in it.
 macro_rules! ways {
     ($($t:ident { $($n:literal $v:ident $(($($p:ident),*))? $({ $($f:ident),* })?),* $(,)? })*) => { $(impl Wire for $t {
@@ -288,6 +342,7 @@ macro_rules! ways {
         }
     })* };
 }
+pub(crate) use ways;
 fields! {
     Rect { x, y, w, h }
     Color { r, g, b, a }
@@ -299,13 +354,13 @@ fields! {
     ScrollBar { axis, color, rect, run }
     Placed { id, view, travel, ends, corner, front, taken, from, bars, heard }
     Start { window, real_pixels, touches, whole, kept, base, began }
-    Patch { of, size, at }
-    Picture { heard, new, real_pixels, apart, foreign }
+    Picture { heard, frame, size, real_pixels, apart, foreign }
     Now { heard, scrolls, rolls, draws, focus, field, cursor, menu, under, near, saves, listens, indents, leaves, route }
     Given { nth, value, at }
 }
 ways! {
     Axis { 0 X, 1 Y }
+    Align { 0 Start, 1 Center, 2 End, 3 Stretch, 4 Between }
     Cursor { 0 Default, 1 Pointer, 2 Text, 3 Columns }
     Role {
         0 None, 1 Text, 2 Button, 3 Checkbox, 4 Radio, 5 Switch, 6 Slider, 7 TextField, 8 Heading, 9 List, 10 ListItem, 11 Image, 12 Tab, 13 Menu,
@@ -320,11 +375,11 @@ ways! {
     }
     Note {
         0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
-        6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 10 Seen(on), 11 Has(nth), 12 Kept(key, value),
-        13 Took, 14 Typed { key, shift, word }, 15 Paste(text), 16 Entered { of, value, at }, 17 Afresh,
+        6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 11 Has(nth), 12 Kept(key, value),
+        13 Took, 14 Typed { key, shift, word }, 15 Paste(text), 16 Entered { of, value, at },
     }
     Ask {
         0 Ready, 1 Drawn(picture), 2 Nodes(nodes, keeps), 3 Now(now), 4 Keep(key, value), 5 Copy(text), 6 Decode(ix, from, data, room),
-        7 Font(name, covers, data), 8 Answer(nth, text), 9 Failed(why), 10 Stopped(why), 11 Left(back),
+        7 Font(ix, name, covers, data), 8 Answer(nth, text), 9 Failed(why), 10 Stopped(why), 11 Left(back),
     }
 }

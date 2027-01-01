@@ -24,6 +24,11 @@ use ttf_parser::{
     opentype_layout::LayoutTable,
 };
 
+#[cfg(target_family = "wasm")]
+mod sent;
+#[cfg(target_family = "wasm")]
+pub(crate) use sent::{Told, hear};
+
 #[cfg(bare)]
 use crate::bare as host;
 #[cfg(target_family = "wasm")]
@@ -75,6 +80,8 @@ struct Glyph {
 
 /// One paragraph: everything up to and including a newline. Offsets count from its start.
 struct Line {
+    /** No other ever has this number, so that wherever it's sent it only goes once. */
+    nth: u32,
     clusters: Vec<Cluster>,
     glyphs: Vec<Glyph>,
     /** Where each stretch in one style starts, by cluster. */
@@ -136,7 +143,7 @@ pub struct Shaped {
     paras: SmallVec<[Para; 1]>,
     rows: SmallVec<[Row; 1]>,
     /** A hyphen and an ellipsis, once a line ends in one. */
-    tails: Option<Rc<[Line; 2]>>,
+    tails: Option<[Rc<Line>; 2]>,
     track: Option<Rc<Track>>,
     /** What it was set from, if that's known. */
     from: Option<Rc<(crate::Str, TextStyle, f32)>>,
@@ -279,6 +286,7 @@ struct Context {
     given: Vec<u16>,
 }
 local!(static CONTEXT: RefCell<Context> = RefCell::new(Context::default()));
+local!(static MADE: Cell<u32> = Cell::new(0));
 local!(static BY_SYSTEM: Cell<Option<System>> = Cell::new(None));
 
 pub(crate) fn use_system(s: System) {
@@ -844,8 +852,8 @@ pub(crate) fn reshape(
 
 /// Where a word may be cut. It shows as a hyphen if it is.
 const SOFT: char = '\u{ad}';
-fn tails(style: TextStyle) -> Rc<[Line; 2]> {
-    Rc::new(["-", "…"].map(|t| paragraph(t, 0, style, &[], &mut false)))
+fn tails(style: TextStyle) -> [Rc<Line>; 2] {
+    ["-", "…"].map(|t| Rc::new(paragraph(t, 0, style, &[], &mut false)))
 }
 
 fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextStyle)], pending: &mut bool) -> Line {
@@ -901,6 +909,7 @@ fn paragraph(text: &str, start: usize, style: TextStyle, spans: &[(usize, TextSt
             make: styles[0].make
         }];
         let line = Line {
+            nth: MADE.with(|m| m.replace(m.get() + 1)),
             clusters: Vec::with_capacity(text.len()),
             glyphs: Vec::with_capacity(text.len()),
             runs,
@@ -1279,7 +1288,7 @@ impl Shaped {
     fn tail(&self, row: Row) -> Option<&Line> {
         match row.tail {
             Tail::None => None,
-            t => self.tails.as_ref().map(|l| &l[(t == Tail::Dots) as usize]),
+            t => self.tails.as_ref().map(|l| &*l[(t == Tail::Dots) as usize]),
         }
     }
 

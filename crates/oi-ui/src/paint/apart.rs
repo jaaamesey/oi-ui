@@ -24,15 +24,15 @@ pub(crate) struct Loose {
 
 impl Frame {
     /// The largest that `may`, and can be drawn apart without looking any different. Of two that are as large, it's the one that `was`.
-    pub(crate) fn loose(&self, was: Option<&Rc<El>>, may: impl Fn(&Rc<El>, Rect) -> bool) -> Option<Loose> {
+    pub(crate) fn loose(&self, was: Option<&Rc<El>>, any: bool, may: impl Fn(&Rc<El>, Rect) -> bool) -> Option<Loose> {
         let can = |(nth, r): &(usize, &Ridden)| {
             let view = r.ride.view.rect;
             view.w >= 1.0
                 && view.h >= 1.0
-                && may(&r.ride.el, view)
-                && self.comes_off(*nth)
+                && may(r.ride.el(), view)
+                && (any || self.comes_off(*nth))
         };
-        let is = |r: &Ridden| was.is_some_and(|e| Rc::ptr_eq(e, &r.ride.el));
+        let is = |r: &Ridden| was.is_some_and(|e| Rc::ptr_eq(e, r.ride.el()));
         // Largest first, so that what comes after it isn't looked at.
         let mut all: SmallVec<[(usize, &Ridden); 4]> = self.rides.iter().enumerate().collect();
         all.sort_by(|a, b| {
@@ -41,10 +41,15 @@ impl Frame {
         });
         all.into_iter().find(can).map(|(nth, r)| Loose {
             nth,
-            el: r.ride.el.clone(),
+            el: r.ride.el().clone(),
             view: r.ride.view.rect,
             travel: r.travel,
         })
+    }
+    /// Where the bars are of something that scrolls.
+    pub(crate) fn bars_at(&self, id: u32) -> (f32, f32) {
+        let on = self.rides.iter().find(|r| r.ride.id == id);
+        on.and_then(|r| self.found.get(r.ride.at.end)).map_or((0.0, 0.0), |c| (c.x, c.y))
     }
     /// Whether nothing in it or in front of it needs what's behind that to be drawn, and it isn't itself in something drawn apart.
     fn comes_off(&self, nth: usize) -> bool {
@@ -208,6 +213,7 @@ impl Frame {
 impl Ride {
     fn with(&self, view: Clip, at: Range<usize>) -> Ride {
         Ride {
+            id: self.id,
             el: self.el.clone(),
             from: self.from,
             view,
@@ -231,7 +237,7 @@ impl Laid {
             if !seen {
                 continue;
             }
-            let inside = h.ride.as_ref().is_some_and(|r| Rc::ptr_eq(&r.el, of));
+            let inside = h.ride.as_ref().is_some_and(|r| Rc::ptr_eq(r.el(), of));
             if inside && h.el.scroll.is_none() && !takes(&h.el) {
                 continue;
             }

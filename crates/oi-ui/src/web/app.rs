@@ -2,18 +2,18 @@
 //! page goes on showing the last, and scrolling what's in it.
 use super::{
     system::{self, fetch},
-    wire::{Ask, Given, Note, Now, Patch, Picture, Start, Wire, bytes},
+    wire::{Ask, Given, Note, Now, Picture, Start, Told, Wire, bytes},
     *,
 };
 use crate::{
     element::{Cursor, El},
     font::{self, Want},
-    gpu::{self, Gpu},
     image::{self, Data, Got, Pixels, Src},
     reactive::writes,
+    paint::Teller,
     roll::{News, Placed},
     semantics::{self, Node},
-    stage::{Drawn, Event, Foreign, Next, Stage},
+    stage::{Event, Foreign, Next, Stage},
     text,
     window::Window,
 };
@@ -22,14 +22,14 @@ use alloc::{
     format,
     rc::Rc,
     string::ToString,
-    sync::Arc,
 };
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 struct Host {
     stage: Stage,
-    /// `None` while the browser has taken the graphics device away.
-    screen: Option<Screen>,
+    /// What the page has been told to draw.
+    teller: Teller,
+    /// Whether there's something to draw once the page is done with what it has.
+    waits: bool,
     /// Where each pointer went, when, and how many things the page told that with. It waits for what else has come, as a busy app only needs the
     /// latest.
     went: Vec<(i32, Event, f64, u64)>,
@@ -66,177 +66,6 @@ struct Host {
 struct Times {
     longest: f64,
     ahead: f64,
-}
-
-/// The graphics device, and what's drawn with it: what's behind the list that the page scrolls, that list, and what's in front of it. Mostly
-/// there's only the first.
-struct Screen {
-    gpu: Gpu,
-    pictures: [gpu::Canvas; 3],
-    /** Gives the page what's drawn on it, and starts over. */
-    board: dom::OffscreenCanvas,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    /** Whether the device has been taken away, which can be before it's ever used. */
-    lost: Arc<AtomicBool>,
-    due: Arc<Due>,
-}
-/// What the graphics card has yet to draw. Nobody waits for a picture that isn't on a screen, so otherwise a slow one would fall ever further
-/// behind.
-#[derive(Default)]
-struct Due {
-    frames: AtomicU32,
-    /** Whether there's to be another frame once it's done with one. */
-    waits: AtomicBool,
-}
-/// One is being shown while the next is drawn.
-const AT_ONCE: u32 = 2;
-impl Screen {
-    async fn open() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let board = dom::OffscreenCanvas::new(1, 1).map_err(|_| "no canvas".to_string())?;
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(board.clone()))
-            .map_err(|e| e.to_string())?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|_| "no graphics adapter".to_string())?;
-        let (device, queue) = adapter
-            .request_device(&Default::default())
-            .await
-            .map_err(|e| e.to_string())?;
-        // Phones take the device back from tabs in the background.
-        let lost = Arc::new(AtomicBool::new(false));
-        let flag = lost.clone();
-        device.set_device_lost_callback(move |_, _| {
-            flag.store(true, Relaxed);
-            replace_lost()
-        });
-        let mut config = surface
-            .get_default_config(&adapter, 1, 1)
-            .ok_or("no compatible canvas format")?;
-        config.format = config.format.remove_srgb_suffix();
-        config.usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
-        let gpu = Gpu::new(device, queue, config.format, None);
-        if let Ok(b) = dot().await {
-            gpu.copy(&b);
-        }
-        Ok(Screen {
-            gpu,
-            pictures: Default::default(),
-            board,
-            surface,
-            config,
-            lost,
-            due: Arc::default(),
-        })
-    }
-    /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
-    fn ready(&self) -> impl Future<Output = ()> + use<> {
-        let done = Promise::new(&mut |done, _| {
-            self.gpu.queue().on_submitted_work_done(move || {
-                let _ = done.call0(&JsValue::NULL);
-            })
-        });
-        async {
-            let _ = JsFuture::from(done).await;
-        }
-    }
-    /// Draws what changed, and gives that to the page. Nothing if it has to be tried again.
-    fn draw(&mut self, d: &Drawn) -> Option<Vec<(Patch, Bitmap)>> {
-        // The page puts what's behind right on the screen if nothing goes over it, and otherwise needs all of it once.
-        let whole = self.pictures[1].target.is_some() != d.apart.is_some();
-        let parts = [
-            Some(d),
-            d.apart.as_ref().map(|a| &*a.inside),
-            d.apart.as_ref().and_then(|a| a.front.as_deref()),
-        ];
-        let mut new = Vec::new();
-        for (of, part) in parts.into_iter().enumerate() {
-            let Some(part) = part else {
-                self.pictures[of] = Default::default();
-                continue;
-            };
-            self.gpu.draw_on(&mut self.pictures[of], part);
-            let Some(from) = self.pictures[of].target.clone() else {
-                continue;
-            };
-            let size = [from.width(), from.height()];
-            let all = (whole && of == 0).then_some([0, 0, size[0], size[1]]);
-            if let Some(at) = all.or(self.gpu.touched) {
-                new.push((Patch { of, size, at }, self.take(&from, at)?))
-            }
-        }
-        let due = self.due.clone();
-        due.frames.fetch_add(1, Relaxed);
-        self.gpu.queue().on_submitted_work_done(move || {
-            due.frames.fetch_sub(1, Relaxed);
-            if due.waits.swap(false, Relaxed) {
-                schedule()
-            }
-        });
-        Some(new)
-    }
-    /// Cuts out part of a picture. None if that has to be tried again.
-    fn take(&mut self, from: &wgpu::Texture, [x, y, w, h]: [u32; 4]) -> Option<Bitmap> {
-        let device = self.gpu.device();
-        if (self.config.width, self.config.height) != (w, h) {
-            (self.config.width, self.config.height) = (w, h);
-            self.board.set_width(w);
-            self.board.set_height(h);
-            self.surface.configure(device, &self.config);
-        }
-        use wgpu::CurrentSurfaceTexture::*;
-        let (Success(to) | Suboptimal(to)) = self.surface.get_current_texture() else {
-            self.surface.configure(device, &self.config);
-            return None;
-        };
-        let mut e = device.create_command_encoder(&Default::default());
-        let part = wgpu::TexelCopyTextureInfo {
-            origin: wgpu::Origin3d { x, y, z: 0 },
-            ..from.as_image_copy()
-        };
-        e.copy_texture_to_texture(part, to.texture.as_image_copy(), to.texture.size());
-        self.gpu.queue().submit([e.finish()]);
-        self.gpu.queue().present(to);
-        self.board.transfer_to_image_bitmap().ok()
-    }
-}
-
-/// The smallest picture there is.
-async fn dot() -> Result<Pixels, JsValue> {
-    let made = bitmap_of(&dom::ImageData::new_with_sw(1, 1)?)?;
-    let data = Data::Bitmap(JsFuture::from(made).await?.unchecked_into());
-    Ok(Pixels { w: 1, h: 1, data })
-}
-
-fn replace_lost() {
-    if host(|h| h.screen.take_if(|s| s.lost.load(Relaxed)).is_some()) == Some(true) {
-        reopen()
-    }
-}
-/// Gets a new device after losing one. If that fails too, coming back to the tab tries again.
-fn reopen() {
-    if host(|h| h.screen.is_none()) != Some(true) {
-        return;
-    }
-    wasm_bindgen_futures::spawn_local(async move {
-        let Ok(screen) = Screen::open().await else { return };
-        screen.ready().await;
-        host(|h| {
-            if h.screen.is_none() {
-                h.screen = Some(screen);
-                h.stage.redraw()
-            }
-        });
-        replace_lost();
-        frame(now());
-    });
 }
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
@@ -337,21 +166,18 @@ pub(super) fn open(start: Start, fonts: &[Font], app: Box<dyn Fn(Signal<Window>)
 }
 
 async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), String> {
-    let screen = Screen::open().await?;
-    // Only waited for once everything else is there, which takes a while too.
-    let ready = screen.ready();
     let mut stage = Stage::new(start.window, app);
     stage.set_real_pixels(start.real_pixels);
     stage.native_fields = start.touches;
     stage.lets_out = !start.whole;
-    stage.takes_apart();
+    stage.tells_all();
     stage.read_out(start.whole);
-    ready.await;
     let route = stage.window.peek().route.clone();
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {
             stage,
-            screen: Some(screen),
+            teller: Teller::default(),
+            waits: false,
             heard: 0,
             scrolled: 0,
             owes: true,
@@ -397,7 +223,6 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
     // It's there for as long as the app is.
     hear.forget();
     tell(Ask::Ready);
-    replace_lost();
     frame(now());
     Ok(())
 }
@@ -410,7 +235,7 @@ fn share_font(ix: usize) {
         } else {
             format!("oi-{name}")
         };
-        tell(Ask::Font(name.into(), covers.into(), data.into()))
+        tell(Ask::Font(ix, name.into(), covers.into(), data.into()))
     }
 }
 
@@ -548,7 +373,7 @@ fn hear_of(note: Note, along: &Array) {
         Note::Took => {
             let next = host(|h| {
                 h.untaken = h.untaken.saturating_sub(1);
-                h.screen.as_ref().is_some_and(|s| s.due.waits.swap(false, Relaxed))
+                core::mem::take(&mut h.waits)
             });
             if next == Some(true) {
                 schedule()
@@ -610,37 +435,22 @@ fn hear_of(note: Note, along: &Array) {
             schedule()
         }
         Note::Picture(ix, got) => {
-            let got = got.and_then(|(natural, vector)| {
-                let b: Bitmap = along.get(0).dyn_into().ok()?;
-                Some(Got {
-                    natural,
-                    vector,
-                    pixels: Pixels {
-                        w: b.width(),
-                        h: b.height(),
-                        data: Data::Bitmap(b),
-                    },
-                })
-            });
             if got.is_some() {
                 THEIRS.with(|t| t.borrow_mut().insert(ix));
             }
+            let got = got.map(|(natural, vector, (w, h))| Got {
+                natural,
+                vector,
+                pixels: Pixels {
+                    w,
+                    h,
+                    data: Data::There,
+                },
+            });
             image::deliver(ix, got);
             frame(now())
         }
         Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what).into())),
-        Note::Seen(true) => reopen(),
-        Note::Afresh => {
-            host(|h| h.stage.redraw());
-            schedule()
-        }
-        Note::Seen(false) => {
-            host(|h| {
-                if let Some(s) = h.screen.take() {
-                    s.gpu.device().destroy()
-                }
-            });
-        }
     }
 }
 
@@ -765,33 +575,30 @@ fn ahead() {
 }
 
 impl Host {
-    /// Whether the graphics card or the page is still busy with earlier frames. Then there's another frame by itself once it's not.
-    fn is_behind(&self) -> bool {
-        let Some(s) = &self.screen else { return true };
-        let behind = s.due.frames.load(Relaxed).max(self.untaken) >= AT_ONCE;
-        s.due.waits.store(behind, Relaxed);
-        behind
+    /// Whether the page is still busy with earlier frames. Then there's another frame by itself once it's not.
+    fn is_behind(&mut self) -> bool {
+        /// One is being shown while the next is made.
+        const AT_ONCE: u32 = 2;
+        self.waits = self.untaken >= AT_ONCE;
+        self.waits
     }
     fn draw(&mut self, t: f64) {
-        let Some(screen) = &mut self.screen else { return };
         let Some(d) = self.stage.draw(t) else { return };
-        let Some(new) = screen.draw(&d) else {
-            self.stage.redraw();
-            return schedule();
-        };
         let foreign = self.stage.foreign();
-        let (new, along): (Vec<_>, Vec<_>) = new.into_iter().unzip();
         let picture = Picture {
             heard: self.heard,
-            new,
+            frame: Told(self.teller.tell(&d.frame)),
+            size: [d.window.w, d.window.h],
             real_pixels: d.real_pixels_because("the page's canvas is made of them"),
-            apart: d.apart.as_ref().map(|a| Placed::new(a, self.scrolled)),
+            apart: d.placed.map(|p| Placed {
+                heard: self.scrolled,
+                ..p
+            }),
             foreign: (foreign != self.foreign).then(|| foreign.clone()),
         };
         self.foreign = foreign;
         self.untaken += 1;
-        let along: Vec<&JsValue> = along.iter().map(AsRef::as_ref).collect();
-        tell_with(Ask::Drawn(picture), &along)
+        tell(Ask::Drawn(picture))
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
@@ -931,22 +738,15 @@ fn answer(command: &str) -> String {
                 schedule();
                 rest.into()
             }
-            "lose" => {
-                if let Some(s) = &h.screen {
-                    s.gpu.device().destroy()
-                }
-                "destroyed the GPU device; it should recover automatically".into()
-            }
             "times" => {
                 let t = core::mem::take(&mut h.times);
                 format!(r#"{{"longest":{},"ahead":{}}}"#, t.longest, t.ahead)
             }
             "fonts" => if font::loading() { "loading" } else { "ready" }.into(),
             "stats" => format!(
-                "{}, {} last frame drew {:?} regions/quads, {} KiB of wasm memory",
+                "{}, {} {} KiB of wasm memory",
                 h.stage.describe(),
                 image::describe(),
-                h.screen.as_ref().map(|s| s.gpu.stats).unwrap_or_default(),
                 core::arch::wasm32::memory_size(0) * 64
             ),
             _ => "tree · see · still · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose"

@@ -2,6 +2,8 @@
 //! compares it with the last one and redraws only the regions that differ.
 mod apart;
 mod changes;
+#[cfg(target_family = "wasm")]
+mod sent;
 use crate::{
     Str,
     blocks::Blocks,
@@ -23,6 +25,8 @@ use alloc::{
     vec::Vec,
 };
 pub(crate) use apart::Loose;
+#[cfg(target_family = "wasm")]
+pub(crate) use sent::{Heard, Teller};
 use core::{
     cell::{Cell, Ref, RefCell},
     ops::Range,
@@ -1148,7 +1152,9 @@ const EVERYWHERE: Rect = Rect::new(-65536.0, -65536.0, 131072.0, 131072.0);
 
 /// Something that scrolls. What's in it was found as if it never had, and nothing cut it off, so it's the same wherever it's scrolled to.
 pub(crate) struct Ride {
-    el: Rc<El>,
+    id: u32,
+    /** Only where the app is: whoever gets frames from there knows it by its number. */
+    el: Option<Rc<El>>,
     /** Where it was found from. That's the start, but for what's so far from there that an `f32` couldn't say where it is. */
     from: (f64, f64),
     /** What it's seen through. */
@@ -1157,19 +1163,22 @@ pub(crate) struct Ride {
     at: Range<usize>,
 }
 impl Ride {
+    pub(crate) fn el(&self) -> &Rc<El> {
+        self.el.as_ref().expect("only the app asks, and there it's always there")
+    }
     /// How far apart the places are that things are found from.
     const FAR: f64 = 1024.0;
     /// How far everything in it is from where it was found.
     pub(crate) fn by(&self) -> (f64, f64) {
-        let by = |a, from: f64| from - scroll::offset(&self.el, a);
+        let by = |a, from: f64| from - scroll::offset(self.el(), a);
         (by(X, self.from.0), by(Y, self.from.1))
     }
     fn step(&self) -> Step {
-        let (x, y) = (scroll::place(&self.el, X), scroll::place(&self.el, Y));
+        let (x, y) = (scroll::place(self.el(), X), scroll::place(self.el(), Y));
         Step {
             start: (self.from.0 - x.grown, self.from.1 - y.grown),
             travel: (x.travel, y.travel),
-            bars: Rc::new(scroll::bars(&self.el, (x.offset, y.offset))),
+            bars: Rc::new(scroll::bars(self.el(), (x.offset, y.offset))),
         }
     }
     /// Where a clip in it is on screen.
@@ -1282,7 +1291,7 @@ impl Hits<'_> {
             };
             let ride = ride.as_deref();
             // That can have gone since, with all that's in it.
-            if ride.is_some_and(|r| !r.el.scope.is_live()) {
+            if ride.is_some_and(|r| !r.el().scope.is_live()) {
                 return None;
             }
             if last.map(core::ptr::from_ref) != ride.map(core::ptr::from_ref) {
@@ -1671,7 +1680,7 @@ impl Frame {
         let mut wrong = Vec::new();
         // Its bars don't go along. Where there's only the one picture, they'd be seen to jump there and back, so the edges they're on stay out of it.
         const APART: f32 = 0.25;
-        let bars = self.found.get(r.ride.at.end).filter(|c| c.id == r.ride.el.id | BARS);
+        let bars = self.found.get(r.ride.at.end).filter(|c| c.id == r.ride.id | BARS);
         for b in bars
             .iter()
             .flat_map(|c| c.items.iter().map(|i| i.bounds().at(c.x, c.y)))
@@ -1778,7 +1787,7 @@ impl Frame {
     }
     /// How far what scrolls along with that is from where it was found, as shown.
     pub(crate) fn by(&self, ride: &Ride) -> (f64, f64) {
-        let on = self.rides.iter().find(|r| Rc::ptr_eq(&r.ride.el, &ride.el));
+        let on = self.rides.iter().find(|r| r.ride.id == ride.id);
         on.map_or((0.0, 0.0), |r| r.by())
     }
     /// What in here isn't exactly what's in another, but for what doesn't show.
@@ -1851,7 +1860,7 @@ impl Frame {
         let same = self.steps.as_ref().is_some_and(|s| Rc::ptr_eq(s, &looks.steps));
         for (i, new) in looks.steps.iter().enumerate().filter(|_| !same) {
             let Some(r) = self.rides.get(i) else { break };
-            let (bars, el) = (r.ride.at.end, r.ride.el.clone());
+            let (bars, id) = (r.ride.at.end, r.ride.id);
             let same = is_there(r.start, new.start);
             if !same || r.travel != new.travel {
                 // Only one can be moved, and mostly only one is.
@@ -1868,7 +1877,7 @@ impl Frame {
                 }
             }
             let c = &self.found[bars];
-            if c.id == el.id | BARS {
+            if c.id == id | BARS {
                 let at = (c.x, c.y);
                 self.relook(bars, &new.bars, at, &mut dirty)
             }
@@ -1934,7 +1943,7 @@ impl Frame {
     pub(crate) fn go_on(self: &mut Rc<Self>, new: &Frame, screen: Rect) -> (Option<Moved>, Vec<Rect>) {
         let mut dirty = Dirty::new(screen);
         dirty.slack = self.scrolls() || new.scrolls();
-        let to = |r: &Ridden| new.rides.iter().find(|n| Rc::ptr_eq(&n.ride.el, &r.ride.el));
+        let to = |r: &Ridden| new.rides.iter().find(|n| n.ride.id == r.ride.id);
         let goes = self.rides.iter().enumerate().filter_map(|(i, r)| {
             let n = to(r)?;
             (n.ride.view == r.ride.view && n.travel != r.travel).then_some((i, n.travel, r.ride.view.rect.area()))
@@ -1943,7 +1952,7 @@ impl Frame {
         let moved = most.and_then(|(i, travel, _)| Rc::make_mut(self).scroll(i, travel, &mut dirty));
         // What doesn't go along can be drawn part of a pixel from where it was, even where it's in the same place.
         let odd = |a: &Frame, b: &Frame| {
-            let there = |r: &Ridden| b.rides.iter().find(|n| Rc::ptr_eq(&n.ride.el, &r.ride.el));
+            let there = |r: &Ridden| b.rides.iter().find(|n| n.ride.id == r.ride.id);
             let odd = a
                 .rides
                 .iter()
@@ -2362,11 +2371,12 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         );
         let view = core::mem::replace(&mut clip, Clip::NONE);
         // The same as in the last walk, if it is, so that what's in it can be.
-        let same = |r: &&Rc<Ride>| Rc::ptr_eq(&r.el, el) && r.from == from && r.view == view;
+        let same = |r: &&Rc<Ride>| Rc::ptr_eq(r.el(), el) && r.from == from && r.view == view;
         let last = w.out.last.1.iter().find_map(|s| s.ride.as_ref().filter(same));
         last.cloned().unwrap_or_else(|| {
             Rc::new(Ride {
-                el: el.clone(),
+                id: el.id,
+                el: Some(el.clone()),
                 from,
                 view,
                 at: 0..0,
@@ -2438,6 +2448,7 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
     }
     if let Some(r) = ride {
         w.out.rides.push(Rc::new(Ride {
+            id: r.id,
             el: r.el.clone(),
             at: begun..w.out.cmds.len(),
             ..*r

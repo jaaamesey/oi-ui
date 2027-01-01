@@ -1,10 +1,11 @@
 //! The browser host, in two halves. The page has the one canvas there is, takes all input, and scrolls: that's `page.rs`. The app runs in a
-//! worker and hands it pictures: that's `app.rs`. So however long the app is busy, what's on screen still answers. They share nothing, and talk
+//! worker and says what there is to draw: that's `app.rs`. So however long the app is busy, what's on screen still answers. They share nothing, and talk
 //! in messages: see `wire.rs`.
 mod app;
 mod page;
 mod system;
-mod wire;
+mod screen;
+pub(crate) mod wire;
 use crate::{
     Font, Signal, Str,
     window::{FOREIGN, Window},

@@ -247,6 +247,8 @@ pub struct Stage {
     asked: (bool, bool),
     /// Whether the host can scroll something by itself, and what it was handed for that last.
     can_take_apart: bool,
+    /// Whether the host draws what it's told to, and works out by itself what's different.
+    tells: bool,
     apart: Option<apart::Last>,
     /// How far it has been scrolled there since, and when that last was.
     owed: Option<(u32, [f64; 2], f64)>,
@@ -290,10 +292,32 @@ pub struct Drawn {
     pub see_through: bool,
     /// What the host can scroll by itself, if it said it does. Then all the rest of this is only what's behind that.
     pub apart: Option<Apart>,
+    /// What the host scrolls by itself, if that draws whatever it's told to. Then this has all of it in it, as the app has it.
+    pub(crate) placed: Option<crate::roll::Placed>,
     /// Not public, so that an app can't make one of these to find out.
     pub(crate) scale: f32,
 }
 impl Drawn {
+    /// For a host that has worked out by itself what's different.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn new(
+        frame: Rc<paint::Frame>,
+        damage: Vec<Rect>,
+        moved: Option<paint::Moved>,
+        window: Window,
+        scale: f32,
+    ) -> Self {
+        Drawn {
+            frame,
+            damage,
+            moved,
+            window,
+            see_through: false,
+            apart: None,
+            placed: None,
+            scale,
+        }
+    }
     /// How many of the screen's own pixels go in a unit, for what draws them, which is all that ever needs it. To be treated like an
     /// `unsafe` block: it says why, and what comes out goes no further than it must.
     ///
@@ -396,6 +420,7 @@ impl Stage {
                 since: None,
                 asked: (false, false),
                 can_take_apart: false,
+                tells: false,
                 apart: None,
                 owed: None,
                 marked: Vec::new(),
@@ -897,6 +922,7 @@ impl Stage {
             window: (*self.window.peek()).clone(),
             see_through: false,
             apart: None,
+            placed: None,
             scale: self.scale,
         }
     }
@@ -919,7 +945,7 @@ impl Stage {
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
             // What's apart is compared by itself.
-            if !anew && self.apart.is_none() {
+            if !anew && self.apart.is_none() && !self.tells {
                 (moved, damage) = self.shown.go_on(&new, screen)
             }
             self.shown = new
@@ -928,6 +954,17 @@ impl Stage {
         }
         crate::image::seen(self.shown.items());
         (self.last_size, self.styled) = (Some(size), looks);
+        if self.tells {
+            let mut d = self.drawn(self.shown.clone(), Vec::new(), None);
+            d.placed = match self.find_apart() {
+                Some(l) => Some(self.place(l)),
+                None => {
+                    self.put_together();
+                    None
+                }
+            };
+            return Some(d);
+        }
         if let Some(l) = self.find_apart() {
             return Some(self.take_apart(l, anew));
         }

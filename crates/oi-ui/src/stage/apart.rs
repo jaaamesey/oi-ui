@@ -69,13 +69,17 @@ pub struct Taken {
 pub(super) struct Last {
     el: Rc<El>,
     view: Rect,
-    size: (f32, f32),
-    frames: [Rc<paint::Frame>; 2],
-    front: Option<Rc<paint::Frame>>,
+    pictures: Option<Pictures>,
     /** For which of the frames that were laid out this was found. */
     of: Rc<paint::Laid>,
     taken: Taken,
     looks: paint::Looks,
+}
+/// Those it was handed over in, and how large the one of the inside is.
+struct Pictures {
+    size: (f32, f32),
+    frames: [Rc<paint::Frame>; 2],
+    front: Option<Rc<paint::Frame>>,
 }
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
@@ -92,6 +96,11 @@ impl Stage {
     pub fn takes_apart(&mut self) {
         self.can_take_apart = true
     }
+    /// For a host that draws what it's told to, wherever it has scrolled that to by itself.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn tells_all(&mut self) {
+        (self.can_take_apart, self.tells) = (true, true)
+    }
     /// The largest list there is, if it can be drawn apart from the rest without looking any different for it.
     pub(super) fn find_apart(&self) -> Option<paint::Loose> {
         let w = self.window.peek();
@@ -106,7 +115,7 @@ impl Stage {
             laid.hits().iter().filter_map(of).collect()
         };
         untrack(|| {
-            self.shown.loose(last, |el, view| {
+            self.shown.loose(last, self.tells, |el, view| {
                 let is_in = |e: &Rc<El>| {
                     core::iter::successors(Some(e.clone()), |e| e.parent.upgrade()).any(|e| Rc::ptr_eq(&e, el))
                 };
@@ -115,7 +124,7 @@ impl Stage {
                     && AXES.iter().any(|a| scroll::max(el, *a) > 0.0)
                     && !is_kept(el)
                     && !foreign.iter().any(is_in)
-                    && view.w.max(view.h) as f64 * 1.25 < self.longest()
+                    && (self.tells || view.w.max(view.h) as f64 * 1.25 < self.longest())
             })
         })
     }
@@ -229,30 +238,18 @@ impl Stage {
         let screen = self.screen();
         let last = self.apart.take();
         let old = last.as_ref().filter(|_| !anew);
-        let same_size = old.is_some_and(|o| o.size == size);
+        let had = old.and_then(|o| o.pictures.as_ref());
+        let same_size = had.is_some_and(|o| o.size == size);
         let go = |old: Option<&Rc<paint::Frame>>, new: &Rc<paint::Frame>, all: Rect| match old {
             Some(o) => o.clone().go_on(new, all),
             None => (None, alloc::vec![all]),
         };
         let area = Rect::new(0.0, 0.0, size.0, size.1);
-        let b = go(old.map(|o| &o.frames[0]), &behind, screen);
-        let i = go(old.filter(|_| same_size).map(|o| &o.frames[1]), &inside, area);
-        let f = front.as_ref().map(|f| go(old.and_then(|o| o.front.as_ref()), f, screen));
+        let b = go(had.map(|o| &o.frames[0]), &behind, screen);
+        let i = go(had.filter(|_| same_size).map(|o| &o.frames[1]), &inside, area);
+        let f = front.as_ref().map(|f| go(had.and_then(|o| o.front.as_ref()), f, screen));
         let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
-        let taken = match old {
-            // With nothing moved by itself, they only move with it.
-            Some(o) if Rc::ptr_eq(&o.of, &laid) && o.view == l.view && o.looks.is_as_far(&looks) => o.taken.clone(),
-            _ => Taken {
-                // Something that has all there is to itself for now comes first, even if it's nowhere near.
-                places: Rc::new(match self.trap() {
-                    Some(t) if !around(Some(el.clone())).iter().any(|e| Rc::ptr_eq(e, t)) => {
-                        alloc::vec![(l.view, false)]
-                    }
-                    _ => laid.taken(el, l.view),
-                }),
-                from: l.travel,
-            },
-        };
+        let taken = self.taken(&l, old);
         let see_through = |frame: &Rc<paint::Frame>, (moved, damage), size: Rect| {
             let mut d = self.drawn(frame.clone(), damage, moved);
             (d.window.w, d.window.h, d.see_through) = (size.w, size.h, true);
@@ -260,15 +257,7 @@ impl Stage {
         };
         let mut drawn = self.drawn(behind.clone(), b.1, b.0);
         let of = &cut.bars;
-        let bars = untrack(|| {
-            let bar = |(axis, rect, run, color): (Axis, Rect, f32, Color)| ScrollBar {
-                axis,
-                color: color.alpha(of.opacity),
-                rect: rect.at(of.x, of.y),
-                run,
-            };
-            scroll::runs(el).map(bar).collect()
-        });
+        let bars = bars(el, (of.x, of.y), of.opacity);
         let start = (l.travel.0 - offset.0, l.travel.1 - offset.1);
         drawn.apart = Some(Apart {
             id: el.id,
@@ -284,13 +273,83 @@ impl Stage {
         self.apart = Some(Last {
             el: l.el,
             view: l.view,
-            size,
-            frames: [behind, inside],
-            front,
+            pictures: Some(Pictures {
+                size,
+                frames: [behind, inside],
+                front,
+            }),
             of: laid,
             taken,
             looks,
         });
         drawn
     }
+    /// Where on screen something is that the host scrolls, and how far that goes.
+    pub(super) fn place(&mut self, l: paint::Loose) -> crate::roll::Placed {
+        if self.apart.as_ref().is_some_and(|a| !Rc::ptr_eq(&a.el, &l.el)) {
+            self.put_together();
+        }
+        let el = l.el.clone();
+        let both = |f: &dyn Fn(Axis) -> f64| untrack(|| [f(Axis::X), f(Axis::Y)]);
+        let (offset, max) = (both(&|a| scroll::offset(&el, a)), both(&|a| scroll::max(&el, a)));
+        let travel = [l.travel.0, l.travel.1];
+        let start = [travel[0] - offset[0], travel[1] - offset[1]];
+        let last = self.apart.take();
+        let taken = self.taken(&l, last.as_ref());
+        self.apart = Some(Last {
+            el: l.el,
+            view: l.view,
+            pictures: None,
+            of: self.shown.laid.clone(),
+            taken: taken.clone(),
+            looks: self.styled.clone(),
+        });
+        // How see-through they are goes for what's drawn in their place.
+        let (x, y) = self.shown.bars_at(el.id);
+        crate::roll::Placed {
+            id: el.id,
+            view: l.view,
+            travel,
+            ends: [start, [start[0] + max[0], start[1] + max[1]]],
+            corner: [0.0; 2],
+            front: None,
+            taken: alloc::sync::Arc::from(&**taken.places),
+            from: [taken.from.0, taken.from.1],
+            bars: bars(&el, (x, y), 1.0).into(),
+            heard: 0,
+        }
+    }
+    fn taken(&self, l: &paint::Loose, old: Option<&Last>) -> Taken {
+        let (laid, el) = (&self.shown.laid, &l.el);
+        match old {
+            // With nothing moved by itself, they only move with it.
+            Some(o)
+                if Rc::ptr_eq(&o.el, el)
+                    && Rc::ptr_eq(&o.of, laid)
+                    && o.view == l.view
+                    && o.looks.is_as_far(&self.styled) =>
+            {
+                o.taken.clone()
+            }
+            _ => Taken {
+                // Something that has all there is to itself for now comes first, even if it's nowhere near.
+                places: Rc::new(match self.trap() {
+                    Some(t) if !around(Some(el.clone())).iter().any(|e| Rc::ptr_eq(e, t)) => {
+                        alloc::vec![(l.view, false)]
+                    }
+                    _ => laid.taken(el, l.view),
+                }),
+                from: l.travel,
+            },
+        }
+    }
+}
+fn bars(el: &Rc<El>, (x, y): (f32, f32), opacity: f32) -> Vec<ScrollBar> {
+    let bar = |(axis, rect, run, color): (Axis, Rect, f32, Color)| ScrollBar {
+        axis,
+        color: color.alpha(opacity),
+        rect: rect.at(x, y),
+        run,
+    };
+    untrack(|| scroll::runs(el).map(bar).collect())
 }

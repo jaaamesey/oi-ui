@@ -121,6 +121,9 @@ pub enum Data {
     /// Goes to the graphics card without passing through here.
     #[cfg(target_family = "wasm")]
     Bitmap(crate::web::Bitmap),
+    /// Whoever draws has it.
+    #[cfg(target_family = "wasm")]
+    There,
 }
 
 /// A request to a host: the picture, at the `size` for `room` device pixels.
@@ -329,7 +332,22 @@ pub(crate) fn deliver(ix: usize, got: Option<Got>) {
         });
         crate::reactive::warn(format!("couldn't load image {}", name.unwrap_or_default()));
     }
+    library(|l| l.take(ix, got));
+    crate::animate::arrived(|c| c.images)
+}
+/// For what only draws: a picture the app has asked for under this number.
+#[cfg(target_family = "wasm")]
+pub(crate) fn put(ix: usize, got: Got) {
     library(|l| {
+        if l.all.len() <= ix {
+            l.all.resize_with(ix + 1, Entry::default)
+        }
+        l.take(ix, Some(got))
+    })
+}
+impl Library {
+    fn take(&mut self, ix: usize, got: Option<Got>) {
+        let l = self;
         let Some(e) = l.all.get_mut(ix) else { return };
         let Some(g) = got else {
             // If it's there in another size, that will do. This one stays noted as asked for, so it isn't again.
@@ -350,8 +368,7 @@ pub(crate) fn deliver(ix: usize, got: Option<Got>) {
             seen: l.frame,
         });
         e.version += 1;
-    });
-    crate::animate::arrived(|c| c.images)
+    }
 }
 
 /// The print to draw, and its number, if there is one yet.

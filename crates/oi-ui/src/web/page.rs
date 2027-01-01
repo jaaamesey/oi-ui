@@ -2,19 +2,26 @@
 //! now. Over it lie invisible text inputs, which are the real ones, so keyboards, input methods, dictation, autocorrect and the clipboard all
 //! work natively. Screen readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
 use super::{
-    system::fetch,
-    wire::{Ask, Note, Now, Patch, Picture, Start, Wire, bytes},
+    screen::Screen,
+    system::{self, fetch},
+    wire::{Ask, Note, Now, Picture, Start, Wire, bytes},
     *,
 };
 use crate::{
     element::{Cursor, Role},
-    image,
-    paint::Rect,
+    font,
+    image::{self, Data, Got, Pixels},
+    paint::{Frame, Heard, Rect},
     roll::{News, Roll},
     semantics::Node,
-    stage::{Event, Foreign, STRAY, TWICE},
+    stage::{Drawn, Event, Foreign, STRAY, TWICE},
+    text,
 };
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+use core::sync::atomic::Ordering::Relaxed;
 
 struct Page {
     worker: dom::Worker,
@@ -39,15 +46,20 @@ struct Page {
     asked: BTreeMap<u32, Function>,
     questions: u32,
 
-    screen: Board,
-    /// What's behind the list that's scrolled here, that list, and what's in front of it. Those that there's nothing for have no size. Without a
-    /// list it all goes right on the screen.
-    pictures: [Board; 3],
-    /// How many real pixels go in a unit there.
+    canvas: dom::HtmlCanvasElement,
+    /// `None` while there's no graphics device, at first and after the browser has taken it away.
+    screen: Option<Screen>,
+    heard: Heard,
+    /// What's on the canvas, and what the app has said since.
+    frame: Option<Rc<Frame>>,
+    fresh: Option<Frame>,
+    /// How large that is, and how many real pixels go in a unit.
+    size: [f32; 2],
     scale: f32,
+    /// Whether all of it has to be drawn.
+    anew: bool,
     roll: Roll,
-    /// Where there's something new to show, in real pixels, and whether a frame has been asked for.
-    due: Option<Rect>,
+    /// Whether a frame has been asked for.
     waits: bool,
 
     window: Window,
@@ -231,6 +243,11 @@ pub(super) fn open(name: &str, with: &Array) -> Promise {
     match made {
         Ok(p) => {
             PAGE.with(|h| *h.borrow_mut() = Some(p));
+            text::use_system(text::System {
+                advance: system::advance,
+                draw: system::draw,
+            });
+            light_up();
             listen()
         }
         Err(why) => {
@@ -242,6 +259,33 @@ pub(super) fn open(name: &str, with: &Array) -> Promise {
     }
     done
 }
+/// Gets a graphics device, at first and after losing one. If that fails later on, coming back to the tab tries again.
+fn light_up() {
+    let Some(Some(canvas)) = page(|p| p.screen.is_none().then(|| p.canvas.clone())) else {
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let made = Screen::open(canvas, replace_lost).await;
+        match made {
+            Ok(s) => {
+                page(|p| {
+                    (p.screen, p.anew) = (Some(s), true);
+                    p.show()
+                });
+                replace_lost()
+            }
+            Err(why) if page(|p| p.frame.is_none()) == Some(true) => fail(&format!(
+                "This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later."
+            )),
+            Err(_) => {}
+        }
+    })
+}
+fn replace_lost() {
+    if page(|p| p.screen.take_if(|s| s.lost.load(Relaxed)).is_some()) == Some(true) {
+        light_up()
+    }
+}
 /// There won't be an app, so nobody is to wait for one, and nothing of it is to be in the way.
 fn fail(why: &str) {
     sorry(why);
@@ -249,7 +293,7 @@ fn fail(why: &str) {
         return;
     };
     p.worker.terminate();
-    for e in [&p.screen.0, &p.pad, &p.between, &p.offer, &p.end, &p.mirror] {
+    for e in [&p.canvas, &p.pad, &p.between, &p.offer, &p.end, &p.mirror] {
         e.remove()
     }
     for f in p.asked.values() {
@@ -270,19 +314,6 @@ fn sorry(why: &str) {
     tried(body().append_child(&p))
 }
 
-/// Something to draw on, which has no size yet: it would be black until there's a picture.
-type Board = (dom::HtmlCanvasElement, dom::CanvasRenderingContext2d);
-fn board(style: &str, see_through: bool) -> Result<Board, JsValue> {
-    let canvas: dom::HtmlCanvasElement = make("canvas").unchecked_into();
-    attribute(&canvas, "style", style);
-    canvas.set_width(0);
-    canvas.set_height(0);
-    let look = js_sys::Object::new();
-    js_sys::Reflect::set(&look, &"alpha".into(), &see_through.into())?;
-    let on = canvas.get_context_with_context_options("2d", &look)?;
-    Ok((canvas, on.ok_or("no canvas")?.unchecked_into()))
-}
-
 impl Page {
     fn new(worker: dom::Worker, start: &Start, started: Option<[Function; 2]>) -> Result<Self, JsValue> {
         let make = |tag: &str, style: &str| {
@@ -291,9 +322,14 @@ impl Page {
             e
         };
         let body = body();
-        let screen = board("position:fixed;left:0;top:0;pointer-events:none", false)?;
-        attribute(&screen.0, "aria-hidden", "true");
-        tried(body.append_child(&screen.0));
+        // It would be black until there's something on it.
+        let canvas: dom::HtmlCanvasElement = make(
+            "canvas",
+            "position:fixed;left:0;top:0;width:0;height:0;pointer-events:none",
+        )
+        .unchecked_into();
+        attribute(&canvas, "aria-hidden", "true");
+        tried(body.append_child(&canvas));
         let style = self::make("style");
         // What's selected is drawn on the canvas.
         let rules = ".oi-held [data-oi-foreign]{pointer-events:none!important}[data-oi]::selection{background:transparent}[data-oi]{position:absolute;margin:0;padding:0;border:0;background:none;color:transparent;caret-color:transparent;outline:none;font:16px sans-serif;box-sizing:border-box;overflow:hidden;white-space:nowrap;resize:none;tab-size:1;transform-origin:0 0;pointer-events:none}";
@@ -367,11 +403,15 @@ impl Page {
             now: None,
             asked: BTreeMap::new(),
             questions: 0,
-            screen,
-            pictures: [board("", true)?, board("", true)?, board("", true)?],
+            canvas,
+            screen: None,
+            heard: Heard::default(),
+            frame: None,
+            fresh: None,
+            size: [0.0; 2],
             scale: 1.0,
+            anew: true,
             roll: Roll::default(),
-            due: None,
             waits: false,
             window: start.window.clone(),
             real_pixels: start.real_pixels,
@@ -439,7 +479,7 @@ impl Page {
     }
 
     /// What the app has to say.
-    fn hear(&mut self, ask: Ask, along: &Array) {
+    fn hear(&mut self, ask: Ask) {
         match ask {
             Ask::Ready => {
                 self.hears = true;
@@ -455,7 +495,7 @@ impl Page {
                 }
             }
             Ask::Drawn(new) => {
-                self.take(new, along);
+                self.take(new);
                 self.tell(Note::Took)
             }
             Ask::Nodes(nodes, keeps) => self.sync_mirror(nodes, keeps),
@@ -477,20 +517,27 @@ impl Page {
             }
             Ask::Decode(ix, from, data, room) => wasm_bindgen_futures::spawn_local(async move {
                 let made = decode(ix, from, data, room).await.ok();
-                let note = Note::Picture(ix, made.as_ref().map(|m| (m.1, m.2)));
-                page(|p| match &made {
-                    Some(m) => p.tell_with(note, Some(&m.0)),
-                    None => p.tell(note),
-                });
+                let size = |b: &Bitmap| (b.width(), b.height());
+                let note = Note::Picture(ix, made.as_ref().map(|m| (m.1, m.2, size(&m.0))));
+                if let Some((b, natural, vector)) = made {
+                    let pixels = Pixels {
+                        w: b.width(),
+                        h: b.height(),
+                        data: Data::Bitmap(b),
+                    };
+                    image::put(ix, Got { natural, vector, pixels })
+                }
+                tell(note)
             }),
             // Carets and handles in fields fall where the drawn letters are.
-            Ask::Font(name, covers, data) => {
+            Ask::Font(ix, name, covers, data) => {
                 let of = dom::FontFaceDescriptors::new();
                 of.set_weight("100 900");
                 of.set_unicode_range(&covers);
                 if let Ok(f) = dom::FontFace::new_with_u8_array_and_descriptors(&name, &data, &of) {
                     let _ = document().fonts().add(&f);
                 }
+                font::put(ix, data)
             }
             // Unless they've gone somewhere else on the page by now.
             Ask::Left(back) if !document().active_element().is_some_and(|e| is_outside(&e)) => {
@@ -523,147 +570,71 @@ impl Page {
             }
         }
     }
-
-    /// What there is to see of the list, but for what's in it.
-    fn looks(&self) -> Option<impl PartialEq + use<>> {
-        let at = self.roll.placed()?;
-        Some((
-            at.view,
-            at.corner,
-            at.front,
-            self.roll.travelled(),
-            self.roll.bars(),
-        ))
-    }
-    /// Something new to show. What's apart in it is wherever it has been scrolled to by now.
-    fn take(&mut self, new: Picture, along: &Array) {
-        let over = |p: &Self| p.roll.placed().and_then(|at| at.front).map(|f| f.scaled(p.scale));
-        let (before, view, was_over) = (self.looks(), self.view(), over(self));
+    /// Something new to show. What the page scrolls is wherever that has been scrolled to by now.
+    fn take(&mut self, new: Picture) {
+        let Some(frame) = self.heard.hear(&mut &new.frame.0[..]) else {
+            return warn("what the app said to draw makes no sense");
+        };
+        image::rescale(new.real_pixels);
+        image::seen(frame.items());
         self.shown = new.heard;
-        self.scale = new.real_pixels;
+        self.anew |= (self.size, self.scale) != (new.size, new.real_pixels);
+        (self.size, self.scale) = (new.size, new.real_pixels);
         self.roll.place(new.apart);
-        if self.looks() != before {
-            self.dirty(view);
-            self.dirty(self.view())
-        }
-        let is_apart = self.roll.placed().is_some();
-        let is_over = over(self).is_some();
-        if !is_over {
-            self.dirty(was_over)
-        }
-        // They're large, so nobody waits for the browser to notice.
-        for ((p, _), used) in self.pictures.iter().zip([is_apart, is_apart, is_over]) {
-            if !used {
-                p.set_width(0)
-            }
-        }
-        for (Patch { of, size, at }, b) in new.new.into_iter().zip(along.iter()) {
-            if of == 0 {
-                self.resize(size)
-            }
-            let (on, c) = if is_apart { &self.pictures[of] } else { &self.screen };
-            if [on.width(), on.height()] != size {
-                on.set_width(size[0]);
-                on.set_height(size[1])
-            }
-            let b: Bitmap = b.unchecked_into();
-            let [x, y, w, h] = at.map(f64::from);
-            c.clear_rect(x, y, w, h);
-            tried(c.draw_image_with_image_bitmap(&b, x, y));
-            b.close();
-            let rect = |[x, y, w, h]: [u32; 4]| Rect::new(x as f32, y as f32, w as f32, h as f32);
-            let part = self.roll.part(size.into(), self.scale as f64);
-            self.dirty(match part {
-                _ if of != 1 => Some(rect(at)),
-                Some(([sx, sy], to)) => {
-                    let to = rect(to);
-                    Some(rect(at).at(to.x - sx as f32, to.y - sy as f32).intersect(to))
-                }
-                None => None,
-            })
-        }
+        self.fresh = Some(frame);
         if let Some(f) = new.foreign {
             self.place_foreign(f)
         }
-        self.show();
+        // If there's a frame on its way, that shows it just as soon.
+        if !self.waits {
+            self.show()
+        }
         // Whoever held on to something that's gone no longer does.
         self.pass_on()
     }
-    fn resize(&self, [w, h]: [u32; 2]) {
-        let on = &self.screen.0;
-        // Zooming in the browser changes how large its pixels are, but not how many there are.
-        if (on.width(), on.height()) != (w, h) {
-            on.set_width(w);
-            on.set_height(h);
+    /// Draws whatever changed: what the app has said, and where things are scrolled to.
+    fn show(&mut self) {
+        let Some(screen) = &mut self.screen else { return };
+        let all = Rect::new(0.0, 0.0, self.size[0], self.size[1]);
+        let at = self.roll.placed().zip(self.roll.travelled());
+        let at = at.map(|(p, [x, y])| (p.id, (x, y), self.roll.bars()));
+        let goes = |f: &mut Rc<Frame>| match &at {
+            Some((id, travel, bars)) => f.roll(*id, *travel, bars.iter().copied(), all),
+            None => (None, Vec::new()),
+        };
+        let (mut moved, mut damage) = (None, Vec::new());
+        if let Some(new) = self.fresh.take() {
+            let mut new = Rc::new(new);
+            goes(&mut new);
+            if let Some(was) = self.frame.as_mut().filter(|_| !self.anew) {
+                (moved, damage) = was.go_on(&new, all)
+            }
+            self.frame = Some(new)
+        } else if let Some(f) = &mut self.frame {
+            (moved, damage) = goes(f)
         }
-        for (k, v) in [("width", w), ("height", h)] {
+        let Some(frame) = self.frame.clone() else { return };
+        if self.anew {
+            (moved, damage) = (None, alloc::vec![all])
+        }
+        if moved.is_none() && damage.is_empty() {
+            return;
+        }
+        let window = Window {
+            w: all.w,
+            h: all.h,
+            ..self.window.clone()
+        };
+        self.anew = !screen.draw(&Drawn::new(frame, damage, moved, window, self.scale));
+        // Zooming in the browser changes how large its pixels are, but not how many there are.
+        for (k, v) in [("width", self.canvas.width()), ("height", self.canvas.height())] {
             let v = format!("{}px", v as f32 * FOREIGN / self.scale);
-            if on.style().get_property_value(k).ok().as_ref() != Some(&v) {
-                property(on, k, &v)
+            if self.canvas.style().get_property_value(k).ok().as_ref() != Some(&v) {
+                property(&self.canvas, k, &v)
             }
         }
-    }
-    /// Puts together what's new, if it's in parts.
-    fn show(&mut self) {
-        let Some(due) = self.due.take() else { return };
-        let (Some(at), [behind, inside, front]) = (self.roll.placed(), &self.pictures) else {
-            return;
-        };
-        let (on, scale) = (&self.screen.1, self.scale as f64);
-        let put = |(p, _): &Board, from: [u32; 2], to: [u32; 4]| {
-            let ([sx, sy], [x, y, w, h]) = (from.map(f64::from), to.map(f64::from));
-            tried(
-                on.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
-                    p, sx, sy, w, h, x, y, w, h,
-                ),
-            )
-        };
-        let size = |(p, _): &Board| (p.width(), p.height());
-        let ([x, y], [right, bottom]) = (
-            [due.x, due.y].map(libm::floorf),
-            [due.right(), due.bottom()].map(libm::ceilf),
-        );
-        on.save();
-        on.begin_path();
-        on.rect(x as f64, y as f64, (right - x) as f64, (bottom - y) as f64);
-        on.clip();
-        let (w, h) = size(behind);
-        put(behind, [0, 0], [0, 0, w, h]);
-        if let Some((from, to)) = self.roll.part(size(inside), scale) {
-            put(inside, from, to)
-        }
-        let sides = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v as f64 * scale);
-        for (bar, c) in self.roll.bars().into_iter().filter(|b| b.1.a > 0.0) {
-            on.save();
-            let ([x, y, w, h], [r, g, b]) = (sides(at.view), [c.r, c.g, c.b].map(|v| v * 255.0));
-            on.begin_path();
-            on.rect(x, y, w, h);
-            on.clip();
-            on.set_fill_style_str(&format!("rgb({r} {g} {b} / {})", c.a));
-            on.begin_path();
-            let [x, y, w, h] = sides(bar);
-            tried(on.round_rect_with_f64(x, y, w, h, w.min(h) / 2.0));
-            on.fill();
-            on.restore()
-        }
-        if let Some(at) = self.roll.front(size(front), self.scale) {
-            put(front, [at[0], at[1]], at)
-        }
-        on.restore()
-    }
-    /// The list has gone somewhere, or its bar has.
-    fn rolls(&mut self) {
-        self.dirty(self.view());
-        self.later()
-    }
-    /// What it's seen through, in real pixels.
-    fn view(&self) -> Option<Rect> {
-        self.roll.placed().map(|p| p.view.scaled(self.scale))
-    }
-    fn dirty(&mut self, more: Option<Rect>) {
-        self.due = match (self.due, more) {
-            (Some(a), Some(b)) => Some(a.union(b)),
-            (a, b) => a.or(b),
+        if self.anew {
+            self.later()
         }
     }
     fn later(&mut self) {
@@ -674,7 +645,7 @@ impl Page {
     /// The app hears what was done here, and draws more of the list when it can.
     fn pass_on(&mut self) {
         for news in self.roll.news() {
-            self.rolls();
+            self.later();
             let scrolled = matches!(news, News::Scrolled { .. });
             self.tell(Note::Rolled(news));
             if scrolled {
@@ -919,7 +890,7 @@ fn frame() {
         let more = p.roll.go_on(now());
         p.pass_on();
         if more {
-            p.rolls()
+            p.later()
         }
         p.show()
     });
@@ -1185,7 +1156,7 @@ fn step(e: &dom::PointerEvent) {
         p.pass_on();
         // Past its edge it goes along too, which isn't news to the app.
         if ours {
-            p.rolls()
+            p.later()
         }
         ours
     });
@@ -1214,36 +1185,29 @@ fn lifted(e: dom::PointerEvent) {
 }
 
 fn listen() {
-    let Some((worker, pad, mirror, offer, end, boards)) = page(|p| {
+    let Some((worker, pad, mirror, offer, end)) = page(|p| {
         (
             p.worker.clone(),
             p.pad.clone(),
             p.mirror.clone(),
             p.offer.clone(),
             p.end.clone(),
-            [&p.screen]
-                .into_iter()
-                .chain(&p.pictures)
-                .map(|b| b.0.clone())
-                .collect::<Vec<_>>(),
         )
     }) else {
         return;
     };
     on(&worker, "message", |e: dom::MessageEvent| {
-        if let Some((said, along)) = said(&e.data())
+        if let Some((said, _)) = said(&e.data())
             && let Some(ask) = Ask::get(&mut &*said)
         {
             if let Ask::Failed(why) = ask {
-                return fail(&format!(
-                    "This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later."
-                ));
+                return fail(&format!("This app couldn't start ({why})."));
             }
             // The browser only tells of a new selection a moment after it's made, and what the app says may be from before that.
             if matches!(&ask, Ask::Now(n) if n.field.is_some()) {
                 read_field()
             }
-            page(|p| p.hear(ask, &along));
+            page(|p| p.hear(ask));
             let_go()
         }
     });
@@ -1400,16 +1364,14 @@ fn listen() {
 
     on(&document(), "visibilitychange", |_: dom::Event| {
         if !document().hidden() {
-            tell(Note::Seen(true))
+            light_up()
         }
     });
-    // A canvas that lost what was on it is empty again, and the app only sends what changes.
-    for c in boards {
-        on(&c, "contextrestored", |_: dom::Event| tell(Note::Afresh))
-    }
     // Browsers can hold on to the graphics of a page that's gone, and a refresh then has to start next to it.
-    on(&window(), "pagehide", |_: dom::Event| tell(Note::Seen(false)));
-    on(&window(), "pageshow", |_: dom::Event| tell(Note::Seen(true)));
+    on(&window(), "pagehide", |_: dom::Event| {
+        page(|p| p.screen.take().inspect(Screen::leave));
+    });
+    on(&window(), "pageshow", |_: dom::Event| light_up());
     // From another page of the same site.
     on(&window(), "storage", |e: dom::StorageEvent| match e.key() {
         // What's there by now, as this page may have kept something itself since.

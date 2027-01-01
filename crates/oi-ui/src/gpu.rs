@@ -1091,6 +1091,8 @@ impl Gpu {
                     .to_tagged(wgpu::PredefinedColorSpace::Srgb, true),
                 texture.size(),
             ),
+            #[cfg(target_family = "wasm")]
+            Data::There => {}
         }
         texture
     }
