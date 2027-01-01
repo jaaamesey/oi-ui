@@ -297,7 +297,7 @@ fields! {
     Field { size, weight, tracking, font, height, pad, multiline, wraps, code, shift }
     Foreign { name, rect, clip, r }
     ScrollBar { axis, color, rect, run }
-    Placed { id, view, travel, ends, corner, taken, from, bars, heard }
+    Placed { id, view, travel, ends, corner, ready, taken, from, bars, heard }
     Start { window, real_pixels, touches, whole, kept, base, began }
     Picture { heard, new, real_pixels, apart, foreign }
     Now { heard, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }

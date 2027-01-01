@@ -19,6 +19,8 @@ pub(crate) struct Placed {
     pub travel: [f64; 2],
     pub ends: [[f64; 2]; 2],
     pub corner: [f64; 2],
+    /** Which part of the picture may be shown. */
+    pub ready: Rect,
     /** On screen when it had travelled `from`. */
     pub taken: Arc<[(Rect, bool)]>,
     pub from: [f64; 2],
@@ -35,6 +37,7 @@ impl Placed {
             travel: both(a.travel),
             ends: a.ends.map(both),
             corner: both(a.corner),
+            ready: a.ready,
             taken: Arc::from(&**a.taken.places),
             from: both(a.taken.from),
             bars: Arc::from(&*a.bars),
@@ -488,7 +491,7 @@ impl Roll {
     /// Which part of a picture of what's inside goes where, in real pixels: see [`part`].
     pub fn part(&self, size: (u32, u32), scale: f64) -> Option<([u32; 2], [u32; 4])> {
         let p = self.at.as_ref()?;
-        part(p.view, p.corner, self.travelled()?, size, scale)
+        part(p.view, p.corner, p.ready, self.travelled()?, size, scale)
     }
 }
 /// How far a pointer has gone since it went down.
@@ -506,19 +509,29 @@ fn ratio(p: &Placed, axis: Axis) -> Option<f64> {
 
 /// Which part of a picture of the inside shows where, in real pixels: where that's in it, then the corner on screen, how wide it is and how high.
 /// There's nothing to show where the app hasn't drawn yet.
-fn part(view: Rect, corner: [f64; 2], travel: [f64; 2], size: (u32, u32), scale: f64) -> Option<([u32; 2], [u32; 4])> {
+fn part(
+    view: Rect,
+    corner: [f64; 2],
+    ready: Rect,
+    travel: [f64; 2],
+    size: (u32, u32),
+    scale: f64,
+) -> Option<([u32; 2], [u32; 4])> {
     let whole = |v: f64| libm::round(v * scale) as i64;
-    let along = |from: f32, to: f32, i: usize, size: u32| {
+    let along = |from: f32, to: f32, i: usize, [first, last]: [f32; 2], size: u32| {
         // As what's drawn in one goes.
         let start = whole(corner[i]) - whole(travel[i]);
+        let first = libm::ceil(first as f64 * scale) as i64;
+        // The picture ends at a whole one, which the numbers can fall short of.
+        let last = libm::floor(last as f64 * scale + 0.01) as i64;
         let (from, to) = (
-            whole(from as f64).max(start).max(0),
-            whole(to as f64).min(start + size as i64),
+            whole(from as f64).max(start + first).max(0),
+            whole(to as f64).min(start + last.min(size as i64)),
         );
         (to > from).then(|| [(from - start) as u32, from as u32, (to - from) as u32])
     };
-    let x = along(view.x, view.right(), 0, size.0)?;
-    let y = along(view.y, view.bottom(), 1, size.1)?;
+    let x = along(view.x, view.right(), 0, [ready.x, ready.right()], size.0)?;
+    let y = along(view.y, view.bottom(), 1, [ready.y, ready.bottom()], size.1)?;
     Some(([x[0], y[0]], [x[1], y[1], x[2], y[2]]))
 }
 
@@ -536,6 +549,7 @@ mod tests {
             travel: [0.0, travel],
             ends: [[0.0, 0.0], [0.0, 1000.0]],
             corner: [0.0, 0.0],
+            ready: Rect::new(0.0, 0.0, 100.0, 400.0),
             taken: taken.into(),
             from: [0.0; 2],
             bars: Arc::from([ScrollBar {
@@ -599,6 +613,23 @@ mod tests {
                 by: [0.0, 1.0]
             }]
         )
+    }
+    /// What's out of date isn't put up.
+    #[test]
+    fn only_what_is_ready_shows() {
+        let mut r = Roll::default();
+        r.place(placed(1, 100.0, 0).map(|p| Placed {
+            ready: Rect::new(0.0, 80.5, 100.0, 139.5),
+            ..p
+        }));
+        let size = (100, 400);
+        assert_eq!(r.part(size, 1.0), Some(([0, 100], [0, 0, 100, 100])));
+        r.go([0.0, 50.0]);
+        assert_eq!(r.part(size, 1.0), Some(([0, 150], [0, 0, 100, 70])));
+        r.go([0.0, -90.0]);
+        assert_eq!(r.part(size, 1.0), Some(([0, 81], [0, 21, 100, 79])));
+        r.go([0.0, 190.0]);
+        assert_eq!(r.part(size, 1.0), None)
     }
     /// What's put up goes by the picture it's put up with, also if that came before anyone said so.
     #[test]
@@ -780,18 +811,19 @@ mod tests {
     #[test]
     fn nothing_shows_past_what_was_drawn() {
         let view = Rect::new(10.0, 10.0, 100.0, 50.0);
+        let all = Rect::new(0.0, 0.0, 100.0, 200.0);
         assert_eq!(
-            part(view, [10.0, 0.0], [0.0, 30.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], all, [0.0, 30.0], (200, 400), 2.0),
             Some(([0, 80], [20, 20, 200, 100]))
         );
         // It has been scrolled almost all the way out.
         assert_eq!(
-            part(view, [10.0, 0.0], [0.0, 180.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], all, [0.0, 180.0], (200, 400), 2.0),
             Some(([0, 380], [20, 20, 200, 20]))
         );
-        assert_eq!(part(view, [10.0, 0.0], [0.0, 200.0], (200, 400), 2.0), None);
+        assert_eq!(part(view, [10.0, 0.0], all, [0.0, 200.0], (200, 400), 2.0), None);
         assert_eq!(
-            part(view, [10.0, 0.0], [0.0, -40.0], (200, 400), 2.0),
+            part(view, [10.0, 0.0], all, [0.0, -40.0], (200, 400), 2.0),
             Some(([0, 0], [20, 80, 200, 40]))
         )
     }

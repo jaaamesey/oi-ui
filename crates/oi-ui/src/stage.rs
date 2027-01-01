@@ -247,6 +247,8 @@ pub struct Stage {
     /// Whether the host can scroll something by itself, and what it was handed for that last.
     can_take_apart: bool,
     apart: Option<apart::Last>,
+    /// The next frame draws what was put off of that.
+    fills: bool,
     /// How far it has been scrolled there since, and when that last was.
     owed: Option<(u32, [f64; 2], f64)>,
     /// What's drawn over the last frame, to show what it changed.
@@ -396,6 +398,7 @@ impl Stage {
                 asked: (false, false),
                 can_take_apart: false,
                 apart: None,
+                fills: false,
                 owed: None,
                 marked: Vec::new(),
                 strayed: false,
@@ -479,6 +482,7 @@ impl Stage {
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
             || self.is_marked_for_nothing()
+            || self.fills
             || crate::slow::waits(&self.root)
     }
     /// For whoever runs the loop: call this once there's no input left to pass on and any frame that was drawn is on its way to the screen. It
@@ -894,6 +898,7 @@ impl Stage {
             && self.next.is_none()
             && self.styled.is(&looks)
             && !self.is_marked_for_nothing()
+            && !self.fills
         {
             return None;
         }

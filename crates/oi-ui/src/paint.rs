@@ -29,7 +29,7 @@ use core::{
 };
 use smallvec::SmallVec;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
