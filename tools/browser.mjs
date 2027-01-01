@@ -1035,6 +1035,18 @@ const parts = {
     await until(async () => (await top()) < from - 40, "it scrolls");
     assert.equal(await phone.page.evaluate(() => document.activeElement.tagName), "BODY");
     console.log("ok", await phone.page.evaluate(() => window.oi("stats")));
+    if (elsewhere) return;
+    // A field's label isn't part of the page's own field, so the app gives that the focus once the tap is over. Nor is a button, which has none.
+    const { page, see } = await open({ viewport: { width: 1000, height: 1400 }, hasTouch: true }, `${server.url}components/`, "Name", false);
+    const at = async (what) => (await see()).match(new RegExp(`${what} at ([\\d.]+),([\\d.]+) ([\\d.]+)x`)).slice(1).map((n) => n * 4);
+    await page.evaluate(() => { window.went = []; addEventListener("focusin", (e) => window.went.push(e.target.id || e.target.tagName)) });
+    const finger = await page.context().newCDPSession(page);
+    const press = async (x, y) => { for (const type of ["touchStart", "touchEnd"]) { await finger.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchStart" ? [{ x, y }] : [] }); await page.waitForTimeout(500) } };
+    const name = await at('TextField "Name"'), save = await at('Button "Save"');
+    await press(save[0] + 8, save[1] + 8);
+    assert(!(await page.evaluate(() => window.went)).includes("oi-between"), "a button gives no field the focus");
+    await press(name[0] + 8, name[1] - 8);
+    assert.deepEqual((await page.evaluate(() => window.went)).slice(-2), ["oi-between", "INPUT"], "a field gets the focus from another when its label is tapped");
   },
 };
 

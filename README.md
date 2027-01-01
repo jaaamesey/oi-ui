@@ -353,7 +353,7 @@ See the [feed and spreadsheet](examples/virtualisation/src/lib.rs).
 - An app's own code has no `window` or `document`. What's there is what [workers have](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Functions_and_classes_available_to_workers), such as `fetch`. A page that has something to tell its app can do that with the module's `worker()`.
 - A page with a content security policy has to allow `blob:` workers, and in a sandboxed frame `data:` ones.
 - What an app keeps with `storage` is written a moment after it changes, or once the app is no longer busy. Whoever closes the tab before that loses it.
-- An iPhone may not open its keyboard by itself when a tap has the app focus a field, as it only does so during the tap. Tapping the field should. Safari may refuse `copy("..")` for the same reason. Neither has been tried.
+- An iPhone may not open its keyboard by itself when a single tap has the app focus a field somewhere else, as it only does so during the tap. Tapping the field, what it's in (a label, say), or double-tapping should. Safari may refuse `copy("..")` for the same reason. Neither has been tried.
 
 **Storage, clipboard and saving.** `mut draft := storage("draft", "")` is a signal that persists. `copy("..")` writes to the clipboard, `insert("..")` types into the focused field, `typing()` says whether there is one, and `rewrite("..", caret)` replaces its text. `onSave` handles Ctrl+S or Cmd+S.
 

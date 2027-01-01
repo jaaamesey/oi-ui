@@ -138,9 +138,10 @@ pub(super) struct Now {
     /** What the field with the focus is to say, if that's not what the page has in it. */
     pub field: Option<Given>,
     pub cursor: Cursor,
-    /** Whether what's under the pointer has a menu, and which text field is there. */
+    /** Whether what's under the pointer has a menu, which text field is there, and whether a tap there may well give a field the focus. */
     pub menu: bool,
     pub under: Option<u32>,
+    pub near: bool,
     /** Whether anything saves, and whether anything around the focus listens to keys. */
     pub saves: bool,
     pub listens: bool,
@@ -300,7 +301,7 @@ fields! {
     Start { window, real_pixels, touches, whole, kept, base, began }
     Patch { of, size, at }
     Picture { heard, new, real_pixels, apart, foreign }
-    Now { heard, scrolls, rolls, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
+    Now { heard, scrolls, rolls, draws, focus, field, cursor, menu, under, near, saves, listens, indents, leaves, route }
     Given { nth, value, at }
 }
 ways! {

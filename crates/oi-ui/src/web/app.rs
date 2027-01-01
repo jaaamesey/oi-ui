@@ -366,6 +366,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
                 cursor: Cursor::Default,
                 menu: false,
                 under: None,
+                near: false,
                 saves: false,
                 listens: false,
                 indents: false,
@@ -873,9 +874,11 @@ impl Host {
         let was = self.now.clone();
         let (x, y) = self.pointer;
         if core::mem::take(&mut self.pointed) {
-            // A finger that stops something isn't on a field.
-            let under = self.stage.field_at(x, y).filter(|_| !self.stage.is_scrolling());
-            (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), under)
+            self.now.menu = self.stage.has_menu(x, y);
+            // A finger that stops something isn't on a field. And only a finger has a keyboard open.
+            let rests = !self.stage.is_scrolling();
+            self.now.under = self.stage.field_at(x, y).filter(|_| rests);
+            self.now.near = rests && self.stage.window.peek().touch && self.stage.is_by_field(x, y)
         }
         let s = &self.stage;
         (self.now.scrolls, self.now.rolls) = (s.is_scrolling() || self.turned, self.rolled);

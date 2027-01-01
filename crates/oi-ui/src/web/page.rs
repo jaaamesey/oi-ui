@@ -55,8 +55,8 @@ struct Page {
     /// Lies over the canvas and takes the input.
     pad: dom::HtmlElement,
     /// A field that nobody sees. An iPhone only opens its keyboard for a field that gets the focus during a tap, or from another field. What a
-    /// double tap is for is only known once the app says so, so until then this has it. Not for any tap, as it may show the bar that goes over
-    /// the keyboard.
+    /// tap is for is only known once the app says so, so until then this has it. Only for a double tap, or one that's near a field, as it may
+    /// show the bar that goes over the keyboard.
     between: dom::HtmlElement,
     /// When a finger last tapped, and where.
     tapped: (f64, (f32, f32)),
@@ -1103,7 +1103,8 @@ fn tapped(e: dom::Event) {
             .is_none_or(|a| a.id() == "oi-pad" || a.tag_name() == "BODY");
         let (at, (x, y)) = core::mem::replace(&mut p.tapped, (e.time_stamp(), p.press.from));
         let twice = e.time_stamp() - at < TWICE && (x - p.press.from.0).abs().max((y - p.press.from.1).abs()) < STRAY;
-        if twice && !p.press.strayed && nowhere && !p.whole {
+        let near = p.now.as_ref().is_some_and(|n| n.near && n.heard >= p.press.nth);
+        if (twice || near) && !p.press.strayed && nowhere && !p.whole {
             let _quiet = Quiet::new();
             p.between.unchecked_ref::<dom::HtmlInputElement>().set_value("");
             focus(&p.between)

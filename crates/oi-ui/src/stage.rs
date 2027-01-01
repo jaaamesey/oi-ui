@@ -851,6 +851,14 @@ impl Stage {
     pub(crate) fn field_at(&self, x: f32, y: f32) -> Option<u32> {
         self.ask(|| self.path_at(x, y).iter().find(|e| e.edit.is_some()).map(|e| e.id))
     }
+    /// Whether a tap there may well have the app give a field the focus, as what it's on has one in it: a label with its field, say.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn is_by_field(&self, x: f32, y: f32) -> bool {
+        fn has_field(e: &Rc<El>) -> bool {
+            e.edit.is_some() || crate::deep(|| e.children().0.iter().any(has_field))
+        }
+        self.ask(|| self.path_at(x, y).iter().find(|e| is_target(e)).is_some_and(has_field))
+    }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
     pub(crate) fn hit(&self, x: f32, y: f32) -> Vec<u32> {
