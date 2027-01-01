@@ -14,10 +14,11 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ## In short
 
 - **It downloads 757 KiB gzipped, against 11 (Solid) and 71 (React).** It was 706 before. That includes the English font. The first Arabic adds about 570 KB.
-- **It starts slower: about 520 ms until something shows, against 20 to 70.** Most of that is drawing with every shader once before the first frame, so none holds up a later one.
+- **It starts slower: about 520 ms until something shows, against 20 to 70.** When that was last looked into, most of it was drawing with every shader once before the first frame, so none holds up a later one.
 - At 1000 todos, toggling all takes 8% of their CPU, switching the filter a third, deleting one half, and scrolling 55%. Adding one is about even. Toggling one takes 30% more, and typing 1.5 times theirs.
 - At 100 todos it takes more CPU for nearly everything: about twice theirs for typing and adding one, 2.5 times for toggling one, and 20 to 50% more for scrolling. Only toggling all takes less.
 - **What's done shows later:** 22 to 30 ms after typing a letter, against 2 to 3, and 23 to 31 ms after adding, toggling or deleting one, against 7 to 16. Toggling all took 48 to 96, and swung a lot. Only scrolling shows sooner.
+- **There's far more for the GPU process to do:** 12 to 16 times theirs for deleting one or switching the filter, 3.2 times for scrolling and 2.3 times for toggling one. That's in software: nobody has measured it with a GPU yet.
 - **Page and GPU process together take more memory:** 2.3 times theirs at 100 todos, and 1.5 times at 1000.
 - The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui only builds the rows near the screen.
 
@@ -25,10 +26,10 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 
 A busy app no longer stops scrolling. In return, against how it was before:
 
-- **Most things show 10 to 25 ms later.** They go to the worker and come back as a picture.
-- **It takes more CPU:** 35 to 40% for typing, 40 to 55% for scrolling, and 75 to 85% for toggling one.
-- **Deleting one or switching the filter has the GPU process do 2.3 times as much,** as the list's picture reaches a screen further on either side and all of it changes. Scrolling is about 10% more here, and was up to 31% in other runs. Typing and toggling one are less.
-- **The GPU process takes twice the memory,** for that same picture.
+- **Most things show 10 to 25 ms later.** They go to the worker and come back as a picture, which mostly waits for the browser's next frame. Toggling all takes 48 to 96 ms instead of 8 to 15.
+- **It takes more CPU:** 35 to 50% for typing, adding one and switching the filter, 40 to 60% for scrolling and deleting one, and 75 to 85% for toggling one. Toggling all is about even.
+- **Deleting one or switching the filter has the GPU process do 2.3 times as much,** as the list's picture reaches a screen further on either side and all of it changes. Scrolling is about 10% more here, and was up to 31% in other runs. Adding one was 35% more at 100 todos, and about even at 1000. Typing and toggling one are less.
+- **The GPU process takes twice the memory,** for that same picture, and the page's own takes 45 MB instead of 36.
 - **The first visit shows after about 660 ms instead of 560,** and later ones after 505 instead of 495. That's when a picture was first on the screen, with 100 todos. The two don't tell the script above that they've started in the same way, so there's no number for it in the tables.
 
 ## 1000 todos
