@@ -3,10 +3,10 @@
 TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input events, real Chromium.
 
 - Run them: `./build-web.sh && (cd bench && npm ci && node build.mjs) && node bench/bench.mjs 100,1000`
-- **cpu** is script, style, layout and paint, in the page and in the app's worker. Raster isn't in it, nor is what oi-ui does ahead of time, which nobody waits for: up to 11 ms after starting or scrolling.
+- **cpu** is script, style, layout and paint, in the page and in the app's worker. Raster isn't in it, nor is what oi-ui does ahead of time, which nobody waits for: up to 24 ms after starting, and 11 after scrolling.
 - **GPU process** is how long all its threads ran. With a real GPU most of that work isn't the processor's, so it only says how much there is to draw.
 - The time without either runs from the input event to the next finished frame, which for oi-ui has to be one with a new picture from the app.
-- Each app was measured twice, in a browser of its own each time. It's the median of it all, with the least and the most in brackets.
+- Each app was measured twice, in a browser of its own each time. It's the median of it all, with the least and the most in brackets. A minus in `start cpu` is from the last app's worker, which still counted when that began, so take it as rough.
 - **page process** is all private memory of the tab, so DOM, wasm and JS are counted alike.
 - **oi before** is 3b4eb5f, from before the app had a worker and lists scrolled by themselves, measured the same day.
 - Measured 2027-01-01 on 4 cores of a Xeon at 2.8GHz with **no GPU**. WebGPU ran in software, so neither times without "cpu" nor `GPU process` say much about real devices. No phone has been measured yet.
@@ -17,7 +17,7 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 - **It starts slower: about 520 ms until something shows, against 20 to 70.** Most of that is drawing with every shader once before the first frame, so none holds up a later one.
 - At 1000 todos, toggling all takes 8% of their CPU, switching the filter a third, deleting one half, and scrolling 55%. Adding one is about even. Toggling one takes 30% more, and typing 1.5 times theirs.
 - At 100 todos it takes more CPU for nearly everything: about twice theirs for typing and adding one, 2.5 times for toggling one, and 20 to 50% more for scrolling. Only toggling all takes less.
-- **What's done shows later:** 22 to 30 ms after typing a letter, against 2 to 3, and 23 to 31 ms after adding, toggling or deleting one, against 7 to 16. Only scrolling shows sooner.
+- **What's done shows later:** 22 to 30 ms after typing a letter, against 2 to 3, and 23 to 31 ms after adding, toggling or deleting one, against 7 to 16. Toggling all took 48 to 96, and swung a lot. Only scrolling shows sooner.
 - **Page and GPU process together take more memory:** 2.3 times theirs at 100 todos, and 1.5 times at 1000.
 - The DOM apps use TodoMVC's official stylesheet, with no list virtualisation. oi-ui only builds the rows near the screen.
 
