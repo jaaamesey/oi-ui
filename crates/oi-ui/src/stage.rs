@@ -890,7 +890,9 @@ impl Stage {
             scale: self.scale,
         }
     }
-    /// What differs between what's on screen and the latest there is, which is on screen from then on.
+    /// What differs between what's on screen and the latest there is, which is on screen from then on. Apart from what lays that out, so that
+    /// what it needs isn't on the stack during that.
+    #[inline(never)]
     fn compare(&mut self) -> Option<Drawn> {
         let (looks, screen) = (self.layout.look().clone(), self.screen());
         let size = (screen.w, screen.h, self.scale);
