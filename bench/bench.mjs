@@ -24,15 +24,16 @@ async function measure(app, n) {
   // Script, style, layout and paint, but not raster, which happens in the GPU process. Ours works in a worker too, and that counts.
   const metrics = async () => (await cdp.send("Performance.getMetrics")).metrics;
   const session = await browser.newBrowserCDPSession();
-  const workers = async () => {
+  // What the threads of a kind of process have run for.
+  const threads = async (type, name) => {
     let ns = 0;
-    for (const { id } of (await session.send("SystemInfo.getProcessInfo")).processInfo.filter((p) => p.type === "renderer")) for (const t of readdirSync(`/proc/${id}/task`)) try {
+    for (const { id } of (await session.send("SystemInfo.getProcessInfo")).processInfo.filter((p) => p.type === type)) for (const t of readdirSync(`/proc/${id}/task`)) try {
       const at = `/proc/${id}/task/${t}/`;
-      if (readFileSync(at + "comm", "utf8").startsWith("DedicatedWorker")) ns += Number(readFileSync(at + "schedstat", "utf8").split(" ")[0]);
+      if (readFileSync(at + "comm", "utf8").startsWith(name)) ns += Number(readFileSync(at + "schedstat", "utf8").split(" ")[0]);
     } catch { /* It ended meanwhile. */ }
     return ns / 1e6;
   };
-  const cpu = async () => (await metrics()).find((m) => m.name === "TaskDuration").value * 1000 + (await workers());
+  const cpu = async () => (await metrics()).find((m) => m.name === "TaskDuration").value * 1000 + (await threads("renderer", "DedicatedWorker"));
 
   const seed = Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n");
   await page.addInitScript(([s, ours]) => {
@@ -73,13 +74,13 @@ async function measure(app, n) {
     startAhead.push(later);
   }
 
-  const out = { start: median(start), "start longest frame": median(startFrame), "start cpu": median(startCpu), "start ahead cpu": median(startAhead) };
+  const out = { start, "start longest frame": startFrame, "start cpu": startCpu, "start ahead cpu": startAhead };
   const op = async (name, turns, act) => {
-    const lat = [], work = [], frame = [], ahead = [];
+    const lat = [], work = [], frame = [], ahead = [], drawing = [];
     for (let i = 0; i < turns; i++) {
       await sleep(60);
       await times();
-      const from = await cpu();
+      const from = await cpu(), drew = await threads("GPU", "");
       await act(i);
       await sleep(350);
       lat.push(await page.evaluate(() => window.last));
@@ -87,11 +88,9 @@ async function measure(app, n) {
       work.push(await cpu() - from - later);
       frame.push(longest);
       ahead.push(later);
+      drawing.push(await threads("GPU", "") - drew);
     }
-    out[name] = median(lat);
-    out[name + " longest frame"] = median(frame);
-    out[name + " cpu"] = median(work);
-    out[name + " ahead cpu"] = median(ahead);
+    Object.assign(out, { [name]: lat, [name + " longest frame"]: frame, [name + " cpu"]: work, [name + " ahead cpu"]: ahead, [name + " GPU process"]: drawing });
   };
   // Ours has nothing on the page to look for, so it's asked where things are, in units of 4 pixels.
   const find = async (role, name) => {
@@ -127,10 +126,10 @@ async function measure(app, n) {
   const wasm = await page.evaluate(() => window.oi?.("stats")).then((s) => Number(s?.match(/(\d+) KiB/)?.[1] ?? 0) / 1024);
   const { processInfo } = await session.send("SystemInfo.getProcessInfo");
   const priv = (id) => Number(readFileSync(`/proc/${id}/smaps_rollup`, "utf8").match(/Private_Dirty:\s+(\d+)/)[1]) / 1024;
-  out["JS heap MB"] = js;
-  out["wasm memory MB"] = wasm;
-  out["page process MB"] = Math.max(...processInfo.filter((p) => p.type === "renderer").map((p) => priv(p.id)));
-  out["GPU process MB"] = priv(processInfo.find((p) => p.type === "GPU").id);
+  out["JS heap MB"] = [js];
+  out["wasm memory MB"] = [wasm];
+  out["page process MB"] = [Math.max(...processInfo.filter((p) => p.type === "renderer").map((p) => priv(p.id)))];
+  out["GPU process MB"] = [priv(processInfo.find((p) => p.type === "GPU").id)];
   await close();
   server.close();
   return out;
@@ -144,11 +143,13 @@ async function weigh(app) {
 }
 
 for (const a of apps) { const [raw, gz] = await weigh(a); console.log(`${a}: ${raw} KiB, ${gz} KiB gzipped`) }
+// The median, and from the least to the most.
+const says = (v) => (v.some(Number.isNaN) ? "–" : `${median(v).toFixed(1)} (${Math.min(...v).toFixed(0)}–${Math.max(...v).toFixed(0)})`);
 for (const n of rows) {
-  const got = [];
-  // One at a time, so they never compete for the processor.
-  for (const a of apps) got.push(await measure(a, n));
+  const got = apps.map(() => ({}));
+  // One at a time, so they never compete for the processor, and each twice, as a browser may have a bad day.
+  for (let i = 0; i < 2; i++) for (const [a, all] of apps.map((a, i) => [a, got[i]])) for (const [k, v] of Object.entries(await measure(a, n))) (all[k] ??= []).push(...v);
   console.log(`\n| ${n} todos | ${apps.join(" | ")} |\n|---|${apps.map(() => "---:|").join("")}`);
-  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => (Number.isNaN(g[k]) ? "–" : g[k].toFixed(1))).join(" | ")} |`);
+  for (const k of Object.keys(got[0])) console.log(`| ${k}${/MB$/.test(k) ? "" : " ms"} | ${got.map((g) => says(g[k])).join(" | ")} |`);
 }
 process.exit(0);
