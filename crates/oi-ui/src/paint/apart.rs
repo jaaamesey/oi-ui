@@ -135,19 +135,6 @@ impl Frame {
         }
     }
 }
-impl Frame {
-    /// Whether part of something that can't be drawn in part is in there.
-    pub(crate) fn is_cut_by(&self, part: Rect) -> bool {
-        self.wholes().any(|w| w.meets(part) && !part.holds(w))
-    }
-    /// These, with all of whatever can't be drawn in part.
-    pub(crate) fn along_with(&self, damage: impl IntoIterator<Item = Rect>, screen: Rect) -> Vec<Rect> {
-        let mut dirty = Dirty::new(screen);
-        dirty.slack = self.scrolls();
-        dirty.extend(damage);
-        dirty.with(|| self.wholes())
-    }
-}
 impl Ride {
     fn with(&self, view: Clip, at: Range<usize>) -> Ride {
         Ride {

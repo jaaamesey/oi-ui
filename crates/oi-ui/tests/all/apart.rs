@@ -130,63 +130,6 @@ fn it_goes_on_while_the_app_is_busy() {
         assert_eq!(at(200, y), [0xe8, 0xf0, 0xff], "at {y}")
     }
 }
-/// Most changes are seen at once, so what's in view comes first. Until the rest is drawn, there's nothing to see there rather than what was.
-#[test]
-fn what_changes_in_view_comes_first() {
-    let (mut h, on) = open(true);
-    scrolled(&mut h, 200.0);
-    h.wait(1000.0);
-    let parts = |h: &Harness| {
-        let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
-        let drawn: f32 = a.inside.damage.iter().map(|d| d.area()).sum();
-        (a.ready, drawn, a.inside.window.w * a.inside.window.h)
-    };
-    let (all, ..) = parts(&h);
-    on.of.set(2);
-    h.next(None);
-    let (ready, first, whole) = parts(&h);
-    assert!(first > 0.0 && first < whole / 2.0, "{first} of {whole}");
-    assert!(ready.y > all.y && ready.bottom() < all.bottom(), "{ready:?} of {all:?}");
-    looks_the_same(&mut h, "in view");
-    // Where it isn't there yet, there's only what's behind it, and what shows is right.
-    let early = [60.0, -60.0].map(|by| h.pixels_scrolled((0.0, by)));
-    h.next(None);
-    let (ready, rest, _) = parts(&h);
-    assert_eq!(ready, all);
-    assert!(first + rest < whole * 1.1, "{first} and {rest} of {whole}");
-    for (early, by) in early.into_iter().zip([60.0, -60.0]) {
-        let late = h.pixels_scrolled((0.0, by));
-        let (w, rows) = (late.0 as usize, late.1 as usize);
-        let line = |s: &Shot, y: usize| s.2[(y * w + 100) * 4..(y * w + w - 70) * 4].to_vec();
-        let (mut same, mut none) = (0, 0);
-        for y in 40..rows - 60 {
-            let (is, will) = (line(&early, y), line(&late, y));
-            if is == will {
-                same += 1
-            } else {
-                assert!(
-                    is.as_chunks::<4>().0.iter().all(|p| p[..3] == [0xe8, 0xf0, 0xff]),
-                    "at {y}, by {by}"
-                );
-                none += 1
-            }
-        }
-        assert!(same > 0 && none > 0, "{same} and {none}, by {by}");
-    }
-    assert!(h.is_idle());
-    // What's put off goes along with a scroll that comes first.
-    on.of.set(3);
-    h.next(None);
-    scrolled(&mut h, 20.0);
-    let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
-    assert_eq!((a.ready.y, a.ready.h), (0.0, a.inside.window.h));
-    for by in [0.0, 60.0, -60.0] {
-        let soon = h.pixels_scrolled((0.0, by));
-        h.stage.redraw();
-        h.wait(500.0);
-        assert_eq!(odd(&soon, &h.pixels_scrolled((0.0, by))), 0, "by {by}")
-    }
-}
 ui! {
     /// Each row has something blurred that reaches past it.
     Hazy(of: usize) =
@@ -219,9 +162,9 @@ fn hazy() -> (Harness, Signal<usize>) {
     assert!(is_apart(&h));
     (h, got.get().unwrap())
 }
-/// A blur can't be drawn in part, so none is cut in two where what's drawn first ends.
+/// A blur can't be drawn in part, so none is cut in two at the edge of what changed.
 #[test]
-fn what_is_blurred_is_drawn_at_once() {
+fn what_is_blurred_is_drawn_whole() {
     let (mut h, of) = hazy();
     for n in 2..6 {
         of.set(n);
@@ -236,31 +179,6 @@ fn what_is_blurred_is_drawn_at_once() {
         scrolled(&mut h, 7.3);
         h.wait(500.0)
     }
-}
-/// Something that never stops would otherwise have the rest out of date most of the time.
-#[test]
-fn what_keeps_changing_is_drawn_at_once_before_long() {
-    // On a slow machine too.
-    for each in [1000.0 / 60.0, 120.0] {
-        keeps_changing(each)
-    }
-}
-fn keeps_changing(each: f64) {
-    let (mut h, of) = open(true);
-    let of = of.of;
-    let ready = |h: &Harness| {
-        let a = h.last.as_ref().unwrap().apart.as_ref().unwrap();
-        a.ready.h == a.inside.window.h
-    };
-    let mut early = 0;
-    for n in 0..60 {
-        of.set(n + 2);
-        h.now += each - 1000.0 / 60.0;
-        h.next(None);
-        early += !ready(&h) as usize;
-        assert!(n < 30 || ready(&h), "after {n}")
-    }
-    assert!(early > 1, "only {early} were")
 }
 #[test]
 fn it_can_be_turned_off() {

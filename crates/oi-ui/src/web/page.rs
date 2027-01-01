@@ -546,7 +546,6 @@ impl Page {
         Some((
             at.view,
             at.corner,
-            at.ready,
             at.front,
             self.roll.travelled(),
             self.roll.bars(),

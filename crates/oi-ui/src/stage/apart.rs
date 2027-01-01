@@ -21,8 +21,6 @@ pub struct Apart {
     pub corner: (f64, f64),
     /// What's in it, past the view too. See-through where there's nothing.
     pub inside: Box<Drawn>,
-    /// Which part of that is up to date, and may be shown. What changed in view was drawn first, and the rest comes once there's time.
-    pub ready: Rect,
     /// What's in front of it, as large as the screen, and mostly see-through. Nothing if nothing goes over it: then the frame this comes with has
     /// all there is but the list.
     pub front: Option<Box<Drawn>>,
@@ -78,56 +76,7 @@ pub(super) struct Last {
     of: Rc<paint::Laid>,
     taken: Taken,
     looks: paint::Looks,
-    late: Late,
 }
-/// What's out of date past the view: above it, below, to the left and to the right. Most changes are seen at once, and somebody waits for those.
-#[derive(Clone, Copy, Default)]
-struct Late {
-    sides: [Rect; 4],
-    /** From when to when something in view kept changing. */
-    busy: (f64, f64),
-}
-impl Late {
-    fn is_none(&self) -> bool {
-        self.sides.iter().all(|s| s.area() <= 0.0)
-    }
-    /// Something in view has changed. Whether the rest can wait: if it goes on for long, that would be out of date most of the time.
-    fn can_wait(&mut self, now: f64) -> bool {
-        let (since, last) = self.busy;
-        let starts = self.is_none() && now - last > RESTED;
-        self.busy = (if starts { now } else { since }, now);
-        now - self.busy.0 < LATEST
-    }
-    /// Puts off what isn't `seen` of `all` there is, and gives back the rest.
-    fn put_off(&mut self, damage: &[Rect], seen: Rect, all: Rect) -> Vec<Rect> {
-        let around = [
-            Rect::new(0.0, 0.0, all.w, seen.y),
-            Rect::new(0.0, seen.bottom(), all.w, all.h - seen.bottom()),
-            Rect::new(0.0, seen.y, seen.x, seen.h),
-            Rect::new(seen.right(), seen.y, all.w - seen.right(), seen.h),
-        ];
-        let part = |of: Rect| move |d: &Rect| Some(d.intersect(of)).filter(|p| p.area() > 0.0);
-        for (side, of) in self.sides.iter_mut().zip(around) {
-            let old = Some(*side).filter(|s| s.area() > 0.0);
-            let both = old.into_iter().chain(damage.iter().filter_map(part(of)));
-            *side = both.reduce(Rect::union).unwrap_or_default()
-        }
-        damage.iter().filter_map(part(seen)).collect()
-    }
-    /// What's left of all there is.
-    fn ready(&self, all: Rect) -> Rect {
-        // Whatever draws may have gone by a little more than what's damaged.
-        let [above, below, left, right] = self.sides.map(|s| (s.area() > 0.0).then_some(s.grow(1.0)));
-        let (x, y) = (left.map_or(all.x, Rect::right), above.map_or(all.y, Rect::bottom));
-        let (to_x, to_y) = (right.map_or(all.right(), |r| r.x), below.map_or(all.bottom(), |b| b.y));
-        Rect::new(x, y, to_x - x, to_y - y)
-    }
-}
-/// For how long that's put off while something in view keeps changing, in ms. Most transitions are over by then.
-const LATEST: f64 = 300.0;
-/// After how long without a change it's another that begins, if nothing had the time to draw the rest before that. Slow machines can take long
-/// for each frame.
-const RESTED: f64 = 500.0;
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
 const MOST: f64 = 8192.0;
@@ -194,17 +143,9 @@ impl Stage {
         })
     }
     pub(super) fn has_margin_to_make(&self) -> bool {
-        self.late().is_some() || self.next_margin().is_some()
-    }
-    fn late(&self) -> Option<&Late> {
-        self.apart.as_ref().map(|a| &a.late).filter(|l| !l.is_none())
+        self.next_margin().is_some()
     }
     pub(super) fn make_margin(&mut self) {
-        if self.late().is_some() {
-            // While something moves, it would be drawn for every step of that.
-            self.fills = !self.is_due();
-            return;
-        }
         if let Some((el, a, to)) = self.next_margin() {
             scroll::set_margin(&el, a, to);
             self.changed = true
@@ -247,7 +188,6 @@ impl Stage {
     /// It's drawn in one again.
     pub(super) fn put_together(&mut self) -> bool {
         let was = self.apart.take();
-        self.fills = false;
         if let Some(l) = was.as_ref().filter(|l| l.el.scope.is_live()) {
             AXES.into_iter().for_each(|a| scroll::set_margin(&l.el, a, 0.0))
         }
@@ -296,31 +236,8 @@ impl Stage {
         };
         let area = Rect::new(0.0, 0.0, size.0, size.1);
         let b = go(old.map(|o| &o.frames[0]), &behind, screen);
-        let mut i = go(old.filter(|_| same_size).map(|o| &o.frames[1]), &inside, area);
+        let i = go(old.filter(|_| same_size).map(|o| &o.frames[1]), &inside, area);
         let f = front.as_ref().map(|f| go(old.and_then(|o| o.front.as_ref()), f, screen));
-        let fills = core::mem::take(&mut self.fills);
-        let mut late = old.filter(|_| same_size).map(|o| o.late).unwrap_or_default();
-        let (moved, damage) = &mut i;
-        // A little more than what's seen, as the host may have begun to scroll. Once it does, all of it is drawn with what comes into view.
-        let seen = l
-            .view
-            .at(-corner.0 as f32, -corner.1 as f32)
-            .grow(paint::SLACK as f32)
-            .intersect(area);
-        let rests = same_size && moved.is_none() && old.is_some_and(|o| o.view == l.view);
-        let changes = damage.iter().any(|d| d.meets(seen));
-        if changes && rests && !fills && late.can_wait(self.now) && !inside.is_cut_by(seen) {
-            *damage = late.put_off(damage, seen, area)
-        } else if !late.is_none() {
-            let (x, y) = moved.map_or((0.0, 0.0), |m| m.by(whole));
-            let all = late.sides.iter().map(|s| s.at(x, y).intersect(area));
-            *damage = inside.along_with(damage.iter().copied().chain(all), area);
-            late.sides = Default::default();
-            if !changes {
-                // It has come to rest.
-                late.busy = Default::default()
-            }
-        }
         let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
         let taken = match old {
             // With nothing moved by itself, they only move with it.
@@ -360,7 +277,6 @@ impl Stage {
             ends: [start, (start.0 + max.0, start.1 + max.1)],
             corner: (corner.0 + whole(at.0), corner.1 + whole(at.1)),
             inside: see_through(&inside, i, area),
-            ready: late.ready(area),
             front: front.as_ref().zip(f).map(|(front, f)| see_through(front, f, screen)),
             taken: taken.clone(),
             bars,
@@ -374,7 +290,6 @@ impl Stage {
             of: laid,
             taken,
             looks,
-            late,
         });
         drawn
     }
