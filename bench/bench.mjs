@@ -14,8 +14,8 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 const todos = (n) => Array.from({ length: n }, (_, i) => `${i % 3 ? "-" : "x"}Todo number ${i}`).join("\n");
 
-/** Our app with a shader that only does a colour. The software GPU is so slow with the real one that most frames of what moves would be left out, and
-    with them what the processor does for those. */
+/** Our app with a shader that only does a colour. The software GPU is so slow with the real one that toggling all would leave out most frames, and with
+    them what the processor does for those. */
 function light() {
   const all = readFileSync(`${dir("oi")}/app_bg.wasm`), from = all.indexOf("@fragment fn fs(o: Out)"), to = all.indexOf("\n}", from);
   if (from < 0 || to < 0) throw new Error("the shader isn't where it was");
@@ -23,12 +23,14 @@ function light() {
   return { "/app_bg.wasm": all };
 }
 
-/** How long a first visit takes until the app is on the screen, drawn by the software GPU with the real shader. Later ones start while that's still busy
-    with the last. */
+/** How long a first visit takes until the app is on the screen, drawn by the software GPU with the real shader. The browser has settled by then, or it
+    would be timed as well. */
 async function shows(app, n) {
   const server = await serve(dir(app)), { browser, close } = await launch();
   const page = await browser.newPage({ viewport: { width: 1000, height: 720 } }), cdp = await page.context().newCDPSession(page);
   await page.addInitScript((s) => localStorage.setItem("todos", s), todos(n));
+  await page.goto("about:blank");
+  await sleep(400);
   const seen = [];
   cdp.on("Page.screencastFrame", ({ metadata, data, sessionId }) => { seen.push([metadata.timestamp * 1000, data.length]); cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {}) });
   await cdp.send("Page.startScreencast", { format: "png" });

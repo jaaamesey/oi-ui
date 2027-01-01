@@ -5,7 +5,7 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 - Run them: `./build-web.sh && (cd bench && npm ci && node build.mjs) && node bench/bench.mjs 100,1000`
 - Times are ms of the processor: everything the page's own process does for it, on all its threads. That's script, style, layout and working out what to draw, and for oi-ui its worker and what it makes ready ahead of time.
 - **Waiting for the screen isn't in it, nor is drawing.** All three leave drawing to the GPU process, and there was no GPU, only software that pretends to be one. Nothing here says how fast any of them draw on a real one.
-- **oi was timed with a shader that only does a colour.** With its own, that software is so slow that it leaves out most frames of what moves, and looks twice as good at toggling all.
+- **oi was timed with a shader that only does a colour.** With its own, that software is so slow that it leaves out most frames of toggling all, which then looks twice as good.
 - **until it shows** is how long the first visit takes until the app is on the screen. It's the only one that's not about the processor, and it's with the real shader.
 - Each app was measured three times, in a browser of its own each time. It's the median of it all, with the least and the most in brackets.
 - **page process** and **GPU process** are all their private memory, so DOM, wasm, JS and pictures are counted alike.
@@ -15,21 +15,22 @@ TodoMVC in oi-ui, Solid 1.9 and React 19. Same saved todos, same real input even
 ## In short
 
 - **At 1000 todos it does less than they do for most things:** a quarter for toggling all, half for switching the filter, and 60% for deleting one and scrolling. Adding one is about even, toggling one takes 30 to 40% more, and typing 1.4 to 1.9 times theirs.
-- **At 100 todos it does more for nearly everything:** about twice theirs for typing and toggling one, and 30 to 75% more for the rest. Only toggling all is even.
+- **At 100 todos it does more for nearly everything:** about twice theirs for typing and toggling one, and 30 to 75% more for adding, deleting, filtering and scrolling. Only toggling all is even.
 - What it does hardly grows with the list, as it only builds the rows near the screen. The DOM apps use TodoMVC's official stylesheet, with no list virtualisation.
-- **It starts slower:** about 750 ms until it shows, against 80 to 150. Part of that is drawing with every shader once, in software here.
+- **It starts slower:** the first visit takes about 750 ms until it shows, against 80 to 150. Part of that is drawing with every shader once, in software here. Later visits took 0.5 to 1.2 s, against 0.03 to 0.12, and swing a lot, as that software may still be busy with the one before.
+- Starting takes more of the processor too: 2.7 to 3.8 times theirs on a first visit with 100 todos, and 1.5 to 2.2 times with 1000. Later visits take 2.7 to 3.2 and 1.2 to 1.4 times.
 - **With nothing going on but a caret that blinks it does 3 to 4 times as much:** about 13 ms a second, against 3 to 4.
-- **What's done shows about a frame later than theirs,** as it comes back from the worker as a picture.
+- **What's done shows one to two frames later than theirs,** as it comes back from the worker as a picture. That's from a run of its own.
 - **It downloads 757 KiB gzipped, against 11 (Solid) and 71 (React).** That includes the English font. The first Arabic adds about 570 KB.
 - **Page and GPU process together take more memory:** 2.2 to 2.5 times theirs at 100 todos, and 1.5 to 1.6 times at 1000.
-- **There's far more to draw, and without a GPU that's slow.** With the real shader, the GPU process did 12 to 16 times what it did for them when one was deleted or the filter switched: the list's picture is up to three screens high, and all of it changes. Part of that is shadows that are drawn under what hides them. The shader handles everything there is, and the software here goes through all of it for every pixel.
+- **There's far more to draw, and without a GPU that's slow.** In another run, with the real shader, the GPU process did 12 to 16 times what it did for them when one was deleted or the filter switched: the list's picture is up to three screens high, and all of it changes. Part of that is shadows that are drawn under what hides them. The shader handles everything there is, and the software here goes through all of it for every pixel.
 
 ## What the worker costs
 
 A busy app no longer stops scrolling. In return, against how it was before:
 
-- Toggling one takes 1.8 times as much, starting 1.5 to 1.7 times, and deleting one 1.5 to 1.6 times. Typing, adding one, switching the filter, toggling all and the caret take 10 to 35% more. Scrolling is about even.
-- It shows after about 750 ms instead of 585, and what's done shows about a frame later.
+- Toggling one takes 1.8 times as much, starting 1.5 to 1.7 times, and deleting one 1.5 to 1.6 times. Typing, adding one, switching the filter, toggling all and the caret take 8 to 35% more. Scrolling is about even.
+- It shows after about 750 ms instead of 585, and what's done shows one to two frames later.
 - The GPU process takes more than twice the memory, as the list is a picture of its own that reaches a screen further on either side. The page's takes 37 MB instead of 28.
 - It downloads 51 KiB more.
 
