@@ -123,7 +123,8 @@ pub fn every(ms: impl Into<Num>) -> Signal<i32> {
         let more = libm::floor((now - first) / ms + 1e-6).max(0.0);
         let left = first + (more + 1.0) * ms - now;
         ask(scope, left, move |_| due.sync(due.peek().wrapping_add(1)));
-        (1.0 + more) as i32
+        // After the highest number there is, it's 0 again.
+        ((1.0 + more) as i64 & i32::MAX as i64) as i32
     })
     .read_only()
 }
@@ -270,7 +271,8 @@ impl Ease for bool {
 /// A plain number of milliseconds is one too, and slows down as it arrives. `over` and `spring` make others, and
 /// `Motion::new` takes any function, as long as it goes by the milliseconds alone. It's a value like any other, so it can be a prop or come from context.
 ///
-/// Those are as exact after a year as in the first second, so nothing that goes on for good ever gets jerky.
+/// Those are as exact after a year as in the first second. What has no end goes by `turning`, which starts over each time: a number that only
+/// ever grows gets too large to change smoothly.
 #[derive(Clone)]
 pub struct Motion(
     Rc<dyn Fn(f64) -> Option<f32>>,

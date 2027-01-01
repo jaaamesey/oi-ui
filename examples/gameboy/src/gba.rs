@@ -364,7 +364,7 @@ fn halt() {
     unsafe { asm!("swi 0x02", out("r0") _, out("r1") _, out("r2") _, out("r3") _, options(nostack)) }
 }
 
-/// Milliseconds since it was turned on, by two timers that count 16384ths of a second.
+/// Milliseconds since it was turned on, by three timers that count 16384ths of a second.
 fn now() -> f64 {
     // Each counts how often the one before has gone around. One that's read just before that is read again.
     let at = |nth: usize| Reg(TIMERS + 4 * nth).get();

@@ -185,7 +185,18 @@ mod shapes {
             // On to the end of the round.
             h.play(&[], &[500.0], |_, _| ())
         }
-        assert!(h.find("ms").unwrap().label.starts_with(&i32::MAX.to_string()));
+        // It has been past the highest number there is by now, and still goes on.
+        let count = |h: &Harness| {
+            h.find(" ms")
+                .unwrap()
+                .label
+                .trim_end_matches(" ms")
+                .parse::<i32>()
+                .unwrap()
+        };
+        let before = count(&h);
+        h.play(&[], &[8.0], |_, _| ());
+        assert_eq!(count(&h) - before, 8);
     }
 
     #[test]
