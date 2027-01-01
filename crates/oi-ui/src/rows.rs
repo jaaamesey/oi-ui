@@ -908,9 +908,9 @@ impl Rows {
         self.want(i..i + 1);
         // Rows between here and there are only guessed at until they're built, so the first go can miss.
         if let Some(e) = self.elements(i).iter().find(|e| e.in_flow()) {
-            for _ in 0..3 {
-                scroll::reveal(e)
-            }
+            // There's a limit in case of rows that are never the same size twice.
+            let mut tries = 0..16;
+            while scroll::reveal(e) && tries.next().is_some() {}
         }
         self.want(0..0)
     }

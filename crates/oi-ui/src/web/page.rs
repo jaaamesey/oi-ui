@@ -1071,13 +1071,11 @@ struct Point {
 }
 impl From<&dom::PointerEvent> for Point {
     fn from(e: &dom::PointerEvent) -> Self {
-        // The clock is the same as for frames, but some browsers have got that wrong.
-        let (at, now) = (e.time_stamp(), now());
         Point {
             id: e.pointer_id(),
             at: (e.client_x() as f32 / FOREIGN, e.client_y() as f32 / FOREIGN),
             touch: e.pointer_type() == "touch",
-            when: if (0.0..5000.0).contains(&(now - at)) { at } else { now },
+            when: e.time_stamp().min(now()),
         }
     }
 }

@@ -1169,7 +1169,7 @@ pub(crate) struct Fling {
 }
 
 /// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
-const TRAIL_MS: f64 = 80.0;
+pub(crate) const TRAIL_MS: f64 = 80.0;
 /// Nobody flicks faster than this, in units a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
 const FASTEST: f64 = 2.0;
 /// A finger turns round only once it has gone this far back. Less is it rolling off the glass.
@@ -1213,7 +1213,11 @@ impl Trail {
     }
     /// It has lifted. When what it was doing goes on from: it went on moving until then, unseen, and starting only now would show as a stumble.
     pub fn end(&mut self, now: f64) -> f64 {
-        let from = self.0.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
+        // No longer ago than one of its moves took, or it had come to rest.
+        let from = match &*self.0 {
+            [.., a, b] => b.0.clamp(now - (b.0 - a.0), now),
+            _ => now,
+        };
         self.0.retain(|t| now - t.0 <= TRAIL_MS);
         from
     }
@@ -1235,7 +1239,7 @@ impl Trail {
                 break;
             }
         }
-        if last.0 - from.0 >= 8.0 {
+        if last.0 > from.0 {
             ((last.1[i] - from.1[i]) / (now - from.0) / ratio).clamp(-FASTEST, FASTEST)
         } else {
             0.0
@@ -1717,16 +1721,19 @@ pub(crate) fn under(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
     })
 }
 
-/// Scrolls so `el` is in view, or if that's a text field, its caret.
-pub(crate) fn reveal(el: &Rc<El>) {
+/// Scrolls so `el` is in view, or if that's a text field, its caret. Whether it wasn't yet.
+pub(crate) fn reveal(el: &Rc<El>) -> bool {
+    let mut moved = false;
     show(el, |p, a, least, most| {
         let old = offset(p, a);
         let to = old.clamp(least, most);
         if to != old {
+            moved = true;
             move_to(p, a, to)
         }
         offset(p, a)
-    })
+    });
+    moved
 }
 /// Goes through every scroller around `el`, from the inside out. `put` is told the least and the most each can have moved with `el` in
 /// view, and says how far it has or will have.

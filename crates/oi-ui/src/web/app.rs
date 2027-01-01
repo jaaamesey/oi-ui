@@ -26,9 +26,6 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-/// How much earlier the other place may be that a throw's speed goes by. Less than what the app looks back.
-const THROWN_MS: f64 = 40.0;
-
 struct Host {
     stage: Stage,
     /// `None` while the browser has taken the graphics device away.
@@ -53,10 +50,9 @@ struct Host {
     given: VecDeque<Given>,
     /// How many times it has been given something.
     gave: u64,
-    /// When the page was last told, how much had been written by then, and what had focus.
-    synced: (f64, u64, Option<u32>),
-    /// When a wheel last turned, and whether that scrolled something since the page heard where its fields are: here, or there.
-    wheeled: f64,
+    /// How much had been written when the page was last told, and what had focus.
+    synced: (u64, Option<u32>),
+    /// Whether something has scrolled since the page heard where its fields are: here, or there.
     turned: bool,
     rolled: bool,
     /// The page's own elements that show inside the interface, and where.
@@ -246,6 +242,14 @@ fn reopen() {
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
 local!(static AHEAD: Cell<bool> = Cell::new(false));
+// Where to post what has `ahead` run once the browser has seen to everything else. A timer that sets another is made to wait for 4 ms.
+local!(static NEXT: dom::MessagePort = {
+    let c = dom::MessageChannel::new().expect("workers have those");
+    let run = Closure::<dyn Fn()>::new(ahead);
+    c.port1().set_onmessage(Some(run.as_ref().unchecked_ref()));
+    run.forget();
+    c.port2()
+});
 // What's kept for later visits, which the page has and this only has a copy of.
 local!(static KEPT: RefCell<BTreeMap<String, Str>> = RefCell::new(BTreeMap::new()));
 // The pictures whose files the page has.
@@ -376,8 +380,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             theirs: None,
             given: VecDeque::new(),
             gave: 0,
-            synced: (0.0, u64::MAX, None),
-            wheeled: 0.0,
+            synced: (u64::MAX, None),
             turned: false,
             rolled: false,
             foreign: Vec::new(),
@@ -599,10 +602,10 @@ fn hear_of(note: Note, along: &Array) {
         }
         Note::Read(on) => {
             host(|h| {
-                (h.whole, h.stage.lets_out, h.synced.1, h.owes) = (on, !on, u64::MAX, true);
+                (h.whole, h.stage.lets_out, h.synced.0, h.owes) = (on, !on, u64::MAX, true);
                 h.nodes.clear();
                 h.stage.read_out(on);
-                h.sync(now())
+                h.sync()
             });
             schedule()
         }
@@ -652,10 +655,6 @@ fn send_from(e: Event, at: f64) {
         Event::Move { .. } | Event::Wheel { .. } | Event::Scrolled { .. } | Event::Leave
     );
     host(|h| {
-        let (wheel, moves) = (
-            matches!(e, Event::Wheel { .. } | Event::Scrolled { .. }),
-            matches!(e, Event::Move { .. }),
-        );
         if let Event::Down { x, y, .. } | Event::Move { x, y, .. } = e {
             (h.pointer, h.pointed) = ((x, y), true)
         }
@@ -666,10 +665,6 @@ fn send_from(e: Event, at: f64) {
         h.turned |= matches!(e, Event::Wheel { .. });
         h.rolled |= matches!(e, Event::Scrolled { .. });
         h.stage.event_from(e, at, now());
-        // A finger does too, and may well take longer than a frame for each.
-        if wheel || moves && h.stage.is_scrolling() {
-            h.wheeled = now()
-        }
     });
     if let Some(t) = crate::copied() {
         tell(Ask::Copy(t))
@@ -681,8 +676,8 @@ fn send_on(counts: bool) {
     host(|h| {
         h.owes |= counts;
         // Straight away, not next frame: the next keystroke edits whatever the field holds by then.
-        if h.stage.focused().map(|f| f.id) != h.synced.2 || !h.stage.is_dirty() && !h.stage.is_scrolling() {
-            h.sync(now())
+        if h.stage.focused().map(|f| f.id) != h.synced.1 || !h.stage.is_dirty() && !h.stage.is_scrolling() {
+            h.sync()
         } else {
             h.tell_now()
         }
@@ -716,18 +711,13 @@ fn frame(t: f64) {
         if h.is_behind() {
             return;
         }
-        let from = now();
+        let (from, taken) = (now(), h.untaken == 0);
         h.draw(t);
         h.times.longest = h.times.longest.max(now() - from);
         let moving = h.stage.is_dirty();
-        // Describing every step of a movement would cost more than drawing it.
-        // A wheel moves in steps, each of which looks like the last.
-        let wheeling = t - h.wheeled < RESTS;
-        // A finger that rests a moment isn't done either.
-        let held = h.stage.is_scrolling();
-        // Even now and then it costs a frame at 120 a second, which shows when the whole screen is scrolling, so that waits for the end.
-        if !held && !wheeling && (!moving || t - h.synced.0 > 150.0) {
-            h.sync(t)
+        // While something moves, the page hears of it once it's done with what it heard last. When it's scrolled by hand, that's at the end.
+        if !h.stage.is_scrolling() && (!moving || taken) {
+            h.sync()
         }
         // What's ahead goes on in there, also in between frames.
         if h.stage.has_more_ahead() {
@@ -736,9 +726,6 @@ fn frame(t: f64) {
         // Something the page asked about may have turned out to be broken.
         if moving || h.stage.is_dirty() {
             return schedule();
-        }
-        if wheeling {
-            after(130)
         }
         // Idle, apart from a blinking caret.
         if !h.stage.has_more_ahead()
@@ -757,29 +744,25 @@ fn wake(ms: f64) {
 
 /// Does some work of later frames in a task of its own, as the browser only shows a frame once the callback that drew it is done.
 fn idle() {
-    if AHEAD.with(|a| a.replace(true)) {
-        return;
+    if !AHEAD.with(|a| a.replace(true)) {
+        tried(NEXT.with(|n| n.post_message(&JsValue::NULL)))
     }
-    let task = Closure::once_into_js(|| {
-        AHEAD.with(|a| a.set(false));
-        host(|h| {
-            let from = now();
-            let next = h.stage.idle(from);
-            h.times.ahead += now() - from;
-            match next {
-                Next::Draw => schedule(),
-                Next::Idle => idle(),
-                Next::At(at) => wake(at - from),
-                Next::Wait => (),
-            }
-        });
-        fetch_wanted();
-    });
-    set_timeout(task.unchecked_ref(), 0)
 }
-
-/// How long after it last moved something is done scrolling.
-const RESTS: f64 = 120.0;
+fn ahead() {
+    AHEAD.with(|a| a.set(false));
+    host(|h| {
+        let from = now();
+        let next = h.stage.idle(from);
+        h.times.ahead += now() - from;
+        match next {
+            Next::Draw => schedule(),
+            Next::Idle => idle(),
+            Next::At(at) => wake(at - from),
+            Next::Wait => (),
+        }
+    });
+    fetch_wanted();
+}
 
 impl Host {
     /// Whether the graphics card or the page is still busy with earlier frames. Then there's another frame by itself once it's not.
@@ -812,10 +795,10 @@ impl Host {
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
-    fn sync(&mut self, t: f64) {
+    fn sync(&mut self) {
         (self.turned, self.rolled) = (false, false);
         let written = writes();
-        if written == self.synced.1 {
+        if written == self.synced.0 {
             return self.tell_now();
         }
         // What's in something that's being measured again stays as it was, so once that's done there's more to say.
@@ -835,7 +818,6 @@ impl Host {
         }
         (self.now.saves, self.now.leaves) = (self.stage.saver().is_some(), self.stage.leaves());
         self.synced = (
-            t,
             if keeps { u64::MAX } else { written },
             self.stage.focused().map(|f| f.id),
         );
@@ -895,18 +877,16 @@ impl Host {
         }
         self.given.back().cloned()
     }
-    /// Two places are enough to tell how fast a pointer was thrown, as long as one is from a little earlier. Whether that's the first there is.
+    /// How fast a pointer was thrown goes by where it was lately, and not by what came before that. Whether this is the first there is.
     fn goes(&mut self, id: i32, e: Event, at: f64) -> bool {
-        let mut same = (0..self.went.len()).rev().filter(|i| self.went[*i].0 == id);
-        let n = match (same.next(), same.next()) {
-            (Some(last), Some(before)) => {
-                let is_near = at - self.went[before].2 <= THROWN_MS;
-                self.went.remove(if is_near { last } else { before }).3
-            }
-            _ => 0,
-        };
-        self.went.push((id, e, at, n + 1));
-        self.went.len() == 1
+        let (first, mut n) = (self.went.is_empty(), 1);
+        self.went.retain(|w| {
+            let old = w.0 == id && at - w.2 > crate::scroll::TRAIL_MS;
+            n += if old { w.3 } else { 0 };
+            !old
+        });
+        self.went.push((id, e, at, n));
+        first
     }
     /// The page has put in everything it was given up to there.
     fn has(&mut self, nth: u64) {

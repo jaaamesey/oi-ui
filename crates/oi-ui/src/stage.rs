@@ -140,7 +140,7 @@ struct Pulling {
     el: Rc<El>,
     on: On<Pull>,
     axis: Axis,
-    trail: Vec<(f64, f32)>,
+    trail: scroll::Trail,
 }
 /// An element being dragged, or that may be. `from` is where it started to move.
 struct Dragging {
@@ -152,13 +152,14 @@ struct Dragging {
     from: (f32, f32),
     /** Where it went down. */
     down: (f32, f32),
-    /** Where the pointer was lately, and when. */
-    trail: Vec<(f64, f32, f32)>,
+    /** Where the pointer is, once it has been told of, and where it was lately. */
+    at: Option<(f32, f32)>,
+    trail: scroll::Trail,
 }
 impl Dragging {
     fn note(&mut self, now: f64, x: f32, y: f32) {
-        self.trail.retain(|t| now - t.0 < 80.0);
-        self.trail.push((now, x, y))
+        let was = self.at.replace((x, y)).unwrap_or((x, y));
+        self.trail.note([(x - was.0) as f64, (y - was.1) as f64], now)
     }
 }
 /// A press on a scroll bar. A mouse takes hold at once; a finger has to rest on it first, or it's scrolling as usual.
@@ -1532,7 +1533,8 @@ impl Stage {
                     lost: false,
                     from: (x, y),
                     down: (x, y),
-                    trail: Vec::new(),
+                    at: None,
+                    trail: scroll::Trail::default(),
                 });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) {
                     d.note(self.at(), x, y);
@@ -1625,7 +1627,7 @@ impl Stage {
                             on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?,
                             el: e.clone(),
                             axis: main,
-                            trail: Vec::new(),
+                            trail: scroll::Trail::default(),
                         })
                     })
                 };
@@ -1862,15 +1864,8 @@ impl Stage {
         let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else {
             return by;
         };
-        let so_far = p.trail.last().map_or(0.0, |t| t.1);
-        p.trail.retain(|t| now - t.0 < 80.0);
-        p.trail.push((now, so_far + by));
-        let (first, last) = (p.trail[0], p.trail[p.trail.len() - 1]);
-        let speed = if last.0 - first.0 >= 8.0 {
-            (last.1 - first.1) / (now - first.0).max(1.0) as f32 * 1000.0
-        } else {
-            0.0
-        };
+        p.trail.note([by as f64; 2], now);
+        let speed = (p.trail.speed(p.axis, 1.0, now) * 1000.0) as f32;
         let room = self
             .fling
             .as_ref()
@@ -1933,26 +1928,18 @@ impl Stage {
 
     fn dragged(&self, d: &Dragging, done: bool) {
         let r = self.locate(&d.el);
-        let (Some(first), Some(last)) = (d.trail.first(), d.trail.last()) else {
-            return;
-        };
+        let Some(at) = d.at else { return };
         let n = Num;
-        let speed = |v: f32| {
-            if last.0 - first.0 > 1.0 {
-                n(v / (last.0 - first.0) as f32 * 1000.0)
-            } else {
-                Num(0.0)
-            }
-        };
+        let speed = |a: Axis| n((d.trail.speed(a, 1.0, self.at()) * 1000.0) as f32);
         d.on.call_with(Drag {
-            x: n(last.1 - r.x),
-            y: n(last.2 - r.y),
+            x: n(at.0 - r.x),
+            y: n(at.1 - r.y),
             w: n(r.w),
             h: n(r.h),
-            dx: n(last.1 - d.from.0),
-            dy: n(last.2 - d.from.1),
-            vx: speed(last.1 - first.1),
-            vy: speed(last.2 - first.2),
+            dx: n(at.0 - d.from.0),
+            dy: n(at.1 - d.from.1),
+            vx: speed(Axis::X),
+            vy: speed(Axis::Y),
             moved: d.moved,
             done,
             lost: d.lost,
