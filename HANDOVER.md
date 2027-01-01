@@ -32,24 +32,24 @@ I'd chosen B: a frame is drawn whole, so masks and every list become possible. A
 **B on the web:** the app's worker (`web/app.rs`) encodes what differs from the last frame (`paint/sent.rs`, `text/sent.rs`, `web/wire.rs`). The page (`web/page.rs`, `web/screen.rs`) decodes it, scrolls (`roll.rs`, `slide.rs`) and draws (`gpu.rs`).
 
 ## Performance so far
-Processor ms for each action with 1000 todos: page + worker / whole browser without the stand-in graphics card. **One round only, so provisional.** From `handover/perf/four.jsonl`.
+Processor ms for each action with 1000 todos: page + worker / whole browser without the stand-in graphics card. Medians of **two rounds of six, so provisional.** All of it is in `reports/perf-two-rounds.md`.
 
-| | old | A2 (measured twice) | B |
+| | old | A2 | B |
 |---|---:|---:|---:|
-| scroll step | 3.9 / 13.3 | | 4.8 / 14.5 |
-| fling frame | 1.8 / 6.7 | | 2.6 / 7.7 |
-| letter | 4.9 / 15.2 | 6.2–7.6 / 15.3–18.7 | 7.0 / 19.7 |
-| add | 10.3 / 32.9 | 12.5–13.5 / 35–38 | 14.1 / 38.8 |
-| tick one, with its fade | 33 / 137 | 58–61 / 136–146 | 56 / 158 |
-| hover | 3.0 / 11.3 | 5.0–5.3 / 12.8–13.6 | 4.6 / 12.8 |
-| delete | 6.8 / 17.2 | 9.4–9.9 / 21–22 | 10.5 / 22.0 |
-| filter | 9.0 / 29.1 | 9.9–11.9 / 28–33 | 11.4 / 31.0 |
-| tick all | 38 / 138 | 60–61 / 131–132 | 67 / 161 |
-| caret, 1 s | 5.2 / 21.5 | 6.3–7.4 / 21–24 | 7.3 / 26.3 |
-| nothing, 1 s | 0.1 / 0.7 | | 0.1 / 2.1 |
+| scroll step | 3.7 / 12.5 | 4.1 / 12.2 | 4.6 / 14.1 |
+| fling frame | 1.6 / 5.9 | 2.4 / 6.3 | 2.5 / 7.6 |
+| letter | 5.1 / 15.7 | 7.5 / 18.4 | 7.0 / 19.8 |
+| add | 11 / 34 | 13 / 36 | 15 / 40 |
+| tick one, with its fade | 33 / 137 | 59 / 141 | 58 / 163 |
+| hover | 3.0 / 11.8 | 5.2 / 13.4 | 4.8 / 13.2 |
+| delete | 7.4 / 18.0 | 9.7 / 21.6 | 10.6 / 22.1 |
+| filter | 9.0 / 29.6 | 11.7 / 32.9 | 11.7 / 31.8 |
+| tick all | 37 / 135 | 61 / 131 | 70 / 168 |
+| caret, 1 s | 5.4 / 22 | 7.3 / 23 | 7.3 / 27 |
+| nothing, 1 s | 0.0 / 0.6 | 0.1 / 2.2 | 0.1 / 2.1 |
 
-- **Threading costs 20 to 75% more page + worker time.** Ticking is the worst. Why isn't known.
-- B against A2 in two earlier rounds (`one.jsonl`): about even, but worse at ticking all (78 against 66).
+- **Threading costs 1.1 to 1.9 times the page + worker time.** Ticking is the worst. Why isn't known.
+- **B does about as much as A2 in the app, but more in the graphics process,** and more at ticking all.
 - There's no graphics card on the machine, and the shader was simplified (no round corners or shadows), the same in all. Nothing was measured on a phone.
 - **Not measured on B:** input to screen, frames during a freeze, memory, starting.
 - `handover/perf/plan.md` has the method. `reports/perf-first-outdated.md` counted some of the stand-in card's threads as real work: don't use its "All" columns.
