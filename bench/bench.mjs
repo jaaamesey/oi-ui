@@ -108,14 +108,15 @@ async function measure(app, n) {
   await op("type a letter", 7, () => page.keyboard.press("a"));
   await op("add a todo", 5, async (i) => { await page.keyboard.type("b"); await page.keyboard.press("Enter") });
   await op("toggle one", 6, spot(await find("checkbox", "Todo number 1")));
+  // While some are done and others aren't, or there'd be nothing to change.
+  let turn = 0;
+  await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; window.lap(t) }, turn++ % 2 ? "#/" : "#/active") });
   const all = app === "oi" ? await find("button", "Mark all as complete") : await page.locator("label[for=toggle-all]").boundingBox();
   await op("toggle all", 4, spot(all));
   // The DOM apps' stylesheet only shows this button while its row is hovered.
   await page.mouse.move(...at(await find("text", "Todo number 2")));
   const bin = at(await find("button", "Delete Todo number 2"));
   await op("delete one", 5, async () => { await page.mouse.move(...bin); await page.mouse.click(...bin) });
-  let turn = 0;
-  await op("switch filter", 4, async () => { await page.evaluate((h) => { window.last = 0; const t = performance.now(); location.hash = h; window.lap(t) }, turn++ % 2 ? "#/" : "#/active") });
   await page.mouse.move(500, 400);
   await op("scroll 30 frames", 3, async (i) => { for (let k = 0; k < 30; k++) { await page.mouse.wheel(0, i % 2 ? -60 : 60); await sleep(8) } });
 
