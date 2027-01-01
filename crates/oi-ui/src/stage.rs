@@ -140,7 +140,7 @@ struct Pulling {
     el: Rc<El>,
     on: On<Pull>,
     axis: Axis,
-    trail: scroll::Trail,
+    trail: crate::slide::Trail,
 }
 /// An element being dragged, or that may be. `from` is where it started to move.
 struct Dragging {
@@ -154,7 +154,7 @@ struct Dragging {
     down: (f32, f32),
     /** Where the pointer is, once it has been told of, and where it was lately. */
     at: Option<(f32, f32)>,
-    trail: scroll::Trail,
+    trail: crate::slide::Trail,
 }
 impl Dragging {
     fn note(&mut self, now: f64, x: f32, y: f32) {
@@ -1534,7 +1534,7 @@ impl Stage {
                     from: (x, y),
                     down: (x, y),
                     at: None,
-                    trail: scroll::Trail::default(),
+                    trail: crate::slide::Trail::default(),
                 });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) {
                     d.note(self.at(), x, y);
@@ -1627,7 +1627,7 @@ impl Stage {
                             on: e.style.on_pull().filter(|_| val(e.style.axis(), Axis::Y) == main)?,
                             el: e.clone(),
                             axis: main,
-                            trail: scroll::Trail::default(),
+                            trail: crate::slide::Trail::default(),
                         })
                     })
                 };

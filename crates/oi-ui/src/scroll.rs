@@ -10,6 +10,7 @@ use crate::{
     paint::{Item, Items, Rect},
     reactive::{Signal, batch, historians, notice, untrack},
     rows::Rows,
+    slide::{Course, SHOWS, SLOWING, SNAPS, Slide, Trail, is_on_bar, past_bar},
     theme::Color,
     window::Live,
 };
@@ -879,13 +880,11 @@ pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
     {
         return None;
     }
-    let (reach, slack) = if touch { (7.0, 3.0) } else { (3.0, 0.0) };
     [Y, X].into_iter().find(|a| {
         let (across, along) = if *a == Y { (x, y) } else { (y, x) };
         el.scrolls(*a)
-            && across >= el.size(a.other()) - reach
             && thumb(el, *a, offset(el, *a))
-                .is_some_and(|(from, size, _)| along >= from - slack && along <= from + size + slack)
+                .is_some_and(|(from, size, _)| is_on_bar(el.size(a.other()) - across, along, from, from + size, touch))
     })
 }
 /// Takes hold of a scroll bar, or lets go.
@@ -913,137 +912,15 @@ pub(crate) fn let_go_bar() {
     }
 }
 
-/// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
-/// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
-#[derive(Clone, Copy)]
-pub(crate) struct Course {
-    since: f64,
-    from: f64,
-    speed: f64,
-    /** Where a spring takes it, and how stiff that is. Without one it slows down until it stops. */
-    spring: Option<(f64, f64)>,
-    /** When it's as good as there. */
-    pub until: f64,
-}
-impl Course {
-    pub fn glide(since: f64, from: f64, speed: f64) -> Self {
-        let until = since + (libm::log(speed.abs() / STOPS) / SLOWING).max(0.0);
-        Course {
-            since,
-            from,
-            speed,
-            spring: None,
-            until,
-        }
-    }
-    /// A spring that never swings past, but for what it's thrown away with.
-    fn spring(since: f64, from: f64, speed: f64, to: f64, stiff: f64) -> Self {
-        // It's never further than this many units at first, and as many more each millisecond, but for how the spring has given way.
-        let (off, more) = ((from - to).abs(), (speed + stiff * (from - to)).abs());
-        let mut takes = 0.0;
-        for _ in 0..4 {
-            takes = (libm::log((off + more * takes) / NEAR) / stiff).max(1.0 / stiff)
-        }
-        let until = if off == 0.0 && speed == 0.0 {
-            since
-        } else {
-            since + takes
-        };
-        Course {
-            since,
-            from,
-            speed,
-            spring: Some((to, stiff)),
-            until,
-        }
-    }
-    /// Back to 0, from past it.
-    pub fn back(since: f64, from: f64, speed: f64) -> Self {
-        Course::spring(since, from, speed, 0.0, STIFF)
-    }
-    /// Let go of between 0 and `max`, or past those, where it's pulled back unless it's thrown back in faster than that.
-    fn free(since: f64, from: f64, speed: f64, max: f64) -> Self {
-        let edge = from.clamp(0.0, max);
-        let off = from - edge;
-        if off == 0.0 || speed * off < 0.0 && speed.abs() > (STIFF * off.abs()).max(2.0 * STOPS) {
-            Course::glide(since, from, speed)
-        } else {
-            Course::spring(since, from, speed, edge, STIFF)
-        }
-    }
-    /// To somewhere it's to be, from `from`: stiffer if it's so fast that it would swing past, but no more than `most`.
-    fn toward(since: f64, from: f64, speed: f64, to: f64, stiff: f64, most: f64) -> Self {
-        let off = from - to;
-        let needs = if speed * off < 0.0 { (speed / off).abs() } else { 0.0 };
-        Course::spring(since, from, speed, to, needs.min(most).max(stiff))
-    }
-    /// Where it is, and how fast it's going.
-    pub fn at(&self, now: f64) -> (f64, f64) {
-        let t = (now - self.since).max(0.0);
-        let Some((to, stiff)) = self.spring else {
-            let left = libm::exp(-SLOWING * t);
-            return (self.from + self.speed * (1.0 - left) / SLOWING, self.speed * left);
-        };
-        let (off, left) = (self.from - to, libm::exp(-stiff * t));
-        let more = self.speed + stiff * off;
-        (to + (off + more * t) * left, (self.speed - stiff * more * t) * left)
-    }
-    /// When a glide comes to `x`, if that's still ahead of where it set off and it gets that far.
-    fn reaches(&self, x: f64) -> Option<f64> {
-        let part = (x - self.from) * SLOWING / self.speed;
-        (0.0..1.0)
-            .contains(&part)
-            .then(|| self.since - libm::log(1.0 - part) / SLOWING)
-    }
-    /// When it next comes past `x`, being just past it then.
-    fn passes(&self, x: f64, now: f64) -> Option<f64> {
-        let side = |t: f64| self.at(t).0 > x;
-        // A spring turns round at most once.
-        let turns = self.spring.map_or(self.until, |(to, stiff)| {
-            self.since + 1.0 / stiff - (self.from - to) / (self.speed + stiff * (self.from - to))
-        });
-        let mut from = now;
-        for to in [turns, self.until] {
-            if to > from && side(from) != side(to) {
-                let (mut before, mut after) = (from, to);
-                for _ in 0..40 {
-                    let mid = (before + after) / 2.0;
-                    if side(mid) == side(from) {
-                        before = mid
-                    } else {
-                        after = mid
-                    }
-                }
-                return Some(after);
-            }
-            from = from.max(to)
-        }
-        None
-    }
-    /// The numbers have changed by this much, but nothing on screen.
-    fn shift(&mut self, by: f64) {
-        self.from += by;
-        if let Some((to, _)) = &mut self.spring {
-            *to += by
-        }
-    }
-}
-
 /// One scroller, one way.
 struct Way {
     el: Rc<El>,
     a: Axis,
     /** Whether there's anywhere to go. */
     goes: bool,
-    /** Where a finger has it, which past an edge is further than it shows. */
-    pulled: f64,
-    /** Where that puts it, and where it was last put. */
-    at: f64,
+    slide: Slide,
+    /** Where it was last put. */
     shown: f64,
-    /** The furthest it could go once it was last laid out. */
-    end: f64,
-    /** How it goes on once it's let go, until it's there. */
-    course: Option<Course>,
     /** Which side something that's to come into view comes from: far below 0, or far above. */
     side: Option<f64>,
 }
@@ -1054,11 +931,8 @@ impl Way {
             goes: end > 0.0,
             el,
             a,
-            pulled: 0.0,
-            at: 0.0,
+            slide: Slide::new(0.0, end),
             shown: 0.0,
-            end,
-            course: None,
             side: None,
         }
     }
@@ -1073,70 +947,10 @@ impl Way {
     fn keep_up(&mut self) {
         let moved = raw(&self.el, self.a) - self.shown;
         self.shown += moved;
-        // With less in it than there was, it's no further past the end than before.
-        let end = max(&self.el, self.a);
-        let past = (self.at - self.end).max(0.0);
-        let by = if end < self.end {
-            moved.min(end + past - self.at)
-        } else {
-            moved
-        };
-        self.end = end;
-        (self.pulled, self.at) = (self.pulled + by, self.at + by);
-        if let Some(c) = &mut self.course {
-            c.shift(by)
-        }
+        self.slide.keep_up(moved, max(&self.el, self.a))
     }
-    /// Goes on to where it is by `now`, one course after the other. `to` is where it's to be, if it's on its way somewhere.
-    fn go_on(&mut self, now: f64, to: Option<f64>) {
-        // Only asked where it matters: that has the rows be solved for where this was, and right after that for where it's going.
-        let (el, a) = (self.el.clone(), self.a);
-        let max = || max(&el, a);
-        while let Some(c) = self.course {
-            let (at, speed) = c.at(now);
-            self.at = at;
-            let next = match c.spring {
-                // What it's on its way to has turned out to be somewhere else, or the edge has.
-                Some((was, stiff)) => {
-                    let aim = to.unwrap_or_else(|| if was <= 0.0 { 0.0 } else { max() });
-                    if (aim - was).abs() > 1e-3 {
-                        self.course = Some(match to {
-                            Some(to) => Course::toward(now, at, speed, to, stiff, f64::INFINITY),
-                            None => Course::free(now, at, speed, max()),
-                        });
-                        return;
-                    }
-                    if now < c.until {
-                        return;
-                    }
-                    self.at = aim;
-                    None
-                }
-                None => {
-                    let max = max();
-                    let edge = if c.speed > 0.0 { max } else { 0.0 };
-                    if let Some(t) = c.reaches(edge).filter(|t| *t <= now.min(c.until)) {
-                        Some(Course::spring(t, edge, c.at(t).1, edge, STIFF))
-                    } else if at != at.clamp(0.0, max) && (at - edge) * c.speed > 0.0 {
-                        // That edge wasn't there when it came past.
-                        Some(Course::free(now, at, speed, max))
-                    } else if now < c.until {
-                        return;
-                    } else {
-                        self.at = c.at(c.until).0;
-                        (self.at != self.at.clamp(0.0, max)).then(|| Course::free(c.until, self.at, 0.0, max))
-                    }
-                }
-            };
-            self.course = next
-        }
-    }
-    /// When it goes on some other way.
-    fn turns(&self) -> Option<f64> {
-        let c = self.course?;
-        let edge = |c: &Course| c.reaches(if c.speed > 0.0 { max(&self.el, self.a) } else { 0.0 });
-        let edge = c.spring.is_none().then(|| edge(&c)).flatten();
-        Some(edge.map_or(c.until, |t| t.min(c.until)))
+    fn view(&self) -> f64 {
+        self.el.size(self.a) as f64
     }
 }
 
@@ -1166,89 +980,6 @@ pub(crate) struct Fling {
     to: Goal,
     /// The child it was at when it was grabbed.
     from: Option<usize>,
-}
-
-/// Speed comes from this much of the finger's path, so one uneven event can't throw the list.
-pub(crate) const TRAIL_MS: f64 = 80.0;
-/// Nobody flicks faster than this, in units a millisecond. Events that were held up and come all at once can seem to. Flutter has the same.
-const FASTEST: f64 = 2.0;
-/// A finger turns round only once it has gone this far back. Less is it rolling off the glass.
-const TURN: f64 = 1.0;
-/// How stiff the spring is that pulls content back to its edge.
-const STIFF: f64 = 0.012;
-/// And the ones that take it to a child it stops at, and to what has focus, which is there in about 200 ms.
-const SNAPS: f64 = 0.009;
-const SHOWS: f64 = 0.03;
-/// How much of its speed a glide loses each millisecond: what's left is 0.998 of it, of which this is the natural logarithm.
-/// Slower than `STOPS` it has stopped, and nearer than `NEAR` a spring is there.
-const SLOWING: f64 = 0.002002002670673079;
-const STOPS: f64 = 0.005;
-const NEAR: f64 = 0.02;
-/// How far past the end content goes for each unit it would by hand, when it's the scroll bar that's pulled past its own.
-/// And how fast it can be thrown there.
-const BAR_GIVE: f64 = 0.3;
-const BAR_FASTEST: f64 = 0.375;
-/// How many times the finger's own speed a list keeps at most when its bar is thrown. In a long one the bar moves it thousands of times as fast,
-/// and the slightest movement on letting go would send it off at `FASTEST`.
-const BAR_THROW: f64 = 8.0;
-/// How far past an edge the content shows when pulled `over` beyond it, and back.
-pub(crate) fn band(over: f64, view: f64) -> f64 {
-    (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view
-}
-pub(crate) fn unband(shown: f64, view: f64) -> f64 {
-    (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55
-}
-
-/// Where a finger has been lately: when, and how far it had pulled.
-#[derive(Default)]
-pub(crate) struct Trail(Vec<(f64, [f64; 2])>);
-impl Trail {
-    pub fn clear(&mut self) {
-        self.0.clear()
-    }
-    pub fn note(&mut self, by: [f64; 2], now: f64) {
-        let pulled = self.0.last().map_or([0.0; 2], |t| t.1);
-        self.0.retain(|t| now - t.0 <= TRAIL_MS);
-        self.0.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
-    }
-    /// It has lifted. When what it was doing goes on from: it went on moving until then, unseen, and starting only now would show as a stumble.
-    pub fn end(&mut self, now: f64) -> f64 {
-        // No longer ago than one of its moves took, or it had come to rest.
-        let from = match &*self.0 {
-            [.., a, b] => b.0.clamp(now - (b.0 - a.0), now),
-            _ => now,
-        };
-        self.0.retain(|t| now - t.0 <= TRAIL_MS);
-        from
-    }
-    /// How fast it was going one way as it lifted, if that's how far it goes for each `ratio` it pulls. What it did before it last turned round
-    /// doesn't count.
-    pub fn speed(&self, a: Axis, ratio: f64, now: f64) -> f64 {
-        let Some(last) = self.0.last() else { return 0.0 };
-        let (mut from, turn, i) = (last, TURN * ratio, a as usize);
-        for t in self.0.iter().rev() {
-            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
-            // Until it's clear which way it went, whatever is furthest off.
-            if gone.abs() < turn {
-                if (last.1[i] - t.1[i]).abs() >= gone.abs() {
-                    from = t
-                }
-            } else if gone * more >= 0.0 {
-                from = t
-            } else if more.abs() > turn {
-                break;
-            }
-        }
-        if last.0 > from.0 {
-            ((last.1[i] - from.1[i]) / (now - from.0) / ratio).clamp(-FASTEST, FASTEST)
-        } else {
-            0.0
-        }
-    }
-    /// How fast it goes on once it's let go of. By the bar that's as fast as that took it, within reason.
-    pub fn thrown(&self, a: Axis, ratio: f64, now: f64) -> f64 {
-        (self.speed(a, ratio, now) * ratio.min(BAR_THROW)).clamp(-FASTEST, FASTEST)
-    }
 }
 
 impl Fling {
@@ -1308,8 +1039,8 @@ impl Fling {
         untrack(|| {
             if let Some(f) = &mut moving {
                 f.ways().for_each(Way::keep_up);
-                let going = f.ways().filter(|w| w.course.is_some_and(|c| c.spring.is_some()));
-                ways.extend(going.map(|w| (w.el.clone(), w.a, None, w.course)))
+                let going = f.ways().filter(|w| w.slide.course.is_some_and(|c| c.spring.is_some()));
+                ways.extend(going.map(|w| (w.el.clone(), w.a, None, w.slide.course)))
             }
             // From where it's going, if it is, as what shows there need go nowhere else.
             show(el, |p, a, least, most| {
@@ -1333,7 +1064,7 @@ impl Fling {
             .collect();
         let mut f = Fling::over(ways.iter().map(|(p, a, ..)| (p.clone(), *a)).collect(), first);
         for (w, (_, _, side, course)) in f.ways.iter_mut().zip(ways) {
-            (w.side, w.course) = (side, course)
+            (w.side, w.slide.course) = (side, course)
         }
         (f.held, f.to) = (false, Goal::Focus(el.clone()));
         f.set_off(now, |i| speeds[i]);
@@ -1345,7 +1076,7 @@ impl Fling {
     }
     fn speed_of(&self, el: &Rc<El>, a: Axis, now: f64) -> f64 {
         let way = self.ways.iter().find(|w| w.is(el, a));
-        way.and_then(|w| w.course).map_or(0.0, |c| c.at(now).1)
+        way.and_then(|w| w.slide.course).map_or(0.0, |c| c.at(now).1)
     }
     /// Forgets how fast the finger was, as that went into something else.
     pub fn halt(&mut self) {
@@ -1384,18 +1115,12 @@ impl Fling {
                 self.from = at.and_then(|at| rest_near(&self.el, a, to, at)).map(|r| r.0)
             }
             for (w, at) in self.ways.iter_mut().zip(at).filter(|(w, _)| w.goes()) {
-                let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
                 if raw(&w.el, w.a) != at {
                     go(&w.el, w.a, at, false)
                 }
-                w.pulled = if at < 0.0 {
-                    -unband(-at, view)
-                } else if at > max {
-                    max + unband(at - max, view)
-                } else {
-                    at
-                };
-                (w.at, w.shown, w.course) = (at, at, None);
+                w.shown = at;
+                w.slide = Slide::new(at, max(&w.el, w.a));
+                w.slide.catch(w.view())
             }
         })
     }
@@ -1408,15 +1133,7 @@ impl Fling {
     fn pull(&mut self, by: [f64; 2], now: f64) {
         self.trail.note(by, now);
         for w in self.ways() {
-            w.pulled += by[w.a as usize];
-            let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
-            w.at = if w.pulled < 0.0 {
-                -band(-w.pulled, view)
-            } else if w.pulled > max {
-                max + band(w.pulled - max, view)
-            } else {
-                w.pulled
-            };
+            w.slide.pull(by[w.a as usize], w.view())
         }
         self.put();
     }
@@ -1442,10 +1159,14 @@ impl Fling {
             to[axis as usize] = Some(if at == room { f64::INFINITY } else { at * ratio });
             move_both(&self.el, to);
             let edge = raw(&self.el, axis);
-            let give = (pulled - at).signum() * band((pulled - at).abs(), self.el.size(axis) as f64) * BAR_GIVE;
+            let past = if touch && pulled != at {
+                past_bar(pulled - at, self.el.size(axis) as f64)
+            } else {
+                0.0
+            };
             for w in self.ways().filter(|w| w.a == axis) {
-                (w.pulled, w.shown) = (edge, edge);
-                w.at = if touch && pulled != at { edge + give } else { edge }
+                w.shown = edge;
+                w.slide.put(edge, past)
             }
             self.put()
         })
@@ -1456,20 +1177,8 @@ impl Fling {
         let from = now - (at - self.trail.end(at));
         untrack(|| {
             self.ways().for_each(Way::keep_up);
-            let bar = self.ratio != 1.0;
-            let speeds: Vec<f64> = self
-                .ways
-                .iter()
-                .map(|w| {
-                    let v = self.trail.speed(w.a, self.ratio, at);
-                    let out = if v < 0.0 { w.at <= 0.0 } else { w.at >= max(&w.el, w.a) };
-                    if out && bar {
-                        v.clamp(-BAR_FASTEST, BAR_FASTEST)
-                    } else {
-                        self.trail.thrown(w.a, self.ratio, at)
-                    }
-                })
-                .collect();
+            let speed = |w: &Way| self.trail.thrown(w.a, self.ratio, at, &w.slide);
+            let speeds: Vec<f64> = self.ways.iter().map(speed).collect();
             self.held = false;
             self.to = self.lands(&speeds).map_or(Goal::Anywhere, |i| Goal::Child(i, false));
             self.set_off(from, |i| speeds[i])
@@ -1479,7 +1188,7 @@ impl Fling {
     fn lands(&self, speeds: &[f64]) -> Option<usize> {
         let (a, to) = snaps(&self.el)?;
         let (w, speed) = self.ways.iter().zip(speeds).find(|(w, _)| w.a == a)?;
-        let (all, end) = (rests(&self.el, a, to), w.at + speed / SLOWING);
+        let (all, end) = (rests(&self.el, a, to), w.slide.at + speed / SLOWING);
         let one = self.from.filter(|f| {
             self.el
                 .children()
@@ -1505,12 +1214,15 @@ impl Fling {
                 .enumerate()
                 .filter(|(_, (w, _))| w.goes())
             {
-                let (at, speed) = (w.at, speed(i));
-                w.course = Some(match (to, &self.to) {
-                    (Some(to), Goal::Focus(_)) => Course::toward(since, at, speed, to, SHOWS, f64::INFINITY),
-                    (Some(to), _) => Course::toward(since, at, speed, to, SNAPS, 0.1),
-                    (None, _) => Course::free(since, at, speed, max(&w.el, w.a)),
-                })
+                let (at, speed) = (w.slide.at, speed(i));
+                let (stiff, most) = match &self.to {
+                    Goal::Focus(_) => (SHOWS, f64::INFINITY),
+                    _ => (SNAPS, 0.1),
+                };
+                match to {
+                    Some(to) => w.slide.course = Some(Course::toward(since, at, speed, to, stiff, most)),
+                    None => w.slide.let_go(since, speed),
+                }
             }
             self.next = self.turns(since)
         })
@@ -1530,7 +1242,7 @@ impl Fling {
             }
             Goal::Focus(el) => {
                 for (w, to) in self.ways.iter().zip(&mut goals) {
-                    *to = Some(w.course.and_then(|c| c.spring).map_or(w.at, |s| s.0))
+                    *to = Some(w.slide.course.and_then(|c| c.spring).map_or(w.slide.at, |s| s.0))
                 }
                 if el.scope.is_live() {
                     show(el, |p, a, least, most| {
@@ -1540,7 +1252,7 @@ impl Fling {
                         let from = self.ways[i].side.or(goals[i]).unwrap_or(0.0);
                         let to = from.clamp(least, most);
                         // Only where there may not be that much is there anything to ask.
-                        let to = if to > least.max(self.ways[i].at) {
+                        let to = if to > least.max(self.ways[i].slide.at) {
                             to.min(max(p, a))
                         } else {
                             to
@@ -1566,10 +1278,12 @@ impl Fling {
             self.ways().for_each(Way::keep_up);
             let goals = self.goals();
             for (w, to) in self.ways.iter_mut().zip(goals).filter(|(w, _)| w.goes()) {
-                w.go_on(now, to)
+                // That has the rows be solved for where this was, and right after that for where it's going.
+                let (el, a) = (w.el.clone(), w.a);
+                w.slide.go_on(now, to, || max(&el, a))
             }
             self.put();
-            self.ways().any(|w| w.course.is_some())
+            self.ways().any(|w| w.slide.course.is_some())
         });
         if !moving {
             self.moves(false);
@@ -1580,7 +1294,7 @@ impl Fling {
     }
     /// Finds out when to look again. That needs the rows there are, so it's for once everything has moved.
     pub fn look_ahead(&mut self, now: f64) {
-        untrack(|| self.ways().for_each(|w| w.end = max(&w.el, w.a)));
+        untrack(|| self.ways().for_each(|w| w.slide.end = max(&w.el, w.a)));
         if !self.held {
             self.next = untrack(|| self.turns(now))
         }
@@ -1589,7 +1303,7 @@ impl Fling {
     fn turns(&self, now: f64) -> f64 {
         let mut next = f64::INFINITY;
         for w in self.ways.iter().filter(|w| w.goes()) {
-            let (Some(c), Some(turns)) = (w.course, w.turns()) else {
+            let (Some(c), Some(turns)) = (w.slide.course, w.slide.turns(|| max(&w.el, w.a))) else {
                 continue;
             };
             next = next.min(turns);
@@ -1614,8 +1328,8 @@ impl Fling {
             // Rows are as large as they are once they're built, so none may be skipped, or it would come out somewhere else.
             if c.spring.is_none() && s.along(&w.el, w.a).next().is_some() {
                 let (before, after) = crate::rows::built(&w.el, w.a);
-                past(w.at - before);
-                past(w.at + after)
+                past(w.slide.at - before);
+                past(w.slide.at + after)
             }
         }
         // Whatever rounding does, time goes on.
@@ -1628,8 +1342,8 @@ impl Fling {
             let mut to = [None; 2];
             let el = self.ways[i].el.clone();
             for w in self.ways[i..].iter_mut().filter(|w| w.goes() && Rc::ptr_eq(&w.el, &el)) {
-                if w.at != w.shown {
-                    (to[w.a as usize], w.shown) = (Some(w.at), w.at)
+                if w.slide.at != w.shown {
+                    (to[w.a as usize], w.shown) = (Some(w.slide.at), w.slide.at)
                 }
             }
             if to != [None; 2] {

@@ -3,7 +3,7 @@
 use crate::{
     layout::Axis,
     paint::Rect,
-    scroll::{Course, Trail, band, unband},
+    slide::{Slide, Trail, is_on_bar, past_bar},
     stage::{Apart, BAR_HOLD, Event, STRAY, ScrollBar},
     theme::Color,
 };
@@ -88,14 +88,6 @@ struct Finger {
     /** The bar it's on, which it has once it has rested there a moment. */
     bar: Option<Axis>,
 }
-/// How it goes on by itself, and how far that has got.
-#[derive(Clone, Copy)]
-enum Way {
-    Glides(Course, f64),
-    /** Back to the edge it was pulled past. */
-    Back(Course),
-}
-
 /// How far it has been scrolled here, and how that goes on. Everything here is about the one list that was drawn apart. Whatever isn't for that
 /// is the app's.
 #[derive(Default)]
@@ -107,10 +99,10 @@ pub(crate) struct Roll {
     trail: Trail,
     held: Option<Hold>,
     finger: Option<Finger>,
-    ways: [Option<Way>; 2],
-    /** How far it has been pulled past an edge, and how much of that shows. */
-    pulled: [f64; 2],
-    past: [f64; 2],
+    /** Where it is from its start, and how that goes on. */
+    slides: [Slide; 2],
+    /** The same as far as the app is to know, which is never past an edge but where the app has it there. */
+    put: [f64; 2],
     news: Vec<News>,
 }
 impl Roll {
@@ -128,7 +120,30 @@ impl Roll {
                 }
             }
         }
-        self.at = at
+        self.at = at;
+        let rests = self.held.is_none();
+        for i in 0..2 {
+            let (to, end) = (self.along_from_start(i), self.end(i));
+            let s = &mut self.slides[i];
+            if rests && s.course.is_none() {
+                *s = Slide::new(to, end)
+            } else {
+                s.keep_up(to - self.put[i], end)
+            }
+            self.put[i] = to
+        }
+    }
+    /// How far there is to go.
+    fn end(&self, i: usize) -> f64 {
+        self.at.as_ref().map_or(0.0, |p| p.ends[1][i] - p.ends[0][i])
+    }
+    fn along_from_start(&self, i: usize) -> f64 {
+        self.at.as_ref().map_or(0.0, |p| self.travel(p, i) - p.ends[0][i])
+    }
+    /// Where the app can have it, with this being where it shows. The rest is how far past an edge that is.
+    fn inside(&self, i: usize) -> f64 {
+        let put = self.put[i];
+        self.slides[i].at.clamp(put.min(0.0), put.max(self.end(i)))
     }
     /// What there is to tell the app since last time.
     pub fn news(&mut self) -> Vec<News> {
@@ -150,7 +165,7 @@ impl Roll {
     /// How far it has travelled by now.
     pub fn travelled(&self) -> Option<[f64; 2]> {
         let p = self.at.as_ref()?;
-        Some([0, 1].map(|i| self.travel(p, i) + self.past[i]))
+        Some([0, 1].map(|i| self.travel(p, i) + self.slides[i].at - self.inside(i)))
     }
     /// Whether something at this point is for the list, rather than for something in it or in front of it.
     fn is_on(&self, x: f32, y: f32) -> Option<&Placed> {
@@ -188,9 +203,21 @@ impl Roll {
             now > p.ends[0][main]
         }
     }
-    /// Scrolls it, as far as it goes. That's how far.
-    pub fn go(&mut self, by: [f64; 2]) -> [f64; 2] {
-        let Some(p) = &self.at else { return [0.0; 2] };
+    /// Scrolls it, as far as it goes.
+    pub fn go(&mut self, by: [f64; 2]) {
+        let was = self.put;
+        self.tell(by);
+        for i in 0..2 {
+            let end = self.slides[i].end;
+            self.slides[i].keep_up(self.put[i] - was[i], end)
+        }
+    }
+    /// The app hears of where it is by now.
+    fn follow(&mut self) {
+        self.tell([0, 1].map(|i| self.inside(i) - self.put[i]))
+    }
+    fn tell(&mut self, by: [f64; 2]) {
+        let Some(p) = &self.at else { return };
         let went = [0, 1].map(|i| {
             let was = self.travel(p, i);
             let [least, most] = p.ends.map(|e| e[i]);
@@ -201,9 +228,9 @@ impl Roll {
             self.count += 1;
             self.sent.push((self.count, went));
             let nth = self.count;
-            self.news.push(News::Scrolled { of, nth, by: went })
+            self.news.push(News::Scrolled { of, nth, by: went });
+            self.put = [0, 1].map(|i| self.along_from_start(i))
         }
-        went
     }
     /// A wheel turns, which stops at the edges. Whether that was for this.
     pub fn wheel(&mut self, x: f32, y: f32, by: [f64; 2], now: f64) -> bool {
@@ -220,7 +247,7 @@ impl Roll {
         if self.finger.is_some() {
             return self.is_dragging();
         }
-        let moving = self.ways.iter().any(Option::is_some);
+        let moving = self.is_moving();
         let bar = self.bar_at((x, y), touch);
         // One that lands on it while it's moving stops it, and means nothing else, whatever is there.
         let catches = touch && moving && bar.is_none() && self.reaches(x, y, false).is_some();
@@ -237,12 +264,7 @@ impl Roll {
             bar,
         });
         if catches {
-            self.ways = [None; 2];
-            for i in 0..2 {
-                self.pulled[i] = self.past[i].signum() * unband(self.past[i].abs(), self.long(i))
-            }
-            self.trail.clear();
-            self.held = Some(Hold::Finger);
+            self.hold(Hold::Finger);
             return true;
         }
         let finger = self.finger;
@@ -271,12 +293,12 @@ impl Roll {
                 self.finger = None;
                 return false;
             }
-            self.held = Some(Hold::Finger);
+            self.hold(Hold::Finger);
             self.news.push(News::Cancel(id))
         }
         self.finger = Some(Finger { last: (x, y), ..f });
         match self.held {
-            Some(Hold::Bar(axis, along)) => self.pull_bar(axis, along, now),
+            Some(Hold::Bar(axis, along)) => self.pull_bar(axis, along, by, now),
             _ => self.pull(by, now),
         }
         true
@@ -291,8 +313,10 @@ impl Roll {
             Some(Hold::Bar(axis, _)) => {
                 self.let_go_bar();
                 // A finger can throw the bar. A mouse puts it down.
-                let ratio = self.at.as_ref().and_then(|p| ratio(p, axis)).filter(|_| f.touch);
-                self.release(ratio.unwrap_or(0.0), now)
+                match self.at.as_ref().and_then(|p| ratio(p, axis)).filter(|_| f.touch) {
+                    Some(ratio) => self.release(ratio, now),
+                    None => self.stop(now),
+                }
             }
             Some(_) => self.release(1.0, now),
             None => {}
@@ -310,7 +334,7 @@ impl Roll {
     pub fn pad(&mut self, by: [f64; 2], now: f64) {
         if self.held != Some(Hold::Pad) {
             self.stop(now);
-            self.held = Some(Hold::Pad)
+            self.hold(Hold::Pad)
         }
         self.pull(by, now)
     }
@@ -336,24 +360,25 @@ impl Roll {
             .as_ref()
             .map_or(1.0, |p| if i == 0 { p.view.w } else { p.view.h }) as f64
     }
+    fn is_moving(&self) -> bool {
+        self.slides.iter().any(|s| s.course.is_some())
+    }
+    /// Something has hold of the list itself, wherever that is right now.
+    fn hold(&mut self, by: Hold) {
+        for i in 0..2 {
+            let view = self.long(i);
+            self.slides[i].catch(view)
+        }
+        self.trail.clear();
+        self.held = Some(by)
+    }
     fn pull(&mut self, by: [f64; 2], now: f64) {
         self.trail.note(by, now);
-        // What it's past an edge by comes back first.
-        let mut rest = by;
-        for (pulled, rest) in self.pulled.iter_mut().zip(&mut rest) {
-            let to = *pulled + *rest;
-            if *pulled != 0.0 {
-                (*pulled, *rest) = if to * *pulled > 0.0 { (to, 0.0) } else { (0.0, to) }
-            }
+        for i in (0..2).filter(|i| self.end(*i) > 0.0) {
+            let view = self.long(i);
+            self.slides[i].pull(by[i], view)
         }
-        let went = self.go(rest);
-        for i in 0..2 {
-            let goes = self.at.as_ref().is_some_and(|p| p.ends[1][i] > p.ends[0][i]);
-            if goes {
-                self.pulled[i] += rest[i] - went[i]
-            }
-            self.past[i] = self.pulled[i].signum() * band(self.pulled[i].abs(), self.long(i))
-        }
+        self.follow()
     }
     /// How far along a bar shows. One that's held stays with the pointer.
     fn along(&self, p: &Placed, b: &ScrollBar) -> f32 {
@@ -370,12 +395,13 @@ impl Roll {
         if b.run <= 0.0 || touch && b.color.a <= 0.0 {
             return false;
         }
-        let (r, (reach, slack)) = (b.at(self.along(p, b)), if touch { (7.0, 3.0) } else { (3.0, 0.75) });
-        let ((across, end), (along, from, to)) = match b.axis {
-            Axis::Y => ((x, p.view.right()), (y, r.y, r.bottom())),
-            Axis::X => ((y, p.view.bottom()), (x, r.x, r.right())),
+        // What shows is a little shorter than the bar is.
+        let r = b.at(self.along(p, b)).grow(0.75);
+        let (side, along, from, to) = match b.axis {
+            Axis::Y => (p.view.right() - x, y, r.y, r.bottom()),
+            Axis::X => (p.view.bottom() - y, x, r.x, r.right()),
         };
-        across >= end - reach && along >= from - slack && along <= to + slack
+        is_on_bar(side, along, from, to, touch)
     }
     fn take_bar(&mut self, axis: Axis) {
         let Some(p) = &self.at else { return };
@@ -395,48 +421,50 @@ impl Roll {
             self.news.push(News::Bar { of, axis, on: false })
         }
     }
-    /// The list goes to where the bar is in it, however long it turns out to be meanwhile.
-    fn pull_bar(&mut self, axis: Axis, along: f32, now: f64) {
+    /// The list goes to where the bar is in it, however long it turns out to be meanwhile. Past an edge it gives a little to a finger, and not
+    /// at all to a mouse.
+    fn pull_bar(&mut self, axis: Axis, along: f32, by: [f64; 2], now: f64) {
         let (Some(p), Some(f)) = (&self.at, &self.finger) else {
             return;
         };
-        let i = axis as usize;
         let Some((b, ratio)) = p.bars.iter().find(|b| b.axis == axis).zip(ratio(p, axis)) else {
             return;
         };
-        let to = p.ends[0][i] + (along + moved(f, axis)).clamp(0.0, b.run) as f64 * ratio;
-        let mut by = [0.0; 2];
-        by[i] = to - self.travel(p, i);
-        self.trail.note(by, now);
-        self.go(by);
+        let (i, room, pulled) = (axis as usize, b.run as f64, (along + moved(f, axis)) as f64);
+        let at = pulled.clamp(0.0, room);
+        let past = if f.touch && pulled != at {
+            past_bar(pulled - at, self.long(i))
+        } else {
+            0.0
+        };
+        // It goes the other way than the list would by hand.
+        let mut moved = [0.0; 2];
+        moved[i] = -by[i] * ratio;
+        self.trail.note(moved, now);
+        self.slides[i].put(at * ratio, past);
+        self.follow()
     }
-    /// It's let go of. `ratio` is how far it went for each unit the pointer did, or nothing if it's to stay there.
+    /// It's let go of. `ratio` is how far it went for each unit the pointer did.
     fn release(&mut self, ratio: f64, now: f64) {
         self.held = None;
         let from = self.trail.end(now);
-        self.ways = AXES.map(|a| {
-            let i = a as usize;
-            let speed = if ratio == 0.0 {
-                0.0
-            } else {
-                self.trail.thrown(a, ratio, now)
-            };
-            if self.past[i] != 0.0 {
-                Some(Way::Back(Course::back(from, self.past[i], speed)))
-            } else {
-                (speed != 0.0).then(|| Way::Glides(Course::glide(from, 0.0, speed), 0.0))
-            }
-        });
-        self.pulled = [0.0; 2];
+        for (a, s) in AXES.into_iter().zip(&mut self.slides).filter(|(_, s)| s.end > 0.0) {
+            s.let_go(from, self.trail.thrown(a, ratio, now, s))
+        }
         self.trail.clear()
     }
     /// It stays where it is, or goes back to the edge it's past, and whatever had hold of it no longer does.
     pub fn stop(&mut self, now: f64) {
         self.let_go_bar();
         self.trail.clear();
-        (self.held, self.finger, self.pulled) = (None, None, [0.0; 2]);
-        let back = |past: f64| (past != 0.0).then(|| Way::Back(Course::back(now, past, 0.0)));
-        self.ways = self.past.map(back)
+        (self.held, self.finger) = (None, None);
+        for i in 0..2 {
+            let is_past = self.slides[i].at != self.inside(i);
+            self.slides[i].course = None;
+            if is_past {
+                self.slides[i].let_go(now, 0.0)
+            }
+        }
     }
     /// A finger that rests on a bar for a moment has hold of it.
     fn wait(&mut self, now: f64) {
@@ -451,31 +479,12 @@ impl Roll {
     /// Goes on by itself for as long as it has by now. Whether there's more of that to come.
     pub fn go_on(&mut self, now: f64) -> bool {
         self.wait(now);
-        let mut by = [0.0; 2];
-        for i in 0..2 {
-            match &mut self.ways[i] {
-                Some(Way::Glides(c, was)) => {
-                    let at = c.at(now.min(c.until)).0;
-                    by[i] = at - core::mem::replace(was, at)
-                }
-                Some(Way::Back(c)) => self.past[i] = if now < c.until { c.at(now).0 } else { 0.0 },
-                None => {}
-            }
+        for s in &mut self.slides {
+            let end = s.end;
+            s.go_on(now, None, || end)
         }
-        let went = self.go(by);
-        for i in 0..2 {
-            let left = by[i] - went[i];
-            self.ways[i] = match self.ways[i] {
-                // There's no more to scroll, so it swings past the edge.
-                Some(Way::Glides(c, _)) if left.abs() > 1e-6 => {
-                    self.past[i] = left;
-                    Some(Way::Back(Course::back(now, left, c.at(now).1)))
-                }
-                Some(Way::Glides(c, _) | Way::Back(c)) if now >= c.until => None,
-                way => way,
-            }
-        }
-        self.ways.iter().any(Option::is_some) || self.held.is_none() && self.finger.is_some_and(|f| f.bar.is_some())
+        self.follow();
+        self.is_moving() || self.held.is_none() && self.finger.is_some_and(|f| f.bar.is_some())
     }
     /// Its bars where they are now, from the bottom up, and what they're cut off at.
     pub fn bars(&self) -> Vec<(Rect, Color)> {

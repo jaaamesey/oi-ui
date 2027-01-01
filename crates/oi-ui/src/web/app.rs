@@ -881,7 +881,7 @@ impl Host {
     fn goes(&mut self, id: i32, e: Event, at: f64) -> bool {
         let (first, mut n) = (self.went.is_empty(), 1);
         self.went.retain(|w| {
-            let old = w.0 == id && at - w.2 > crate::scroll::TRAIL_MS;
+            let old = w.0 == id && at - w.2 > crate::slide::TRAIL_MS;
             n += if old { w.3 } else { 0 };
             !old
         });

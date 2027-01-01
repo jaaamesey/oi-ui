@@ -107,6 +107,7 @@ mod roll;
 pub mod rows;
 mod scroll;
 pub mod semantics;
+mod slide;
 mod slow;
 pub mod stage;
 mod str;
