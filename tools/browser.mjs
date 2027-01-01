@@ -672,6 +672,17 @@ const parts = {
       await again;
       await until(async () => (await see()).includes('"more"') && (await see()).includes('"axb"') && (await line("TextField")).includes('"tays"'), "every key did what it does, in order");
       assert(!(await line("TextField")).endsWith("focused"), "Tab went on");
+      // Into a field by itself, the browser puts the caret at the end, which the app has yet to hear. What's selected and typed there still counts.
+      await page.mouse.click(5, 700);
+      await until(async () => !(await line("TextField")).endsWith("focused"), "it's left");
+      const away = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+      await page.waitForTimeout(50);
+      await page.mouse.click(5, 700);
+      await page.locator("input[data-oi]").first().focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText("tays");
+      await away;
+      await until(async () => (await line("TextField")).includes('"tays" selection=(4, 4)'), "it's typed over what was selected");
       // What an input method writes goes over what was selected right before, which the page has yet to hear.
       await page.mouse.click(...field);
       const late = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 400); });

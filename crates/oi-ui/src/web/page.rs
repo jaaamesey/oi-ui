@@ -1120,6 +1120,10 @@ fn listen() {
                     "This app needs WebGPU, which isn't available ({why}). Try an up-to-date Chrome, Edge, Firefox, or Safari 26 or later."
                 ));
             }
+            // The browser only tells of a new selection a moment after it's made, and what the app says may be from before that.
+            if matches!(&ask, Ask::Now(n) if n.field.is_some()) {
+                read_field()
+            }
             page(|p| p.hear(ask, &along));
             let_go()
         }
@@ -1630,12 +1634,19 @@ fn read_field() {
         let Some((_, old, was)) = p.agreed.as_ref().filter(|a| a.0 == of && (&a.1, a.2) != (&value, at)) else {
             return;
         };
+        let was = *was;
         // What someone types goes where the caret was, or in place of what was selected, and has the caret after it.
         let from = was.0.min(was.1);
         let typed = **old != *value && old.get(..from) == value.get(..from);
         let added = value.get(from..at.1).filter(|_| typed).unwrap_or_default().into();
         p.agreed = Some((of, value.clone(), at));
-        p.tell(Note::Edit { of, value, at, added })
+        p.tell(Note::Edit {
+            of,
+            was,
+            value,
+            at,
+            added,
+        })
     });
 }
 /// Asks the app, or does what only concerns the page. There's nothing to say of one that isn't there yet.

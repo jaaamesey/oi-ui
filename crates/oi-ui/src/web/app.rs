@@ -513,8 +513,14 @@ fn hear_of(note: Note, along: &Array) {
             (Some(key), None) => drop(k.borrow_mut().remove(&*key)),
             (None, _) => k.borrow_mut().clear(),
         }),
-        Note::Edit { of, value, at, added } => {
-            if let Some((value, [anchor, focus])) = host(|h| h.typed(of, value, at)).flatten() {
+        Note::Edit {
+            of,
+            was,
+            value,
+            at,
+            added,
+        } => {
+            if let Some((value, [anchor, focus])) = host(|h| h.typed(of, was, value, at)).flatten() {
                 send(Event::Edit { value, anchor, focus })
             }
             // The focus has moved on, which the page is yet to hear. So that's where it was meant to go.
@@ -905,14 +911,15 @@ impl Host {
             }
         }
     }
-    /// What a field is to say, now that someone typed in it or moved the caret. More may have been done to it than the page knew.
-    fn typed(&mut self, of: u32, value: Str, at: (usize, usize)) -> Option<(Str, [usize; 2])> {
+    /// What a field is to say, now that someone typed in it or moved the caret. More may have been done to it than the page knew. And we may not
+    /// know where the caret was there: when a field gets the focus, each browser has its own idea of that.
+    fn typed(&mut self, of: u32, was: (usize, usize), value: Str, at: (usize, usize)) -> Option<(Str, [usize; 2])> {
         let f = self.stage.focused().filter(|f| f.id == of)?;
         let ours = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
         let have = *f.edit.as_ref()?.at.peek();
         let theirs = self.theirs.as_ref().filter(|t| t.0 == of);
-        let (base, had) = theirs.map_or((&ours, have), |t| (&t.1, t.2));
-        let (new, places) = crate::input::rebase((base, had), (&ours, have), &value, [at.0, at.1]);
+        let base = theirs.map_or(&ours, |t| &t.1);
+        let (new, places) = crate::input::rebase((base, was), (&ours, have), &value, [at.0, at.1]);
         self.theirs = Some((of, value, at));
         self.owes = true;
         Some((new.into(), places))

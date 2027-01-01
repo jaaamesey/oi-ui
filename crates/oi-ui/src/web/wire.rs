@@ -39,9 +39,11 @@ pub(super) enum Note {
     },
     /** What someone pasted, likewise. */
     Paste(Str),
-    /** What's in the field that has focus now, by its number, and what was added to it if that's all that happened. */
+    /** What's in the field that has focus now, by its number, what was selected there before, and what was added to it if that's all that
+    happened. */
     Edit {
         of: u32,
+        was: (usize, usize),
         value: Str,
         at: (usize, usize),
         added: Str,
@@ -312,7 +314,7 @@ ways! {
         16 Focus(id), 17 Activate(id), 18 Blur,
     }
     Note {
-        0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
+        0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, was, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
         6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 10 Seen(on), 11 Has(nth), 12 Kept(key, value),
         13 Took, 14 Typed { key, shift, word }, 15 Paste(text),
     }
