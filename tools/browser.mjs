@@ -297,6 +297,8 @@ const parts = {
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type("fn a() {");
       await page.keyboard.press("Enter");
+      // Typed on before the app has made anything of Enter, it ends up the same, but is taken back in the order it got there.
+      if (!small) await until(async () => (await code.inputValue()) === "fn a() {\n    ", "a new line");
       await page.keyboard.type("oops");
       await until(async () => (await code.inputValue()) === "fn a() {\n    oops", "Enter indents");
       if (small) { await press(page.getByRole("button", { name: "&", exact: true })); await until(async () => (await code.inputValue()).endsWith("oops&"), "keys on the screen type"); assert(await code.evaluate((e) => e === document.activeElement), "and leave the keyboard up") }
@@ -335,6 +337,8 @@ const parts = {
       await code.press("Control+z");
       await until(async () => (await code.inputValue()) === "fn a(){\nb( );\n}\n", "undo takes that back");
       const typed = await code.inputValue();
+      // The app saves it, and that's a moment later.
+      await until(() => page.evaluate((t) => Object.values(localStorage).some((v) => v.includes(t)), typed), "it's saved");
       await page.reload();
       await shows(page, "Code editor");
       await until(async () => (await code.inputValue()) === typed, "a reload keeps the code");
@@ -586,6 +590,19 @@ const parts = {
       await until(async () => (await see()).split("\n").find((l) => l.endsWith("focused")) === last, "Shift+Tab is back at the last thing");
       await page.keyboard.press("Tab");
       assert(!(await see()).split("\n").some((l) => l.endsWith("focused")), "nothing in the app has it any more");
+    // A busy app gets what's typed meanwhile, where it goes by what was pressed before it.
+    await page.click("#theirs");
+    const field = await centre("TextField");
+    const busy = drawing(page).evaluate(() => { const t = performance.now(); while (performance.now() - t < 700); });
+    await page.mouse.click(...field);
+    await page.keyboard.type("Twp");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("o words");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("more");
+    await busy;
+    await until(async () => (await see()).includes('"Two words"') && (await line("TextField")).includes('"more"'), "what was typed is where it should be");
+    assert.equal(await page.inputValue("#theirs"), "");
       await page.close();
     }
   },

@@ -525,11 +525,27 @@ impl El {
 }
 
 /// Text someone changed from `base` into `theirs` while it had already become `ours`: that, with their change in it. It says where some places
-/// in theirs are in there.
+/// in theirs are in there. The first two come with what was selected.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) fn rebase(base: &str, ours: &str, theirs: &str, at: [usize; 2]) -> (alloc::string::String, [usize; 2]) {
+pub(crate) fn rebase(
+    (base, had): (&str, (usize, usize)),
+    (ours, have): (&str, (usize, usize)),
+    theirs: &str,
+    at: [usize; 2],
+) -> (alloc::string::String, [usize; 2]) {
     if ours == base {
         return (theirs.into(), at);
+    }
+    // What's typed goes where the caret is, and that's wherever it has been put since.
+    fn around(text: &str, (a, b): (usize, usize)) -> Option<(&str, &str)> {
+        Some((text.get(..a.min(b))?, text.get(a.max(b)..)?))
+    }
+    if let Some(((before, after), (front, back))) = around(base, had).zip(around(ours, have))
+        && let Some(typed) = theirs.strip_prefix(before).and_then(|t| t.strip_suffix(after))
+        && !typed.is_empty()
+        && at == [before.len() + typed.len(); 2]
+    {
+        return ([front, typed, back].concat(), [front.len() + typed.len(); 2]);
     }
     // Which part of the base each has something else for, and how long that is.
     let change = |new: &str| {
@@ -573,22 +589,49 @@ mod tests {
     #[test]
     fn what_was_typed_meanwhile_stays() {
         // Enter was ours to handle, and more was typed before the page had the new line.
-        assert_eq!(rebase("ab", "ab\n  ", "abc", [3, 3]), ("ab\n  c".into(), [6, 6]));
-        assert_eq!(rebase("ab", "ab", "abc", [3, 3]), ("abc".into(), [3, 3]));
+        assert_eq!(
+            rebase(("ab", (2, 2)), ("ab\n  ", (5, 5)), "abc", [3, 3]),
+            ("ab\n  c".into(), [6, 6])
+        );
+        // A suggestion was taken, which put the caret between its brackets, and something else selected.
+        assert_eq!(
+            rebase(("ma;", (2, 2)), ("max();", (4, 4)), "ma2;", [3, 3]),
+            ("max(2);".into(), [5, 5])
+        );
+        assert_eq!(
+            rebase(("a b", (3, 2)), ("a = b", (5, 4)), "a cd", [4, 4]),
+            ("a = cd".into(), [6, 6])
+        );
+        assert_eq!(
+            rebase(("ab", (0, 0)), ("ab", (0, 0)), "abc", [3, 3]),
+            ("abc".into(), [3, 3])
+        );
         // Somewhere else, before it and after it.
         assert_eq!(
-            rebase("one two", "One two", "one two!", [8, 8]),
+            rebase(("one two", (0, 0)), ("One two", (0, 0)), "one two!", [8, 8]),
             ("One two!".into(), [8, 8])
         );
         assert_eq!(
-            rebase("one two", "one two three", "1 two", [1, 1]),
+            rebase(("one two", (0, 0)), ("one two three", (0, 0)), "1 two", [1, 1]),
             ("1 two three".into(), [1, 1])
         );
         // It was emptied, as a field is that sends what's in it.
-        assert_eq!(rebase("hello", "", "hello!", [6, 6]), ("!".into(), [1, 1]));
-        assert_eq!(rebase("hello", "", "hell", [4, 4]), ("".into(), [0, 0]));
+        assert_eq!(
+            rebase(("hello", (0, 0)), ("", (0, 0)), "hello!", [6, 6]),
+            ("!".into(), [1, 1])
+        );
+        assert_eq!(
+            rebase(("hello", (0, 0)), ("", (0, 0)), "hell", [4, 4]),
+            ("".into(), [0, 0])
+        );
         // Letters of more than one byte that begin alike.
-        assert_eq!(rebase("é", "éa", "éè", [4, 4]), ("éaè".into(), [5, 5]));
-        assert_eq!(rebase("ab", "xab", "ab", [0, 2]), ("xab".into(), [1, 3]))
+        assert_eq!(
+            rebase(("é", (0, 0)), ("éa", (0, 0)), "éè", [4, 4]),
+            ("éaè".into(), [5, 5])
+        );
+        assert_eq!(
+            rebase(("ab", (0, 0)), ("xab", (0, 0)), "ab", [0, 2]),
+            ("xab".into(), [1, 3])
+        )
     }
 }

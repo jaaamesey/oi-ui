@@ -94,6 +94,8 @@ pub(super) enum Ask {
 }
 /// Something new to look at. Which of the three parts changed says `new`, and those come along.
 pub(super) struct Picture {
+    /** How much of what it was told this shows. */
+    pub heard: u64,
     pub new: [bool; 3],
     pub real_pixels: f32,
     pub apart: Option<Placed>,
@@ -104,6 +106,8 @@ pub(super) struct Picture {
 pub(super) struct Now {
     /** How much of what it was told this has in it. */
     pub heard: u64,
+    /** Whether there's a picture of that still to come. */
+    pub draws: bool,
     pub focus: Option<u32>,
     /** What the field with the focus is to say, if that's not what the page has in it. */
     pub field: Option<Given>,
@@ -276,8 +280,8 @@ fields! {
     ScrollBar { axis, color, rect, run }
     Placed { id, view, travel, ends, corner, taken, from, bars, heard }
     Start { window, real_pixels, touches, whole, kept, base, began }
-    Picture { new, real_pixels, apart, foreign }
-    Now { heard, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
+    Picture { heard, new, real_pixels, apart, foreign }
+    Now { heard, draws, focus, field, cursor, menu, under, saves, listens, indents, leaves, route }
     Given { nth, value, at }
 }
 ways! {

@@ -13,7 +13,7 @@ use crate::{
     semantics::Node,
     stage::{Event, Foreign, STRAY},
 };
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
 struct Page {
     worker: dom::Worker,
@@ -26,6 +26,11 @@ struct Page {
     /// How many things it has been told, and the last of those that can change what has focus, what's in a field, or the address.
     told: u64,
     counts: u64,
+    /// The last of those that decide where what's typed next goes, and what has been typed since.
+    decides: u64,
+    /// The last of those that there's nothing more to show of.
+    shown: u64,
+    typed: VecDeque<(Str, bool)>,
     now: Option<Now>,
     asked: BTreeMap<u32, Function>,
     questions: u32,
@@ -63,6 +68,8 @@ struct Page {
     /// What's down.
     down: BTreeSet<i32>,
     press: Press,
+    /// Whether the page's own elements are kept from taking the pointer.
+    holds: bool,
     /// The field with the focus, and its text and selection as the app knows them, or is about to.
     agreed: Option<(u32, Str, (usize, usize))>,
     /// How much of what the app gave that field is in it.
@@ -288,6 +295,9 @@ impl Page {
             early: Vec::new(),
             told: 0,
             counts: 0,
+            decides: 0,
+            shown: 0,
+            typed: VecDeque::new(),
             now: None,
             asked: BTreeMap::new(),
             questions: 0,
@@ -311,6 +321,7 @@ impl Page {
             nodes: BTreeMap::new(),
             foreign: Vec::new(),
             down: BTreeSet::new(),
+            holds: false,
             press: Press::default(),
             agreed: None,
             has: 0,
@@ -333,8 +344,26 @@ impl Page {
         {
             self.counts = self.told
         }
+        if matches!(
+            &note,
+            Note::Offer { .. }
+                | Note::Event(
+                    Event::Down { .. }
+                        | Event::Up { .. }
+                        | Event::Cancel { .. }
+                        | Event::Key { .. }
+                        | Event::Activate(_),
+                    _
+                )
+        ) {
+            self.decides = self.told
+        }
         let (message, moved) = message(&bytes(&note), &[]);
         tried(self.worker.post_message_with_transfer(&message, &moved))
+    }
+    /// Whether it's not clear yet where something typed now goes.
+    fn is_undecided(&self) -> bool {
+        self.now.as_ref().is_some_and(|n| n.heard < self.decides)
     }
     /// Along with something that's gone here afterwards.
     fn tell_with(&mut self, note: Note, it: &JsValue) {
@@ -422,6 +451,7 @@ impl Page {
         if new.apart.is_none() {
             self.pictures[1..].iter_mut().for_each(|p| put_away(p.take()))
         }
+        self.shown = new.heard;
         self.scale = new.real_pixels;
         self.roll.place(new.apart);
         if let Some(f) = new.foreign {
@@ -517,6 +547,9 @@ impl Page {
                 tried(window().location().set_hash(&now.route))
             }
             self.sync_focus(&now)
+        }
+        if !now.draws {
+            self.shown = now.heard
         }
         self.now = Some(now)
     }
@@ -874,13 +907,15 @@ impl From<&dom::PointerEvent> for Point {
     }
 }
 /// While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
-fn hold(on: bool) {
-    let all = body().class_list();
-    tried(if on {
-        all.add_1("oi-held")
-    } else {
-        all.remove_1("oi-held")
-    })
+fn hold() {
+    page(|p| p.holds = true);
+    tried(body().class_list().add_1("oi-held"))
+}
+/// They take it again once nothing is, and they're where the app wants them after that.
+fn let_go() {
+    if page(|p| p.holds && p.down.is_empty() && p.shown >= p.decides && core::mem::take(&mut p.holds)) == Some(true) {
+        tried(body().class_list().remove_1("oi-held"))
+    }
 }
 
 fn pressed(e: dom::PointerEvent) {
@@ -903,7 +938,7 @@ fn pressed(e: dom::PointerEvent) {
     if id_of(e.target()).is_none() {
         let _ = pad.set_pointer_capture(e.pointer_id());
     }
-    hold(true);
+    hold();
     let Point { id, at, touch, when } = (&e).into();
     let ours = page(|p| {
         // The first finger down means none were, whatever we last heard.
@@ -929,13 +964,24 @@ fn pressed(e: dom::PointerEvent) {
         send_from(Event::Down { id, x, y, touch, shift }, when)
     }
 }
+/// The browser tells of a pointer once a frame, and with that of all the steps it took. A slow page's last frame alone wouldn't show whether a
+/// finger threw something.
 fn went(e: dom::PointerEvent) {
+    let steps = e.get_coalesced_events();
+    if e.pointer_type() != "touch" || steps.length() < 2 {
+        return step(&e);
+    }
+    for e in steps.iter() {
+        step(e.unchecked_ref())
+    }
+}
+fn step(e: &dom::PointerEvent) {
     let Point {
         id,
         at: (x, y),
         touch,
         when,
-    } = (&e).into();
+    } = e.into();
     let ours = page(|p| {
         let (fx, fy) = p.press.from;
         p.press.strayed |= (x - fx).abs().max((y - fy).abs()) > STRAY;
@@ -948,7 +994,6 @@ fn went(e: dom::PointerEvent) {
     }
 }
 fn lifted(e: dom::PointerEvent) {
-    hold(false);
     let Point {
         id,
         at: (x, y),
@@ -965,6 +1010,7 @@ fn lifted(e: dom::PointerEvent) {
     if ours == Some(false) {
         send_from(Event::Up { id, x, y, touch }, when)
     }
+    let_go()
 }
 
 fn listen() {
@@ -984,6 +1030,8 @@ fn listen() {
             && let Some(ask) = Ask::get(&mut &*said)
         {
             page(|p| p.hear(ask, &along));
+            let_go();
+            type_on()
         }
     });
     // It couldn't even be loaded. Anything after that it says itself.
@@ -1034,7 +1082,6 @@ fn listen() {
             }
         });
         on(target, "pointercancel", |e: dom::PointerEvent| {
-            hold(false);
             let id = e.pointer_id();
             page(|p| {
                 p.down.remove(&id);
@@ -1042,7 +1089,8 @@ fn listen() {
                 p.pass_on();
                 p.later()
             });
-            send(Event::Cancel { id })
+            send(Event::Cancel { id });
+            let_go()
         });
         on(target, "wheel", wheel);
     }
@@ -1189,6 +1237,49 @@ fn press(key: &str, shift: bool, word: bool) {
     let key = key.into();
     send(Event::Key { key, shift, word })
 }
+/// Someone may type on before the app has dealt with what they pressed just now, which can have moved the focus or the caret. So that waits.
+/// Whether it does.
+fn wait_with(key: &str, shift: bool, field: bool, on: Option<dom::EventTarget>) -> bool {
+    if on
+        .and_then(|t| t.dyn_into::<dom::Element>().ok())
+        .is_some_and(|e| is_outside(&e))
+    {
+        return false;
+    }
+    page(|p| {
+        // These do something to a button too, which the page knows by itself.
+        let types = match key {
+            "Enter" | " " | "Backspace" => field || !p.typed.is_empty(),
+            _ => key.chars().count() == 1,
+        };
+        let waits = types && (p.is_undecided() || !p.typed.is_empty());
+        if waits {
+            p.typed.push_back((key.into(), shift))
+        }
+        waits
+    }) == Some(true)
+}
+/// Types what had to wait, as far as that's clear by now.
+fn type_on() {
+    while let Some((key, shift)) = page(|p| (!p.is_undecided()).then(|| p.typed.pop_front()))
+        .flatten()
+        .flatten()
+    {
+        if document().active_element().is_some_and(|e| is_outside(&e)) {
+            page(|p| p.typed.clear());
+            return;
+        }
+        match &*key {
+            k if k == "Enter" || active().is_none() => press(k, shift, false),
+            "Backspace" => {
+                exec_command("delete", false, "");
+            }
+            _ => {
+                exec_command("insertText", false, &key);
+            }
+        }
+    }
+}
 /// The page can't wait for what the app makes of a key, so it goes by what that last said.
 fn key(e: dom::KeyboardEvent) {
     // While an input method is composing, keys belong to it. Tab moves DOM focus, which comes back as `Focus`.
@@ -1210,6 +1301,9 @@ fn key(e: dom::KeyboardEvent) {
     let long = field.as_ref().is_some_and(|e| e.tag_name() == "TEXTAREA");
     let key = e.key();
     let word = !plain(&e);
+    if !word && wait_with(&key, e.shift_key(), field.is_some(), e.target()) {
+        return e.prevent_default();
+    }
     // The browser would offer to save the page.
     if (e.ctrl_key() || e.meta_key())
         && !e.alt_key()
@@ -1396,10 +1490,10 @@ fn read_field() {
     });
 }
 
-/// Asks the app, or does what only concerns the page.
+/// Asks the app, or does what only concerns the page. There's nothing to say of one that isn't there yet.
 pub(super) fn ask(what: &str) -> Promise {
     Promise::new(&mut |ok, _| {
-        page(|p| {
+        let asked = page(|p| {
             if let Some(on) = what.strip_prefix("mirror").map(|w| w.trim() != "off") {
                 if !on && let Some(s) = store() {
                     tried(s.remove_item(TOLD))
@@ -1408,9 +1502,12 @@ pub(super) fn ask(what: &str) -> Promise {
                 p.tell(Note::Read(on))
             }
             p.questions += 1;
-            p.asked.insert(p.questions, ok);
+            p.asked.insert(p.questions, ok.clone());
             p.tell(Note::Asked(p.questions, what.into()))
         });
+        if asked.is_none() {
+            let _ = ok.call1(&JsValue::NULL, &"".into());
+        }
     })
 }
 pub(super) fn worker() -> Option<dom::Worker> {

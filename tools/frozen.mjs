@@ -138,7 +138,8 @@ const tests = {
     assert.ok((await row())[0] > was[0] + 10_000);
     // In a list this long the bar hardly moves by itself, but the rows do.
     await drag(touch, 450, 500, 300);
-    await drag(touch, 893, await thumb(), (await thumb()) - 80, 200);
+    const at = await thumb();
+    await drag(touch, 893, at, at - 120, 200);
     const there = await row();
     await nap(2500);
     const end = await row();

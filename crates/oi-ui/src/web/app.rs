@@ -23,7 +23,7 @@ use alloc::{
     string::ToString,
     sync::Arc,
 };
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 struct Host {
     stage: Stage,
@@ -101,7 +101,18 @@ struct Screen {
     apart: Option<[gpu::Canvas; 2]>,
     /** Whether the device has been taken away, which can be before it's ever used. */
     lost: Arc<AtomicBool>,
+    due: Arc<Due>,
 }
+/// What the graphics card has yet to draw. Nobody waits for a picture that isn't on a screen, so otherwise a slow one would fall ever further
+/// behind.
+#[derive(Default)]
+struct Due {
+    frames: AtomicU32,
+    /** Whether there's to be another frame once it's done with one. */
+    waits: AtomicBool,
+}
+/// One is being shown while the next is drawn.
+const AT_ONCE: u32 = 2;
 impl Screen {
     async fn open() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -157,7 +168,14 @@ impl Screen {
             boards,
             apart: None,
             lost,
+            due: Arc::default(),
         })
+    }
+    /// Whether it's still busy with earlier frames. Then there's another frame by itself once it's not.
+    fn is_behind(&self) -> bool {
+        let behind = self.due.frames.load(Relaxed) >= AT_ONCE;
+        self.due.waits.store(behind, Relaxed);
+        behind
     }
     /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
     fn ready(&self) -> impl Future<Output = ()> + use<> {
@@ -178,17 +196,25 @@ impl Screen {
             self.gpu.draw(d);
             new[0] = Some(self.boards[0].take(&self.gpu, self.gpu.target.as_ref()?)?)
         }
-        let Some(a) = &d.apart else {
-            self.apart = None;
-            return Some(new);
-        };
-        let on = self.apart.get_or_insert_default();
-        for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
-            if differs(part) {
-                self.gpu.draw_on(&mut on[i], part);
-                new[i + 1] = Some(self.boards[i + 1].take(&self.gpu, on[i].target.as_ref()?)?)
+        if let Some(a) = &d.apart {
+            let on = self.apart.get_or_insert_default();
+            for (i, part) in [&a.inside, &a.front].into_iter().enumerate() {
+                if differs(part) {
+                    self.gpu.draw_on(&mut on[i], part);
+                    new[i + 1] = Some(self.boards[i + 1].take(&self.gpu, on[i].target.as_ref()?)?)
+                }
             }
+        } else {
+            self.apart = None;
         }
+        let due = self.due.clone();
+        due.frames.fetch_add(1, Relaxed);
+        self.gpu.queue().on_submitted_work_done(move || {
+            due.frames.fetch_sub(1, Relaxed);
+            if due.waits.swap(false, Relaxed) {
+                schedule()
+            }
+        });
         Some(new)
     }
 }
@@ -334,6 +360,7 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             nodes: Vec::new(),
             now: Now {
                 heard: 0,
+                draws: true,
                 focus: None,
                 field: None,
                 cursor: Cursor::Default,
@@ -603,7 +630,7 @@ pub(super) fn schedule() {
 
 fn frame(t: f64) {
     host(|h| {
-        if h.screen.is_none() {
+        if h.screen.as_ref().is_none_or(Screen::is_behind) {
             return;
         }
         let from = now();
@@ -680,6 +707,7 @@ impl Host {
         };
         let foreign = self.stage.foreign();
         let picture = Picture {
+            heard: self.heard,
             new: [0, 1, 2].map(|i| new[i].is_some()),
             real_pixels: d.real_pixels_because("the page's canvas is made of them"),
             apart: d.apart.as_ref().map(|a| Placed::new(a, self.scrolled)),
@@ -733,6 +761,7 @@ impl Host {
             (self.now.menu, self.now.under) = (self.stage.has_menu(x, y), self.stage.field_at(x, y))
         }
         let s = &self.stage;
+        self.now.draws = s.is_dirty();
         self.now.cursor = s.cursor();
         self.now.listens = s.wants_keys();
         self.now.route = s.window.peek().route.clone();
@@ -784,8 +813,10 @@ impl Host {
     fn typed(&mut self, of: u32, value: Str, at: (usize, usize)) -> Option<(Str, [usize; 2])> {
         let f = self.stage.focused().filter(|f| f.id == of)?;
         let ours = f.style.value().map(|v| (*v.peek()).clone()).unwrap_or_default();
-        let theirs = self.theirs.as_ref().filter(|t| t.0 == of).map_or(&ours, |t| &t.1);
-        let (new, places) = crate::input::rebase(theirs, &ours, &value, [at.0, at.1]);
+        let have = *f.edit.as_ref()?.at.peek();
+        let theirs = self.theirs.as_ref().filter(|t| t.0 == of);
+        let (base, had) = theirs.map_or((&ours, have), |t| (&t.1, t.2));
+        let (new, places) = crate::input::rebase((base, had), (&ours, have), &value, [at.0, at.1]);
         self.theirs = Some((of, value, at));
         self.owes = true;
         Some((new.into(), places))
