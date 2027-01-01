@@ -270,12 +270,12 @@ fn prose_wraps() {
     h.key("End");
     h.key("ArrowDown");
     assert!(h.stage.caret().unwrap().y > 5.0);
-    // Only that row goes, and not the one it follows on from.
+    // Only that row goes, and not the ones it's in between.
     h.key("End");
     h.key("Ctrl+Shift+Backspace");
     let left = value.peek().clone();
     assert!(
-        "averyveryverylongwordwithnowheretobreakatall".starts_with(&*left) && left.len() > 5 && left.len() < 40,
+        left.starts_with("averyvery") && left.ends_with("atall") && left.len() < 35,
         "{left}"
     );
 }
