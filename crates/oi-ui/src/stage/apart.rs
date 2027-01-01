@@ -92,7 +92,8 @@ impl Late {
     /// Something in view has changed. Whether the rest can wait: if it goes on for long, that would be out of date most of the time.
     fn can_wait(&mut self, now: f64) -> bool {
         let (since, last) = self.busy;
-        self.busy = (if now - last > RESTED { now } else { since }, now);
+        let starts = self.is_none() && now - last > RESTED;
+        self.busy = (if starts { now } else { since }, now);
         now - self.busy.0 < LATEST
     }
     /// Puts off what isn't `seen` of `all` there is, and gives back the rest.
@@ -122,8 +123,9 @@ impl Late {
 }
 /// For how long that's put off while something in view keeps changing, in ms. Most transitions are over by then.
 const LATEST: f64 = 300.0;
-/// After how long without a change it's another that begins.
-const RESTED: f64 = 100.0;
+/// After how long without a change it's another that begins, if nothing had the time to draw the rest before that. Slow machines can take long
+/// for each frame.
+const RESTED: f64 = 500.0;
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 /// The most real pixels a picture can be long, on any graphics card.
 const MOST: f64 = 8192.0;
@@ -306,14 +308,18 @@ impl Stage {
             .grow(paint::SLACK as f32)
             .intersect(area);
         let rests = same_size && moved.is_none() && old.is_some_and(|o| o.view == l.view);
-        let changes = rests && !fills && damage.iter().any(|d| d.meets(seen));
-        if changes && late.can_wait(self.now) && !inside.is_cut_by(seen) {
+        let changes = damage.iter().any(|d| d.meets(seen));
+        if changes && rests && !fills && late.can_wait(self.now) && !inside.is_cut_by(seen) {
             *damage = late.put_off(damage, seen, area)
         } else if !late.is_none() {
             let (x, y) = moved.map_or((0.0, 0.0), |m| m.by(whole));
             let all = late.sides.iter().map(|s| s.at(x, y).intersect(area));
             *damage = inside.along_with(damage.iter().copied().chain(all), area);
-            late.sides = Default::default()
+            late.sides = Default::default();
+            if !changes {
+                // It has come to rest.
+                late.busy = Default::default()
+            }
         }
         let (laid, looks) = (self.shown.laid.clone(), self.styled.clone());
         let taken = match old {

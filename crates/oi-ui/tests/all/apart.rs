@@ -239,6 +239,12 @@ fn what_is_blurred_is_drawn_at_once() {
 /// Something that never stops would otherwise have the rest out of date most of the time.
 #[test]
 fn what_keeps_changing_is_drawn_at_once_before_long() {
+    // On a slow machine too.
+    for each in [1000.0 / 60.0, 120.0] {
+        keeps_changing(each)
+    }
+}
+fn keeps_changing(each: f64) {
     let (mut h, of) = open(true);
     let of = of.of;
     let ready = |h: &Harness| {
@@ -248,11 +254,12 @@ fn what_keeps_changing_is_drawn_at_once_before_long() {
     let mut early = 0;
     for n in 0..60 {
         of.set(n + 2);
+        h.now += each - 1000.0 / 60.0;
         h.next(None);
         early += !ready(&h) as usize;
         assert!(n < 30 || ready(&h), "after {n}")
     }
-    assert!(early > 5, "only {early} were")
+    assert!(early > 1, "only {early} were")
 }
 #[test]
 fn it_can_be_turned_off() {
