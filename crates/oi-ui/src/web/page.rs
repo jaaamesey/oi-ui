@@ -598,20 +598,18 @@ impl Page {
         let all = Rect::new(0.0, 0.0, self.size[0], self.size[1]);
         let at = self.roll.placed().zip(self.roll.travelled());
         let at = at.map(|(p, [x, y])| (p.id, (x, y), self.roll.bars()));
-        let goes = |f: &mut Rc<Frame>| match &at {
-            Some((id, travel, bars)) => f.roll(*id, *travel, bars.iter().copied(), all),
-            None => (None, Vec::new()),
-        };
         let (mut moved, mut damage) = (None, Vec::new());
         if let Some(new) = self.fresh.take() {
-            let mut new = Rc::new(new);
-            goes(&mut new);
+            let new = Rc::new(match &at {
+                Some((id, travel, bars)) => new.rolled(*id, *travel, bars),
+                None => new,
+            });
             if let Some(was) = self.frame.as_mut().filter(|_| !self.anew) {
                 (moved, damage) = was.go_on(&new, all)
             }
             self.frame = Some(new)
-        } else if let Some(f) = &mut self.frame {
-            (moved, damage) = goes(f)
+        } else if let Some((f, (id, travel, bars))) = self.frame.as_mut().zip(at) {
+            (moved, damage) = f.roll(id, travel, &bars, all)
         }
         let Some(frame) = self.frame.clone() else { return };
         if self.anew {
@@ -625,12 +623,14 @@ impl Page {
             h: all.h,
             ..self.window.clone()
         };
-        self.anew = !screen.draw(&Drawn::new(frame, damage, moved, window, self.scale));
+        let was = core::mem::replace(
+            &mut self.anew,
+            !screen.draw(&Drawn::new(frame, damage, moved, window, self.scale)),
+        );
         // Zooming in the browser changes how large its pixels are, but not how many there are.
-        for (k, v) in [("width", self.canvas.width()), ("height", self.canvas.height())] {
-            let v = format!("{}px", v as f32 * FOREIGN / self.scale);
-            if self.canvas.style().get_property_value(k).ok().as_ref() != Some(&v) {
-                property(&self.canvas, k, &v)
+        if was {
+            for (k, v) in [("width", self.canvas.width()), ("height", self.canvas.height())] {
+                property(&self.canvas, k, &format!("{}px", v as f32 * FOREIGN / self.scale))
             }
         }
         if self.anew {

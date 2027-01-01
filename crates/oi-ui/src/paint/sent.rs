@@ -130,7 +130,7 @@ impl Frame {
         self: &mut Rc<Self>,
         id: u32,
         travel: (f64, f64),
-        bars: impl Iterator<Item = (Rect, Color)>,
+        bars: &[(Rect, Color)],
         screen: Rect,
     ) -> (Option<Moved>, Vec<Rect>) {
         let mut dirty = Dirty::new(screen);
@@ -146,18 +146,39 @@ impl Frame {
         let at = self.rides[i].ride.at.end;
         if let Some(c) = self.found.get(at).filter(|c| c.id == id | BARS) {
             let (x, y) = (c.x, c.y);
-            let bars = bars.map(|(rect, color)| Item::Box {
-                rect: rect.at(-x, -y),
-                r: rect.w.min(rect.h) / 2.0,
-                color,
-                stroke: 0.0,
-                blur: 0.0,
-                smooth: 0.0,
-            });
-            self.relook(at, &Rc::new(bars.collect()), (x, y), &mut dirty)
+            self.relook(at, &Rc::new(boxes(bars, x, y)), (x, y), &mut dirty)
         }
         (moved, dirty.with(|| self.wholes()))
     }
+    /// The same for one that isn't on screen yet, so there's nothing to draw again.
+    pub(crate) fn rolled(mut self, id: u32, travel: (f64, f64), bars: &[(Rect, Color)]) -> Self {
+        let Some(r) = self.rides.iter_mut().find(|r| r.ride.id == id) else {
+            return self;
+        };
+        r.travel = travel;
+        if let Some(c) = self.found.get_mut(r.ride.at.end).filter(|c| c.id == id | BARS) {
+            let items = boxes(bars, c.x, c.y);
+            let bounds = extent(&items, c.x, c.y, 0.0, c.clip.rect).map_or(Rect::new(c.x, c.y, 0.0, 0.0), |b| b.0);
+            *c = Rc::new(Cmd {
+                items: Rc::new(items),
+                bounds,
+                ..Cmd::clone(c)
+            })
+        }
+        self
+    }
+}
+/// Scroll bars as what's drawn at `x` and `y`.
+fn boxes(bars: &[(Rect, Color)], x: f32, y: f32) -> Items {
+    let one = |&(rect, color): &(Rect, Color)| Item::Box {
+        rect: rect.at(-x, -y),
+        r: rect.w.min(rect.h) / 2.0,
+        color,
+        stroke: 0.0,
+        blur: 0.0,
+        smooth: 0.0,
+    };
+    bars.iter().map(one).collect()
 }
 
 fields! {
