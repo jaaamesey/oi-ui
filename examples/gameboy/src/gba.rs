@@ -366,15 +366,15 @@ fn halt() {
 
 /// Milliseconds since it was turned on, by two timers that count 16384ths of a second.
 fn now() -> f64 {
-    let at = || Reg(TIMERS + 4).get() as u32;
-    let (high, low) = loop {
-        let h = at();
-        let l = Reg(TIMERS).get();
-        if h == at() {
-            break (h, l);
+    // Each counts how often the one before has gone around. One that's read just before that is read again.
+    let at = |nth: usize| Reg(TIMERS + 4 * nth).get();
+    let all = loop {
+        let all = [at(2), at(1), at(0)];
+        if all[..2] == [at(2), at(1)] {
+            break all;
         }
     };
-    (high << 16 | low as u32) as f64 * (1000.0 / 16384.0)
+    all.iter().fold(0.0, |t, n| t * 65536.0 + *n as f64) * (1000.0 / 16384.0)
 }
 
 /// The save chip keeps 32 KB, a byte at a time: a mark, how long it is, and then all of `key\0value\0`.
@@ -648,8 +648,10 @@ extern "C" fn main() -> ! {
     unsafe { Heap::install() }
     // Black until there's something to see.
     Reg(DISPCNT).set(0x0403);
-    // A 1024th of the processor's speed, and one that counts how often that has gone around.
-    (Reg(TIMERS + 2).set(0x83), Reg(TIMERS + 6).set(0x84));
+    // A 1024th of the processor's speed, one that counts how often that has gone around, and one for that one. Two would last for three days.
+    for (nth, how) in [0x83, 0x84, 0x84].into_iter().enumerate() {
+        Reg(TIMERS + 4 * nth + 2).set(how)
+    }
     oi_ui::bare::install(Host {
         load: saved::load,
         save: saved::save,

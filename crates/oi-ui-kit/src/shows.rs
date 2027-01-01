@@ -248,9 +248,10 @@ ui! {
     /// For when nobody knows how far along it is.
     Spinner(size = 8, label: Str = "Loading") =
         turn := ease_from(0.0, 1.0, turning(1100))
-        long := 0.45 + 0.3 * (0.5 - f32::abs((turn * 0.7) % 1.0 - 0.5))
+        breath := ease_from(0.0, 1.0, turning(1571))
+        long := 0.45 + 0.3 * (0.5 - f32::abs(breath - 0.5))
         <v w={size} h={size} role=progress label={label}>
-            <stroke w={size as f32 * 0.1} from={turn % 1.0} sweep={long} color=primary />
+            <stroke w={size as f32 * 0.1} from={turn} sweep={long} color=primary />
         </>
 
     /// A row that does something, with a title and maybe more under it. What's inside goes at its end.

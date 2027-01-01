@@ -123,7 +123,7 @@ pub fn every(ms: impl Into<Num>) -> Signal<i32> {
         let more = libm::floor((now - first) / ms + 1e-6).max(0.0);
         let left = first + (more + 1.0) * ms - now;
         ask(scope, left, move |_| due.sync(due.peek().wrapping_add(1)));
-        1 + more as i32
+        (1.0 + more) as i32
     })
     .read_only()
 }
@@ -269,18 +269,20 @@ impl Ease for bool {
 ///
 /// A plain number of milliseconds is one too, and slows down as it arrives. `over` and `spring` make others, and
 /// `Motion::new` takes any function, as long as it goes by the milliseconds alone. It's a value like any other, so it can be a prop or come from context.
+///
+/// Those are as exact after a year as in the first second, so nothing that goes on for good ever gets jerky.
 #[derive(Clone)]
 pub struct Motion(
-    Rc<dyn Fn(f32) -> Option<f32>>,
+    Rc<dyn Fn(f64) -> Option<f32>>,
     /** What made it, to tell whether two are the same. */ Option<(u8, f32, f32)>,
 );
 impl Motion {
-    pub fn new(f: impl Fn(f32) -> Option<f32> + 'static) -> Self {
+    pub fn new<T: Into<Num>>(f: impl Fn(f64) -> Option<T> + 'static) -> Self {
         let here = as_written_here();
-        Motion(Rc::new(move |ms| here(&|| f(ms))), None)
+        Motion(Rc::new(move |ms| here(&|| f(ms).map(|t| t.into().0))), None)
     }
     /// How much of the way it has come after `ms`.
-    pub fn at(&self, ms: f32) -> Option<f32> {
+    pub fn at(&self, ms: f64) -> Option<f32> {
         steady("Motion::new", || (self.0)(ms))
     }
 }
@@ -371,7 +373,10 @@ hows!(Num, i32, f32, f64);
 /// says how much of the way that is, both from 0 to 1.
 pub fn over(ms: impl Into<Num>, curve: impl Fn(f32) -> f32 + 'static) -> Motion {
     let ms = ms.into().0;
-    Motion::new(move |now| (now < ms).then(|| curve(now / ms)))
+    Motion::new(move |now| {
+        let now = now as f32;
+        (now < ms).then(|| curve(now / ms))
+    })
 }
 
 /// Is there straight away, as for what's under a finger: `ease(x, if held { at_once() } else { spring(300, 0) })`.
@@ -379,11 +384,15 @@ pub fn at_once() -> Motion {
     Motion(Rc::new(|_| None), Some((2, 0.0, 0.0)))
 }
 
-/// Goes the whole way every `ms`, and then on from there, for as long as it's on screen: `ease_from(0.0, 1.0, turning(900))`
-/// is how many times it has gone round.
+/// Goes the whole way every `ms`, and then starts over, for as long as it's on screen: `ease_from(0.0, 1.0, turning(900))` is how far round
+/// it is. For two speeds use two of these.
 pub fn turning(ms: impl Into<Num>) -> Motion {
     let ms = ms.into().0.max(1.0);
-    Motion(Rc::new(move |now| Some(now / ms)), Some((3, ms, 0.0)))
+    let round = move |now: f64| {
+        let turns = now / ms as f64;
+        Some((turns - libm::floor(turns)) as f32)
+    };
+    Motion(Rc::new(round), Some((3, ms, 0.0)))
 }
 
 /// A spring that takes about `ms` to arrive. `bounce` is how much it overshoots: 0 for not at all, up to 1.
@@ -393,7 +402,7 @@ pub fn spring(ms: impl Into<Num>, bounce: impl Into<Num>) -> Motion {
     let swing = libm::sqrtf(1.0 - damping * damping);
     Motion(
         Rc::new(move |now| {
-            let t = now * rate;
+            let t = now as f32 * rate;
             let fade = libm::expf(-damping * t);
             // The most it can still be off by. Less than a two-thousandth of the way isn't seen.
             let (left, most) = if swing < 1e-3 {
@@ -419,6 +428,7 @@ pub fn thrown(ms: impl Into<Num>, speed: impl Into<Num>) -> Motion {
     let rate = (core::f32::consts::TAU / ms).max(speed / 1000.0);
     Motion(
         Rc::new(move |now| {
+            let now = now as f32;
             let left = (1.0 + (rate - speed / 1000.0) * now) * libm::expf(-rate * now);
             (rate * now < 1.0 || left.abs() > 5e-4).then_some(1.0 - left)
         }),
@@ -475,7 +485,7 @@ fn follow<T: Lerp>(from: Option<(T, Signal<Option<f64>>)>, target: impl Fn() -> 
             }
         };
         let now = *clock.now.peek();
-        let go = |v: &T, l: &Leg<T>| l.motion.at((now - l.since) as f32).map(|t| v.lerp(&l.to, t));
+        let go = |v: &T, l: &Leg<T>| l.motion.at(now - l.since).map(|t| v.lerp(&l.to, t));
         // What came before a way that has ended no longer matters.
         let forget = |from: &mut T, legs: &mut Vec<Leg<T>>| {
             if let Some(i) = legs.iter().rposition(|l| go(&l.to, l).is_none()) {

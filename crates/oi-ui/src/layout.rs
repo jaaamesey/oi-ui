@@ -1165,7 +1165,7 @@ impl El {
         }
         let since = since.unwrap_or(now);
         let motion = Scope::run(self.scope, ctx::<Motions>).it().arriving.clone();
-        match motion.at((now - since) as f32) {
+        match motion.at(now - since) {
             Some(t) if from != h && !Live::reduced_motion() => {
                 late.set(Some(Grows {
                     from,

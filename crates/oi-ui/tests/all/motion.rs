@@ -146,6 +146,48 @@ mod shapes {
         )
     }
 
+    ui! {
+        Endless() =
+            turn := ease_from(0.0, 1.0, turning(900))
+            own := ease_from(0.0, 1.0, Motion::new(|ms| Some(ms / 900.0 % 1.0)))
+            count := every(1)
+            <v h=fill w=fill>
+                <v w=10 h=10 role=progress label="turn" dx={turn * 90.0} />
+                <v w=10 h=10 role=progress label="own" dx={own * 90.0} />
+                <text>"{count} ms"</>
+            </>
+    }
+    #[test]
+    fn what_goes_on_for_good_is_as_smooth_after_a_year() {
+        let mut h = Harness::new(
+            Window {
+                w: 100.0,
+                h: 100.0,
+                ..Window::default()
+            },
+            |_| oi_ui::__component(Endless::props()),
+        );
+        h.wait(50.0);
+        for days in [0.0, 1.0, 30.0, 365.0] {
+            // A whole number of rounds, so that none of the steps after it goes past the end of one.
+            h.play(&[], &[days * 86_400_000.0], |_, _| ());
+            let places = |h: &Harness| ["turn", "own"].map(|n| h.find(n).unwrap().rect.x);
+            let mut last = places(&h);
+            for _ in 0..50 {
+                h.play(&[], &[8.0], |_, _| ());
+                let now = places(&h);
+                for (now, last) in now.into_iter().zip(last) {
+                    let by = now - last;
+                    assert!((by - 0.8).abs() < 0.01, "{by} in 8 ms after {days} days")
+                }
+                last = now
+            }
+            // On to the end of the round.
+            h.play(&[], &[500.0], |_, _| ())
+        }
+        assert!(h.find("ms").unwrap().label.starts_with(&i32::MAX.to_string()));
+    }
+
     #[test]
     fn any_function_can_be_the_way_something_moves() {
         let went = run(&mut open(over(160, |t| t * t)), 11);

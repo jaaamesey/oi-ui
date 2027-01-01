@@ -412,7 +412,7 @@ enum Run {
 }
 /// Only asks for more frames while there's more to come.
 fn since(at: f64, m: &Motion) -> Option<f32> {
-    let t = m.at((*clocks().now.peek() - at) as f32);
+    let t = m.at(*clocks().now.peek() - at);
     if t.is_some() {
         clocks().now.it();
     }
