@@ -1425,8 +1425,9 @@ fn key(e: dom::KeyboardEvent) {
         // One that's held down presses a button once.
         if !e.repeat() || field.is_some() || !matches!(&*key, "Enter" | " " | "s") {
             read_field();
-            let shift = if word && &*key == "Backspace" {
-                e.meta_key()
+            // With Cmd it's as far as the start of the line. With Option it's a word, Shift or not.
+            let shift = if &*key == "Backspace" {
+                e.meta_key() || e.shift_key() && !e.alt_key()
             } else {
                 e.shift_key()
             };
@@ -1843,13 +1844,13 @@ fn fill(e: &dom::HtmlElement, n: &Node) {
 fn input_of(e: &dom::Element) -> Option<&dom::HtmlInputElement> {
     matches!(&*e.tag_name(), "INPUT" | "TEXTAREA").then(|| e.unchecked_ref())
 }
-/// Changes what a field says. In the one someone is in it's as if that had been typed, so the browser can still undo what came before.
+/// Changes what a field says. In a long one as if it had been typed, so the browser can still undo what came before.
 fn put(i: &dom::HtmlInputElement, value: &str) {
     let old = i.value();
     if old == value {
         return;
     }
-    if document().active_element().as_ref() == Some(i.as_ref()) {
+    if i.tag_name() == "TEXTAREA" && document().active_element().as_ref() == Some(i.as_ref()) {
         let same = |(a, b): &(char, char)| a == b;
         let size = |(c, _): (char, char)| c.len_utf8();
         let front: usize = old.chars().zip(value.chars()).take_while(same).map(size).sum();

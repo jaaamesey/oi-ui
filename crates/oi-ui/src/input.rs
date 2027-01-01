@@ -334,7 +334,7 @@ impl El {
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
                 if at == from {
-                    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    let line = s.row_range(s.row_of(at)).start;
                     let to = match &step {
                         _ if word && shift && !on && line < at => line,
                         _ if word && shift && !on => s.step(at, on, false),

@@ -699,8 +699,6 @@ const parts = {
       await page.keyboard.type("x");
       await undone;
       await until(async () => (await line("TextField")).includes('"defxabc" selection=(4, 4)'), "nothing is lost");
-      await page.keyboard.press("ControlOrMeta+z");
-      await until(async () => !(await line("TextField")).includes('"defxabc"'), "and now it undoes");
       // The same again in a field that was emptied is as new as the first time.
       const holds = async (what) => until(async () => (await page.locator("input[data-oi]").first().inputValue()) === what, `the field has ${what || "nothing"} in it`);
       await page.mouse.click(...field);
