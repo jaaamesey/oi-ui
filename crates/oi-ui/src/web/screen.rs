@@ -60,7 +60,7 @@ impl Screen {
         it.ready().await;
         Ok(it)
     }
-    /// Waits until the device has done all that was asked of it. That's first of all to compile every shader, which a frame shouldn't have to wait for.
+    /// Waits until the device has compiled every shader, which a frame shouldn't have to wait for.
     async fn ready(&self) {
         let done = Promise::new(&mut |done, _| {
             self.gpu.queue().on_submitted_work_done(move || {
@@ -68,6 +68,10 @@ impl Screen {
             })
         });
         let _ = JsFuture::from(done).await;
+    }
+    /// Runs this when the device has done all that has been asked of it by now.
+    pub fn once_done(&self, f: impl FnOnce() + Send + 'static) {
+        self.gpu.queue().on_submitted_work_done(f)
     }
     /// Browsers can hold on to the graphics of a page that's gone.
     pub fn leave(&self) {

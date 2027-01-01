@@ -11,11 +11,25 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Teller {
     found: Vec<Rc<Cmd>>,
+    rides: Vec<Ridden>,
     text: Told,
+    /** Whether the other side has anything at all. */
+    began: bool,
 }
 impl Teller {
-    /// What there is to say for it to have this frame.
-    pub(crate) fn tell(&mut self, f: &Frame) -> Vec<u8> {
+    /// What there is to say for it to have this frame, unless it has just that.
+    pub(crate) fn tell(&mut self, f: &Frame) -> Option<Vec<u8>> {
+        let same = |a: &Ridden, b: &Ridden| {
+            Rc::ptr_eq(&a.ride, &b.ride) && (a.start, a.travel, a.apart) == (b.start, b.travel, b.apart)
+        };
+        if self.began
+            && self.found.len() == f.found.len()
+            && self.rides.len() == f.rides.len()
+            && self.rides.iter().zip(&f.rides).all(|(a, b)| same(a, b))
+            && self.found.iter().zip(&f.found).all(|(a, b)| Rc::ptr_eq(a, b))
+        {
+            return None;
+        }
         let mut all = Vec::new();
         f.found.len().put(&mut all);
         // Mostly they're the same ones in the same order. Where they aren't, the rest is looked up.
@@ -70,10 +84,12 @@ impl Teller {
             r.apart.put(&mut all)
         }
         self.found.clone_from(&f.found);
+        self.rides.clone_from(&f.rides);
         let mut to = Vec::new();
+        core::mem::replace(&mut self.began, true).put(&mut to);
         self.text.put(&mut to);
         to.append(&mut all);
-        to
+        Some(to)
     }
 }
 
@@ -83,14 +99,19 @@ pub(crate) struct Heard {
     found: Vec<Rc<Cmd>>,
 }
 impl Heard {
+    /// Nothing if that makes no sense. Then it only goes on once it's told everything from the start.
     pub(crate) fn hear(&mut self, from: &mut &[u8]) -> Option<Frame> {
+        if !bool::get(from)? {
+            self.found.clear();
+            text::start_over()
+        }
         text::hear(from)?;
         let many = usize::get(from)?;
         let mut found = Vec::with_capacity(many);
         while found.len() < many {
             if u8::get(from)? == 0 {
                 let (at, n) = <(u32, u32)>::get(from)?;
-                found.extend_from_slice(self.found.get(at as usize..(at + n) as usize)?)
+                found.extend_from_slice(self.found.get(at as usize..)?.get(..n as usize)?)
             } else {
                 found.push(Rc::new(Cmd::get(from)?))
             }

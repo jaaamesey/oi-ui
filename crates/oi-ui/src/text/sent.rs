@@ -60,6 +60,11 @@ impl Told {
         })
     }
 }
+/// Whoever sent all this starts over.
+pub(crate) fn start_over() {
+    LINES.with(|l| l.borrow_mut().clear());
+    CONTEXT.with(|c| c.borrow_mut().drawn.clear())
+}
 /// Takes in what `Told::put` has sent.
 pub(crate) fn hear(from: &mut &[u8]) -> Option<()> {
     LINES.with(|l| {

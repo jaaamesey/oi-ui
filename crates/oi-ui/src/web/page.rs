@@ -50,9 +50,12 @@ struct Page {
     /// `None` while there's no graphics device, at first and after the browser has taken it away.
     screen: Option<Screen>,
     heard: Heard,
-    /// What's on the canvas, and what the app has said since.
+    /// What's on the canvas, and what the app has said since. It says no more before that's on there as well.
     frame: Option<Rc<Frame>>,
-    fresh: Option<Frame>,
+    fresh: Option<Fresh>,
+    /// How many frames the graphics card has yet to draw, and whether there's to be another once it's done with one.
+    due: u32,
+    held: bool,
     /// How large that is, and how many real pixels go in a unit.
     size: [f32; 2],
     scale: f32,
@@ -100,6 +103,12 @@ struct Page {
     has: u64,
     /// That field as it was last looked at, by its number.
     read: Option<(u32, Raw)>,
+}
+/// What's new from the app, apart from where what's scrolled is.
+struct Fresh {
+    heard: u64,
+    frame: Option<Frame>,
+    foreign: Option<Vec<Foreign>>,
 }
 /// The last time something was pressed: where, whether by a finger, whether that went somewhere since, and which of the things told it was.
 #[derive(Default)]
@@ -269,7 +278,7 @@ fn light_up() {
         match made {
             Ok(s) => {
                 page(|p| {
-                    (p.screen, p.anew) = (Some(s), true);
+                    (p.screen, p.anew, p.due) = (Some(s), true, 0);
                     p.show()
                 });
                 replace_lost()
@@ -408,6 +417,8 @@ impl Page {
             heard: Heard::default(),
             frame: None,
             fresh: None,
+            due: 0,
+            held: false,
             size: [0.0; 2],
             scale: 1.0,
             anew: true,
@@ -494,10 +505,7 @@ impl Page {
                     tried(ok.call0(&JsValue::NULL))
                 }
             }
-            Ask::Drawn(new) => {
-                self.take(new);
-                self.tell(Note::Took)
-            }
+            Ask::Drawn(new) => self.take(new),
             Ask::Nodes(nodes, keeps) => self.sync_mirror(nodes, keeps),
             Ask::Now(now) => self.follow_app(now),
             Ask::Keep(key, value) => {
@@ -572,34 +580,59 @@ impl Page {
     }
     /// Something new to show. What the page scrolls is wherever that has been scrolled to by now.
     fn take(&mut self, new: Picture) {
-        let Some(frame) = self.heard.hear(&mut &new.frame.0[..]) else {
-            return warn("what the app said to draw makes no sense");
-        };
+        let frame = new.frame.map(|f| self.heard.hear(&mut &f.0[..]));
+        if let Some(None) = frame {
+            warn("what the app said to draw makes no sense, so it says all of it again");
+            self.tell(Note::Took);
+            return self.tell(Note::Again);
+        }
+        let frame = frame.flatten();
         image::rescale(new.real_pixels);
-        image::seen(frame.items());
-        self.shown = new.heard;
+        if let Some(f) = &frame {
+            image::seen(f.items())
+        }
         self.anew |= (self.size, self.scale) != (new.size, new.real_pixels);
         (self.size, self.scale) = (new.size, new.real_pixels);
         self.roll.place(new.apart);
-        self.fresh = Some(frame);
-        if let Some(f) = new.foreign {
-            self.place_foreign(f)
-        }
-        // If there's a frame on its way, that shows it just as soon.
-        if !self.waits {
-            self.show()
-        }
+        self.fresh = Some(Fresh {
+            heard: new.heard,
+            frame,
+            foreign: new.foreign,
+        });
+        // Whatever else comes before the screen shows something new goes into the same one.
+        self.later();
         // Whoever held on to something that's gone no longer does.
         self.pass_on()
     }
-    /// Draws whatever changed: what the app has said, and where things are scrolled to.
+    /// Draws whatever changed: what the app has said, and where things are scrolled to. Nobody waits for the graphics card otherwise, so a slow one
+    /// would fall ever further behind.
     fn show(&mut self) {
+        /// One is being shown while the next is drawn.
+        const AT_ONCE: u32 = 2;
+        if self.screen.is_none() {
+            return;
+        }
+        self.held = self.due >= AT_ONCE;
+        if self.held {
+            return;
+        }
+        let mut fresh = self.fresh.take();
+        if let Some(f) = &mut fresh {
+            self.shown = f.heard;
+            if let Some(f) = f.foreign.take() {
+                self.place_foreign(f)
+            }
+            self.tell(Note::Took)
+        }
+        self.draw(fresh.and_then(|f| f.frame))
+    }
+    fn draw(&mut self, fresh: Option<Frame>) {
         let Some(screen) = &mut self.screen else { return };
         let all = Rect::new(0.0, 0.0, self.size[0], self.size[1]);
         let at = self.roll.placed().zip(self.roll.travelled());
         let at = at.map(|(p, [x, y])| (p.id, (x, y), self.roll.bars()));
         let (mut moved, mut damage) = (None, Vec::new());
-        if let Some(new) = self.fresh.take() {
+        if let Some(new) = fresh {
             let new = Rc::new(match &at {
                 Some((id, travel, bars)) => new.rolled(*id, *travel, bars),
                 None => new,
@@ -623,6 +656,15 @@ impl Page {
             h: all.h,
             ..self.window.clone()
         };
+        self.due += 1;
+        screen.once_done(|| {
+            page(|p| {
+                p.due = p.due.saturating_sub(1);
+                if core::mem::take(&mut p.held) {
+                    p.later()
+                }
+            });
+        });
         let was = core::mem::replace(
             &mut self.anew,
             !screen.draw(&Drawn::new(frame, damage, moved, window, self.scale)),
@@ -880,7 +922,14 @@ impl Page {
                 ),
             )
         }
-        self.foreign = now
+        self.foreign = now;
+        self.hold()
+    }
+    /// Keeps them from taking the pointer, if there are any and something is pressed.
+    fn hold(&self) {
+        if self.holds && !self.foreign.is_empty() {
+            tried(body().class_list().add_1("oi-held"))
+        }
     }
 }
 
@@ -894,6 +943,7 @@ fn frame() {
         }
         p.show()
     });
+    let_go()
 }
 
 /// Makes a picture at the size asked for, and says how large it is by itself and whether it can be of any size. The page keeps the original, still
@@ -1052,8 +1102,10 @@ impl From<&dom::PointerEvent> for Point {
 }
 /// While something here is pressed, the page's own elements would take the pointer when it passes over them. A frame never gives it back.
 fn hold() {
-    page(|p| p.holds = true);
-    tried(body().class_list().add_1("oi-held"))
+    page(|p| {
+        p.holds = true;
+        p.hold()
+    });
 }
 /// They take it again once nothing is. What was dragged may have moved them, so then they're to be where the app wants them first.
 fn let_go() {
@@ -1122,7 +1174,9 @@ fn pressed(e: dom::PointerEvent) {
             strayed: ours,
             nth: p.told + 1,
         };
-        p.later();
+        if ours || p.roll.goes_on() {
+            p.later()
+        }
         p.pass_on();
         ours
     });
@@ -1175,7 +1229,9 @@ fn lifted(e: dom::PointerEvent) {
         p.down.remove(&id);
         let ours = p.roll.up(id, when);
         p.pass_on();
-        p.later();
+        if p.roll.goes_on() {
+            p.later()
+        }
         ours
     });
     if ours == Some(false) {
@@ -1262,7 +1318,9 @@ fn listen() {
                 p.down.remove(&id);
                 p.roll.cancel(id, now());
                 p.pass_on();
-                p.later()
+                if p.roll.goes_on() {
+                    p.later()
+                }
             });
             send(Event::Cancel { id });
             let_go()

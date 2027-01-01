@@ -26,9 +26,11 @@ use alloc::{
 
 struct Host {
     stage: Stage,
-    /// What the page has been told to draw.
+    /// What the page has been told to draw, and the rest of what it was told along with that.
     teller: Teller,
-    /// Whether there's something to draw once the page is done with what it has.
+    told: Option<([f32; 2], f32, Option<Placed>)>,
+    /// Whether the page has yet to draw that, and whether there's to be another frame once it has.
+    untaken: bool,
     waits: bool,
     /// Where each pointer went, when, and how many things the page told that with. It waits for what else has come, as a busy app only needs the
     /// latest.
@@ -58,8 +60,6 @@ struct Host {
     /// The page's own elements that show inside the interface, and where.
     foreign: Vec<Foreign>,
     times: Times,
-    /// How many pictures the page has been sent and hasn't said it has. A busy page would otherwise have ever more of them waiting.
-    untaken: u32,
 }
 /// What the longest frame took since that was last asked, and what was done for later ones in between. In milliseconds, for benchmarks.
 #[derive(Default)]
@@ -70,15 +70,19 @@ struct Times {
 
 local!(static HOST: RefCell<Option<Host>> = RefCell::new(None));
 local!(static SCHEDULED: Cell<bool> = Cell::new(false));
+// Whether there has been a frame since the screen last showed one that had nothing new in it.
+local!(static IDLED: Cell<bool> = Cell::new(false));
 local!(static AHEAD: Cell<bool> = Cell::new(false));
-// Where to post what has `ahead` run once the browser has seen to everything else. A timer that sets another is made to wait for 4 ms.
-local!(static NEXT: dom::MessagePort = {
+// Posting to these runs them once the browser has seen to what else there is. A timer that sets another is made to wait for 4 ms.
+local!(static DRAW: dom::MessagePort = runs(scheduled));
+local!(static NEXT: dom::MessagePort = runs(ahead));
+fn runs(f: fn()) -> dom::MessagePort {
     let c = dom::MessageChannel::new().expect("workers have those");
-    let run = Closure::<dyn Fn()>::new(ahead);
+    let run = Closure::<dyn Fn()>::new(f);
     c.port1().set_onmessage(Some(run.as_ref().unchecked_ref()));
     run.forget();
     c.port2()
-});
+}
 // What's kept for later visits, which the page has and this only has a copy of.
 local!(static KEPT: RefCell<BTreeMap<String, Str>> = RefCell::new(BTreeMap::new()));
 // The pictures whose files the page has.
@@ -177,6 +181,8 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
         *h.borrow_mut() = Some(Host {
             stage,
             teller: Teller::default(),
+            told: None,
+            untaken: false,
             waits: false,
             heard: 0,
             scrolled: 0,
@@ -211,7 +217,6 @@ async fn begin(start: Start, app: Box<dyn Fn(Signal<Window>)>) -> Result<(), Str
             rolled: false,
             foreign: Vec::new(),
             times: Times::default(),
-            untaken: 0,
         })
     });
     let hear = Closure::<dyn Fn(dom::MessageEvent)>::new(|e: dom::MessageEvent| {
@@ -372,7 +377,7 @@ fn hear_of(note: Note, along: &Array) {
         },
         Note::Took => {
             let next = host(|h| {
-                h.untaken = h.untaken.saturating_sub(1);
+                h.untaken = false;
                 core::mem::take(&mut h.waits)
             });
             if next == Some(true) {
@@ -451,6 +456,13 @@ fn hear_of(note: Note, along: &Array) {
             frame(now())
         }
         Note::Asked(nth, what) => tell(Ask::Answer(nth, answer(&what).into())),
+        Note::Again => {
+            host(|h| {
+                (h.teller, h.told) = (Teller::default(), None);
+                h.stage.redraw()
+            });
+            schedule()
+        }
     }
 }
 
@@ -503,30 +515,46 @@ fn after(ms: i32) {
     set_timeout(Closure::once_into_js(schedule).unchecked_ref(), ms)
 }
 
+/// A frame as soon as there can be one. The page draws once each time the screen shows something new, and there's no next one before it has, so
+/// that's what this keeps up with.
 pub(super) fn schedule() {
-    if SCHEDULED.with(|s| s.replace(true)) {
-        return;
+    if !SCHEDULED.with(|s| s.replace(true)) && !IDLED.with(Cell::get) {
+        tried(DRAW.with(|d| d.post_message(&JsValue::NULL)))
     }
-    request_frame(
-        Closure::once_into_js(|_: f64| {
-            SCHEDULED.with(|s| s.set(false));
-            frame(now())
-        })
-        .unchecked_ref(),
-    )
+}
+fn scheduled() {
+    if SCHEDULED.with(|s| s.replace(false)) {
+        frame(now())
+    }
+}
+/// With nothing for the page to draw it doesn't say when there can be another frame, so the browser does.
+fn idled() {
+    if !IDLED.with(|i| i.replace(true)) {
+        let next = |_: f64| {
+            IDLED.with(|i| i.set(false));
+            scheduled()
+        };
+        request_frame(Closure::once_into_js(next).unchecked_ref())
+    }
 }
 
 fn frame(t: f64) {
+    // That's all there was to do, whoever else asked for it.
+    SCHEDULED.with(|s| s.set(false));
     host(|h| {
-        if h.is_behind() {
+        h.waits = h.untaken;
+        if h.untaken {
             return;
         }
-        let (from, taken) = (now(), h.untaken == 0);
+        let from = now();
         h.draw(t);
+        if !h.untaken {
+            idled()
+        }
         h.times.longest = h.times.longest.max(now() - from);
         let moving = h.stage.is_dirty();
-        // While something moves, the page hears of it once it's done with what it heard last. When it's scrolled by hand, that's at the end.
-        if !h.stage.is_scrolling() && (!moving || taken) {
+        // When it's scrolled by hand, the page hears of what moved at the end.
+        if !h.stage.is_scrolling() {
             h.sync()
         }
         // What's ahead goes on in there, also in between frames.
@@ -575,30 +603,31 @@ fn ahead() {
 }
 
 impl Host {
-    /// Whether the page is still busy with earlier frames. Then there's another frame by itself once it's not.
-    fn is_behind(&mut self) -> bool {
-        /// One is being shown while the next is made.
-        const AT_ONCE: u32 = 2;
-        self.waits = self.untaken >= AT_ONCE;
-        self.waits
-    }
+    /// Tells the page what's new, if anything is.
     fn draw(&mut self, t: f64) {
         let Some(d) = self.stage.draw(t) else { return };
-        let foreign = self.stage.foreign();
-        let picture = Picture {
+        let (size, real_pixels) = (
+            [d.window.w, d.window.h],
+            d.real_pixels_because("the page's canvas is made of them"),
+        );
+        let heard = self.scrolled;
+        let apart = d.placed.map(|p| Placed { heard, ..p });
+        let (foreign, frame) = (self.stage.foreign(), self.teller.tell(&d.frame).map(Told));
+        let told = Some((size, real_pixels, apart.clone()));
+        if frame.is_none() && told == self.told && foreign == self.foreign {
+            return;
+        }
+        self.told = told;
+        self.untaken = true;
+        tell(Ask::Drawn(Picture {
             heard: self.heard,
-            frame: Told(self.teller.tell(&d.frame)),
-            size: [d.window.w, d.window.h],
-            real_pixels: d.real_pixels_because("the page's canvas is made of them"),
-            apart: d.placed.map(|p| Placed {
-                heard: self.scrolled,
-                ..p
-            }),
+            frame,
+            size,
+            real_pixels,
+            apart,
             foreign: (foreign != self.foreign).then(|| foreign.clone()),
-        };
-        self.foreign = foreign;
-        self.untaken += 1;
-        tell(Ask::Drawn(picture))
+        }));
+        self.foreign = foreign
     }
 
     /// Brings the page in line with the interface: meaning, focus, selection, cursor and address.
@@ -749,7 +778,7 @@ fn answer(command: &str) -> String {
                 image::describe(),
                 core::arch::wasm32::memory_size(0) * 64
             ),
-            _ => "tree · see · still · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on · lose"
+            _ => "tree · see · still · why #ID.PROP · changes off|on · stats · times · fonts · mirror off|on"
                 .into(),
         }
     })

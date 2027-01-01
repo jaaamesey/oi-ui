@@ -27,7 +27,7 @@ use ttf_parser::{
 #[cfg(target_family = "wasm")]
 mod sent;
 #[cfg(target_family = "wasm")]
-pub(crate) use sent::{Told, hear};
+pub(crate) use sent::{Told, hear, start_over};
 
 #[cfg(bare)]
 use crate::bare as host;

@@ -12,7 +12,7 @@ use alloc::{sync::Arc, vec::Vec};
 const AXES: [Axis; 2] = [Axis::X, Axis::Y];
 
 /// What was drawn apart, as the thread with the window has it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Placed {
     pub id: u32,
     pub view: Rect,
@@ -481,6 +481,10 @@ impl Roll {
             s.go_on(now, None, || end)
         }
         self.follow();
+        self.goes_on()
+    }
+    /// Whether there's something to do in the next frame without anyone doing anything.
+    pub fn goes_on(&self) -> bool {
         self.is_moving() || self.held.is_none() && self.finger.is_some_and(|f| f.bar.is_some())
     }
     /// Its bars where they are now, from the bottom up, and what they're cut off at.

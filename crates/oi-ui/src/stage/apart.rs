@@ -30,6 +30,7 @@ pub struct Apart {
 }
 /// A scroll bar, with round ends.
 #[derive(Clone, Debug)]
+#[derive(PartialEq)]
 pub struct ScrollBar {
     pub axis: Axis,
     pub color: Color,

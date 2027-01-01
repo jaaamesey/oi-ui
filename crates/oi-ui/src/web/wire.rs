@@ -65,8 +65,10 @@ pub(super) enum Note {
     Picture(usize, Option<((f32, f32), bool, (u32, u32))>),
     /** For `oi`. */
     Asked(u32, Str),
-    /** It has the last picture it was sent. */
+    /** It has drawn the last picture it was sent. */
     Took,
+    /** It made no sense of one, so it needs all there is. */
+    Again,
 }
 
 /// The first thing it's told.
@@ -111,10 +113,11 @@ pub(super) enum Ask {
 pub(super) struct Picture {
     /** How much of what it was told this shows. */
     pub heard: u64,
-    /** What there is to draw, in something this large. */
-    pub frame: Told,
+    /** What there is to draw, if that's any different, in something this large. */
+    pub frame: Option<Told>,
     pub size: [f32; 2],
     pub real_pixels: f32,
+    /** What the page scrolls by itself. */
     pub apart: Option<Placed>,
     pub foreign: Option<Vec<Foreign>>,
 }
@@ -377,6 +380,7 @@ ways! {
         0 Event(e, at), 1 Release, 2 Offer { key, shift, word }, 3 Edit { of, value, at, added }, 4 Rolled(news), 5 Around(window, real_pixels, elsewhere),
         6 StepOut, 7 Read(on), 8 Picture(ix, got), 9 Asked(nth, what), 11 Has(nth), 12 Kept(key, value),
         13 Took, 14 Typed { key, shift, word }, 15 Paste(text), 16 Entered { of, value, at },
+        17 Again,
     }
     Ask {
         0 Ready, 1 Drawn(picture), 2 Nodes(nodes, keeps), 3 Now(now), 4 Keep(key, value), 5 Copy(text), 6 Decode(ix, from, data, room),
