@@ -74,19 +74,6 @@ fn formula(r: usize, c: usize) -> Str {
     .into()
 }
 
-/// Has the app do nothing else for a few seconds, as something that takes long would.
-fn freeze() {
-    // Unoptimised, each turn takes far longer.
-    let turns = if cfg!(debug_assertions) {
-        400_000_000
-    } else {
-        4_000_000_000
-    };
-    for i in 0..turns {
-        core::hint::black_box::<u64>(i);
-    }
-}
-
 // People say things in these scripts as well, so the fonts are fetched at the start rather than when a post first needs one.
 oi_ui::launch!(App, fonts: [
     font::ENGLISH[0],
@@ -102,15 +89,6 @@ ui! {
             <h px=4 py=2 gap=2 bg=surface>
                 <btn look={if sheet { plain } else { soft }} onClick={|| window.route = "/"}>"Feed"</>
                 <btn look={if sheet { soft } else { plain }} onClick={|| window.route = "/sheet"}>"Sheet"</>
-                <v w=fill />
-                // Scrolling goes on meanwhile, if it's on.
-                <btn look=plain onClick={|| freeze()}>"Freeze the app"</>
-                <btn
-                    look={if window.async_scroll { soft } else { plain }}
-                    onClick={|| window.async_scroll = !window.async_scroll}
-                >
-                    {if window.async_scroll { "Async scrolling on" } else { "Async scrolling off" }}
-                </>
             </>
             <divider />
             // Letters of another font have other widths, so nothing shows until they're all here.

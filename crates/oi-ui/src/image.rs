@@ -351,7 +351,9 @@ pub(crate) fn deliver(ix: usize, got: Option<Got>) {
         });
         e.version += 1;
     });
-    crate::animate::arrived(|c| c.images)
+    let version = clocks().images;
+    let next = *version.peek() + 1;
+    version.set(next);
 }
 
 /// The print to draw, and its number, if there is one yet.

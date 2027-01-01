@@ -143,8 +143,6 @@ enum Full {
 /// What a frame comes to, in order.
 enum Op {
     Region([u32; 4]),
-    /// Takes away all there is in this quad.
-    Clear(u32),
     Quads(Range<u32>),
     /// Everything from here on goes on a sheet of its own, until it's closed.
     Open(usize),
@@ -229,7 +227,6 @@ struct Pipelines {
     step: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
-    clear: wgpu::RenderPipeline,
     /** Over what's there, and adding up with it. */
     pose: [wgpu::RenderPipeline; 2],
 }
@@ -288,7 +285,6 @@ impl Pipelines {
             step: make(most, "vs_step", "fs_step", None),
             glass: make(&both, "vs", "fs_glass", over),
             mask: make(most, "vs", "fs_mask", keep),
-            clear: make(most, "vs", "fs", None),
             pose: [over, add].map(|blend| make(most, "vs_pose", "fs_pose", blend)),
         };
         drop(pass);
@@ -307,13 +303,6 @@ struct Sheet {
     idle: u32,
 }
 
-/// A picture that's drawn on, frame after frame. A [`Gpu`] has one of its own, and can draw on others.
-#[derive(Default)]
-pub struct Canvas {
-    pub target: Option<wgpu::Texture>,
-    sheets: Vec<Sheet>,
-}
-
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -325,10 +314,6 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     screen: wgpu::Buffer,
-    /// The part of the picture that the last frame changed: its corner, how wide it is and how high.
-    pub(crate) touched: Option<[u32; 4]>,
-    /// How large the picture is that this last said.
-    size: (u32, u32),
     atlas: wgpu::Texture,
     /// Glyphs with colours of their own.
     colors: wgpu::Texture,
@@ -348,8 +333,6 @@ pub struct Gpu {
     pictures: BTreeMap<u32, (wgpu::TextureView, wgpu::BindGroup)>,
     /// Which frame this is.
     now: u32,
-    /// What's to be sent all at once, for someone who asked for that.
-    pub(crate) held: Option<Vec<wgpu::CommandBuffer>>,
     /// Regions and quads drawn last frame, for tests.
     pub stats: (usize, usize),
     /// Whether what scrolls goes by parts of a pixel too, to compare what has scrolled there some other way.
@@ -408,7 +391,12 @@ impl Gpu {
             )],
         });
         let given = Self::given(&device, &given_as, 1);
-        let screen = Self::uniform(&device);
+        let screen = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let atlas = Self::texture(&device, (ATLAS, ATLAS), wgpu::TextureFormat::R8Unorm);
         // Only grows once there's an emoji to put in it.
         let colors = Self::texture(&device, (1, 1), wgpu::TextureFormat::Rgba8Unorm);
@@ -439,7 +427,6 @@ impl Gpu {
             cache,
         );
         Gpu {
-            touched: None,
             device,
             queue,
             pipelines,
@@ -449,7 +436,6 @@ impl Gpu {
             layout,
             bind,
             screen,
-            size: (0, 0),
             atlas,
             colors,
             ramps,
@@ -465,7 +451,6 @@ impl Gpu {
             sampler,
             pictures: BTreeMap::new(),
             now: 0,
-            held: None,
             stats: (0, 0),
             #[cfg(feature = "headless")]
             exact: false,
@@ -476,41 +461,6 @@ impl Gpu {
     }
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
-    }
-    /// From now on what's drawn doesn't show in any texture until `let_go`, and then all of it does at once. Another thread can go on
-    /// showing them until then.
-    #[cfg(any(target_os = "linux", feature = "headless"))]
-    pub(crate) fn hold(&mut self) {
-        self.held = Some(Vec::new())
-    }
-    #[cfg(any(target_os = "linux", feature = "headless"))]
-    pub(crate) fn let_go(&mut self) {
-        self.queue.submit(self.held.iter_mut().flat_map(|h| h.drain(..)));
-    }
-    fn send(&mut self, what: wgpu::CommandBuffer) {
-        match &mut self.held {
-            Some(held) => held.push(what),
-            None => {
-                self.queue.submit([what]);
-            }
-        }
-    }
-    /// Has what's sent from here on find this in there, and what was before it still what was in there then.
-    fn write(&mut self, to: &wgpu::Buffer, what: &[u8]) {
-        if self.held.is_none() {
-            return self.queue.write_buffer(to, 0, what);
-        }
-        let from = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: what.len() as u64,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        // Nothing else has this one, so it can be filled at any time.
-        self.queue.write_buffer(&from, 0, what);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&from, 0, to, 0, what.len() as u64);
-        self.send(encoder.finish())
     }
 
     fn pipeline(
@@ -631,14 +581,6 @@ impl Gpu {
                 },
             view_formats: &[],
             texture_binding_view_dimension: None,
-        })
-    }
-    fn uniform(device: &wgpu::Device) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         })
     }
     fn bind(
@@ -1613,10 +1555,14 @@ impl Backend for Gpu {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             }));
+            self.queue.write_buffer(
+                &self.screen,
+                0,
+                bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
+            );
             // Most are as large as that.
             self.sheets.clear()
         }
-        self.measure((width, height));
         self.now += 1;
         for s in &mut self.sheets {
             s.idle = if s.used { 0 } else { s.idle + 1 }
@@ -1667,191 +1613,19 @@ impl Backend for Gpu {
             if self.given.0.size() < (self.drops.len() * 16) as u64 {
                 self.given = Self::given(&self.device, &self.given_as, self.drops.len())
             }
-            let drops = core::mem::take(&mut self.drops);
-            self.write(&self.given.0.clone(), bytemuck::cast_slice(&drops));
-            self.drops = drops
+            self.queue
+                .write_buffer(&self.given.0, 0, bytemuck::cast_slice(&self.drops))
         }
         if self.quads.size() < (quads.len() * size_of::<Quad>()) as u64 {
             self.quads = Self::buffer(&self.device, quads.len().next_power_of_two())
         }
-        self.write(&self.quads.clone(), bytemuck::cast_slice(&quads));
-        self.stats = (ops.iter().filter(|o| matches!(o, Op::Region(_))).count(), quads.len());
-        let done = self.run(&quads, all as u32, &ops);
-        self.send(done)
-    }
-}
-
-/// The most parts that are put over a picture at once.
-#[cfg(any(target_os = "linux", feature = "headless"))]
-const LAYERS: usize = 4;
-/// What can go over something else.
-#[cfg(any(target_os = "linux", feature = "headless"))]
-pub(crate) enum Over<'a> {
-    /// Part of a picture. That's where it is in there, and then where it's to go: its corner, how wide it is and how high.
-    Part(&'a wgpu::Texture, [u32; 2], [u32; 4]),
-    /// A scroll bar, cut off at what it's in.
-    Bar {
-        rect: Rect,
-        color: Color,
-        inside: Rect,
-        scale: f32,
-    },
-}
-#[cfg(any(target_os = "linux", feature = "headless"))]
-impl<'a> Over<'a> {
-    /// What goes over what's behind something that's scrolled apart, from the bottom up. `scale` is how many real pixels are in a unit.
-    pub fn all(roll: &crate::roll::Roll, [inside, front]: [&'a wgpu::Texture; 2], scale: f32) -> Vec<Self> {
-        let part = roll.part((inside.width(), inside.height()), scale as f64);
-        let over = roll.front((front.width(), front.height()), scale);
-        let cut = roll.placed().map(|p| p.view);
-        let bars = roll.bars().into_iter().zip(core::iter::repeat(cut));
-        part.map(|(from, to)| Over::Part(inside, from, to))
-            .into_iter()
-            .chain(bars.filter_map(|((rect, color), inside)| {
-                let inside = inside?;
-                Some(Over::Bar {
-                    rect,
-                    color,
-                    inside,
-                    scale,
-                })
-            }))
-            .chain(over.map(|at| Over::Part(front, [at[0], at[1]], at)))
-            .collect()
-    }
-}
-#[cfg(any(target_os = "linux", feature = "headless"))]
-impl Over<'_> {
-    fn picture(&self) -> Option<&wgpu::Texture> {
-        match self {
-            Over::Part(from, ..) => Some(from),
-            Over::Bar { .. } => None,
-        }
-    }
-    fn quad(&self) -> Quad {
-        match self {
-            Over::Part(from, [x, y], at) => {
-                let ([w, h], at) = ([from.width() as f32, from.height() as f32], at.map(|v| v as f32));
-                Quad {
-                    rect: at,
-                    uv: [*x as f32 / w, *y as f32 / h, at[2] / w, at[3] / h],
-                    color: [1.0; 4],
-                    clip: at,
-                    shape: [0.0, 0.0, 0.0, 2.0],
-                    bounds: [at[0], at[1], at[0] + at[2], at[1] + at[3]],
-                    extra: [0.0, 0.0, SHEETS as f32, 0.0],
-                    more: [0.0; 4],
-                }
-            }
-            Over::Bar {
-                rect,
-                color,
-                inside,
-                scale,
-            } => {
-                let edges = |r: &Rect| [r.x, r.y, r.right(), r.bottom()].map(|v| snap(v, *scale));
-                let ([x, y, right, bottom], bounds) = (edges(rect), edges(inside));
-                let (w, h) = (right - x, bottom - y);
-                let (r, n) = corner(rect.w.min(rect.h) / 2.0 * scale, 0.0, w, h);
-                Quad {
-                    rect: [x, y, w, h],
-                    uv: [0.0; 4],
-                    color: [color.r, color.g, color.b, color.a],
-                    clip: [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]],
-                    shape: [r, 0.0, 0.0, n],
-                    bounds,
-                    extra: [0.0; 4],
-                    more: [0.0; 4],
-                }
-            }
-        }
-    }
-}
-/// Puts what has been drawn over something else.
-#[cfg(any(target_os = "linux", feature = "headless"))]
-pub(crate) struct Layers {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    screen: wgpu::Buffer,
-    sampler: wgpu::Sampler,
-    quads: wgpu::Buffer,
-    /** In place of the letters and gradients, of which there are none. */
-    none: wgpu::Texture,
-}
-#[cfg(any(target_os = "linux", feature = "headless"))]
-impl Layers {
-    /// From the bottom up. There can be `LAYERS` of them.
-    pub fn put(&self, to: &wgpu::Texture, layers: &[Over]) {
-        let size = [to.width() as f32, to.height() as f32, 0.0, 0.0];
-        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
-        let quads: Vec<Quad> = layers.iter().map(Over::quad).collect();
         self.queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(&quads));
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut pass = Gpu::pass(&mut encoder, &to.create_view(&Default::default()), false);
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.quads.slice(..));
-        for (i, layer) in layers.iter().enumerate() {
-            let from = layer.picture().unwrap_or(&self.none);
-            let bind = Gpu::bind(
-                &self.device,
-                &self.layout,
-                &self.screen,
-                &self.none,
-                &from.create_view(&Default::default()),
-                &self.sampler,
-                &self.none,
-            );
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..4, i as u32..i as u32 + 1)
-        }
-        drop(pass);
-        self.queue.submit([encoder.finish()]);
+        self.stats = (ops.iter().filter(|o| matches!(o, Op::Region(_))).count(), quads.len());
+        self.run(&quads, all as u32, &ops);
     }
 }
 
 impl Gpu {
-    /// Draws on something else than what's on screen.
-    pub fn draw_on(&mut self, canvas: &mut Canvas, frame: &Drawn) {
-        self.touched = None;
-        let swap = |g: &mut Self, c: &mut Canvas| {
-            core::mem::swap(&mut g.target, &mut c.target);
-            core::mem::swap(&mut g.sheets, &mut c.sheets)
-        };
-        if frame.damage.is_empty() && frame.moved.is_none() {
-            return;
-        }
-        swap(self, canvas);
-        self.draw(frame);
-        swap(self, canvas)
-    }
-    /// What puts these over each other, which any thread can do.
-    #[cfg(any(target_os = "linux", feature = "headless"))]
-    pub(crate) fn layers(&self) -> Layers {
-        Layers {
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            pipeline: self.pipelines.plain.clone(),
-            layout: self.layout.clone(),
-            screen: Self::uniform(&self.device),
-            sampler: self.sampler.clone(),
-            quads: Self::buffer(&self.device, LAYERS),
-            none: Self::texture(&self.device, (1, 1), wgpu::TextureFormat::Rgba8Unorm),
-        }
-    }
-    /// How large what's drawn on is from now on.
-    fn measure(&mut self, size: (u32, u32)) {
-        if core::mem::replace(&mut self.size, size) != size {
-            let size = [size.0 as f32, size.1 as f32, 0.0, 0.0];
-            self.write(&self.screen.clone(), bytemuck::cast_slice(&size))
-        }
-    }
-    fn touch(&mut self, [x, y, w, h]: [u32; 4]) {
-        let [left, top, wide, high] = self.touched.unwrap_or([x, y, w, h]);
-        let (l, t) = (x.min(left), y.min(top));
-        self.touched = Some([l, t, (x + w).max(left + wide) - l, (y + h).max(top + high) - t])
-    }
     /// Moves part of the last frame. That's by way of a sheet, as nothing can be copied to where it is itself.
     fn shift(&mut self, m: &Moved, scale: f32, (width, height): (u32, u32)) {
         let by = m.by(whole(scale));
@@ -1873,7 +1647,6 @@ impl Gpu {
         for s in &mut self.sheets {
             s.used = false
         }
-        self.touch([x, y, w, h]);
         let sheet = self.sheet(width, height);
         self.sheets[sheet].idle = 0;
         let at = |texture, x, y| wgpu::TexelCopyTextureInfo {
@@ -1894,7 +1667,7 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(at(screen, left, top), at(by, 0, 0), size);
         encoder.copy_texture_to_texture(at(by, 0, 0), at(screen, x, y), size);
-        self.send(encoder.finish())
+        self.queue.submit([encoder.finish()]);
     }
     /// Encodes everything there is in one damaged region. False if something ran `full`, unless it's to draw what it can `anyway`.
     fn region(
@@ -1927,24 +1700,19 @@ impl Gpu {
             (r > x && b > y).then(|| [x, y, r - x, b - y])
         };
         let Some(at) = pixels(*d) else { return true };
-        self.touch(at);
         ops.push(Op::Region(at));
         let mut from = quads.len() as u32;
         let page = at.map(|v| v as f32);
         quads.push(Quad {
             rect: page,
             uv: [0.0; 4],
-            color: [if frame.see_through { 0.0 } else { 1.0 }; 4],
+            color: [1.0; 4],
             clip: page,
             shape: [0.0, 0.0, 0.0, 2.0],
             bounds: [0.0, 0.0, width as f32, height as f32],
             extra: [0.0; 4],
             more: [0.0; 4],
         });
-        if frame.see_through {
-            ops.push(Op::Clear(from));
-            from += 1
-        }
         let near = d.grow(0.25 + more);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
@@ -2244,7 +2012,7 @@ impl Gpu {
     }
 
     /// `all` of the quads are of the frame itself, and the rest of the blurs in it.
-    fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) -> wgpu::CommandBuffer {
+    fn run(&self, quads: &[Quad], all: u32, ops: &[Op]) {
         let target = self.target.as_ref().expect("there is a frame by now");
         let view = target.create_view(&Default::default());
         // The frame itself, as something to blur.
@@ -2301,13 +2069,6 @@ impl Gpu {
                         &self.sheets[(quads[*quad as usize].extra[2] as u32 - SHEETS) as usize].bind,
                         &[],
                     );
-                    p.draw(0..4, *quad..quad + 1);
-                }
-                Op::Clear(quad) => {
-                    drop(pass.take());
-                    let mut p = begin(&mut encoder, &view, false, &self.pipelines.clear);
-                    p.set_scissor_rect(region[0], region[1], region[2], region[3]);
-                    p.set_bind_group(0, &self.bind, &[]);
                     p.draw(0..4, *quad..quad + 1);
                 }
                 Op::Blur(b) => {
@@ -2383,6 +2144,6 @@ impl Gpu {
             }
         }
         drop(pass);
-        encoder.finish()
+        self.queue.submit([encoder.finish()]);
     }
 }

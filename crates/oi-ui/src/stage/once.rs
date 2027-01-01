@@ -21,7 +21,6 @@ impl Stage {
     /// If something in it breaks, there's nothing laid out yet that could be drawn. That's gone by then, so it starts over with what shows
     /// instead. Each time there's one less that can break.
     pub fn draw(&mut self, now: f64) -> Option<Drawn> {
-        self.catch_up_apart(now);
         self.drew = true;
         loop {
             match guard(|| self.frame(now, Once(()))) {

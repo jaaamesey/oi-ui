@@ -280,7 +280,9 @@ pub fn deliver(want: Want, data: Option<Vec<u8>>) {
             "couldn't load font {want:?}; text that needs it will show as boxes"
         ))
     }
-    crate::animate::arrived(|c| c.fonts)
+    let version = clocks().fonts;
+    let next = *version.peek() + 1;
+    version.set(next);
 }
 
 /// Whether anything is on its way. Tracked, for showing it.

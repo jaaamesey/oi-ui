@@ -1,10 +1,5 @@
 //! What a native app needs besides a window: files, the network, pictures, storage, and the system's fonts.
 //! The web has all of it built in.
-#[cfg(any(target_os = "linux", feature = "headless"))]
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the window's thread uses all of it")
-)]
 use crate::{
     Font, Signal, Str,
     font::{self, Want},
@@ -154,18 +149,12 @@ pub fn serve() -> bool {
 }
 
 /// Does the same on other threads, several at a time, and wakes the host as things arrive.
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux window uses it so far")
-)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Workers {
     out: Sender<Job>,
     back: Receiver<Done>,
 }
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux window uses it so far")
-)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Workers {
     pub fn new() -> Self {
         let ((out, todo), (tell, back)) = (channel::<Job>(), channel());
@@ -308,19 +297,13 @@ fn write(file: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Shaders as the graphics driver compiled them, kept for the next time the app starts.
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux window uses it so far")
-)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Compiled {
     pub(crate) cache: wgpu::PipelineCache,
     file: PathBuf,
     had: Vec<u8>,
 }
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux window uses it so far")
-)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Compiled {
     /// What the adapter has to be asked for, if it can do this.
     pub(crate) const NEEDS: wgpu::Features = wgpu::Features::PIPELINE_CACHE;

@@ -2,10 +2,9 @@
 #![expect(clippy::unwrap_used, reason = "it's for tests, and one that stops is one that fails")]
 use crate::{
     Font, Signal, Str, debug, font,
-    gpu::{Backend, Canvas, Gpu, Over},
+    gpu::{Backend, Gpu},
     native,
     paint::{Item, Rect},
-    roll::{Placed, Roll},
     semantics::{self, Node},
     stage::{Drawn, Event, Stage},
     text,
@@ -48,8 +47,6 @@ pub struct Harness {
     pub stage: Stage,
     pub now: f64,
     gpu: Option<Gpu>,
-    /** What a list is drawn on that the host scrolls, and what's in front of it, if it's a host that does that. */
-    apart: Option<[Canvas; 2]>,
     /** See `exact`. */
     exact: bool,
     pub last: Option<Drawn>,
@@ -70,37 +67,6 @@ fn gpu() -> Gpu {
         pollster::block_on(adapter.request_device(&Default::default())).expect("no GPU device")
     });
     Gpu::new(device.clone(), queue.clone(), wgpu::TextureFormat::Rgba8Unorm, None)
-}
-
-/// A picture as RGBA.
-fn read(g: &Gpu, target: &wgpu::Texture) -> (u32, u32, Vec<u8>) {
-    let (w, h) = (target.width(), target.height());
-    let stride = (w * 4).next_multiple_of(256);
-    let buffer = g.device().create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: (stride * h) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut e = g.device().create_command_encoder(&Default::default());
-    e.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        target.size(),
-    );
-    g.queue().submit([e.finish()]);
-    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    g.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let data = buffer.slice(..).get_mapped_range().unwrap();
-    let rows = data.chunks(stride as usize);
-    (w, h, rows.flat_map(|row| row[..(w * 4) as usize].to_vec()).collect())
 }
 
 impl Harness {
@@ -134,7 +100,6 @@ impl Harness {
             stage: Stage::new(window, app),
             now: 1000.0,
             gpu: None,
-            apart: None,
             exact: false,
             last: None,
             slow: true,
@@ -148,14 +113,6 @@ impl Harness {
     /// place in different ways only look the same like that.
     pub fn exact(mut self) -> Self {
         self.exact = true;
-        self
-    }
-    /// As a host that scrolls the largest list by itself, if the app lets it.
-    pub fn apart(mut self) -> Self {
-        self.stage.takes_apart();
-        (self.gpu, self.apart) = (Some(gpu()), Some(Default::default()));
-        self.stage.redraw();
-        self.frame();
         self
     }
     pub fn real_pixels(mut self, per_unit: f32) -> Self {
@@ -279,15 +236,7 @@ impl Harness {
         }
         if let Some(d) = drawn {
             if let Some(g) = &mut self.gpu {
-                // As a window does.
-                g.hold();
-                g.draw(&d);
-                if let (Some(a), Some([inside, front])) = (&d.apart, &mut self.apart) {
-                    g.draw_on(inside, &a.inside);
-                    g.draw_on(front, &a.front)
-                }
-                g.let_go();
-                g.held = None
+                g.draw(&d)
             }
             self.last = Some(d)
         }
@@ -497,75 +446,66 @@ impl Harness {
     /// The current frame as RGBA. The first call starts the GPU, so tests that never look don't pay for it.
     pub fn pixels(&mut self) -> (u32, u32, Vec<u8>) {
         if self.gpu.is_none() || self.exact {
-            let mut g = self.gpu.take().unwrap_or_else(gpu);
-            g.exact = self.exact;
-            let last = self.last.as_ref().expect("nothing drawn yet");
-            let all = alloc::vec![crate::paint::Rect::new(0.0, 0.0, last.window.w, last.window.h)];
-            g.draw(&Drawn {
-                frame: last.frame.clone(),
-                damage: all,
-                moved: None,
-                window: last.window.clone(),
-                see_through: false,
-                apart: None,
-                scale: last.scale,
-            });
-            self.gpu = Some(g);
+            self.draw_all()
         }
-        let g = self.gpu.as_ref().unwrap();
-        read(g, g.target.as_ref().unwrap())
+        self.read()
     }
-    /// The latest frame, drawn in one go on something else.
-    pub fn pixels_in_one(&mut self) -> (u32, u32, Vec<u8>) {
-        let last = self.last.as_ref().expect("nothing drawn yet");
-        let all = Drawn {
-            frame: std::rc::Rc::new(self.stage.shown().clone()),
-            damage: alloc::vec![Rect::new(0.0, 0.0, last.window.w, last.window.h)],
-            moved: None,
-            apart: None,
-            ..last.clone()
-        };
-        let (g, mut on) = (self.gpu.get_or_insert_with(gpu), Canvas::default());
-        g.draw_on(&mut on, &all);
-        read(g, on.target.as_ref().unwrap())
-    }
-    /// The same for exactly what was handed over last, with whatever `Window::show_changes` drew over it.
+    /// The same, drawn in one go.
     pub fn pixels_of_last(&mut self) -> (u32, u32, Vec<u8>) {
+        let was = self.gpu.as_mut().and_then(|g| g.target.take());
+        self.draw_all();
+        let all = self.read();
+        if let Some(g) = self.gpu.as_mut().filter(|_| was.is_some()) {
+            g.target = was
+        }
+        all
+    }
+    fn draw_all(&mut self) {
+        let mut g = self.gpu.take().unwrap_or_else(gpu);
+        g.exact = self.exact;
         let last = self.last.as_ref().expect("nothing drawn yet");
-        let all = Drawn {
-            damage: alloc::vec![Rect::new(0.0, 0.0, last.window.w, last.window.h)],
+        g.draw(&Drawn {
+            damage: alloc::vec![crate::paint::Rect::new(0.0, 0.0, last.window.w, last.window.h)],
             moved: None,
             ..last.clone()
-        };
-        let (g, mut on) = (self.gpu.get_or_insert_with(gpu), Canvas::default());
-        g.draw_on(&mut on, &all);
-        read(g, on.target.as_ref().unwrap())
+        });
+        self.gpu = Some(g);
     }
-    /// What there is to see once the host has scrolled what's apart by this many units more than the app has heard of.
-    pub fn pixels_scrolled(&mut self, by: (f64, f64)) -> (u32, u32, Vec<u8>) {
-        self.pixels();
-        let last = self.last.as_ref().unwrap();
-        let g = self.gpu.as_mut().expect("`pixels` has started it");
-        let mut all = Canvas::default();
-        // What's behind it, on something that can be drawn over.
-        g.draw_on(
-            &mut all,
-            &Drawn {
-                damage: alloc::vec![Rect::new(0.0, 0.0, last.window.w, last.window.h)],
-                moved: None,
-                ..last.clone()
+    fn read(&self) -> (u32, u32, Vec<u8>) {
+        let g = self.gpu.as_ref().unwrap();
+        let target = g.target.as_ref().unwrap();
+        let (w, h) = (target.width(), target.height());
+        let stride = (w * 4).next_multiple_of(256);
+        let buffer = g.device().create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (stride * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut e = g.device().create_command_encoder(&Default::default());
+        e.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
             },
+            target.size(),
         );
-        let on = all.target.as_ref().unwrap();
-        if let (Some(a), Some(from)) = (&last.apart, &self.apart) {
-            let mut roll = Roll::default();
-            roll.place(Some(Placed::new(a, 0)));
-            roll.go([by.0, by.1]);
-            let from = [0, 1].map(|i: usize| from[i].target.as_ref().unwrap());
-            let scale = last.real_pixels_because("it's as the window's thread has it");
-            g.layers().put(on, &Over::all(&roll, from, scale))
-        }
-        read(g, on)
+        g.queue().submit([e.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        g.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
+        (
+            w,
+            h,
+            data.chunks(stride as usize)
+                .flat_map(|row| row[..(w * 4) as usize].to_vec())
+                .collect(),
+        )
     }
     pub fn shot(&mut self, path: impl AsRef<Path>) {
         let (w, h, data) = self.pixels();

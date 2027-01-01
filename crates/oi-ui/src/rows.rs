@@ -356,7 +356,7 @@ impl<T: Clone + PartialEq + 'static, K: Ord + Clone + 'static> Source<T, K> {
 fn is_short() -> bool {
     Live::ahead() < 1.0
 }
-/// How far past the view, and past what else there is to be, rows are made ready, and how much further than the view they're kept. A screen more on every side when it
+/// How far past the view rows are made ready, and how much further than the view they're kept. A screen more on every side when it
 /// scrolls both ways would be nine of them, so then it's half of one.
 fn spare(view: f64, both: bool) -> (f64, f64) {
     let ahead = Live::ahead() as f64;
@@ -384,14 +384,10 @@ fn around(scroller: &Rc<El>, a: Axis, view: f64, overhang: f64) -> ([f64; 2], [f
     } else {
         (ready / 4.0).clamp(REACH, crate::paint::SLACK)
     }
-    .max(overhang)
-        + scroll::margin(scroller, a);
+    .max(overhang);
     let more = [back + past, on + past];
     // What's built from the next stretch is kept in this one, or going back and forth between them would make it again each time.
-    (
-        more,
-        more.map(|m| (m + back + on).max(keep + overhang + scroll::margin(scroller, a))),
-    )
+    (more, more.map(|m| (m + back + on).max(keep + overhang)))
 }
 
 /// How far a scroller can go along `a`, back and on, before its view starts among rows that haven't been built. When it goes both
@@ -1783,7 +1779,7 @@ impl Own {
     fn reach(&self, scroller: &Rc<El>) -> f64 {
         match spare(self.last.view, scroller.scrolls(self.list.axis.other())).0 {
             0.0 => 0.0,
-            by => by + self.overhang() + scroll::margin(scroller, self.list.axis),
+            by => by + self.overhang(),
         }
     }
     /// There may be something to make ready, once there's time for it.

@@ -1,7 +1,7 @@
 //! Stands in for `web.rs` when only the outline of this crate is wanted: every type and name an app can
 //! touch, without wgpu and the browser behind them. The REPL's compiler reads that, a twentieth of the
 //! size, and runs what it makes against the real thing. So names and types must match `web.rs`.
-#![expect(unused, reason = "it only has the names, so nothing uses what is behind them")]
+#![allow(unused)]
 use crate::{Font, Signal, Str, text::Full, window::Window};
 use alloc::{boxed::Box, vec::Vec};
 

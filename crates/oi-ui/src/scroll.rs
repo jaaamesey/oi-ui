@@ -37,8 +37,6 @@ pub struct Scroller {
     held: [OnceCell<Signal<Option<f64>>>; 2],
     max: [OnceCell<Signal<f64>>; 2],
     stretches: [OnceCell<Signal<(f64, f64)>>; 2],
-    /** How far past the view all is drawn too, for a host that scrolls by itself. */
-    margins: [OnceCell<Signal<f64>>; 2],
 }
 impl Default for Scroller {
     fn default() -> Self {
@@ -52,7 +50,6 @@ impl Default for Scroller {
             held: [const { OnceCell::new() }; 2],
             max: [const { OnceCell::new() }; 2],
             stretches: [const { OnceCell::new() }; 2],
-            margins: [const { OnceCell::new() }; 2],
         }
     }
 }
@@ -183,36 +180,12 @@ pub(crate) fn about(el: &Rc<El>, a: Axis) -> f64 {
 /// How far it can go back and on from there before rows are asked for again. There have to be enough for all of that.
 pub(crate) fn slack(el: &Rc<El>, a: Axis) -> (f64, f64) {
     let hold = el.scroll.as_ref().map(|s| s.holds[a as usize].it());
-    hold.and_then(|h| h.room)
-        .unwrap_or_else(|| (0.0, wide(el, a, el.view(a))))
-}
-/// How far past the view, and past the stretch it's in, there's to be all there is, as a host may show that before the next frame.
-pub(crate) fn margin(el: &Rc<El>, a: Axis) -> f64 {
-    match &el.scroll {
-        // Most apps never need any of this.
-        Some(s) if Live::async_scroll() => *margin_of(el, s, a).it(),
-        _ => 0.0,
-    }
-}
-fn margin_of(el: &Rc<El>, s: &Scroller, a: Axis) -> Signal<f64> {
-    *s.margins[a as usize].get_or_init(|| el.scope.run(|| Signal::new(0.0)))
-}
-pub(crate) fn set_margin(el: &Rc<El>, a: Axis, to: f64) {
-    if let Some(s) = &el.scroll
-        && (to != 0.0 || s.margins[a as usize].get().is_some())
-    {
-        let m = margin_of(el, s, a);
-        if *m.peek() != to {
-            m.set(to)
-        }
-    }
+    hold.and_then(|h| h.room).unwrap_or_else(|| (0.0, wide(el.view(a))))
 }
 /// How long a stretch is. With shorter ones, less is gone through that doesn't show. With longer ones, that happens less often, but there
-/// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more. With a margin there's
-/// plenty, and each new stretch is a whole new picture for the host.
-fn wide(el: &Rc<El>, a: Axis, view: f32) -> f64 {
-    let least = view as f64 * (Live::ahead() as f64).min(1.0) / 8.0;
-    libm::ceil(least.max(1.0).max(margin(el, a) / 3.0))
+/// have to be rows for all of it: where few are built past the view, for want of memory, it's no reason to have more.
+fn wide(view: f32) -> f64 {
+    libm::ceil((view as f64 * (Live::ahead() as f64).min(1.0) / 8.0).max(1.0))
 }
 /// The rows of a list have moved. `to` says where one went, and how much further down what's there now started.
 pub(crate) fn repin(el: &Rc<El>, list: &Rc<Rows>, to: impl Fn(usize) -> (usize, f64)) {
@@ -391,7 +364,7 @@ pub(crate) fn stretch(el: &Rc<El>, a: Axis) -> (f64, f64) {
     *kept(&s.stretches[a as usize], el, "stretch", move |el| {
         let s = el.scroll.as_ref().expect("only scrollers are asked");
         let hold = s.holds[a as usize].it();
-        let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el, a, el.size(a))));
+        let (back, on) = hold.room.unwrap_or_else(|| (0.0, wide(el.size(a))));
         let at = held(el, s, a).unwrap_or(hold.at);
         // With less in it than there was, it shows the end until it takes hold there.
         let end = at.clamp(0.0, max(el, a));
@@ -443,11 +416,6 @@ fn go_both(el: &Rc<El>, to: [Option<f64>; 2], step: bool) {
     batch(|| {
         for (i, new) in new.into_iter().enumerate() {
             let Some((spot, hold)) = new else { continue };
-            // None of what's there is of any use where it goes. What's in view comes first, and what's around that once there's time.
-            let far = (spot.at - s.spots[i].peek().at).abs();
-            if far > el.view(BOTH[i]) as f64 + s.margins[i].get().map_or(0.0, |m| *m.peek()) {
-                set_margin(el, BOTH[i], 0.0)
-            }
             s.spots[i].set(spot);
             if let Some(hold) = hold {
                 s.holds[i].set(hold)
@@ -476,7 +444,7 @@ fn spot(el: &Rc<El>, s: &Scroller, a: Axis, to: f64, step: bool) -> (Spot, Optio
     (Spot { by: 0.0, ..on }, Some(hold))
 }
 fn hold(el: &Rc<El>, s: &Scroller, a: Axis, to: f64) -> Hold {
-    let wide = wide(el, a, el.size(a));
+    let wide = wide(el.size(a));
     let from = libm::floor(to / wide) * wide;
     let mut hold = Hold {
         at: to,
@@ -803,27 +771,10 @@ pub(crate) fn bars(el: &Rc<El>, at: (f64, f64)) -> Items {
     }
     BOTH.into_iter()
         .filter(|a| el.scrolls(*a))
-        .filter_map(|a| bar(el, a, a.of(at), true))
-        .map(|(rect, color)| Item::Box {
-            rect,
-            r: rect.w.min(rect.h) / 2.0,
-            color,
-            stroke: 0.0,
-            blur: 0.0,
-            smooth: 0.0,
-        })
+        .filter_map(|a| bar(el, a, a.of(at)))
         .collect()
 }
-/// Each bar as it is at the very start, and how much further along it is at the very end, whatever has hold of it.
-pub(crate) fn runs(el: &Rc<El>) -> impl Iterator<Item = (Axis, Rect, f32, Color)> {
-    let has = el.style.snapped().is_none();
-    BOTH.into_iter().filter(move |a| has && el.scrolls(*a)).filter_map(|a| {
-        let ((from, color), (to, _)) = (bar(el, a, 0.0, false)?, bar(el, a, max(el, a), false)?);
-        Some((a, from, to.x - from.x + to.y - from.y, color))
-    })
-}
-/// `stays` says whether one that's held is where the pointer has it, rather than where the list is.
-fn bar(el: &Rc<El>, a: Axis, at: f64, stays: bool) -> Option<(Rect, Color)> {
+fn bar(el: &Rc<El>, a: Axis, at: f64) -> Option<Item> {
     let (id, since) = *clocks().scrolled.it();
     let grabbed = *clocks().grabbed.it();
     let now = || *clocks().now.peek();
@@ -853,7 +804,7 @@ fn bar(el: &Rc<El>, a: Axis, at: f64, stays: bool) -> Option<(Rect, Color)> {
         return None;
     }
     let (from, size, _) = thumb(el, a, at)?;
-    let from = if held && stays {
+    let from = if held {
         (grabbed.at as f32).clamp(0.0, el.size(a) - size)
     } else {
         from
@@ -868,7 +819,14 @@ fn bar(el: &Rc<El>, a: Axis, at: f64, stays: bool) -> Option<(Rect, Color)> {
     } else {
         Rect::new(from + 0.75, el.h() - 0.75 - w, size - 1.5, w)
     };
-    Some((rect, color))
+    Some(Item::Box {
+        rect,
+        r: w / 2.0,
+        color,
+        stroke: 0.0,
+        blur: 0.0,
+        smooth: 0.0,
+    })
 }
 /// Which scroll bar a point in the element's own coordinates is on, if any. A finger only finds one while that's showing.
 pub(crate) fn on_bar(el: &Rc<El>, x: f32, y: f32, touch: bool) -> Option<Axis> {
@@ -901,32 +859,20 @@ pub(crate) fn grab_bar(el: &Rc<El>, axis: Axis, on: bool) {
     })
 }
 
-/// Lets go of whichever scroll bar is held.
-pub(crate) fn let_go_bar() {
-    let (was, since) = (*clocks().grabbed.peek(), *clocks().now.peek());
-    if was.on {
-        clocks().grabbed.set(Grabbed {
-            since,
-            on: false,
-            ..was
-        })
-    }
-}
-
 /// How something goes on by itself: where it is at any time follows from how it set off, and from nothing in between. So it makes no
 /// difference how often anyone looks, and what ends it or takes over from it does so when it would have, between two frames too.
 #[derive(Clone, Copy)]
-pub(crate) struct Course {
+struct Course {
     since: f64,
     from: f64,
     speed: f64,
     /** Where a spring takes it, and how stiff that is. Without one it slows down until it stops. */
     spring: Option<(f64, f64)>,
     /** When it's as good as there. */
-    pub until: f64,
+    until: f64,
 }
 impl Course {
-    pub fn glide(since: f64, from: f64, speed: f64) -> Self {
+    fn glide(since: f64, from: f64, speed: f64) -> Self {
         let until = since + (libm::log(speed.abs() / STOPS) / SLOWING).max(0.0);
         Course {
             since,
@@ -956,10 +902,6 @@ impl Course {
             spring: Some((to, stiff)),
             until,
         }
-    }
-    /// Back to 0, from past it.
-    pub fn back(since: f64, from: f64, speed: f64) -> Self {
-        Course::spring(since, from, speed, 0.0, STIFF)
     }
     /// Let go of between 0 and `max`, or past those, where it's pulled back unless it's thrown back in faster than that.
     fn free(since: f64, from: f64, speed: f64, max: f64) -> Self {
@@ -1162,7 +1104,8 @@ pub(crate) struct Fling {
     pub next: f64,
     /// How far the content goes for each unit the finger does, which is more than one by the scroll bar.
     ratio: f64,
-    trail: Trail,
+    /// Where the finger has been lately: when, and how far it had pulled.
+    trail: Vec<(f64, [f64; 2])>,
     to: Goal,
     /// The child it was at when it was grabbed.
     from: Option<usize>,
@@ -1188,63 +1131,12 @@ const NEAR: f64 = 0.02;
 /// And how fast it can be thrown there.
 const BAR_GIVE: f64 = 0.3;
 const BAR_FASTEST: f64 = 0.375;
-/// How many times the finger's own speed a list keeps at most when its bar is thrown. In a long one the bar moves it thousands of times as fast,
-/// and the slightest movement on letting go would send it off at `FASTEST`.
-const BAR_THROW: f64 = 8.0;
 /// How far past an edge the content shows when pulled `over` beyond it, and back.
-pub(crate) fn band(over: f64, view: f64) -> f64 {
+fn band(over: f64, view: f64) -> f64 {
     (1.0 - 1.0 / (over * 0.55 / view + 1.0)) * view
 }
-pub(crate) fn unband(shown: f64, view: f64) -> f64 {
+fn unband(shown: f64, view: f64) -> f64 {
     (1.0 / (1.0 - (shown / view).min(0.99)) - 1.0) * view / 0.55
-}
-
-/// Where a finger has been lately: when, and how far it had pulled.
-#[derive(Default)]
-pub(crate) struct Trail(Vec<(f64, [f64; 2])>);
-impl Trail {
-    pub fn clear(&mut self) {
-        self.0.clear()
-    }
-    pub fn note(&mut self, by: [f64; 2], now: f64) {
-        let pulled = self.0.last().map_or([0.0; 2], |t| t.1);
-        self.0.retain(|t| now - t.0 <= TRAIL_MS);
-        self.0.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
-    }
-    /// It has lifted. When what it was doing goes on from: it went on moving until then, unseen, and starting only now would show as a stumble.
-    pub fn end(&mut self, now: f64) -> f64 {
-        let from = self.0.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
-        self.0.retain(|t| now - t.0 <= TRAIL_MS);
-        from
-    }
-    /// How fast it was going one way as it lifted, if that's how far it goes for each `ratio` it pulls. What it did before it last turned round
-    /// doesn't count.
-    pub fn speed(&self, a: Axis, ratio: f64, now: f64) -> f64 {
-        let Some(last) = self.0.last() else { return 0.0 };
-        let (mut from, turn, i) = (last, TURN * ratio, a as usize);
-        for t in self.0.iter().rev() {
-            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
-            // Until it's clear which way it went, whatever is furthest off.
-            if gone.abs() < turn {
-                if (last.1[i] - t.1[i]).abs() >= gone.abs() {
-                    from = t
-                }
-            } else if gone * more >= 0.0 {
-                from = t
-            } else if more.abs() > turn {
-                break;
-            }
-        }
-        if last.0 - from.0 >= 8.0 {
-            ((last.1[i] - from.1[i]) / (now - from.0) / ratio).clamp(-FASTEST, FASTEST)
-        } else {
-            0.0
-        }
-    }
-    /// How fast it goes on once it's let go of. By the bar that's as fast as that took it, within reason.
-    pub fn thrown(&self, a: Axis, ratio: f64, now: f64) -> f64 {
-        (self.speed(a, ratio, now) * ratio.min(BAR_THROW)).clamp(-FASTEST, FASTEST)
-    }
 }
 
 impl Fling {
@@ -1274,7 +1166,7 @@ impl Fling {
             held: true,
             next: 0.0,
             ratio: 1.0,
-            trail: Trail::default(),
+            trail: Vec::new(),
             to: Goal::Anywhere,
             from: None,
         };
@@ -1294,7 +1186,7 @@ impl Fling {
     pub fn rest(el: Rc<El>, now: f64) -> Option<Self> {
         untrack(|| snaps(&el))?;
         let mut f = Fling::grab(el);
-        f.release(now, now);
+        f.release(now);
         Some(f)
     }
     /// Takes whatever scrolls around `el` to where that shows, on from however it's `moving` already. None if it's all there.
@@ -1401,8 +1293,36 @@ impl Fling {
             self.pull(by, now)
         })
     }
+    fn note(&mut self, by: [f64; 2], now: f64) {
+        let pulled = self.trail.last().map_or([0.0; 2], |t| t.1);
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
+        self.trail.push((now, [pulled[0] + by[0], pulled[1] + by[1]]));
+    }
+    /// How fast the finger was going one way as it lifted. What it did before it last turned round doesn't count.
+    fn speed(&self, i: usize, now: f64) -> f64 {
+        let Some(last) = self.trail.last() else { return 0.0 };
+        let (mut from, turn) = (last, TURN * self.ratio);
+        for t in self.trail.iter().rev() {
+            let (gone, more) = (last.1[i] - from.1[i], from.1[i] - t.1[i]);
+            // Until it's clear which way it went, whatever is furthest off.
+            if gone.abs() < turn {
+                if (last.1[i] - t.1[i]).abs() >= gone.abs() {
+                    from = t
+                }
+            } else if gone * more >= 0.0 {
+                from = t
+            } else if more.abs() > turn {
+                break;
+            }
+        }
+        if last.0 - from.0 >= 8.0 {
+            (last.1[i] - from.1[i]) / (now - from.0)
+        } else {
+            0.0
+        }
+    }
     fn pull(&mut self, by: [f64; 2], now: f64) {
-        self.trail.note(by, now);
+        self.note(by, now);
         for w in self.ways() {
             w.pulled += by[w.a as usize];
             let (max, view) = (max(&w.el, w.a), w.el.size(w.a) as f64);
@@ -1432,7 +1352,7 @@ impl Fling {
             self.ratio = ratio;
             let mut moved = [0.0; 2];
             moved[axis as usize] = by as f64 * ratio;
-            self.trail.note(moved, now);
+            self.note(moved, now);
             // The end is wherever the list turns out to end.
             let mut to = [None; 2];
             to[axis as usize] = Some(if at == room { f64::INFINITY } else { at * ratio });
@@ -1446,23 +1366,25 @@ impl Fling {
             self.put()
         })
     }
-    /// It lifted `at` some time up to `now`.
-    pub fn release(&mut self, at: f64, now: f64) {
+    pub fn release(&mut self, now: f64) {
         // The finger went on moving until it lifted, unseen. Starting the glide only now would show as a stumble.
-        let from = now - (at - self.trail.end(at));
+        let from = self.trail.last().map_or(now, |t| t.0.clamp(now - 16.0, now));
+        self.trail.retain(|t| now - t.0 <= TRAIL_MS);
         untrack(|| {
             self.ways().for_each(Way::keep_up);
+            // Letting go of the bar glides at the finger's own speed, as in iOS. At the list's it would fly to the end.
             let bar = self.ratio != 1.0;
+            let speeds = BOTH.map(|a| (self.speed(a as usize, now) / self.ratio).clamp(-FASTEST, FASTEST));
             let speeds: Vec<f64> = self
                 .ways
                 .iter()
                 .map(|w| {
-                    let v = self.trail.speed(w.a, self.ratio, at);
+                    let v = speeds[w.a as usize];
                     let out = if v < 0.0 { w.at <= 0.0 } else { w.at >= max(&w.el, w.a) };
                     if out && bar {
                         v.clamp(-BAR_FASTEST, BAR_FASTEST)
                     } else {
-                        self.trail.thrown(w.a, self.ratio, at)
+                        v
                     }
                 })
                 .collect();
@@ -1697,15 +1619,6 @@ pub(crate) fn scroll_by(el: &Rc<El>, by: [f64; 2]) -> Option<Rc<El>> {
             move_both(&on[1], [None, to[1]])
         }
         Some(e)
-    })
-}
-/// Scrolls just this one by so much, as whoever did it has already.
-pub(crate) fn go_by(el: &Rc<El>, by: [f64; 2]) {
-    untrack(|| {
-        move_both(
-            el,
-            BOTH.map(|a| (by[a as usize] != 0.0).then(|| offset(el, a) + by[a as usize])),
-        )
     })
 }
 /// The scroller a trackpad moves: the nearest that can go that way, or else the nearest there is.

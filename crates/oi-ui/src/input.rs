@@ -259,16 +259,6 @@ impl El {
         edit.marked.set((from, from + text.len()));
         edit.select(from + at.min(text.len()), from + at.min(text.len()));
     }
-    /// Text from elsewhere, as it goes in here.
-    #[cfg(any(target_family = "wasm", target_os = "linux"))]
-    pub(crate) fn pasted(&self, text: &str) -> Str {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if self.multiline() {
-            text.into()
-        } else {
-            text.trim_end_matches('\n').replace('\n', " ").into()
-        }
-    }
     pub(crate) fn selected(&self) -> Option<Str> {
         let (text, r) = (self.text_value(), self.edit.as_ref()?.range());
         text.get(r).filter(|t| !t.is_empty()).map(Into::into)
@@ -334,10 +324,7 @@ impl El {
             "Backspace" | "Delete" => {
                 let on = key == "Delete";
                 if at == from {
-                    let line = s.row_range(s.row_of(at)).start;
                     let to = match &step {
-                        _ if word && shift && !on && line < at => line,
-                        _ if word && shift && !on => s.step(at, on, false),
                         _ if word => word_from(&text, at, on),
                         Some(step) if !on && indent::on_a_step(&text, at, step) => at - step.len(),
                         _ => s.step(at, on, false),
@@ -534,128 +521,5 @@ impl El {
                 palette.primary,
             ));
         }
-    }
-}
-
-/// Text someone changed from `base` into `theirs` while it had already become `ours`: that, with their change in it. It says where some places
-/// in theirs are in there. The first two come with what was selected.
-#[cfg(any(target_family = "wasm", test))]
-pub(crate) fn rebase(
-    (base, had): (&str, (usize, usize)),
-    (ours, have): (&str, (usize, usize)),
-    theirs: &str,
-    at: [usize; 2],
-) -> (alloc::string::String, [usize; 2]) {
-    // What's typed goes where the caret is, and that's wherever it has been put since.
-    fn around(text: &str, (a, b): (usize, usize)) -> Option<(&str, &str)> {
-        Some((text.get(..a.min(b))?, text.get(a.max(b)..)?))
-    }
-    if theirs != base
-        && let Some(((before, after), (front, back))) = around(base, had).zip(around(ours, have))
-        && let Some(typed) = theirs.strip_prefix(before).and_then(|t| t.strip_suffix(after))
-        && !typed.is_empty()
-        && at == [before.len() + typed.len(); 2]
-    {
-        return ([front, typed, back].concat(), [front.len() + typed.len(); 2]);
-    }
-    if ours == base {
-        return (theirs.into(), at);
-    }
-    // Which part of the base each has something else for, and how long that is.
-    let change = |new: &str| {
-        let same = |(a, b): &(char, char)| a == b;
-        let long = |n: usize, (c, _): (char, char)| n + c.len_utf8();
-        let from = base.chars().zip(new.chars()).take_while(same).fold(0, long);
-        let end = base[from..]
-            .chars()
-            .rev()
-            .zip(new[from..].chars().rev())
-            .take_while(same)
-            .fold(0, long);
-        (from, base.len() - end, new.len() - end - from)
-    };
-    let ((a, b, r), (c, d, s)) = (change(ours), change(theirs));
-    // Where a place in the base has gone. What's put in the same place as ours comes after it.
-    let go = |p: usize| {
-        if p < a {
-            p
-        } else if p >= b {
-            p - b + a + r
-        } else {
-            a + r
-        }
-    };
-    let (from, to) = (go(c), go(d).max(go(c)));
-    let places = at.map(|p| {
-        if p <= c {
-            go(p).min(from)
-        } else if p <= c + s {
-            from + p - c
-        } else {
-            go(p - s - c + d) + s + from - to
-        }
-    });
-    ([&ours[..from], &theirs[c..c + s], &ours[to..]].concat(), places)
-}
-#[cfg(test)]
-mod tests {
-    use super::rebase;
-    #[test]
-    fn what_was_typed_meanwhile_stays() {
-        // Enter was ours to handle, and more was typed before the page had the new line.
-        assert_eq!(
-            rebase(("ab", (2, 2)), ("ab\n  ", (5, 5)), "abc", [3, 3]),
-            ("ab\n  c".into(), [6, 6])
-        );
-        // A suggestion was taken, which put the caret between its brackets, and something else selected.
-        assert_eq!(
-            rebase(("ma;", (2, 2)), ("max();", (4, 4)), "ma2;", [3, 3]),
-            ("max(2);".into(), [5, 5])
-        );
-        assert_eq!(
-            rebase(("a b", (3, 2)), ("a = b", (5, 4)), "a cd", [4, 4]),
-            ("a = cd".into(), [6, 6])
-        );
-        // Moving the caret off what's selected isn't typing that.
-        assert_eq!(
-            rebase(("abc", (0, 3)), ("abc", (3, 3)), "abc", [3, 3]),
-            ("abc".into(), [3, 3])
-        );
-        // All of it had been selected meanwhile, so it's typed in place of that.
-        assert_eq!(
-            rebase(("one two", (7, 7)), ("one two", (0, 7)), "one twox", [8, 8]),
-            ("x".into(), [1, 1])
-        );
-        assert_eq!(
-            rebase(("ab", (0, 0)), ("ab", (0, 0)), "abc", [3, 3]),
-            ("abc".into(), [3, 3])
-        );
-        // Somewhere else, before it and after it.
-        assert_eq!(
-            rebase(("one two", (0, 0)), ("One two", (0, 0)), "one two!", [8, 8]),
-            ("One two!".into(), [8, 8])
-        );
-        assert_eq!(
-            rebase(("one two", (0, 0)), ("one two three", (0, 0)), "1 two", [1, 1]),
-            ("1 two three".into(), [1, 1])
-        );
-        // It was emptied, as a field is that sends what's in it.
-        assert_eq!(
-            rebase(("hello", (0, 0)), ("", (0, 0)), "hello!", [6, 6]),
-            ("!".into(), [1, 1])
-        );
-        assert_eq!(
-            rebase(("hello", (0, 0)), ("", (0, 0)), "hell", [4, 4]),
-            ("".into(), [0, 0])
-        );
-        // Letters of more than one byte that begin alike.
-        assert_eq!(
-            rebase(("é", (0, 0)), ("éa", (0, 0)), "éè", [4, 4]),
-            ("éaè".into(), [5, 5])
-        );
-        assert_eq!(
-            rebase(("ab", (0, 0)), ("xab", (0, 0)), "ab", [0, 2]),
-            ("xab".into(), [1, 3])
-        )
     }
 }

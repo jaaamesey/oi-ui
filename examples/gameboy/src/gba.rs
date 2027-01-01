@@ -107,7 +107,7 @@ fn whole(c: usize) -> Layout {
 }
 struct Heap;
 // SAFETY: there's one thread, and no interrupts are on.
-#[expect(static_mut_refs, reason = "there's one thread, and no interrupts are on")]
+#[allow(static_mut_refs)]
 impl Heap {
     unsafe fn install() {
         unsafe {
@@ -144,6 +144,7 @@ impl Heap {
         }
     }
 }
+#[allow(static_mut_refs)]
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         unsafe {

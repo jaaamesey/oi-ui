@@ -1,6 +1,5 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
-mod apart;
 mod changes;
 use crate::{
     Str,
@@ -22,14 +21,13 @@ use alloc::{
     rc::{Rc, Weak},
     vec::Vec,
 };
-pub(crate) use apart::Loose;
 use core::{
     cell::{Cell, Ref, RefCell},
     ops::Range,
 };
 use smallvec::SmallVec;
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -1384,14 +1382,6 @@ impl Looks {
     pub(crate) fn is(&self, o: &Self) -> bool {
         Rc::ptr_eq(&self.late, &o.late) && Rc::ptr_eq(&self.steps, &o.steps)
     }
-    /// Whether nothing has moved by itself, for two of the same frame that was laid out.
-    pub(crate) fn is_as_far(&self, o: &Self) -> bool {
-        let by = |s: &Seen| match s {
-            Seen::One(l) => l.by,
-            Seen::Set(_) => (0.0, 0.0),
-        };
-        Rc::ptr_eq(&self.late, &o.late) || self.late.iter().map(by).eq(o.late.iter().map(by))
-    }
 }
 impl Look {
     fn of(el: &Rc<El>, loose: bool) -> Self {
@@ -2352,14 +2342,6 @@ fn inside(el: &Rc<El>, mut w: Walk, rect: Rect, kids: &[Rc<El>]) {
         // All that can be seen until it's in another stretch, as if it had never been scrolled.
         seen = seen.at((x.0 - from.0) as f32, (y.0 - from.1) as f32);
         (seen.w, seen.h) = (seen.w + (x.1 - x.0) as f32, seen.h + (y.1 - y.0) as f32);
-        // And what a host that scrolls by itself may show before the next frame.
-        let more = [X, Y].map(|a| scroll::margin(el, a) as f32);
-        seen = Rect::new(
-            seen.x - more[0],
-            seen.y - more[1],
-            seen.w + 2.0 * more[0],
-            seen.h + 2.0 * more[1],
-        );
         let view = core::mem::replace(&mut clip, Clip::NONE);
         // The same as in the last walk, if it is, so that what's in it can be.
         let same = |r: &&Rc<Ride>| Rc::ptr_eq(&r.el, el) && r.from == from && r.view == view;

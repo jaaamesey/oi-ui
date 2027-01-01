@@ -1,5 +1,4 @@
 //! Runs an app: input in, frames out. Hosts are thin adapters around this.
-mod apart;
 mod once;
 use crate::{
     Signal, Str,
@@ -23,7 +22,6 @@ use alloc::{
     string::String,
     vec::Vec,
 };
-pub use apart::{Apart, ScrollBar, Taken};
 use core::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -74,16 +72,6 @@ pub enum Event {
     },
     /// They've left it.
     PadUp,
-    /// The host has scrolled what it was handed as a picture of its own, by so much: see [`Apart`].
-    Scrolled {
-        dx: f64,
-        dy: f64,
-    },
-    /// A pointer has hold of the bar the host scrolls that with, or no longer has.
-    Bar {
-        axis: Axis,
-        on: bool,
-    },
     /// A right click, or whatever else asks for a menu there.
     Menu {
         x: f32,
@@ -218,8 +206,6 @@ pub struct Stage {
     pub(crate) lets_out: bool,
     /// Whether the last finger down went somewhere, and so wasn't after a field it was on.
     strayed: bool,
-    /** When what's being dealt with happened, if a host only came to it later. Otherwise it's now. */
-    at: Option<f64>,
     /** Whether something took the last key that was offered. */
     taken: bool,
     mouse: (f32, f32),
@@ -244,13 +230,6 @@ pub struct Stage {
     /// The same for where things are.
     since: Option<f64>,
     asked: (bool, bool),
-    /// Whether the host can scroll something by itself, and what it was handed for that last.
-    can_take_apart: bool,
-    apart: Option<apart::Last>,
-    /// The next frame draws what was put off of that.
-    fills: bool,
-    /// How far it has been scrolled there since, and when that last was.
-    owed: Option<(u32, [f64; 2], f64)>,
     /// What's drawn over the last frame, to show what it changed.
     marked: Vec<Rect>,
 }
@@ -287,10 +266,6 @@ pub struct Drawn {
     /// What to move before drawing the rest, for a host that asked for that.
     pub moved: Option<paint::Moved>,
     pub window: Window,
-    /// Whether it lies over something, which shows wherever nothing is drawn.
-    pub see_through: bool,
-    /// What the host can scroll by itself, if it said it does. Then all the rest of this is only what's behind that.
-    pub apart: Option<Apart>,
     /// Not public, so that an app can't make one of these to find out.
     pub(crate) scale: f32,
 }
@@ -396,13 +371,8 @@ impl Stage {
                 drew: false,
                 since: None,
                 asked: (false, false),
-                can_take_apart: false,
-                apart: None,
-                fills: false,
-                owed: None,
                 marked: Vec::new(),
                 strayed: false,
-                at: None,
                 taken: false,
                 lets_out: false,
                 mouse: (0.0, 0.0),
@@ -422,6 +392,7 @@ impl Stage {
         crate::image::rescale(per_unit)
     }
     /// To be treated like an `unsafe` block, as [`Drawn::real_pixels_because`] is.
+    #[cfg(any(target_family = "wasm", target_os = "linux"))]
     pub(crate) fn real_pixels_because(&self, why: &'static str) -> f32 {
         debug_assert!(!why.is_empty(), "say why");
         self.scale
@@ -478,11 +449,9 @@ impl Stage {
             || self.last_size.is_none_or(|s| s.2 != self.scale)
             || crate::task::woken()
             || clocks().now.is_followed()
-            || self.owed.is_some()
             || self.next.is_some()
             || !self.styled.is(self.layout.look())
             || self.is_marked_for_nothing()
-            || self.fills
             || crate::slow::waits(&self.root)
     }
     /// For whoever runs the loop: call this once there's no input left to pass on and any frame that was drawn is on its way to the screen. It
@@ -507,7 +476,7 @@ impl Stage {
     }
     /// Whether there's something to make ready for later frames: see `make_ready`.
     pub(crate) fn has_more_ahead(&self) -> bool {
-        !clocks().ahead.borrow().is_empty() || self.ask(|| self.has_margin_to_make())
+        !clocks().ahead.borrow().is_empty()
     }
     /// Does some of the work of later frames, for a few milliseconds. No frame does that itself. All it changes is how long later frames take,
     /// and never what's in them, as a row that would change that isn't made ready.
@@ -517,14 +486,8 @@ impl Stage {
             return;
         }
         crate::slow::after();
-        let made = guard(|| {
-            self.scope.run(crate::rows::make_ready);
-            if clocks().ahead.borrow().is_empty() {
-                self.make_margin()
-            }
-        });
         // The frame that needs it finds out by itself.
-        if made.is_err() {
+        if guard(|| self.scope.run(crate::rows::make_ready)).is_err() {
             clocks().ahead.borrow_mut().clear()
         }
     }
@@ -557,27 +520,13 @@ impl Stage {
         let bar = press.and_then(|p| p.bar.as_ref().filter(|b| !p.scrolling && !b.held));
         alarm
             .into_iter()
-            .chain(
-                press
-                    .filter(|p| p.waits() && self.has_been(p.since, HOLD))
-                    .map(|p| p.since + HOLD),
-            )
-            .chain(
-                bar.filter(|b| self.has_been(b.since, BAR_HOLD))
-                    .map(|b| b.since + BAR_HOLD),
-            )
+            .chain(press.filter(|p| p.waits()).map(|p| p.since + HOLD))
+            .chain(bar.map(|b| b.since + BAR_HOLD))
             .chain(self.rolled.as_ref().map(|r| r.1 + ROLLED))
             .chain(self.fling.as_ref().filter(|f| !f.held).map(|f| f.next))
             .reduce(f64::min)
     }
 
-    /// Whether a finger that landed at `since` can have rested for `ms`, going by when it did whatever is being dealt with.
-    fn has_been(&self, since: f64, ms: f64) -> bool {
-        self.at.is_none_or(|at| since + ms <= at)
-    }
-    fn at(&self) -> f64 {
-        self.at.unwrap_or(self.now)
-    }
     /// The only way time goes by, whoever asks. What's due on the way happens at the time it's due, one thing after the other, and all
     /// that comes of it is settled before the next. So whatever begins does so when what caused it happened, and what there is at any
     /// time is the same however many frames there were.
@@ -673,10 +622,9 @@ impl Stage {
             }
         }
         crate::animate::begin(now);
-        let at = self.at.map_or(now, |at| at.min(now));
         if let Some(p) = &mut self.press
             && !p.scrolling
-            && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= at)
+            && let Some(b) = p.bar.as_mut().filter(|b| !b.held && b.since + BAR_HOLD <= now)
         {
             b.held = true;
             p.target = None;
@@ -686,7 +634,7 @@ impl Stage {
             self.fling = Some(Fling::grab(b.el.clone()));
             scroll::grab_bar(&b.el, b.axis, true);
         }
-        if self.press.as_ref().is_some_and(|p| p.waits() && p.since + HOLD <= at) {
+        if self.press.as_ref().is_some_and(|p| p.waits() && p.since + HOLD <= now) {
             self.hold()
         }
         if let Some((el, _)) = self.rolled.take_if(|r| r.1 + ROLLED <= now)
@@ -851,18 +799,10 @@ impl Stage {
     pub(crate) fn field_at(&self, x: f32, y: f32) -> Option<u32> {
         self.ask(|| self.path_at(x, y).iter().find(|e| e.edit.is_some()).map(|e| e.id))
     }
-    /// Whether what's pressed at a point is around one of these fields, as a label is, say. The app may well give that the focus then.
+    /// Whether a finger that just lifted from `field` tapped that, and it has focus, rather than scrolling past.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn is_by_field(&self, x: f32, y: f32, fields: &[Rect]) -> bool {
-        self.ask(|| {
-            let Some(on) = self.path_at(x, y).into_iter().find(is_target) else {
-                return false;
-            };
-            let all = self.locate(&on);
-            let middles = fields.iter().map(|r| (r.x + r.w / 2.0, r.y + r.h / 2.0));
-            let mut there = middles.filter(|m| all.contains(m.0, m.1));
-            there.any(|(x, y)| self.path_at(x, y).iter().any(|e| Rc::ptr_eq(e, &on)))
-        })
+    pub(crate) fn tapped(&self, field: u32) -> bool {
+        self.fling.is_none() && !self.strayed && self.focus.as_ref().is_some_and(|f| f.id == field)
     }
     /// What a press at a point would land on, innermost first.
     #[cfg(feature = "headless")]
@@ -898,14 +838,10 @@ impl Stage {
             damage,
             moved,
             window: (*self.window.peek()).clone(),
-            see_through: false,
-            apart: None,
             scale: self.scale,
         }
     }
-    /// What differs between what's on screen and the latest there is, which is on screen from then on. Apart from what lays that out, so that
-    /// what it needs isn't on the stack during that.
-    #[inline(never)]
+    /// What differs between what's on screen and the latest there is, which is on screen from then on.
     fn compare(&mut self) -> Option<Drawn> {
         let (looks, screen) = (self.layout.look().clone(), self.screen());
         let size = (screen.w, screen.h, self.scale);
@@ -913,31 +849,25 @@ impl Stage {
             && self.next.is_none()
             && self.styled.is(&looks)
             && !self.is_marked_for_nothing()
-            && !self.fills
         {
             return None;
         }
         // Mostly everything is where it was, and only looks different.
         let (mut moved, mut damage) = (None, Vec::new());
-        let anew = Some(size) != self.last_size;
         if let Some(mut new) = self.next.take() {
             new.restyle(&looks, screen);
-            // What's apart is compared by itself.
-            if !anew && self.apart.is_none() {
+            if Some(size) == self.last_size {
                 (moved, damage) = self.shown.go_on(&new, screen)
             }
             self.shown = new
         } else {
             (moved, damage) = self.shown.restyle(&looks, screen)
         }
-        crate::image::seen(self.shown.items());
-        (self.last_size, self.styled) = (Some(size), looks);
-        if let Some(l) = self.find_apart() {
-            return Some(self.take_apart(l, anew));
-        }
-        if self.put_together() || anew {
+        if Some(size) != self.last_size {
             (moved, damage) = (None, alloc::vec![screen])
         }
+        crate::image::seen(self.shown.items());
+        (self.last_size, self.styled) = (Some(size), looks);
         let shows = self.window.peek().show_changes;
         if (!shows || damage.is_empty()) && !self.is_marked_for_nothing() {
             return (!damage.is_empty()).then(|| self.drawn(self.shown.clone(), damage, moved));
@@ -1349,20 +1279,6 @@ impl Stage {
 
     /// `now` is on the same clock as `draw`.
     pub fn event(&mut self, e: Event, now: f64) {
-        self.event_from(e, now, now)
-    }
-    /// The same for what already happened `at` some time before `now`, for a host that can tell. While a frame takes long, whatever a finger does
-    /// waits for that, and then comes all at once. How fast it went, or how long it rested, can only be told by when it did.
-    pub fn event_from(&mut self, e: Event, at: f64, now: f64) {
-        // A busy app hears of many at once, and each would have it build the rows that are there.
-        if let Event::Scrolled { dx, dy } = e {
-            return self.scrolled_apart([dx, dy], now);
-        }
-        self.catch_up_apart(now);
-        self.hear(e, at, now)
-    }
-    fn hear(&mut self, e: Event, at: f64, now: f64) {
-        self.at = Some(at.min(now));
         crate::reactive::is_news();
         self.drew = false;
         crate::slow::between(self.now.max(now));
@@ -1378,7 +1294,6 @@ impl Stage {
         if let Err(e) = guard(|| self.take(e)) {
             self.give_up(e)
         }
-        self.at = None
     }
     fn take(&mut self, e: Event) {
         let scope = self.root.scope;
@@ -1390,7 +1305,8 @@ impl Stage {
         let did = self.moving();
         let pressed = !matches!(e, Event::Move { .. } | Event::Wheel { .. });
         batch(|| scope.run(|| self.handle(e)));
-        // What that opened may take the focus, and the next key is for whatever has it. So that's built right away, though not laid out.
+        // What that opened may take the focus. A phone only opens its keyboard now, and the next key is for whatever has it. So that's built
+        // right away, though not laid out.
         let opened = tell_all() || pressed && self.window.peek().touch && self.layout.is_moved();
         let layers = opened.then(|| self.build());
         self.take_note(true);
@@ -1404,7 +1320,6 @@ impl Stage {
     }
 
     fn handle(&mut self, e: Event) {
-        let when = self.at();
         if let Event::Down { x, y, touch, .. } | Event::Move { x, y, touch, .. } = e {
             if self.window.peek().touch != touch {
                 self.window.update(|w| w.touch = touch)
@@ -1446,7 +1361,7 @@ impl Stage {
                     let bar = Some(Bar {
                         el: el.clone(),
                         axis: *axis,
-                        since: self.at(),
+                        since: self.now,
                         held: true,
                     });
                     self.press = Some(Press {
@@ -1462,7 +1377,7 @@ impl Stage {
                         bar,
                         drag: None,
                         pull: None,
-                        since: self.at(),
+                        since: self.now,
                         held: false,
                     });
                     return;
@@ -1470,15 +1385,12 @@ impl Stage {
                 let bar = bar.map(|(el, axis)| Bar {
                     el,
                     axis,
-                    since: self.at(),
+                    since: self.now,
                     held: false,
                 });
                 // A finger landing on a moving list stops it, and means nothing else.
-                let ours = self.fling.as_ref().is_some_and(|f| path.iter().any(|e| f.is_on(e)));
-                if touch && ours {
-                    if let Some(f) = &mut self.fling {
-                        f.catch()
-                    }
+                if let Some(f) = self.fling.as_mut().filter(|f| touch && path.iter().any(|e| f.is_on(e))) {
+                    f.catch();
                     self.press = Some(Press {
                         id,
                         touch,
@@ -1492,7 +1404,7 @@ impl Stage {
                         bar,
                         drag: None,
                         pull: None,
-                        since: self.at(),
+                        since: self.now,
                         held: false,
                     });
                     return;
@@ -1540,7 +1452,7 @@ impl Stage {
                     trail: Vec::new(),
                 });
                 if let Some(d) = drag.as_mut().filter(|_| !touch) {
-                    d.note(self.at(), x, y);
+                    d.note(self.now, x, y);
                     self.dragged(d, false)
                 }
                 self.press = Some(Press {
@@ -1556,7 +1468,7 @@ impl Stage {
                     bar,
                     drag,
                     pull: None,
-                    since: self.at(),
+                    since: self.now,
                     held: false,
                 });
             }
@@ -1566,7 +1478,7 @@ impl Stage {
                     self.hover(path);
                     self.point(x, y)
                 }
-                let now = self.at();
+                let now = self.now;
                 if let Some(mut d) = self
                     .press
                     .as_mut()
@@ -1685,7 +1597,7 @@ impl Stage {
                     write(e.style.press(), false)
                 }
                 if let Some(mut d) = p.drag.filter(|_| !p.scrolling) {
-                    d.note(self.at(), x, y);
+                    d.note(self.now, x, y);
                     self.dragged(&d, true);
                     if d.moved {
                         return;
@@ -1695,14 +1607,14 @@ impl Stage {
                     scroll::grab_bar(&b.el, b.axis, false);
                     // A finger can throw the bar. A mouse puts it down.
                     if touch && let Some(f) = &mut self.fling {
-                        f.release(when, self.now)
+                        f.release(self.now)
                     } else {
                         self.fling = None
                     }
                     return;
                 }
                 if let Some(f) = &mut self.fling {
-                    f.release(when, self.now);
+                    f.release(self.now);
                     return;
                 }
                 if p.pull.is_some() {
@@ -1745,7 +1657,7 @@ impl Stage {
                     f.call()
                 }
                 if !twice {
-                    self.clicked = Some((self.at(), target.id, x, y))
+                    self.clicked = Some((self.now, target.id, x, y))
                 } else if let Some(f) = path.iter().find_map(|e| e.style.on_double_click()) {
                     f.call()
                 }
@@ -1762,7 +1674,7 @@ impl Stage {
                         write(e.style.press(), false)
                     }
                     if let Some(mut d) = p.drag.filter(|d| d.moved || !p.touch) {
-                        d.note(self.at(), p.last.0, p.last.1);
+                        d.note(self.now, p.last.0, p.last.1);
                         d.lost = true;
                         self.dragged(&d, true)
                     }
@@ -1770,7 +1682,7 @@ impl Stage {
                         scroll::grab_bar(&b.el, b.axis, false)
                     }
                     if let Some(f) = &mut self.fling {
-                        f.release(when, self.now)
+                        f.release(self.now)
                     }
                 }
             }
@@ -1794,13 +1706,11 @@ impl Stage {
                             .and_then(|e| Some(Fling::grab_at(scroll::under(e, by)?, e, by)))
                     }
                     if let Some(f) = &mut self.fling {
-                        f.drag(by, when)
+                        f.drag(by, self.now)
                     }
                 }
             }
             Event::PadUp => self.lift_pad(),
-            Event::Scrolled { dx, dy } => self.go_apart([dx, dy]),
-            Event::Bar { axis, on } => self.hold_apart(on.then_some(axis)),
             Event::Menu { x, y } => {
                 let path = self.path_at(x, y);
                 if let Some(top) = self.trap().cloned()
@@ -1863,7 +1773,7 @@ impl Stage {
 
     /// Has whatever wants to know of it take its part of a finger's movement, and returns the rest.
     fn pulled(&mut self, by: f32, done: bool) -> f32 {
-        let now = self.at();
+        let now = self.now;
         let Some(p) = self.press.as_mut().and_then(|p| p.pull.as_mut()) else {
             return by;
         };
@@ -1967,15 +1877,14 @@ impl Stage {
 
     /// Whether a click is the second of two.
     fn again(&self, first: (f64, u32, f32, f32), on: &El, x: f32, y: f32) -> bool {
-        first.1 == on.id && self.at() - first.0 < TWICE && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
+        first.1 == on.id && self.now - first.0 < 400.0 && (first.2 - x).abs().max((first.3 - y).abs()) < STRAY
     }
 
     fn lift_pad(&mut self) {
-        let at = self.at();
         if self.press.is_none()
             && let Some(f) = self.fling.as_mut().filter(|f| f.held)
         {
-            f.release(at, self.now)
+            f.release(self.now)
         }
     }
 
@@ -2182,8 +2091,8 @@ impl Stage {
     pub fn by_id(&self, id: u32) -> Option<Rc<El>> {
         self.elements().into_iter().find(|e| e.id == id)
     }
-    /// Everything there is in the order Tab goes in, and the first of those that comes after what has focus.
-    fn stops(&self, back: bool) -> (Vec<Stop>, usize) {
+    /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
+    fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
         fn go(e: &Rc<El>, out: &mut Vec<Stop>) {
             out.push(Stop::El(e.clone()));
             let kids = e.shown();
@@ -2197,37 +2106,15 @@ impl Stage {
             out.extend(skips.map(|s| Stop::Rows(s.list.clone(), s.rows.clone())))
         }
         let from = self.focus.as_ref().map(|f| f.id).or(self.left);
-        let mut all = Vec::new();
-        go(self.trap().unwrap_or(&self.root), &mut all);
-        if back {
-            all.reverse()
-        }
-        let after = from
-            .and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id)))
-            .map_or(0, |i| i + 1);
-        (all, after)
-    }
-    /// Whether Tab would leave the app from here, on and back. With rows on the way that aren't built that's for the key to find out.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn leaves(&self) -> [bool; 2] {
-        if !self.lets_out || self.trap().is_some() {
-            return [false; 2];
-        }
-        let stops = |s: &Stop| match s {
-            Stop::El(e) => is_focusable(e) && self.can_tab(e),
-            Stop::Rows(_, r) => !r.is_empty(),
-        };
-        self.ask(|| {
-            let (all, after) = self.stops(false);
-            // Without anything that has the focus, all of it is ahead either way.
-            let before = after.checked_sub(1).unwrap_or(all.len());
-            [!all[after..].iter().any(stops), !all[..before].iter().rev().any(stops)]
-        })
-    }
-    /// What Tab goes to from here. Rows on the way there that aren't built are, a few at a time, until one has something to focus.
-    fn next_stop(&self, back: bool, searched: &mut Vec<Rc<Rows>>) -> Option<Rc<El>> {
         loop {
-            let (all, after) = self.stops(back);
+            let mut all = Vec::new();
+            go(self.trap().unwrap_or(&self.root), &mut all);
+            if back {
+                all.reverse()
+            }
+            let after = from
+                .and_then(|id| all.iter().position(|s| matches!(s, Stop::El(e) if e.id == id)))
+                .map_or(0, |i| i + 1);
             let found = all[after..]
                 .iter()
                 .chain(if self.lets_out && self.trap().is_none() {
@@ -2326,16 +2213,14 @@ fn focused(e: &El, v: bool) {
     }
 }
 /// How far a finger can wander and still have stayed where it is.
-pub(crate) const STRAY: f32 = 2.0;
-/// How long after a tap another still makes it a double one, in ms.
-pub(crate) const TWICE: f64 = 400.0;
+const STRAY: f32 = 2.0;
 /// How many real pixels go in a unit, until a host says.
 const SCALE: f32 = 4.0;
 /// How long a finger stays put before that means something, and how long after a wheel last turned it's done.
 const HOLD: f64 = 450.0;
 const ROLLED: f64 = 140.0;
 /// How long a finger rests on a scroll bar to take hold of it.
-pub(crate) const BAR_HOLD: f64 = 120.0;
+const BAR_HOLD: f64 = 120.0;
 /// How long a caret is there, and then isn't.
 const BLINK: f64 = 530.0;
 /// The most time that is gone through as if someone had been watching.

@@ -79,13 +79,6 @@ pub(crate) fn install(c: Clocks) {
 pub(crate) fn clocks() -> Rc<Clocks> {
     CLOCKS.with(|k| k.borrow().clone()).expect("oi-ui: no stage running")
 }
-/// Something that was on its way is here, for whoever has asked. It can be faster than the graphics card, and then nobody has yet.
-pub(crate) fn arrived(of: impl FnOnce(&Clocks) -> Signal<u32>) {
-    if let Some(version) = CLOCKS.with(|k| k.borrow().as_deref().map(of)) {
-        let next = *version.peek() + 1;
-        version.set(next)
-    }
-}
 
 /// Runs something once, `ms` from now, unless what asked for it is gone by then. It takes a millisecond at least, so that whatever keeps
 /// asking again doesn't stop time.

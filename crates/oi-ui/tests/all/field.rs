@@ -270,14 +270,6 @@ fn prose_wraps() {
     h.key("End");
     h.key("ArrowDown");
     assert!(h.stage.caret().unwrap().y > 5.0);
-    // Only that row goes, and not the ones it's in between.
-    h.key("End");
-    h.key("Ctrl+Shift+Backspace");
-    let left = value.peek().clone();
-    assert!(
-        left.starts_with("averyvery") && left.ends_with("atall") && left.len() < 35,
-        "{left}"
-    );
 }
 
 #[test]
@@ -724,23 +716,4 @@ fn undoing_a_rewrite_goes_back_to_where_it_was() {
         h.key("Ctrl+Shift+z");
         assert_eq!(&*value.get(), new);
     }
-}
-
-#[test]
-fn backspace_goes_as_far_as_it_is_told_to() {
-    let (mut h, value, ..) = code("");
-    h.text("one\n    two three");
-    h.key("Ctrl+Backspace");
-    assert_eq!(*value.peek(), "one\n    two ");
-    h.key("Ctrl+Shift+Backspace");
-    assert_eq!(*value.peek(), "one\n");
-    h.key("Ctrl+Shift+Backspace");
-    assert_eq!(
-        *value.peek(),
-        "one",
-        "there's no more on that line, so it joins the one before"
-    );
-    h.key("Shift+ArrowLeft");
-    h.key("Ctrl+Shift+Backspace");
-    assert_eq!(*value.peek(), "on", "what's selected is all that goes");
 }

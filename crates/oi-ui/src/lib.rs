@@ -1,9 +1,7 @@
 //! oi-ui: Own Interface. Reactivity, layout and rendering as one graph.
 #![no_std]
-#![cfg_attr(
-    bare,
-    expect(dead_code, reason = "some of it is only for graphics cards and clipboards")
-)]
+// Some of it is only for graphics cards and clipboards.
+#![cfg_attr(bare, allow(dead_code))]
 extern crate alloc;
 #[cfg(native)]
 #[doc(hidden)]
@@ -98,12 +96,6 @@ pub mod morph;
 pub mod paint;
 pub mod raster;
 pub mod reactive;
-#[cfg_attr(
-    not(any(target_family = "wasm", target_os = "linux")),
-    expect(dead_code, reason = "these have no window to scroll in")
-)]
-#[cfg(not(any(oi_outline, bare)))]
-mod roll;
 pub mod rows;
 mod scroll;
 pub mod semantics;
