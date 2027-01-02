@@ -121,7 +121,12 @@ impl Screen for Shot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oi_ui::{paint::Rect, stage::Drawn};
+    use oi_ui::{
+        headless::Harness,
+        paint::Rect,
+        prelude::*,
+        stage::{Drawn, Event},
+    };
 
     /// All of a frame, drawn by itself.
     fn whole(d: &Drawn) -> Shot {
@@ -155,5 +160,48 @@ mod tests {
             frames > 100 && moved > 50,
             "only {frames} frames, and {moved} that moved something"
         )
+    }
+
+    oi_ui::ui! {
+        /// Lists in one another, which the app has none of.
+        Nested() =
+            <v w=fill h=fill bg="#ffffff" scroll>
+                for i in 0..9 {
+                    <text>"Row {i}"</>
+                    <h h=11 scroll r={if i % 2 == 0 { 2.0 } else { 0.0 }} bg="#ddeeff">
+                        for j in 0..9 {
+                            <v w=9 h=fill scroll bg={if j % 2 == 0 { Color::hex(0xffeeddff) } else { Color::CLEAR }}>
+                                for k in 0..6 { <text>"{j}{k}"</> }
+                            </>
+                        }
+                    </>
+                }
+            </>
+    }
+    #[test]
+    fn lists_in_lists() {
+        let window = Window {
+            w: W as f32 / SCALE,
+            h: H as f32 / SCALE,
+            ..Default::default()
+        };
+        let mut h = Harness::new(window, |_| oi_ui::__component(Nested::props())).real_pixels(SCALE);
+        let (mut soft, mut on, mut moved, mut seed) = (Soft::default(), Shot::default(), 0, 7u32);
+        // The first frame has been drawn by now, though not with this.
+        h.stage.redraw();
+        for step in 0..150 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let r = seed >> 16;
+            let by = (r % 97) as f32 * 0.071 - 2.9;
+            let (x, y) = ((r % 53) as f32, (r % 31) as f32);
+            let (dx, dy) = if r % 3 == 0 { (by, 0.0) } else { (0.0, by) };
+            h.stage.event(Event::Wheel { x, y, dx, dy }, h.now);
+            h.now += 16.0;
+            let Some(d) = h.stage.draw(h.now) else { continue };
+            soft.draw(&d, &mut on);
+            moved += d.moved.is_some() as i32;
+            same(&on, &whole(&d), &format!("step {step}"))
+        }
+        assert!(moved > 20, "only {moved} moved something")
     }
 }

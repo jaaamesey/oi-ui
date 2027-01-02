@@ -735,7 +735,7 @@ pub(crate) fn compare(last: &Frame, next: &Laid, since: Option<f64>) -> bool {
             .collect();
         Picture {
             cmds,
-            clip: m.ride.as_ref().map_or(m.clip, |r| r.clip(&m.clip, shown.by(r))),
+            clip: m.ride.as_ref().map_or(m.clip, |r| r.clip(&m.clip, |r| shown.own(r))),
             rect: was_at(m),
             r: m.r,
             text: matches!(m.el.kind, Kind::Text | Kind::Icon),

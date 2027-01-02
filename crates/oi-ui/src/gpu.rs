@@ -1686,7 +1686,7 @@ impl Gpu {
         #[cfg(not(feature = "headless"))]
         let exact = false;
         let whole = |v| if exact { v } else { whole(scale)(v) };
-        let more = if frame.frame.scrolls() { 1.0 / scale } else { 0.0 };
+        let more = frame.frame.strays() / scale;
         let pixels = |d: Rect| {
             let d = d.grow(more);
             let (x, y) = (
@@ -1713,7 +1713,8 @@ impl Gpu {
             extra: [0.0; 4],
             more: [0.0; 4],
         });
-        let near = d.grow(0.25 + more);
+        // It was made up to a pixel larger, to end between two of them.
+        let near = d.grow(more + 1.0 / scale);
         // What has been drawn so far goes ahead of whatever needs it.
         let flush = |quads: &Vec<Quad>, ops: &mut Vec<Op>, from: &mut u32| {
             if quads.len() as u32 > *from {

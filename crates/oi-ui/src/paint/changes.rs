@@ -44,7 +44,7 @@ impl Frame {
             }))
         }
         let mut dirty = Dirty::new(screen);
-        dirty.slack = self.scrolls();
+        dirty.slack = self.strays();
         dirty.extend(new.0.iter().map(|m| m.area).chain(new.1.iter().chain(last).copied()));
         let all = dirty.with(|| self.wholes());
         (out, all)

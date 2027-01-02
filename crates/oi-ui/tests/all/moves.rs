@@ -252,3 +252,282 @@ fn holding_the_bar_at_the_end_moves_nothing() {
         assert_eq!(last(&h), end)
     }
 }
+
+ui! {
+    /// Lists in lists in a list, up and down and sideways.
+    Nested() =
+        <v w=fill h=fill px=2.3 py=2.3 bg="#ffffff">
+            <v h=fill scroll gap=1.3 bg="#f4f4f4">
+                for i in 0..12 {
+                    <text>"Row {i}"</>
+                    <h h=24.7 scroll gap=1.1 r={if i % 2 == 0 { 3.0 } else { 0.0 }} bg="#ddeeff">
+                        for j in 0..9 {
+                            <v w=22.3 h=fill bg={if j % 2 == 0 { Color::hex(0xffeeddff) } else { Color::CLEAR }}>
+                                <text>"{i} {j}"</>
+                                <v h=14.9 scroll bg="#cceecc" r={if j % 3 == 0 { 2.0 } else { 0.0 }}>
+                                    for k in 0..8 {
+                                        <v h=5.3 onClick={|| ()}>
+                                            <text>"{j} {k}"</>
+                                        </>
+                                    }
+                                </>
+                            </>
+                        }
+                    </>
+                }
+            </>
+        </>
+}
+
+/// Each of them is moved by itself, and nothing is gone through again for that while it stays in the same stretch.
+#[test]
+fn lists_in_lists_are_moved_too() {
+    for (scale, mut seed) in [(4.0f32, 7u32), (5.0, 99), (4.4, 8), (2.75, 31)] {
+        let window = Window {
+            w: 60.0,
+            h: 70.0,
+            ..Default::default()
+        };
+        let mut h = Harness::new(window, |_| oi_ui::__component(Nested::props())).real_pixels(scale);
+        h.pixels();
+        let (mut moved, mut deep, mut same) = (0, 0, 0);
+        for step in 0..60 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let r = seed >> 16;
+            let by = (r % 97) as f32 * 0.071 - 2.9;
+            let sideways = r % 3 == 0;
+            let e = Event::Wheel {
+                x: 5.0 + (r % 50) as f32,
+                y: 5.0 + (r / 50 % 60) as f32,
+                dx: if sideways { by } else { 0.0 },
+                dy: if sideways { 0.0 } else { by },
+            };
+            let was = h.stage.shown().laid.clone();
+            h.stage.event(e, h.now);
+            if step % 4 == 3 {
+                let at = (5.0 + (r % 47) as f32, 5.0 + (r % 59) as f32);
+                turn(&mut h, at.0, at.1, if sideways { (0.0, by) } else { (by, 0.0) })
+            }
+            h.wait(16.0);
+            same += Rc::ptr_eq(&was, &h.stage.shown().laid) as i32;
+            if let Some(m) = &h.last.as_ref().unwrap().moved {
+                moved += 1;
+                deep += (m.area.h < 30.0) as i32
+            }
+            let is = h.pixels().2;
+            h.stage.redraw();
+            h.wait(1e-6);
+            let (w, _, should) = h.pixels();
+            if let Some(i) = (0..is.len()).find(|i| is[*i].abs_diff(should[*i]) > 1) {
+                if let Ok(d) = std::env::var("SHOTS") {
+                    h.shot(format!("{d}/nested.png"))
+                }
+                let (x, y) = (i / 4 % w as usize, i / 4 / w as usize);
+                panic!(
+                    "scale {scale}, step {step}: {x}, {y} is {} instead of {}",
+                    is[i], should[i]
+                )
+            }
+        }
+        assert!(
+            moved > 25 && deep > 10 && same > 15,
+            "{moved} moved, {deep} of them in another, {same} without going through it all"
+        )
+    }
+}
+
+ui! {
+    /// Lists that scroll sideways, in one whose edge cuts them off partway.
+    Sideways(r: f32) =
+        <v w=fill h=fill px=2.3 py=2.3 bg="#ffffff">
+            <v h=50 scroll bg="#f4f4f4">
+                for i in 0..12 {
+                    if r > 0.0 { <text>"Row {i}"</> }
+                    <h w={if r > 0.0 { 18.0 } else { 55.0 }} h=20 scroll r={r} bg="#ddeeff">
+                        for k in 0..30 {
+                            <v w=3 h=fill bg={if k % 2 == 0 { Color::hex(0x000000ff) } else { Color::CLEAR }} />
+                        }
+                    </>
+                }
+            </>
+        </>
+}
+fn sideways(r: f32, scale: f32) -> Harness {
+    let window = Window {
+        w: 60.0,
+        h: 70.0,
+        ..Default::default()
+    };
+    Harness::new(window, move |_| oi_ui::__component(Sideways::props().r(r))).real_pixels(scale)
+}
+fn turn(h: &mut Harness, x: f32, y: f32, (dx, dy): (f32, f32)) {
+    h.stage.event(Event::Wheel { x, y, dx, dy }, h.now)
+}
+/// Whether that's what drawing all of it gives.
+fn is_right(h: &mut Harness) -> bool {
+    let is = h.pixels().2;
+    h.stage.redraw();
+    h.wait(1e-6);
+    is.iter().zip(&h.pixels().2).all(|(a, b)| a.abs_diff(*b) <= 1)
+}
+
+/// The edge that does stays on a whole pixel while the list in it may be rounded up or down.
+#[test]
+fn a_list_cut_off_by_another_is_right_at_that_edge() {
+    for scale in [2.0, 2.75, 3.0, 4.0, 5.0, 8.0] {
+        for by in [1.1, 1.2, 1.3, 1.4, 1.55, 1.7] {
+            let mut h = sideways(0.0, scale);
+            turn(&mut h, 10.0, 10.0, (0.0, by));
+            h.wait(400.0);
+            h.pixels();
+            turn(&mut h, 10.0, 10.0, (3.0, 0.0));
+            h.wait(16.0);
+            assert!(h.last.as_ref().unwrap().moved.is_some());
+            assert!(is_right(&mut h), "at scale {scale}, after {by}")
+        }
+    }
+}
+
+/// Only one of them is moved, and with it whatever was there of the other.
+#[test]
+fn lists_in_each_other_scroll_in_one_frame() {
+    for by in [0.25, 0.5, 0.75, 2.0] {
+        let mut h = sideways(9.0, 4.0);
+        h.pixels();
+        turn(&mut h, 10.0, 20.0, (5.0, 0.0));
+        turn(&mut h, 10.0, 4.0, (0.0, 1.0));
+        h.wait(600.0);
+        h.pixels();
+        turn(&mut h, 10.0, 20.0, (by, 0.0));
+        turn(&mut h, 40.0, 20.0, (0.0, 0.75));
+        h.wait(16.0);
+        assert!(h.last.as_ref().unwrap().moved.is_some());
+        assert!(is_right(&mut h), "by {by}")
+    }
+}
+
+ui! {
+    /// A list with no background of its own, over something uneven and after something opaque it doesn't touch.
+    After() =
+        <v h=10 bg="#00ff00" />
+        <v h=2 />
+        <v h=40 scroll>
+            for i in 0..40 {
+                <v h=8 w=5 bg="#ffffff" />
+                <v h=2 />
+            }
+        </>
+    /// One whose scroll bar is cut off by the one it's in, or nearly.
+    Below(tall: f32) =
+        <v h=4 bg="#00ff00" />
+        <v h=30 scroll bg="#f4f4f4">
+            <v h=10 />
+            <h h={tall} scroll bg="#ddeeff">
+                for k in 0..30 { <v w=6 h=fill bg={if k % 2 == 0 { Color::hex(0x000000ff) } else { Color::CLEAR }} /> }
+            </>
+            <v h=100 />
+        </>
+    Uneven(tall: f32) =
+        <v w=fill h=fill bg={linear(120, ["#ff0000", "#0000ff", "#ff0000"])}>
+            if tall == 0.0 { <After /> } else { <Below tall /> }
+        </>
+    UnevenInside() =
+        <v w=fill h=fill scroll bg={linear(180, ["#ff0000", "#0000ff"])}>
+            <After />
+            <v h=50 />
+        </>
+}
+#[test]
+fn what_is_around_a_list_stays() {
+    let window = Window {
+        w: 60.0,
+        h: 60.0,
+        ..Default::default()
+    };
+    for tall in [0.0, 22.0, 23.0, 25.0, 28.0, 33.0, 40.0] {
+        for inside in [false, true].into_iter().take(if tall == 0.0 { 2 } else { 1 }) {
+            let mut h = Harness::new(window.clone(), move |_| {
+                if inside {
+                    oi_ui::__component(UnevenInside::props())
+                } else {
+                    oi_ui::__component(Uneven::props().tall(tall))
+                }
+            })
+            .real_pixels(4.0);
+            h.pixels();
+            for by in [1.0, 1.0, 2.0] {
+                turn(&mut h, 20.0, 20.0, if tall == 0.0 { (0.0, by) } else { (by, 0.0) });
+                h.wait(16.0);
+                // Nothing can be moved over a gradient without it.
+                assert_eq!(
+                    h.last.as_ref().unwrap().moved.is_some(),
+                    tall > 0.0,
+                    "{tall} tall, by {by}"
+                );
+                assert!(is_right(&mut h), "{tall} tall, by {by}, in another: {inside}")
+            }
+        }
+    }
+}
+
+ui! {
+    /// As many lists in each other as that.
+    Deep(more: i32, pick: bool) =
+        if more == 0 {
+            <h h=14 scroll bg="#ddeeff">
+                for k in 0..40 {
+                    <v w=3 h=fill bg={if (k % 2 == 0) == pick { Color::hex(0x000000ff) } else { Color::CLEAR }} />
+                }
+            </>
+        } else {
+            <v
+                h={10.0 + 10.0 * more as f32}
+                scroll
+                bg={if more % 2 == 0 { Color::hex(0xeeffeeff) } else { Color::hex(0xffeeeeff) }}
+            >
+                <v h=3 />
+                <Deep more={more - 1} pick />
+                <v h=200 />
+            </>
+        }
+}
+/// Each is rounded by itself, which adds up.
+#[test]
+fn lists_many_deep_are_right() {
+    for (deep, scale, part) in [
+        (4, 1.0, 0.45),
+        (4, 2.75, -0.45),
+        (6, 1.0, 0.45),
+        (6, 2.0, -0.45),
+        (6, 4.0, 0.3),
+    ] {
+        let window = Window {
+            w: 60.0,
+            h: 90.0,
+            ..Default::default()
+        };
+        let pick = Signal::new(false);
+        let mut h =
+            Harness::new(window, move |_| oi_ui::__component(Deep::props().more(deep).pick(pick))).real_pixels(scale);
+        h.pixels();
+        let by = (scale.round() + part) / scale;
+        for at in 0..deep {
+            // Right under the next one in, which is where only this is.
+            let next = if at == deep - 1 {
+                14.0
+            } else {
+                10.0 * (deep - at) as f32
+            };
+            turn(&mut h, 10.0, at as f32 * (3.0 - by) + 3.0 + next + 1.0, (0.0, by));
+            h.wait(400.0)
+        }
+        assert!(is_right(&mut h));
+        turn(&mut h, 10.0, deep as f32 * (3.0 - by) + 7.0, (4.0, 0.0));
+        h.wait(16.0);
+        assert!(h.last.as_ref().unwrap().moved.is_some());
+        assert!(is_right(&mut h), "{deep} deep at scale {scale}");
+        pick.set(true);
+        h.wait(16.0);
+        assert!(is_right(&mut h), "{deep} deep at scale {scale}, in another colour")
+    }
+}

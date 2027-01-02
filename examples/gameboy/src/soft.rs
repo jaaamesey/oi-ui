@@ -580,7 +580,7 @@ impl Soft {
             }
         }
         // What scrolls can be drawn part of a pixel from where it is.
-        let more = if d.frame.scrolls() { 1.0 / scale } else { 0.0 };
+        let more = d.frame.strays() / scale;
         for rect in &d.damage {
             let rect = rect.grow(more);
             let area = Area {

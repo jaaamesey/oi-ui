@@ -899,7 +899,7 @@ impl Stage {
         });
         CHECKING.set(false);
         let laid = laid.map_err(|e| alloc::format!("going through it again breaks: {}", e.why()))?;
-        let (again, shown) = (laid.first(), &self.shown);
+        let (again, shown) = (laid.first(&laid.steps()), &self.shown);
         let (_, damage) = shown.clone().go_on(&again, self.screen());
         if !damage.is_empty() {
             return Err(alloc::format!(
@@ -1018,7 +1018,7 @@ impl Stage {
                 self.waits = Wait::ToSetOff
             }
         }
-        self.next = Some(Rc::new(laid.first()))
+        self.next = Some(Rc::new(laid.first(self.layout.look().steps())))
     }
     /// Something is about to change, and what goes with that is a picture from then on: the one it was until now, not that of the last frame.
     fn leave_as_it_looks(&mut self) {
