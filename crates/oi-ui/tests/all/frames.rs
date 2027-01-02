@@ -363,6 +363,59 @@ fn a_bar_held_by_the_mouse_stays_with_it() {
     assert_eq!((ends(4), ends(16)), (ends(40), ends(40)))
 }
 
+ui! {
+    Tall() =
+        <v scroll h=100 w=100>
+            <v h=20000 bg="#88aaff" />
+        </>
+}
+/// Thrown by its bar, a list goes on for several times as far as the same finger would throw it by what's in it, but not as far as the bar
+/// would take it at that speed.
+#[test]
+fn a_bar_can_be_thrown() {
+    let glide = |x: f32, rests: f64, down: f32| {
+        let mut h = app!(Tall)();
+        let at = |h: &Harness| -h.last.as_ref().unwrap().frame.cmds().map(|c| c.y).fold(0.0, f32::min);
+        h.send(Wheel {
+            x: 50.0,
+            y: 50.0,
+            dx: 0.0,
+            dy: 5000.0,
+        });
+        h.wait(200.0);
+        let y = |i: usize| 27.0 + i as f32 * down;
+        h.send(Down {
+            id: 1,
+            x,
+            y: y(0),
+            touch: true,
+            shift: false,
+        });
+        h.wait(rests);
+        for i in 1..=10 {
+            h.wait(16.0);
+            h.send(Move {
+                id: 1,
+                x,
+                y: y(i),
+                touch: true,
+            })
+        }
+        let from = at(&h);
+        h.send(Up {
+            id: 1,
+            x,
+            y: y(10),
+            touch: true,
+        });
+        h.wait(5000.0);
+        at(&h) - from
+    };
+    let (row, bar) = (glide(50.0, 0.0, -1.0), glide(99.0, 200.0, 1.0));
+    assert!(row > 10.0, "{row}");
+    assert!((7.0..9.0).contains(&(bar / row)), "{bar} by the bar, {row} without it")
+}
+
 fn top(h: &Harness, name: &str) -> f32 {
     h.get(name).rect.y
 }
