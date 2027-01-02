@@ -36,6 +36,19 @@ ui! {
 const { errors, names } = await check(program);
 assert.deepEqual(errors, []);
 const lines = program.split("\n");
+// The other macro there is.
+const heavy = await check(`use oi_ui_kit::prelude::*;
+oi_ui::launch!(App);
+#[derive(Clone, PartialEq, oi_ui::Sent)]
+enum Found { None, Some { at: i32 } }
+ui! {
+    App() =
+        want := 3
+        found := await background(|| if want > 2 { Found::Some { at: want } } else { Found::None })
+        <page><text>{if found == Found::None { "no" } else { "yes" }}</></>
+}
+`);
+assert.deepEqual(heavy.errors, []);
 /** What it says of the first \`word\` in the line that has \`where\`. */
 const about = (where, word) => {
   const line = lines.findIndex((l) => l.includes(where)), col = [...lines[line].slice(0, lines[line].search(new RegExp(`\\b${word}\\b`)))].length;

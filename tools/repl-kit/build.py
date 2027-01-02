@@ -124,10 +124,11 @@ def macro_code():
     shutil.rmtree(dir / "src", True)
     shutil.copytree(ours / "src", dir / "src")
     lib = (ours / "src/lib.rs").read_text()
-    names = re.findall(r"#\[proc_macro\]\npub fn (\w+)", lib)
+    marked = re.compile(r"#\[proc_macro(?:_derive\(\w+\))?\]\npub fn (\w+)")
+    names = marked.findall(lib)  # In the order they're written, which is how rustc numbers them.
     clients = ", ".join(f"proc_macro::bridge::client::Client::expand1({n})" for n in names)
     # On the first line, so that everything else keeps its place.
-    (dir / "src/lib.rs").write_text("#![feature(proc_macro_internals)] #![allow(internal_features)] " + lib.replace("#[proc_macro]\n", "\n")
+    (dir / "src/lib.rs").write_text("#![feature(proc_macro_internals)] #![allow(internal_features)] " + marked.sub(r"\npub fn \1", lib)
         + f"\n#[unsafe(no_mangle)] static DECLS: &[proc_macro::bridge::client::Client] = &[{clients}];\n")
     manifest = re.sub(r"\n\[lints\]\n.*", "", (ours / "Cargo.toml").read_text(), flags=re.S).replace("proc-macro = true", 'crate-type = ["cdylib"]')
     manifest = re.sub(r"\n(\w+)\.workspace = true", "", manifest).replace("[package]", '[package]\nversion = "0.0.0"\nedition = "2024"')
