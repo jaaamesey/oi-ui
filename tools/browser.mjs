@@ -23,6 +23,13 @@ async function until(check, what) {
   assert.fail(what);
 }
 const click_ = (page, at) => page.mouse.click(...at);
+// `see` is ahead of the picture, and what's on the page for screen readers is behind it. Something that has just moved is only pressed
+// where it is once both have caught up.
+async function pressOn(page, l) {
+  await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); window.oi("mirror on") });
+  const b = await l.boundingBox();
+  await click_(page, [b.x + b.width / 2, b.y + b.height / 2]);
+}
 const count = (l, n) => until(async () => (await l.count()) === n, `expected ${n} of ${l}`);
 
 // A canvas can be blank while everything around it works, so every picture must differ from the last.
@@ -216,12 +223,7 @@ try {
     await page.mouse.wheel(0, 9999);
     await page.evaluate(() => window.oi("mirror on"));
     const next = page.getByRole("button", { name: "Next stop" }), again = page.getByRole("button", { name: "Start over" });
-    // `see` is ahead of the picture, and what's on the page for screen readers is behind it. Something that has just moved is only
-    // pressed where it is once both have caught up.
-    const press = async (l) => {
-      await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); window.oi("mirror on") });
-      await click_(page, await centre(l));
-    };
+    const press = (l) => pressOn(page, l);
     for (let i = 0; i < 3; i++) {
       for (let stop = 2; stop < 5; stop++) { await press(next); await until(async () => (await see()).includes(`Stop ${stop}`), "the next stop shows") }
       await press(next);
@@ -265,10 +267,8 @@ try {
     await sees('168 primes below 1000"');
     await single.mouse.move(195, 400);
     await single.mouse.wheel(0, 99999);
-    await single.evaluate(() => window.oi("mirror on"));
     for (const shows of ['"10000"', '"100000"', '"1000000"', '"10000000"']) {
-      const b = await single.getByRole("button", { name: "Ten times as many" }).boundingBox();
-      await single.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await pressOn(single, single.getByRole("button", { name: "Ten times as many" }));
       await sees(shows);
     }
     assert(!(await single.evaluate(() => window.oi("see"))).includes("primes below"), "the long one still goes on");
