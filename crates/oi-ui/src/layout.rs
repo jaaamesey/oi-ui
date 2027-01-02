@@ -147,6 +147,7 @@ pub struct Placed {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Axis {
     X,
     Y,

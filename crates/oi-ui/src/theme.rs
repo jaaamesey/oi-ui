@@ -52,6 +52,7 @@ impl Color {
 
 /// What a surface is painted with: a colour, or several that run into each other.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Paint {
     Flat(Color),
     Gradient(Gradient),
@@ -79,12 +80,14 @@ impl Default for Paint {
 /// Colours from one place to another, each with how far along it is from 0 to 1. In between they're mixed the way eyes
 /// see them (Oklab), so nothing turns grey on the way.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Gradient {
     pub shape: Shape,
     pub stops: Rc<[(Color, f32)]>,
 }
 /// Which way a gradient goes.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Shape {
     /// In a straight line, corner to corner. In degrees as CSS has them: 0 goes up and 90 to the right.
     Linear(f32),

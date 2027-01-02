@@ -46,6 +46,7 @@ impl<const N: usize> From<&'static [u8; N]> for Src {
 
 /// How a picture sits in a box of another shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Fit {
     /// All over it, with what sticks out cut off.
     Cover,

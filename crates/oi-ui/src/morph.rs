@@ -145,6 +145,7 @@ impl Lerp for Pose {
 /// Where a posed picture goes: `m` turns and scales, `to` moves, and `far` is how much further away it gets. All in units, from the
 /// window's corner.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Form {
     pub m: [f32; 4],
     pub to: [f32; 2],

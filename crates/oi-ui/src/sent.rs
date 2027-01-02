@@ -1,6 +1,8 @@
 //! Things as bytes, for what shares no memory with the app. Both sides are the same build, so neither has to expect anything else.
 use crate::{List, Str, theme::Color};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, sync::Arc, vec::Vec};
+use core::ops::Range;
+use smallvec::SmallVec;
 
 /// What can go to work in the [`background`](crate::background::background) and come back: numbers, text, lists and the like, and types of
 /// yours with `#[derive(Sent)]`. It's copied, so changing it there changes nothing here.
@@ -69,6 +71,33 @@ impl<T: Sent> Sent for Vec<T> {
     }
     fn get(from: &mut &[u8]) -> Option<Self> {
         (0..usize::get(from)?).map(|_| T::get(from)).collect()
+    }
+}
+impl<T: Sent> Sent for Rc<[T]> {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.len().put(to);
+        self.iter().for_each(|i| i.put(to))
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        Some(Vec::get(from)?.into())
+    }
+}
+impl<T: Sent> Sent for SmallVec<[T; 1]> {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.len().put(to);
+        self.iter().for_each(|i| i.put(to))
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        (0..usize::get(from)?).map(|_| T::get(from)).collect()
+    }
+}
+impl<T: Sent> Sent for Range<T> {
+    fn put(&self, to: &mut Vec<u8>) {
+        self.start.put(to);
+        self.end.put(to)
+    }
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        Some(T::get(from)?..T::get(from)?)
     }
 }
 impl<T: Sent + Clone + 'static> Sent for List<T> {

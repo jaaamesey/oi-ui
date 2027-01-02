@@ -11,6 +11,8 @@ use crate::{
     theme::TextStyle,
     window::Live,
 };
+#[cfg(not(bare))]
+pub(crate) mod sent;
 use alloc::{boxed::Box, collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
@@ -48,6 +50,7 @@ pub(crate) struct Full {
 
 /// What the caret steps over: usually a character.
 #[derive(Clone, Copy)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Cluster {
     at: u32,
     advance: f32,
@@ -57,6 +60,7 @@ struct Cluster {
     kind: Kind,
 }
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 enum Kind {
     Joined,
     /** A line may break before this. */
@@ -67,6 +71,7 @@ enum Kind {
     Soft,
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Glyph {
     id: u32,
     x: f32,
@@ -74,6 +79,7 @@ struct Glyph {
 }
 
 /// One paragraph: everything up to and including a newline. Offsets count from its start.
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Line {
     clusters: Vec<Cluster>,
     glyphs: Vec<Glyph>,
@@ -93,6 +99,7 @@ struct Line {
     spaces: f32,
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Run {
     from: u32,
     size: f32,
@@ -101,6 +108,7 @@ struct Run {
 
 /// A paragraph, and where in the text it starts.
 #[derive(Clone)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Para {
     at: u32,
     line: Rc<Line>,
@@ -112,6 +120,7 @@ impl PartialEq for Para {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 struct Row {
     para: u32,
     from: u32,
@@ -124,6 +133,7 @@ struct Row {
     tail: Tail,
 }
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 enum Tail {
     None,
     Hyphen,
@@ -277,6 +287,16 @@ struct Context {
     shaper: Shaper,
     /// Fonts the shaper has been given.
     given: Vec<u16>,
+}
+impl Context {
+    /// The number of something the system draws.
+    fn drawn(&mut self, s: &str) -> u32 {
+        let all = &mut self.drawn;
+        all.iter().position(|d| **d == *s).unwrap_or_else(|| {
+            all.push(s.into());
+            all.len() - 1
+        }) as u32
+    }
 }
 local!(static CONTEXT: RefCell<Context> = RefCell::new(Context::default()));
 local!(static BY_SYSTEM: Cell<Option<System>> = Cell::new(None));
@@ -572,7 +592,7 @@ impl Setter<'_> {
         let emoji = emoji(&self.text[at..]);
         if emoji > 0 {
             self.push(at, SYSTEM, level, EMOJI * size);
-            let id = self.drawn(&self.text[at..at + emoji]);
+            let id = self.cx.drawn(&self.text[at..at + emoji]);
             self.line.glyphs.push(Glyph { id, x: 0.0, y: 0.0 });
             return emoji;
         }
@@ -637,7 +657,7 @@ impl Setter<'_> {
                 let unit = &self.text[at..at + unit(&self.text[at..])];
                 if let Some(w) = BY_SYSTEM.with(Cell::get).and_then(|s| (s.advance)(unit)) {
                     self.push(at, SYSTEM, level, w * size);
-                    let id = self.drawn(unit);
+                    let id = self.cx.drawn(unit);
                     self.line.glyphs.push(Glyph { id, x: 0.0, y: 0.0 });
                     return unit.len();
                 } else {
@@ -654,13 +674,6 @@ impl Setter<'_> {
             }
         }
         c.len_utf8()
-    }
-    fn drawn(&mut self, s: &str) -> u32 {
-        let all = &mut self.cx.drawn;
-        all.iter().position(|d| **d == *s).unwrap_or_else(|| {
-            all.push(s.into());
-            all.len() - 1
-        }) as u32
     }
 
     fn simple(&mut self) {
@@ -1789,11 +1802,14 @@ impl Line {
 
     /// The glyphs of one cluster.
     fn glyphs(&self, i: usize) -> &[Glyph] {
+        &self.glyphs[self.glyphs_at(i)]
+    }
+    fn glyphs_at(&self, i: usize) -> Range<usize> {
         let to = self
             .clusters
             .get(i + 1)
             .map_or(self.glyphs.len(), |n| n.glyphs as usize);
-        &self.glyphs[(self.clusters[i].glyphs as usize).min(to)..to]
+        (self.clusters[i].glyphs as usize).min(to)..to
     }
     fn run(&self, i: usize) -> Run {
         if self.runs.len() == 1 {
@@ -1869,6 +1885,7 @@ pub fn bow(w: f32, rise: f32) -> Str {
 
 /// A path for text to stand on.
 #[derive(PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub(crate) struct Track {
     /** Each corner, and how far along it is. */
     points: Vec<(f32, f32, f32)>,

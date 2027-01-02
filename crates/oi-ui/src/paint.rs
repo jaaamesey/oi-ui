@@ -1,6 +1,8 @@
 //! Paint: each element's display items are one node, apart from layout. A frame walks what's visible,
 //! compares it with the last one and redraws only the regions that differ.
 mod changes;
+#[cfg(not(bare))]
+pub(crate) mod sent;
 use crate::{
     Str,
     blocks::Blocks,
@@ -28,6 +30,7 @@ use core::{
 use smallvec::SmallVec;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -89,6 +92,7 @@ pub type Marks = Rc<[(Range<usize>, Color)]>;
 
 /// What the renderer draws. Coordinates are in units and local to the element.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Item {
     /// `stroke` 0 fills; `blur` softens the edge for shadows; `smooth` is how gradually its corners start: 1 is as in Apple's.
     Box {
@@ -169,6 +173,7 @@ pub enum Item {
 
 /// How far a blur spreads from one end of a box to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Haze {
     pub from: f32,
     pub to: f32,
@@ -199,6 +204,7 @@ impl Haze {
 
 /// One of the shapes that glass flows between, and what colour it is there.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Drop {
     pub rect: Rect,
     pub r: f32,
@@ -903,6 +909,7 @@ impl El {
 
 /// The clip in force: a rectangle, plus one rounded shape inside it.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Clip {
     pub rect: Rect,
     pub shape: Rect,
@@ -932,9 +939,23 @@ impl Clip {
     }
 }
 
+/// What there is to draw, found by another walk than the one that comes by it here, and where that had its corner.
+#[derive(Clone)]
+pub struct Drawing {
+    pub(crate) cmds: Rc<[Rc<Cmd>]>,
+    pub(crate) from: (f64, f64),
+}
+/// Only if they're the very same ones.
+impl PartialEq for Drawing {
+    fn eq(&self, o: &Self) -> bool {
+        self.from == o.from && self.cmds.iter().map(Rc::as_ptr).eq(o.cmds.iter().map(Rc::as_ptr))
+    }
+}
+
 /// Blurring and masking mean drawing apart from the rest. Everything between an `Open` and its `Close` is a picture of its own,
 /// which goes where the `Close` is with this much blur, from one end of its `x`, `y` and `whole` to the other.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Layer {
     Open,
     Close(Haze),
@@ -945,6 +966,7 @@ pub enum Layer {
 }
 
 #[derive(Clone)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub struct Cmd {
     pub id: u32,
     pub items: Rc<Items>,
@@ -970,6 +992,15 @@ impl Cmd {
     /// All it has to do with: where it's drawn, and what it blurs or is part of.
     pub(crate) fn reach(&self) -> Rect {
         self.whole.map_or(self.bounds, |w| w.union(self.bounds))
+    }
+    /// Moves it, along with what cuts it off.
+    fn put(&mut self, x: f32, y: f32) {
+        (self.x, self.y) = (self.x + x, self.y + y);
+        (self.bounds, self.clip) = (self.bounds.at(x, y), self.clip.at(x, y));
+        self.whole = self.whole.map(|r| r.at(x, y));
+        if let Some(Layer::Pose(f, _)) = self.layer.as_deref_mut() {
+            *f = f.along(x, y)
+        }
     }
     fn same(&self, o: &Cmd) -> bool {
         (Rc::ptr_eq(&self.items, &o.items) || self.items == o.items)
@@ -1229,21 +1260,20 @@ impl Ride {
         })
     }
     fn cut(&self, c: Clip) -> Clip {
-        let rect = c.rect.intersect(self.view.rect);
+        Ride::cut_by(&self.view, c)
+    }
+    /// What's left of a clip inside another.
+    fn cut_by(view: &Clip, c: Clip) -> Clip {
+        let rect = c.rect.intersect(view.rect);
         if c.r == 0.0 {
-            Clip { rect, ..self.view }
+            Clip { rect, ..*view }
         } else {
             Clip { rect, ..c }
         }
     }
     /// Something in it where it is on screen. What's `within` something drawn apart isn't cut off by itself.
     fn put(&self, c: &mut Cmd, within: bool, (x, y): (f32, f32)) {
-        (c.x, c.y) = (c.x + x, c.y + y);
-        (c.bounds, c.clip) = (c.bounds.at(x, y), c.clip.at(x, y));
-        c.whole = c.whole.map(|r| r.at(x, y));
-        if let Some(Layer::Pose(f, _)) = c.layer.as_deref_mut() {
-            *f = f.along(x, y)
-        }
+        c.put(x, y);
         if !within {
             c.clip = self.cut(c.clip);
             if c.layer.is_none() {
@@ -2374,6 +2404,32 @@ fn alone(el: &Rc<El>, w: &mut Walk, rect: Rect) {
             put(w)
         }
     }
+    if let Some(d) = el.style.drawing() {
+        let d = d.get();
+        let (x, y) = ((w.x - d.from.0) as f32, (w.y - d.from.1) as f32);
+        let mut deep = 0;
+        for c in &*d.cmds {
+            let ends = c.layer.as_deref().is_some_and(|l| *l != Layer::Open);
+            deep -= ends as usize;
+            // Where it's just where it was found it's the very same, and then the next frame knows that it is.
+            let c = if (x, y) == (0.0, 0.0) && *w.clip == Clip::NONE && w.opacity == 1.0 {
+                c.clone()
+            } else {
+                let mut c = Cmd::clone(c);
+                c.put(x, y);
+                // What's in something drawn apart isn't cut off by itself, and nor does it show through by itself.
+                if deep == 0 {
+                    (c.clip, c.opacity) = (Ride::cut_by(w.clip, c.clip), c.opacity * w.opacity);
+                    if c.layer.is_none() {
+                        c.bounds = c.bounds.intersect(c.clip.rect)
+                    }
+                }
+                Rc::new(c)
+            };
+            deep += (c.layer.is_some() && !ends) as usize;
+            w.out.cmds.push(c)
+        }
+    }
     if el.kind == Kind::Part {
         // It has a place for each line it's on, rather than one around all of them.
         let at = el.offset();
@@ -2812,6 +2868,7 @@ impl El {
             || s.foreign().is_some()
             || s.on_save().is_some()
             || s.on_near_end().is_some()
+            || s.drawing().is_some()
             || s.snapped().is_some();
         !more && !self.is_covered()
     }

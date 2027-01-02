@@ -130,6 +130,7 @@ impl core::ops::Neg for Num {
 arithmetic! { Add add + AddAssign add_assign, Sub sub - SubAssign sub_assign, Mul mul * MulAssign mul_assign, Div div / DivAssign div_assign, Rem rem % RemAssign rem_assign }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Align {
     Start,
     Center,
@@ -160,6 +161,7 @@ impl From<(Align, Align)> for Pin {
 }
 /// Whether what's inside can move: the way the container grows, one way, or any.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(bare), derive(oi_ui_macros::Sent))]
 pub enum Scroll {
     Off,
     Along,
@@ -594,6 +596,8 @@ props! { {
     waiting: bool, role: Role, label: Str, checked: bool, expanded: bool, range: Range, disabled: bool, focusable: bool, cursor: Cursor,
     // Where a layer opens, how far from there, and whether pointers go through something as if it weren't there.
     at: Side, away: Len, inert: bool,
+    // What a component that runs elsewhere has drawn, as if it were this element's own.
+    drawing: crate::paint::Drawing,
     // Which part of the text it's in this is.
     part: Num,
     // Transitions, see `morph.rs`. How it comes and goes, and how long that takes; and its name, by

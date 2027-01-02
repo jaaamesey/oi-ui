@@ -3,6 +3,9 @@
 // Some of it is only for graphics cards and clipboards.
 #![cfg_attr(bare, allow(dead_code))]
 extern crate alloc;
+// What `#[derive(Sent)]` writes goes by this name, in here too.
+#[cfg(not(bare))]
+extern crate self as oi_ui;
 #[cfg(native)]
 #[doc(hidden)]
 pub extern crate std;
@@ -107,6 +110,8 @@ mod str;
 pub mod task;
 pub mod text;
 pub mod theme;
+#[cfg(not(bare))]
+mod threaded;
 pub mod window;
 
 #[cfg(bare)]

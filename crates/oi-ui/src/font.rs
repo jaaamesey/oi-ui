@@ -352,6 +352,24 @@ pub(crate) fn first(name: &str) -> u16 {
             .unwrap_or(0) as u16
     })
 }
+/// The number of this very font here, which it gets if it's new.
+#[cfg(not(bare))]
+pub(crate) fn find_or_add(data: &[u8]) -> u16 {
+    library(|l| {
+        let at = l.fonts.iter().position(|e| e.data == data);
+        at.unwrap_or_else(|| {
+            // Only what was sent here uses it, so it stands for no characters.
+            l.fonts.push(Entry {
+                data: data.to_vec().leak(),
+                from: String::new(),
+                covers: Vec::from([(u32::MAX, u32::MAX)]),
+                state: State::Ready,
+                name: "",
+            });
+            l.fonts.len() - 1
+        }) as u16
+    })
+}
 pub(crate) fn data(ix: u16) -> &'static [u8] {
     library(|l| l.fonts[ix as usize].data)
 }
