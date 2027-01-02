@@ -335,4 +335,6 @@ pub fn fetch_text(from: impl Into<Str>) -> impl Future<Output = Option<Str>> + '
 pub(crate) fn forget() {
     drop(TASKS.with(|t| t.take()));
     wanted();
+    #[cfg(not(bare))]
+    crate::background::wanted();
 }

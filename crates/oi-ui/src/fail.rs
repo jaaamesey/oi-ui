@@ -34,7 +34,7 @@ pub(crate) struct Fault {
 }
 
 /// Gives up on what's going on. It goes to the nearest `failed`.
-fn throw(why: Str, is_known: bool) -> ! {
+pub(crate) fn throw(why: Str, is_known: bool) -> ! {
     #[cfg(native)]
     std::panic::resume_unwind(Box::new(Thrown(why.as_ref().into(), is_known)));
     #[cfg(target_family = "wasm")]

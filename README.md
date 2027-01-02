@@ -247,6 +247,24 @@ All four requests here run in parallel. When `id` changes they're sent again. Un
 
 To keep the old ones on screen meanwhile, put the component right inside something with `keepOld`. Then `loading(name)` says whether a newer value is on its way, for dimming the old one: `opacity={if loading(name) { 0.5 } else { 1.0 }}`.
 
+**Heavy work.** `await background(..)` does something slow without holding up a single frame: in a [worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) on the web, and a thread elsewhere.
+
+```rust
+use oi_ui::prelude::*;
+ui! {
+    Hits(notes: Vec<Str>, query: Str) =
+        many := await background(|| notes.iter().filter(|n| n.contains(&*query)).count())
+        <text>"{many} found"</>
+}
+```
+
+- It's like anything else that's awaited: done again when `notes` or `query` changes, and `fallback`, `keepOld`, `loading` and `failed` work as they do there. On the web, one that's out of date is stopped. A thread can't be, so it finishes and nothing comes of it.
+- What it mentions is copied there, and what it returns is copied back. So it can't write to signals, nor use `storage`, `static`s the app has changed, or the page. Types of yours need `#[derive(Sent)]`.
+- A function with a name is told what with: `await background(count, (notes, query))`. That's also how it goes outside of `ui!`, where a closure can't mention anything around it.
+- As many go on at once as there are cores, and the rest wait their turn. `await background(..).alone()` has a thread of its own, and waits for none of them. Each takes memory, so keep that for the few that go on for long.
+- A page with a content security policy has to allow `blob:` workers, and in a sandboxed frame `data:` ones. An app that never uses this doesn't need that.
+- A Game Boy has nothing to do it on the side with, so there it does hold up the frame.
+
 **What comes late.** A picture, text that waits for its font, or anything with a `fallback` grows to its new height once what it waited for is here, and what's around it goes along rather than jumping. `<provide {Motions { arriving: at_once(), ..Motions::default() }}>` turns that off, or has it move some other way. Without anything to wait for it's as tall as it is from the start, and changes for any other reason are never animated by themselves.
 
 **Errors.** Put a `?` after what can fail, and the value is what's in the `Ok` or `Some`. If it isn't one, the nearest `failed` around it shows instead of everything inside. The same goes for a panic, such as an `unwrap()` or an index that's too far:

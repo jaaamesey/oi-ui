@@ -1,6 +1,7 @@
 //! The browser host: a canvas that fills the page, and over it invisible text inputs, which are the real
 //! ones, so keyboards, input methods, dictation, autocorrect and the clipboard all work natively. Screen
 //! readers also find a button there. Pressing it mirrors the rest of what the interface means to the DOM.
+mod background;
 use crate::{
     Font, Signal, Str,
     element::{Cursor, Role},
@@ -191,7 +192,7 @@ impl Drop for Quiet {
 }
 
 fn window() -> dom::Window {
-    dom::window().expect("this runs in a page")
+    dom::window().expect("only the page has that, and this is done in the background")
 }
 fn document() -> dom::Document {
     window().document().expect("a page has a document")
@@ -401,6 +402,7 @@ fn share_font(ix: usize) {
 
 /// Gets whatever text and pictures have asked for since last time.
 fn fetch_wanted() {
+    background::turn();
     for w in crate::task::wanted() {
         wasm_bindgen_futures::spawn_local(async move {
             let data = fetch(&w.from).await;

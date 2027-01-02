@@ -240,7 +240,48 @@ try {
       await press(again);
     }
     assert((await see()).includes("Stop 1"), "the rest is still there");
+    // Everything goes on while there's work in the background, and that is stopped once nobody waits for it.
+    const more = page.getByRole("button", { name: "Ten times as many" }), few = page.getByRole("button", { name: "Only a few" });
+    await until(async () => (await see()).includes("168 primes below 1000\""), "it counted them");
+    for (const many of ["1229 primes below 10000", "9592 primes below 100000", "78498 primes below 1000000"]) { await press(more); await until(async () => (await see()).includes(`${many}"`), many) }
+    await press(more);
+    await until(async () => (await see()).includes('"Counting" '), "it's counting for a while");
+    await press(next);
+    await until(async () => (await see()).includes("Stop 2"), "another button works meanwhile");
+    assert((await see()).includes('"Counting" ') && !(await see()).includes("primes below"), "and it still counts");
+    await press(few);
+    await until(async () => (await see()).includes('168 primes below 1000"'), "the small one doesn't wait for the large one");
+    await until(async () => page.workers().length === 1, "what nobody waits for is stopped");
+    for (let i = 0; i < 5; i++) await press(more);
+    await until(async () => (await see()).includes("That's too many to count"), "it says why it gave up in there");
+    await press(few);
+    await until(async () => (await see()).includes('168 primes below 1000"'), "and goes on with something else");
     await page.close();
+    // With one core there's one at a time, but for those that go alone.
+    const single = await browser.newPage({ viewport: { width: 390, height: 780 } });
+    await single.addInitScript(() => Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { value: 1 }));
+    await single.goto(`${server.url}components/`);
+    const sees = (what) => until(() => single.evaluate((w) => !!window.oi?.("see").includes(w), what), what);
+    await sees('168 primes below 1000"');
+    await single.mouse.move(195, 400);
+    await single.mouse.wheel(0, 99999);
+    await single.evaluate(() => window.oi("mirror on"));
+    for (const shows of ['"10000"', '"100000"', '"1000000"', '"10000000"']) {
+      const b = await single.getByRole("button", { name: "Ten times as many" }).boundingBox();
+      await single.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await sees(shows);
+    }
+    assert(!(await single.evaluate(() => window.oi("see"))).includes("primes below"), "the long one still goes on");
+    await single.close();
+    // Where a page's policy allows no workers it says so, rather than wait for ever.
+    const strict = await browser.newPage({ viewport: { width: 390, height: 780 } });
+    await strict.route("**/components/", async (r) => {
+      const was = await r.fetch();
+      await r.fulfill({ response: was, headers: { ...was.headers(), "content-security-policy": "worker-src 'none'" } });
+    });
+    await strict.goto(`${server.url}components/`);
+    await until(() => strict.evaluate(() => !!window.oi?.("see").includes("Nothing can be done in the background")), "it says that there are no workers");
+    await strict.close();
   }
 
   // The REPL, with stand-ins for the compiler and for what it makes. Not everything that's tested has one yet.

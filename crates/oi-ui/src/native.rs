@@ -2,6 +2,7 @@
 //! The web has all of it built in.
 use crate::{
     Font, Signal, Str,
+    background::{self, Call, Work},
     font::{self, Want},
     image::{self, Data, Got, Pixels, Src},
     task,
@@ -14,7 +15,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cell::RefCell;
+use core::cell::{OnceCell, RefCell};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -68,16 +69,20 @@ enum Job {
     Font(Want, String),
     Picture(usize, Result<String, &'static [u8]>, (f32, f32)),
     File(u32, String),
+    Call(u32, Call),
 }
 enum Done {
     Font(Want, Option<Vec<u8>>),
     Picture(usize, Option<Got>),
     File(u32, Option<Vec<u8>>),
+    /** `None` if it was over before it began. */
+    Call(u32, Option<Result<Vec<u8>, String>>),
 }
 
 #[derive(Default)]
 struct Asked {
     files: BTreeMap<u32, task::Want>,
+    works: BTreeMap<u32, Work>,
     made: u32,
 }
 local!(static ASKED: RefCell<Asked> = RefCell::default());
@@ -104,6 +109,11 @@ fn jobs() -> Vec<Job> {
             out.push(Job::File(a.made, w.from.to_string()));
             a.files.insert(a.made, w);
         }
+        for (call, w) in background::wanted() {
+            a.made += 1;
+            out.push(Job::Call(a.made, call));
+            a.works.insert(a.made, w);
+        }
     });
     out
 }
@@ -124,6 +134,10 @@ fn perform(j: Job) -> Done {
             .and_then(|d| caught(|| decode(&d, room))),
         ),
         Job::File(id, from) => Done::File(id, fetch(&from)),
+        Job::Call(id, c) => Done::Call(
+            id,
+            (!c.is_over()).then(|| background::perform(c.run, c.f, &c.with).map_err(|why| why.to_string())),
+        ),
     }
 }
 fn deliver(d: Done) {
@@ -135,6 +149,12 @@ fn deliver(d: Done) {
                 w.answer(data)
             }
         }
+        Done::Call(id, done) => {
+            let work = ASKED.with(|a| a.borrow_mut().works.remove(&id));
+            if let Some((w, done)) = work.zip(done) {
+                w.answer(done.map_err(Into::into))
+            }
+        }
     }
 }
 
@@ -143,7 +163,14 @@ pub fn serve() -> bool {
     let all = jobs();
     let any = !all.is_empty();
     for j in all {
-        deliver(perform(j))
+        // What's done in the background finds nothing of the app there.
+        let done = match j {
+            Job::Call(..) => {
+                std::thread::scope(|s| s.spawn(|| perform(j)).join()).expect("it says so itself if it fails")
+            }
+            _ => perform(j),
+        };
+        deliver(done)
     }
     any
 }
@@ -151,15 +178,32 @@ pub fn serve() -> bool {
 /// Does the same on other threads, several at a time, and wakes the host as things arrive.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Workers {
-    out: Sender<Job>,
+    /** What mostly waits for a network or a disk. */
+    fetch: Sender<Job>,
+    /** What keeps a processor busy, which nothing else is to wait for. There's none until there's something to do. */
+    think: OnceCell<Sender<Job>>,
+    tell: Sender<Done>,
     back: Receiver<Done>,
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
 }
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Workers {
     pub fn new() -> Self {
-        let ((out, todo), (tell, back)) = (channel::<Job>(), channel());
+        let (tell, back) = channel();
+        Workers {
+            fetch: Self::crew(8, &tell),
+            think: OnceCell::new(),
+            tell,
+            back,
+        }
+    }
+    fn crew(many: usize, tell: &Sender<Done>) -> Sender<Job> {
+        let (out, todo) = channel::<Job>();
         let todo = std::sync::Arc::new(Mutex::new(todo));
-        for _ in 0..8 {
+        for _ in 0..many {
             let (todo, tell) = (todo.clone(), tell.clone());
             std::thread::spawn(move || {
                 loop {
@@ -173,13 +217,19 @@ impl Workers {
                 }
             });
         }
-        Workers { out, back }
+        out
     }
     /// Passes on what's wanted and takes in what has come.
     pub fn turn(&self) {
         self.back.try_iter().for_each(deliver);
         for j in jobs() {
-            let _ = self.out.send(j);
+            let to = match &j {
+                // Done after that one, it's gone.
+                Job::Call(_, c) if c.is_alone => &Self::crew(1, &self.tell),
+                Job::Call(..) => self.think.get_or_init(|| Self::crew(cores(), &self.tell)),
+                _ => &self.fetch,
+            };
+            let _ = to.send(j);
         }
     }
 }
@@ -533,5 +583,45 @@ mod tests {
         assert!(decode(photo, (16.0, 16.0)).is_some());
         assert!(decode(&photo[..20], (16.0, 16.0)).is_none());
         assert!(decode(b"\x89PNG and nothing more", (16.0, 16.0)).is_none());
+    }
+
+    /// Every place is taken by what waits for the last one, which has to get by without.
+    #[test]
+    fn what_goes_alone_waits_for_no_other() {
+        use core::{
+            future::Future,
+            pin::Pin,
+            task::{Context, Poll, Waker},
+        };
+        use std::time::Duration;
+        static OPEN: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn waits((): ()) -> bool {
+            let all = OPEN.0.lock().expect("nobody panics with it");
+            let (is, _) = OPEN
+                .1
+                .wait_timeout_while(all, Duration::from_secs(60), |is| !*is)
+                .expect("nobody panics with it");
+            *is
+        }
+        fn opens((): ()) -> bool {
+            *OPEN.0.lock().expect("nobody panics with it") = true;
+            OPEN.1.notify_all();
+            true
+        }
+        let workers = Workers::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut all: Vec<_> = (0..cores()).map(|_| background::background(waits, ())).collect();
+        all.push(background::background(opens, ()).alone());
+        while !all.is_empty() {
+            all.retain_mut(|b| match Pin::new(b).poll(&mut cx) {
+                Poll::Ready(opened) => {
+                    assert!(opened, "it waited for the others");
+                    false
+                }
+                Poll::Pending => true,
+            });
+            workers.turn();
+            std::thread::yield_now()
+        }
     }
 }

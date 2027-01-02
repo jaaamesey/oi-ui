@@ -192,27 +192,37 @@ impl Tokens {
         }
         out.into_iter().collect()
     }
+    /// Whether the name is used anywhere. A field or a method that's called the same is something else.
     pub fn mentions(&self, name: &str) -> bool {
         /// Whether a text has the name between braces, as in `{name}`, `{name.len()}`, `{first + name}` or `{name:?}`.
         fn in_braces(text: &str, name: &str) -> bool {
             let is_part = |c: char| c.is_alphanumeric() || c == '_';
             text.split('{').skip(1).any(|t| {
-                t.split('}')
-                    .next()
-                    .unwrap_or(t)
-                    .split(|c| !is_part(c))
-                    .any(|word| word == name)
+                let t = t.split('}').next().unwrap_or(t);
+                t.match_indices(name).any(|(at, _)| {
+                    let (before, after) = (&t[..at], &t[at + name.len()..]);
+                    // In `{x:.digits$}` it's a name after all.
+                    let is_field = before.ends_with('.') && !after.starts_with('$');
+                    !is_field && !before.ends_with(is_part) && !after.starts_with(is_part)
+                })
             })
         }
-        fn any(t: &TokenTree, name: &str) -> bool {
-            match t {
-                TokenTree::Ident(i) => i == name,
-                TokenTree::Group(g) => g.stream().into_iter().any(|t| any(&t, name)),
+        fn any(all: &[TokenTree], name: &str) -> bool {
+            let is = |at: Option<usize>, c: char| matches!(at.and_then(|n| all.get(n)), Some(TokenTree::Punct(p)) if p.as_char() == c);
+            all.iter().enumerate().any(|(n, t)| match t {
+                TokenTree::Ident(i) => {
+                    let (one, two) = (n.checked_sub(1), n.checked_sub(2));
+                    let of_something = is(one, '.') && !is(two, '.') || is(one, ':') && is(two, ':');
+                    // As in `Todo { title: .. }`.
+                    let is_field = is(Some(n + 1), ':') && !is(Some(n + 2), ':');
+                    i == name && !of_something && !is_field
+                }
+                TokenTree::Group(g) => any(&g.stream().into_iter().collect::<Vec<_>>(), name),
                 TokenTree::Literal(l) => in_braces(&l.to_string(), name),
                 _ => false,
-            }
+            })
         }
-        self.all.iter().any(|t| any(t, name))
+        any(&self.all, name)
     }
 
     pub fn first_on_line(&self) -> bool {

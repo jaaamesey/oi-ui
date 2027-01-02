@@ -486,3 +486,56 @@ pub(crate) fn snake(i: &Ident) -> Ident {
     }
     Ident::new(&s, i.span())
 }
+
+/// Has a type of yours go to the background and back: see `background`.
+#[proc_macro_derive(Sent)]
+pub fn sent(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let t = syn::parse_macro_input!(input as syn::DeriveInput);
+    let (name, mut on) = (&t.ident, t.generics.clone());
+    for p in on.type_params_mut() {
+        p.bounds.push(syn::parse_quote!(::oi_ui::Sent))
+    }
+    // What each way it can be is called, and what's in that.
+    let ways: Vec<(TokenStream, &syn::Fields)> = match &t.data {
+        syn::Data::Struct(s) => vec![(quote!(Self), &s.fields)],
+        syn::Data::Enum(e) => e
+            .variants
+            .iter()
+            .map(|v| {
+                let name = &v.ident;
+                (quote!(Self::#name), &v.fields)
+            })
+            .collect(),
+        syn::Data::Union(_) => {
+            return fail(name.span(), "a union can't say what's in it")
+                .to_compile_error()
+                .into();
+        }
+    };
+    let (mut puts, mut gets) = (Vec::new(), Vec::new());
+    for (n, (way, fields)) in ways.iter().enumerate() {
+        let n = n as u32;
+        let at = || fields.members();
+        let as_ = || (0..fields.len()).map(|i| quote::format_ident!("__{i}"));
+        let (a, b, c) = (at(), as_(), as_());
+        puts.push(quote!(#way { #(#a: #b),* } => { ::oi_ui::Sent::put(&#n, __to); #(::oi_ui::Sent::put(#c, __to);)* }));
+        let a = at();
+        gets.push(quote!(#n => #way { #(#a: ::oi_ui::Sent::get(__from)?),* }));
+    }
+    let put = if puts.is_empty() {
+        quote!(match *self {})
+    } else {
+        quote!(match self { #(#puts)* })
+    };
+    let (on, of, which) = on.split_for_impl();
+    quote! {
+        #[allow(unreachable_code, unused_variables)] // There may be nothing it can be.
+        impl #on ::oi_ui::Sent for #name #of #which {
+            fn put(&self, __to: &mut ::oi_ui::__Vec<u8>) { #put }
+            fn get(__from: &mut &[u8]) -> ::core::option::Option<Self> {
+                ::core::option::Option::Some(match <u32 as ::oi_ui::Sent>::get(__from)? { #(#gets,)* _ => return ::core::option::Option::None })
+            }
+        }
+    }
+    .into()
+}

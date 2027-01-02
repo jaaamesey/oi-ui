@@ -110,6 +110,12 @@ impl Scope {
             self.names.remove(&n.to_string());
         }
     }
+    /// Those that are mentioned somewhere.
+    fn mentioned(&self, uses: &Tokens, at: Span) -> Vec<Ident> {
+        let mut all: Vec<_> = self.names.keys().filter(|n| uses.mentions(n)).collect();
+        all.sort();
+        all.into_iter().map(|n| Ident::new(n, at)).collect()
+    }
     pub fn get(&self, name: &Ident) -> Option<Kind> {
         self.names.get(&name.to_string()).map(|n| n.kind)
     }
@@ -189,6 +195,8 @@ struct Rewriter {
     once: bool,
     /** Inside an `async` block. */
     waits: bool,
+    /** Inside something that's done in the background, where there are no signals. */
+    aside: bool,
     reads: bool,
     calls: bool,
     /** What comes after something that may borrow, as in the arms of a `match`. */
@@ -464,6 +472,7 @@ impl Rewriter {
             scope: scope.clone(),
             once: false,
             waits: false,
+            aside: false,
             reads: false,
             calls: false,
             after: None,
@@ -799,6 +808,29 @@ impl Rewriter {
             })
         })
     }
+    /// Gives a closure for the background what it mentions, as nothing is shared with that. From `background(|| found(notes, query))` comes
+    /// `background(|(notes, (query, ()))| found(notes, query), (notes, (query, ())))`.
+    fn hand_over(&mut self, c: &mut syn::ExprCall) {
+        let (1, Some(Expr::Closure(f))) = (c.args.len(), c.args.first_mut()) else {
+            return;
+        };
+        if !f.inputs.is_empty() {
+            return;
+        }
+        strings(&mut f.body);
+        let uses = Tokens::new(f.body.to_token_stream());
+        let (names, body) = (self.scope.mentioned(&uses, c.func.span()), &f.body);
+        let stays = |n: &&Ident| matches!(self.scope.get(n), Some(Kind::Callback | Kind::Ui | Kind::Space));
+        if let Some(n) = names.iter().find(stays) {
+            let why = format!("`{n}` can't go to the background; give what you need of it a name first: `x := ..`");
+            self.error = Some(fail(c.func.span(), &why))
+        }
+        let all = names.iter().rfold(quote!(()), |rest, n| quote!((#n, #rest)));
+        // Something in there may have taken over the name of one.
+        f.body = parse_quote!({ #(let _ = &#names;)* #body });
+        f.inputs.push(parse_quote!(#all));
+        c.args.push(parse_quote!(#all))
+    }
     fn shadowed(&mut self, names: Vec<Ident>, f: impl FnOnce(&mut Self)) {
         let saved = self.scope.clone();
         self.scope.forget(&names);
@@ -990,6 +1022,11 @@ impl VisitMut for Rewriter {
             }
             Expr::Call(c) => {
                 self.calls = true;
+                let was_aside = self.aside;
+                if name(&c.func).is_some_and(|n| n == "background" && self.scope.get(n).is_none()) {
+                    self.hand_over(c);
+                    self.aside = true
+                }
                 let lends = |a: &Expr| matches!(a, Expr::Reference(r) if r.mutability.is_some() && self.known(&r.expr).is_some());
                 let takes_out = c.args.iter().any(lends)
                     && matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| TAKES_OUT.contains(&s.ident.to_string().as_str())));
@@ -1001,6 +1038,7 @@ impl VisitMut for Rewriter {
                     self.is_only_run = runs && matches!(a, Expr::Closure(_));
                     self.visit_expr_mut(a)
                 });
+                self.aside = was_aside;
                 self.after = self.after.take().or(after);
                 match name(&c.func).filter(|n| self.scope.get(n) == Some(Kind::Callback)) {
                     Some(f) => {
@@ -1031,8 +1069,10 @@ impl VisitMut for Rewriter {
                 let Expr::Closure(c) = e else { return };
                 let tries = s.tries;
                 s.tries &= core::mem::take(&mut s.is_only_run);
-                // Handles are Copy, so capturing by value is always right.
-                c.capture = Some(Default::default());
+                // Handles are Copy, so capturing by value is always right. What's gone to the background isn't.
+                if !s.aside {
+                    c.capture = Some(Default::default())
+                }
                 let names = c.inputs.iter().flat_map(bindings).collect();
                 let calls = s.calls;
                 s.shadowed(names, |s| s.visit_expr_mut(&mut c.body));

@@ -78,6 +78,7 @@ impl<T> Local<T> {
 }
 
 pub mod animate;
+pub mod background;
 pub mod blocks;
 pub mod debug;
 pub mod element;
@@ -99,6 +100,7 @@ pub mod reactive;
 pub mod rows;
 mod scroll;
 pub mod semantics;
+pub mod sent;
 mod slow;
 pub mod stage;
 mod str;
@@ -129,21 +131,23 @@ pub mod web;
 
 pub use font::Font;
 pub use list::List;
-pub use oi_ui_macros::ui;
+pub use oi_ui_macros::{Sent, ui};
 pub use paint::{Inks, Marks};
 pub use reactive::Signal;
+pub use sent::Sent;
 pub use str::Str;
 pub use theme::Color;
 
 /// Everything an app needs in scope.
 pub mod prelude {
     pub use crate::{
-        Color, Inks, List, Marks, Signal, Str, copy, insert, rewrite,
+        Color, Inks, List, Marks, Sent, Signal, Str, copy, insert, rewrite,
         storage::{self, storage},
         typing, ui,
     };
     pub use crate::{
         animate::{Between, Motion, after, at_once, ease, ease_from, every, over, spring, thrown, turning},
+        background::background,
         element::{Align, Drag, Key, Len, Num, On, Pull, Role, Spot, Ui, Word},
         grid::{at_least, each, fr},
         image::{Src, tiled},
@@ -161,6 +165,8 @@ pub mod prelude {
     pub use alloc::vec::Vec;
 }
 
+#[doc(hidden)]
+pub use alloc::vec::Vec as __Vec;
 #[doc(hidden)]
 pub use element::component as __component;
 

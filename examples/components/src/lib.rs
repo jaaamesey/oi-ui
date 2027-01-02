@@ -83,6 +83,7 @@ ui! {
                     <Masks />
                     <Effects />
                     <Lettering />
+                    <Counting />
                     <Breaking />
                 </>
             </>
@@ -232,6 +233,32 @@ ui! {
                 <badge text="Draft" look=plain />
             </>
         </>
+
+    /// The more there are to go through, the longer it takes. Everything else goes on meanwhile.
+    Counting() =
+        mut zeros := 3
+        <Group title="Counting">
+            <v failed={|why, _| <text color=danger>"{why}"</>} fallback={<text>"Counting"</>}>
+                <Primes below={10u32.pow(zeros)} />
+            </>
+            <v keepOld><Zeros many={zeros} /></>
+            <h gap=2>
+                <btn look=soft onClick={|| zeros += 1}>"Ten times as many"</>
+                <btn look=soft onClick={|| zeros = 3}>"Only a few"</>
+            </>
+        </>
+    /// It doesn't wait for the other, even if there's only one core.
+    Zeros(many: u32) =
+        text := await background(|| "0".repeat(many as usize)).alone()
+        <text color=on_surface_dim>"1{text}"</>
+    Primes(below: u32) =
+        many := await background(|| {
+            assert!(below <= 10_000_000, "That's too many to count");
+            (2..below)
+                .filter(|n| (2..).take_while(|d| d * d <= *n).all(|d| n % d != 0))
+                .count()
+        })
+        <text>"{many} primes below {below}"</>
 
     /// Someone forgot where the list ends. That only takes what's inside, and the rest of the page goes on.
     Breaking() =
